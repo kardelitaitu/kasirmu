@@ -136,6 +136,32 @@ fn test_app_with(config: config::CloudServerConfig) -> Router {
     )
 }
 
+// ── M4: /metrics requires the admin credential ─────────────────────
+
+/// The admin credential the metrics-gate tests present.
+const METRICS_ADMIN_KEY: &str = "metrics-test-admin-key";
+
+/// A config that carries an admin key — the posture `/metrics` requires.
+///
+/// `test_config()` deliberately boots WITHOUT one (the open-mint waiver, so
+/// `/health` reports a real waived posture). That is exactly the shape that
+/// must NOT serve metrics, and one of the tests below pins it.
+fn metrics_config() -> config::CloudServerConfig {
+    let mut config = test_config();
+    config.admin_key = Some(METRICS_ADMIN_KEY.to_string());
+    config.allow_open_mint = false;
+    config
+}
+
+/// `GET /metrics`, optionally presenting an admin key.
+fn metrics_request(admin_key: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().uri("/metrics");
+    if let Some(key) = admin_key {
+        builder = builder.header("x-admin-key", key);
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
 /// Create a test JWT token; ordinary cloud requests are scoped to `default`.
 fn test_token(tenant_id: Option<&str>) -> String {
     kasirmu_api::auth::create_token("test", Some(24), tenant_id.or(Some("default")), None)
@@ -165,13 +191,12 @@ fn authed_post(uri: &str, body: &str, tenant_id: Option<&str>) -> Request<Body> 
 }
 
 #[tokio::test]
-async fn metrics_returns_prometheus_text() {
-    let app = test_app();
-    let req = Request::builder()
-        .uri("/metrics")
-        .body(Body::empty())
+async fn metrics_with_correct_admin_key_returns_prometheus_text() {
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&body);
@@ -181,6 +206,110 @@ async fn metrics_returns_prometheus_text() {
     assert!(text.contains("sync_anchor_expired_total"));
 }
 
+/// M4: anyone who can reach the port must not be able to read metrics.
+#[tokio::test]
+async fn metrics_without_admin_key_is_refused() {
+    let app = test_app_with(metrics_config());
+    let resp = app.oneshot(metrics_request(None)).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "an unauthenticated /metrics scrape must be refused"
+    );
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        body.is_empty(),
+        "a refused /metrics must carry no body detail: {:?}",
+        String::from_utf8_lossy(&body)
+    );
+}
+
+/// M4: a wrong key is refused exactly like a missing one — no oracle.
+#[tokio::test]
+async fn metrics_with_wrong_admin_key_is_refused() {
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some("not-the-admin-key")))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(body.is_empty(), "a wrong key must not even explain itself");
+}
+
+/// M4: the `OZ_ALLOW_OPEN_MINT` waiver is about the mint, not about
+/// publishing metrics. With no admin key configured there is no credential to
+/// match, so the endpoint fails closed — presenting any header cannot open it.
+#[tokio::test]
+async fn metrics_stays_closed_when_the_admin_key_is_waived() {
+    // test_config(): admin_key None + allow_open_mint true (the waiver).
+    let app = test_app();
+    for presented in [None, Some("anything")] {
+        let resp = app
+            .clone()
+            .oneshot(metrics_request(presented))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "a waived admin key must not publish metrics (presented: {presented:?})"
+        );
+    }
+}
+
+/// M4: `/health` stays public by design — unchanged, and still public when
+/// an admin key IS configured (dashboard probes carry no credentials).
+#[tokio::test]
+async fn health_stays_public_when_the_admin_key_is_configured() {
+    let app = test_app_with(metrics_config());
+    for uri in ["/health", "/api/health"] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri} must stay public");
+    }
+}
+
+/// M4: dropping the tenant label must not leak the tenant any other way —
+/// neither as a label value nor as a labelled series, while the family keeps
+/// its name and its one process-wide value.
+#[tokio::test]
+async fn metrics_body_carries_no_tenant_identifier() {
+    // 4096 is the value the old series would have rendered as
+    // `oz_image_bytes_used{tenant="<a real tenant id>"} 4096`.
+    crate::metrics::set_image_bytes_gauge(4096);
+
+    let app = test_app_with(metrics_config());
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+
+    assert!(
+        !text.contains("tenant=\""),
+        "no metric label may name a tenant:\n{text}"
+    );
+    assert!(
+        !text.contains("oz_image_bytes_used{"),
+        "the image-bytes family must carry no label set:\n{text}"
+    );
+    assert!(
+        text.contains("oz_image_bytes_used"),
+        "the family NAME must stay stable for existing dashboards:\n{text}"
+    );
+
+    // Rendered directly (not through the 10s cache) so the value just set is
+    // the value read back: one unlabelled, process-wide gauge.
+    let direct = crate::metrics::render_metrics();
+    assert!(
+        direct.contains("\noz_image_bytes_used 4096"),
+        "the aggregate must render as a single unlabelled value:\n{direct}"
+    );
+}
+
 /// Smoke test for the observability counters added with the operations
 /// runbook (docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md §11.5 item 9): drive a REAL 429 from
 /// the token-mint rate limiter and a REAL 5xx from an unconfigured
@@ -188,7 +317,7 @@ async fn metrics_returns_prometheus_text() {
 /// counters at their expected values.
 #[tokio::test]
 async fn metrics_render_rate_limit_and_webhook_counters() {
-    let app = test_app();
+    let app = test_app_with(metrics_config());
 
     // ── 429: exhaust the token-mint limiter (30/min/IP) ──────
     // The limiter runs BEFORE auth, so no credentials are needed; all
@@ -229,11 +358,10 @@ async fn metrics_render_rate_limit_and_webhook_counters() {
     );
 
     // ── Both counters render on /metrics at the expected values ──
-    let req = Request::builder()
-        .uri("/metrics")
-        .body(Body::empty())
+    let resp = app
+        .oneshot(metrics_request(Some(METRICS_ADMIN_KEY)))
+        .await
         .unwrap();
-    let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&body);

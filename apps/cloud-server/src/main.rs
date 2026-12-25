@@ -691,10 +691,52 @@ struct HealthResponse {
     rls_unenforced_waived: bool,
 }
 
+/// Request extension carrying the configured admin credential for the
+/// `/metrics` gate (M4).
+///
+/// A dedicated extension rather than a field on [`CloudServerState`]: that
+/// struct is built as a literal by ~20 sites (nearly all test fixtures), so a
+/// new field would sweep files this change has no business touching. Inserted
+/// once by `build_router_with_plan_cache`, absent everywhere else, so the
+/// handler cannot disagree with the boot config.
+#[derive(Clone, Debug)]
+struct MetricsAdminKey(Option<String>);
+
+/// Whether a `/metrics` request may proceed (M4).
+///
+/// Reuses the admin API's extractor —
+/// `kasirmu_api::routes::tokens::admin_key_authorised` — which is the same
+/// constant-time (HMAC + `subtle`) comparison behind every `X-Admin-Key`
+/// route, rather than inventing a second scheme.
+///
+/// The `OZ_ALLOW_OPEN_MINT` waiver does NOT publish metrics: with no admin
+/// key configured there is no credential to compare, so the answer is
+/// `false`. The waiver is about the mint; a per-process waiver must not turn
+/// the port into a public dump of tenant volumes.
+fn metrics_authorised(headers: &axum::http::HeaderMap, admin_key: Option<&str>) -> bool {
+    match admin_key {
+        // Same second factor as the admin API, compared in constant time.
+        Some(key) => kasirmu_api::routes::tokens::admin_key_authorised(headers, Some(key)),
+        // Fail closed: a waiver means "no key configured", never "open".
+        None => false,
+    }
+}
+
 /// `GET /metrics` — Prometheus metrics endpoint.
-/// Public, no auth required (same as /health).
-async fn metrics_handler() -> String {
-    crate::metrics::render_metrics_cached()
+///
+/// Gated by the admin credential (`X-Admin-Key`) exactly like the admin API
+/// (M4). Failure returns `401` with an EMPTY body: no reason and never the
+/// presented value, so a probe cannot tell "missing" from "wrong" and nothing
+/// about the credential is echoed.
+async fn metrics_handler(
+    headers: axum::http::HeaderMap,
+    axum::extract::Extension(admin_key): axum::extract::Extension<MetricsAdminKey>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if !metrics_authorised(&headers, admin_key.0.as_deref()) {
+        return axum::http::StatusCode::UNAUTHORIZED.into_response();
+    }
+    crate::metrics::render_metrics_cached().into_response()
 }
 
 /// `GET /health` — public health check, no auth required.
@@ -1077,6 +1119,9 @@ pub fn build_router_with_plan_cache(
         // after every route has been merged so the handler sees it on both
         // `/health` and `/api/health`.
         .layer(axum::Extension(config.posture()))
+        // M4: the admin credential the `/metrics` gate compares against.
+        // Layered after every route is merged, like the posture extension.
+        .layer(axum::Extension(MetricsAdminKey(config.admin_key.clone())))
         .layer(axum::middleware::from_fn_with_state(
             config.sync_redirect_url.clone(),
             redirect::redirect_middleware,

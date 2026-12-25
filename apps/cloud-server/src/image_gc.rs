@@ -70,11 +70,16 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
 
             let mut total_freed_bytes: i64 = 0;
             let mut total_count: usize = 0;
+            // M4: the bytes gauge is aggregate (no tenant label), so every
+            // tenant's usage is folded in — not only the ones that happened
+            // to have rows to sweep.
+            let mut total_used_bytes: i64 = 0;
 
             for tenant_id in &tenants {
                 match store.gc_images(tenant_id, GC_GRACE_SECS) {
                     Ok(hashes) => {
                         let count = hashes.len();
+                        total_used_bytes += store.image_bytes_used(tenant_id).unwrap_or(0);
                         if count == 0 {
                             continue;
                         }
@@ -135,11 +140,10 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                         total_count += deleted;
                         total_freed_bytes += freed_bytes;
                         // Observability (spec 0046b §3.7): a rising GC counter
-                        // confirms the sweep is reclaiming space; the bytes
-                        // gauge feeds the 4 GB soft-alert per tenant.
+                        // confirms the sweep is reclaiming space. The bytes
+                        // gauge is aggregate and is set once per cycle, after
+                        // this loop.
                         metrics::IMAGE_GC_DELETED_TOTAL.inc_by(deleted as f64);
-                        let used = store.image_bytes_used(tenant_id).unwrap_or(0);
-                        metrics::set_image_bytes_gauge(tenant_id, used);
                         info!(
                             tenant = %tenant_id,
                             swept = count,
@@ -152,6 +156,11 @@ async fn run_image_gc_cycle(db: &Arc<Mutex<Connection>>, image_dir: &std::path::
                     }
                 }
             }
+
+            // M4: one process-wide value, no tenant label — the per-tenant
+            // figure this used to publish was the leak the metrics auth fix
+            // closed.
+            metrics::set_image_bytes_gauge(total_used_bytes);
 
             if total_count > 0 {
                 info!(
