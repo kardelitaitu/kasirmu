@@ -2197,3 +2197,103 @@ async fn harness_tick_recovers_from_anchor_expiry_via_snapshot() {
         status.last_error
     );
 }
+
+/// Retryable page failure across harness ticks: a transiently failing item
+/// (location FOREIGN KEY — a Db error with the three-attempt budget) must
+/// retain the durable anchor and stop pagination on every tick until the
+/// budget is exhausted; only once the item dead-letters may the anchor
+/// advance past it. The stock delta must never land.
+#[tokio::test]
+async fn harness_retryable_page_failure_retains_anchor_across_ticks() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let page = |next_cursor: Option<&str>| {
+        let mut item = remote_transient_item("pg-harness-poison");
+        item.tenant_id = "tenant-a".into();
+        Ok(PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    };
+    // Pages 1-2 hand back a cursor: pagination must still stop, because
+    // the page did not apply. Page 3 (budget exhausted) ends the pull.
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            page(Some("2026-01-01T00:00:00.000Z|pg-harness-poison")),
+            page(Some("2026-01-01T00:00:00.000Z|pg-harness-poison")),
+            page(None),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    for tick in 1..=2 {
+        run_harness_tick(&db, &status, &sink, &transport).await;
+        assert_eq!(
+            script.pull_calls().len(),
+            tick,
+            "tick {tick}: a retryable page stops pagination despite the cursor"
+        );
+        let db_clone = db.clone();
+        let (anchor, stock) = tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            let store = Store::new(&conn);
+            (
+                store.get_sync_pull_state().unwrap(),
+                store.get_stock("prod-coffee").unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "tick {tick}: the anchor is retained while the item is retryable"
+        );
+        assert_eq!(anchor.cursor, None, "tick {tick}: no cursor is persisted");
+        assert_eq!(stock, 50, "tick {tick}: the failing delta never lands");
+        assert_eq!(
+            status.read().await.dead_letter_count,
+            0,
+            "tick {tick}: budget not yet exhausted, nothing quarantined"
+        );
+    }
+
+    // Third attempt exhausts the budget: the item dead-letters and only
+    // then may the anchor advance past it.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(script.pull_calls().len(), 3);
+    assert!(
+        script
+            .pull_calls()
+            .iter()
+            .all(|(since, _)| since.as_deref() == Some("2025-12-01T00:00:00.000Z")),
+        "every retry re-pulls from the retained anchor, got {:?}",
+        script.pull_calls()
+    );
+    let db_clone = db.clone();
+    let (anchor, stock, dead_lettered) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+            store
+                .is_remote_failure_dead_lettered("pg-harness-poison")
+                .unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(dead_lettered, "the third failure quarantines the item");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor advances only after quarantine"
+    );
+    assert_eq!(stock, 50, "the quarantined delta never lands");
+    assert_eq!(status.read().await.dead_letter_count, 1);
+}
