@@ -125,7 +125,7 @@ export const pricing: PricingTier[] = [
       { label: 'Register tanpa batas', included: true },
       { label: 'Program loyalitas', included: true },
       { label: 'Skrip Lua', included: true },
-      { label: 'Dukungan prioritas (1 jam)', included: true },
+      { label: 'Dukungan prioritas', included: true },
     ],
   },
   {

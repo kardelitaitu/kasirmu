@@ -11,7 +11,6 @@ import { getRelativeLocaleUrl } from 'astro:i18n';
 // Tech-stack logos (order = left to right on the home page).
 import rustLogo from '../../assets/logo-rust.svg?url';
 import tauriLogo from '../../assets/logo-tauri.svg?url';
-import paddleLogo from '../../assets/logo-paddle.svg?url';
 import midtransLogo from '../../assets/logo-midtrans.svg?url';
 import trivyLogo from '../../assets/logo-trivy.svg?url';
 import postgresLogo from '../../assets/logo-postgresql.svg?url';
@@ -29,7 +28,6 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 const techStack = [
   { name: 'Rust', src: rustLogo, ratio: 540 / 201, height: '1.35rem' },
   { name: 'Tauri', src: tauriLogo, ratio: 432 / 137, height: '1.35rem' },
-  { name: 'Paddle', src: paddleLogo, ratio: 430.9 / 132.6, height: '1.6rem' },
   { name: 'Midtrans', src: midtransLogo, ratio: 185 / 30, height: '1.5rem' },
   { name: 'Trivy', src: trivyLogo, ratio: 1581 / 691, height: '1.5rem' },
   { name: 'PostgreSQL', src: postgresLogo, ratio: 1308.7 / 174.4, height: '1.25rem' },

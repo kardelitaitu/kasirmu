@@ -104,7 +104,7 @@
       },
       {
         "q": "Apakah ada aplikasi kasir gratis tanpa internet?",
-        "a": "Ya. Paket gratis kasir.mu berjalan 100% offline di perangkat Anda. Sinkron cloud adalah fitur paket berbayar, jadi data Gratis tetap di perangkat itu."
+        "a": "Ya. Paket gratis kasir.mu bisa jualan offline di perangkat Anda, dengan pemeriksaan lisensi berkala dalam masa tenggang offline 7 hari. Sinkron cloud adalah fitur paket berbayar, jadi data Gratis tetap di perangkat itu."
       },
       {
         "q": "Apakah kasir.mu bisa terima QRIS?",
@@ -188,7 +188,7 @@
     "ctaPrimary": "Unduh Gratis",
     "ctaSecondary": "Lihat Harga",
     "carousel": {
-      "label": "Tangkapan layar aplikasi kasir.mu",
+      "label": "Pratinjau aplikasi kasir.mu",
       "restaurant": "Restoran",
       "retail": "Ritel",
       "kitchen": "Dapur",
@@ -206,7 +206,7 @@
   },
   "features": {
     "title": "Fitur Kasir yang Ringan dan Mudah, Tanpa Biaya Enterprise",
-    "subtitle": "Fitur unggulan yang dirancang untuk transaksi super cepat, operasional tanpa henti meski offline, dan siap berkembang bersama bisnis Anda.",
+    "subtitle": "Fitur unggulan yang dirancang untuk transaksi super cepat, jualan offline dalam masa tenggang tiap paket, dan siap berkembang bersama bisnis Anda.",
     "items": [
       {
         "title": "Bisa Dipakai Offline",
@@ -234,7 +234,7 @@
       },
       {
         "title": "Whitelabel (Merek Sendiri)",
-        "description": "Kustomisasi penuh untuk logo bisnis, header struk belanja, dan format cetak kasir di paket Enterprise."
+        "description": "Atur warna utama, logo toko, dan nama toko untuk struk dan format cetak."
       },
       {
         "title": "Skrip Otomatis (Lua)",
@@ -253,7 +253,7 @@
     "comparisonRows": [
       {
         "feature": "Keandalan Saat Internet Mati",
-        "kasirMu": "100% berjalan penuh (SQLite lokal di tiap perangkat)",
+        "kasirMu": "Fungsi jualan penuh saat offline dalam masa tenggang paket (SQLite lokal di tiap perangkat)",
         "others": "Macet / Transaksi gagal saat offline",
         "highlight": true
       },
@@ -691,7 +691,7 @@
       },
       {
         "feature": "Basis data tertanam dengan sinkronisasi antar register",
-        "value": "Toko tidak pernah berhenti berjualan, walau internet mati sehari penuh."
+        "value": "Toko tetap berjualan saat internet mati, dalam masa tenggang offline paketnya."
       },
       {
         "feature": "Kontrol langsung printer, scanner, dan laci kas",
@@ -940,7 +940,7 @@
         },
         {
           "q": "Apakah kasir gratis ini jalan tanpa internet?",
-          "a": "Ya. Semua paket kasir.mu, termasuk Gratis, tetap bisa jualan 100% offline. Sinkron cloud mulai di paket berbayar; data Gratis tetap di perangkat."
+          "a": "Ya. Semua paket kasir.mu, termasuk Gratis, tetap bisa jualan offline; tiap paket punya masa tenggang offline (7-60 hari sesuai paket) untuk pemeriksaan lisensi berkala. Sinkron cloud mulai di paket berbayar; data Gratis tetap di perangkat."
         },
         {
           "q": "Apa yang terjadi setelah riwayat 3 bulan?",
@@ -1210,7 +1210,7 @@
       "faq": [
         {
           "q": "Bagaimana kalau internet mati?",
-          "a": "Tidak ada yang berhenti. Semua transaksi, event shift, dan perubahan stok ditulis lebih dulu ke perangkat. Saat offline semuanya menunggu di antrean dan mengalir ke cloud sesuai urutan begitu koneksi kembali, dan tiap item tercatat menunggu, tersinkron, atau gagal — tidak ada yang hilang diam-diam."
+          "a": "Gangguan internet tidak menghentikan jualan. Semua transaksi, event shift, dan perubahan stok ditulis lebih dulu ke perangkat. Saat offline semuanya menunggu di antrean dan mengalir ke cloud sesuai urutan begitu koneksi kembali, dan tiap item tercatat menunggu, tersinkron, atau gagal — tidak ada yang hilang diam-diam."
         },
         {
           "q": "Apakah perlu scanner barcode atau mesin kasir khusus?",

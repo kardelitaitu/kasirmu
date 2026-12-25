@@ -111,7 +111,7 @@ export const pricing: PricingTier[] = [
       { label: 'Unlimited registers', included: true },
       { label: 'Loyalty program', included: true },
       { label: 'Lua scripting', included: true },
-      { label: 'Priority support (1h)', included: true },
+      { label: 'Priority support', included: true },
     ],
   },
   {

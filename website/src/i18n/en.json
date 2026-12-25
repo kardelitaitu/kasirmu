@@ -104,7 +104,7 @@
       },
       {
         "q": "Is there a free POS app that works offline?",
-        "a": "Yes. The free kasir.mu plan runs 100% offline on your device. Cloud sync is a paid-plan feature, so Free data stays on that device."
+        "a": "Yes. The free kasir.mu plan sells offline on your device, with a periodic licence check inside its 7-day offline grace window. Cloud sync is a paid-plan feature, so Free data stays on that device."
       },
       {
         "q": "Does kasir.mu accept QRIS?",
@@ -188,7 +188,7 @@
     "ctaPrimary": "Download free",
     "ctaSecondary": "See Pricing",
     "carousel": {
-      "label": "kasir.mu app screenshots",
+      "label": "kasir.mu app previews",
       "restaurant": "Restaurant",
       "retail": "Retail",
       "kitchen": "Kitchen",
@@ -206,7 +206,7 @@
   },
   "features": {
     "title": "Lightweight, Easy POS Features, Regular Subscription",
-    "subtitle": "Core capabilities engineered for zero-latency operations, uninterrupted offline uptime, and resilient business scale.",
+    "subtitle": "Core capabilities engineered for zero-latency operations, offline selling within each plan's grace window, and resilient business scale.",
     "items": [
       {
         "title": "Works Offline",
@@ -234,7 +234,7 @@
       },
       {
         "title": "Whitelabel",
-        "description": "Full branding control over receipts, business logos, and print layouts on Enterprise."
+        "description": "Set your primary colour, store logo, and store name for receipts and print layouts."
       },
       {
         "title": "Lua Scripting",
@@ -253,7 +253,7 @@
     "comparisonRows": [
       {
         "feature": "Offline Outage Resilience",
-        "kasirMu": "100% Full Functionality (Local SQLite on each device)",
+        "kasirMu": "Full selling functionality offline within the plan grace window (local SQLite on each device)",
         "others": "Freezes / Failed transactions during outages",
         "highlight": true
       },
@@ -691,7 +691,7 @@
       },
       {
         "feature": "Embedded database with peer-to-peer sync",
-        "value": "The store never stops selling, even if the internet is down all day."
+        "value": "The store keeps selling through an internet outage, within its plan's offline grace window."
       },
       {
         "feature": "Direct printer, scanner, and drawer control",
@@ -940,7 +940,7 @@
         },
         {
           "q": "Does the free POS work without internet?",
-          "a": "Yes. Every kasir.mu plan, including Free, keeps selling 100% offline. Cloud sync starts on paid plans; Free data stays on the device."
+          "a": "Yes. Every kasir.mu plan, including Free, keeps selling offline; each plan has an offline grace window (7-60 days by plan) for its periodic licence check. Cloud sync starts on paid plans; Free data stays on the device."
         },
         {
           "q": "What happens after the 3-month history?",
@@ -1210,7 +1210,7 @@
       "faq": [
         {
           "q": "What happens when the internet drops?",
-          "a": "Nothing stops. Every sale, shift event and stock change is written to the device first. While offline they wait in a queue that flows to the cloud in order once the connection returns, and each item is tracked as pending, synced or failed — nothing is lost silently."
+          "a": "An outage does not stop selling. Every sale, shift event and stock change is written to the device first. While offline they wait in a queue that flows to the cloud in order once the connection returns, and each item is tracked as pending, synced or failed — nothing is lost silently."
         },
         {
           "q": "Do I need a barcode scanner or a special cash register?",

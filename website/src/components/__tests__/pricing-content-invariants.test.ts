@@ -389,17 +389,22 @@ describe('marketing claim invariants', () => {
     }
   });
 
-  it('whitelabel is Enterprise-only on the features grid too', () => {
-    // R36-14: whitelabel branding is Enterprise-only. The pricing cards and
-    // matrix already say so; the dictionary features grid must not sell it
-    // as a Premium feature.
+  it('whitelabel features-grid card is scope-accurate, no tier claim', () => {
+    // The matrix keeps whitelabel Enterprise-only, but that gate is not
+    // enforced in code, so the features card deliberately dropped the
+    // unenforced Enterprise/full-branding claim. It now describes only
+    // the shipped scope (colour, logo, store name on receipts/print)
+    // and must not re-acquire a tier or full-control claim.
     for (const locale of LOCALES) {
       const item = DICTS[locale].features.items.find((entry: { title: string }) =>
         /whitelabel/i.test(entry.title),
       );
       expect(item, `${locale} features grid has a whitelabel item`).toBeDefined();
-      expect(item.description, `${locale} whitelabel tier`).toContain('Enterprise');
+      expect(item.description, `${locale} whitelabel scope`).toMatch(/logo/i);
+      expect(item.description, `${locale} whitelabel scope`).toMatch(/receipt|struk/i);
+      expect(item.description, `${locale} whitelabel tier`).not.toContain('Enterprise');
       expect(item.description, `${locale} whitelabel tier`).not.toContain('Premium');
+      expect(item.description, `${locale} whitelabel scope`).not.toMatch(/\bfull\b|penuh/i);
     }
   });
 
