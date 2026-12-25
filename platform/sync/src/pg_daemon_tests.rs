@@ -2514,3 +2514,72 @@ async fn harness_push_rejection_and_conflict_outcomes() {
         status.last_error
     );
 }
+
+/// Rebuild failure through the harness: a page carrying a
+/// `stock.movement` applies and advances the durable anchor, then the
+/// tick-end ADR #6 summary rebuild fails (summary table dropped). The
+/// tick must restore the anchor to the value it CAPTURED at tick start
+/// — not the advanced value the page left behind — so the next tick
+/// re-pulls the page and retries the rebuild. Restoring the advanced
+/// anchor is a no-op write that strands the stale summary until some
+/// later movement page happens to arrive.
+#[tokio::test]
+async fn harness_rebuild_failure_restores_tick_start_anchor() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            // The rebuild lever the seam tests use: no summary table,
+            // no rebuild. The movement apply itself only writes the
+            // ledger, so the page still applies and advances.
+            conn.execute_batch("DROP TABLE stock_summary").unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    let mut item = remote_stock_movement(
+        "pg-harness-rebuild-1",
+        "sm-harness-rebuild-1",
+        5,
+        "2026-01-02T00:00:00.000Z",
+    );
+    item.tenant_id = "tenant-a".into();
+    let (transport, _script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![item],
+            next_cursor: None,
+        })],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    let db_clone = db.clone();
+    let anchor = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        Store::new(&conn).get_sync_pull_state().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed tick-end rebuild must restore the tick-start anchor so the next tick retries"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("anchor restored")),
+        "the cycle error must report the restore, got {:?}",
+        status.last_error
+    );
+}
