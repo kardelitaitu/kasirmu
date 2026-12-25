@@ -1,20 +1,43 @@
-//! ARCH-01 slice 0 fixture pins + slice 1 re-derive tests.
+//! ARCH-01 slice 0 fixture pins + slice 1 re-derive tests + D-A
+//! producer-enrichment tests.
 //!
-//! Fixtures are byte-shaped like the producers in
-//! `crates/kasirmu-core/src/db/offline/enqueue.rs` (settlement outbox) —
-//! same keys, same nullability. The key-set assertions are the contract:
-//! if a producer adds/removes a key, these fail and the change gets made
-//! deliberately on both sides.
+//! Fixtures are byte-shaped like the settlement-outbox producer
+//! (`Sale::complete_sale_sync_payload` in foundation, enqueued by
+//! `crates/kasirmu-core/src/db/offline/enqueue.rs`) — same keys, same
+//! nullability. The key-set assertions are the contract: if a producer
+//! adds/removes a key, these fail and the change gets made deliberately
+//! on both sides. The legacy thin shape is the same fixture with the
+//! enriched keys stripped ([`legacy_fixture`]).
 
 use super::*;
 use serde_json::{Value, json};
 
+/// Enriched keys (ARCH-01 D-A): optional-on-wire, absent on legacy
+/// thin payloads. The money block is all-or-none.
+const ENRICHED_KEYS: [&str; 7] = [
+    "subtotal_minor",
+    "tax_total_minor",
+    "discount_minor",
+    "tip_minor",
+    "service_minor",
+    "payment_method",
+    "created_at",
+];
+
 fn complete_sale_fixture() -> Value {
+    // Enriched: 110_000 + 11_000 - 0 + 0 + 0 = 121_000 exactly.
     json!({
         "sale_id": "sale-1",
         "total_minor": 121_000,
         "currency": "IDR",
         "customer_id": null,
+        "subtotal_minor": 110_000,
+        "tax_total_minor": 11_000,
+        "discount_minor": 0,
+        "tip_minor": 0,
+        "service_minor": 0,
+        "payment_method": "qris",
+        "created_at": "2026-12-25T04:00:00.000Z",
         "line_items": [
             {"sku": "KOPI-01", "qty": 2, "unit_price_minor": 50_000,
              "tax_minor": 11_000, "tax_rate_id": "pb1-11"},
@@ -34,6 +57,16 @@ fn complete_sale_fixture() -> Value {
     })
 }
 
+/// The legacy thin shape: the enriched fixture minus every enriched
+/// key, as `SaleSyncEnqueuer` and already-queued rows emit it.
+fn legacy_fixture() -> Value {
+    let mut fixture = complete_sale_fixture();
+    for key in ENRICHED_KEYS {
+        fixture.as_object_mut().unwrap().remove(key);
+    }
+    fixture
+}
+
 fn key_set(value: &Value) -> Vec<String> {
     let mut keys: Vec<String> = value
         .as_object()
@@ -51,11 +84,18 @@ fn complete_sale_fixture_pins_producer_key_sets() {
     assert_eq!(
         key_set(&fixture),
         [
+            "created_at",
             "currency",
             "customer_id",
+            "discount_minor",
             "line_items",
             "market_profile",
+            "payment_method",
             "sale_id",
+            "service_minor",
+            "subtotal_minor",
+            "tax_total_minor",
+            "tip_minor",
             "total_minor"
         ]
     );
@@ -81,6 +121,16 @@ fn complete_sale_fixture_pins_producer_key_sets() {
         serde_json::from_value(fixture).expect("producer fixture parses");
     assert_eq!(payload.sale_id, "sale-1");
     assert_eq!(payload.customer_id, None);
+    assert_eq!(payload.subtotal_minor, Some(110_000));
+    assert_eq!(payload.tax_total_minor, Some(11_000));
+    assert_eq!(payload.discount_minor, Some(0));
+    assert_eq!(payload.tip_minor, Some(0));
+    assert_eq!(payload.service_minor, Some(0));
+    assert_eq!(payload.payment_method.as_deref(), Some("qris"));
+    assert_eq!(
+        payload.created_at.as_deref(),
+        Some("2026-12-25T04:00:00.000Z")
+    );
     assert_eq!(payload.line_items.len(), 2);
     assert_eq!(payload.line_items[1].tax_rate_id, None);
     let profile = payload.market_profile.expect("profile present");
@@ -222,14 +272,14 @@ fn rederive_exact_sale() {
 fn rederive_accepts_discounted_total_below_gross() {
     // Legacy range rule: discount is unobservable in a thin payload, so a
     // total below gross is legitimate and must not dead-letter.
-    let mut fixture = complete_sale_fixture();
+    let mut fixture = legacy_fixture();
     fixture["total_minor"] = json!(100_000);
     assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
 }
 
 #[test]
 fn rederive_refuses_total_above_gross() {
-    let mut fixture = complete_sale_fixture();
+    let mut fixture = legacy_fixture();
     fixture["total_minor"] = json!(121_001);
     assert_eq!(
         rederive_sale_totals(&payload_from(fixture)),
@@ -348,4 +398,119 @@ fn rederive_overflow_is_refused_not_wrapped() {
         rederive_sale_totals(&payload_from(fixture)),
         Err(RederiveError::Overflow)
     );
+}
+
+// ── ARCH-01 D-A enrichment ─────────────────────────────────────
+
+#[test]
+fn legacy_thin_payload_still_parses_with_enriched_fields_absent() {
+    let payload = payload_from(legacy_fixture());
+    assert_eq!(payload.subtotal_minor, None);
+    assert_eq!(payload.tax_total_minor, None);
+    assert_eq!(payload.discount_minor, None);
+    assert_eq!(payload.tip_minor, None);
+    assert_eq!(payload.service_minor, None);
+    assert_eq!(payload.payment_method, None);
+    assert_eq!(payload.created_at, None);
+    assert!(rederive_sale_totals(&payload).is_ok());
+
+    // Each enriched key is optional-on-wire: removing any one still
+    // parses (a partial money block is refused at re-derive, below).
+    for key in ENRICHED_KEYS {
+        let mut broken = complete_sale_fixture();
+        broken.as_object_mut().unwrap().remove(key);
+        assert!(
+            serde_json::from_value::<CompleteSalePayload>(broken).is_ok(),
+            "missing enriched {key} must still parse"
+        );
+    }
+    // payment_method null (unstamped sale) parses to None.
+    let mut null_method = complete_sale_fixture();
+    null_method["payment_method"] = Value::Null;
+    assert_eq!(payload_from(null_method).payment_method, None);
+}
+
+#[test]
+fn enriched_exact_sale_with_discount_tip_and_service_accepts() {
+    // 110_000 + 11_000 - 10_000 + 5_000 + 2_500 = 118_500.
+    let mut fixture = complete_sale_fixture();
+    fixture["discount_minor"] = json!(10_000);
+    fixture["tip_minor"] = json!(5_000);
+    fixture["service_minor"] = json!(2_500);
+    fixture["total_minor"] = json!(118_500);
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+
+    // Tip/service carry the total ABOVE gross — the sale the legacy
+    // range rule had to refuse. Enriched exactness accepts it:
+    // 110_000 + 11_000 - 0 + 5_000 + 0 = 126_000 > 121_000 gross.
+    let mut fixture = complete_sale_fixture();
+    fixture["tip_minor"] = json!(5_000);
+    fixture["total_minor"] = json!(126_000);
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+}
+
+#[test]
+fn enriched_total_mismatch_refuses_even_inside_legacy_range() {
+    // Below gross, so the legacy range rule would accept; the enriched
+    // block proves the total should be 121_000, so exactness refuses.
+    let mut fixture = complete_sale_fixture();
+    fixture["total_minor"] = json!(120_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::TotalMismatch {
+            total_minor: 120_000,
+            expected_minor: 121_000,
+        })
+    );
+}
+
+#[test]
+fn enriched_partial_block_negative_and_tax_mismatch_refuse() {
+    // Partial money block: refused, never downgraded to the range rule
+    // (this total is inside the legacy range).
+    let mut fixture = complete_sale_fixture();
+    fixture.as_object_mut().unwrap().remove("discount_minor");
+    fixture["total_minor"] = json!(100_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::PartialEnrichment)
+    );
+
+    // Negative enriched component.
+    let mut fixture = complete_sale_fixture();
+    fixture["tip_minor"] = json!(-1);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::NegativeAmount {
+            field: "tip_minor",
+            line: None,
+            value: -1,
+        })
+    );
+
+    // tax_total_minor contradicting the lines, identity otherwise exact:
+    // 110_000 + 10_000 - 0 + 0 + 0 = 120_000.
+    let mut fixture = complete_sale_fixture();
+    fixture["tax_total_minor"] = json!(10_000);
+    fixture["total_minor"] = json!(120_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::TaxTotalMismatch {
+            tax_total_minor: 10_000,
+            lines_tax_minor: 11_000,
+        })
+    );
+
+    // Blank enriched strings are malformed, not values.
+    for (key, field) in [
+        ("created_at", "created_at"),
+        ("payment_method", "payment_method"),
+    ] {
+        let mut fixture = complete_sale_fixture();
+        fixture[key] = json!("  ");
+        assert_eq!(
+            rederive_sale_totals(&payload_from(fixture)),
+            Err(RederiveError::BlankEnrichedField(field))
+        );
+    }
 }

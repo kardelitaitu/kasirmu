@@ -8,19 +8,32 @@
 //!
 //! # Producer shape (pinned by the fixture tests)
 //!
-//! Both `complete_sale` writers — the settlement outbox
-//! (`crates/kasirmu-core/src/db/offline/enqueue.rs::enqueue_sale_outbox_in_tx`)
-//! and `SaleSyncEnqueuer` (`platform/startup/src/event_handlers.rs`) — emit
-//! exactly: `sale_id`, `total_minor`, `currency`, `customer_id` (nullable,
-//! key always present), `line_items[{sku, qty, unit_price_minor, tax_minor,
-//! tax_rate_id}]`, plus `market_profile` only when a profile resolves (and
-//! JSON `null` if serializing it somehow fails). `refund_sale` and
-//! `void_sale` shapes are pinned the same way below.
+//! The settlement outbox
+//! (`crates/kasirmu-core/src/db/offline/enqueue.rs::enqueue_sale_outbox_in_tx`,
+//! payload built by `Sale::complete_sale_sync_payload` in foundation)
+//! emits the ENRICHED shape (ARCH-01 D-A): `sale_id`, `total_minor`,
+//! `currency`, `customer_id` (nullable, key always present),
+//! `payment_method` (nullable, key always present), the sale's own
+//! `created_at`, `line_items[{sku, qty, unit_price_minor, tax_minor,
+//! tax_rate_id}]`, plus `market_profile` only when a profile resolves
+//! (and JSON `null` if serializing it somehow fails). When the sale's
+//! fields prove the money identity it also emits the all-or-none money
+//! block `subtotal_minor` / `tax_total_minor` / `discount_minor` /
+//! `tip_minor` / `service_minor`. `SaleSyncEnqueuer`
+//! (`platform/startup/src/event_handlers.rs`, the legacy lane) and
+//! already-queued rows still emit the THIN shape — none of the enriched
+//! keys — so every enriched field is optional-on-wire and legacy
+//! payloads keep parsing. `refund_sale` and `void_sale` shapes are
+//! pinned the same way below.
 //!
-//! The payload is THIN: no subtotal/tax_total, discount, tip/service,
-//! payment method, tendered amount, user, or sale `created_at`. That is
-//! why [`rederive_sale_totals`] applies a range rule to legacy payloads
-//! instead of exact equality (see its docs).
+//! `discount_minor` is the residual reduction
+//! `subtotal + tax + tip + service - total`: cart and promotion
+//! discounts plus any inclusive tax already embedded in the subtotal
+//! (exclusive tax is added on top of the total, inclusive tax is not,
+//! and the terminal's `Sale` records no split). It is the only discount
+//! figure provable at enqueue time, and defining it as the residual is
+//! what makes the enriched identity exact for every real sale instead
+//! of refusing inclusive-tax sales at the drain.
 //!
 //! # Strictness discipline
 //!
@@ -33,17 +46,15 @@
 //! a breaking change gets a new action name. The fixture tests pin the
 //! exact current key sets, so drift is caught in CI, not in production.
 //!
-//! # Enrichment design (D-A(ii), ruled ADR-79 2026-12-25 — NOT yet implemented)
+//! # Enrichment (D-A(ii), ruled ADR-79 2026-12-25 — implemented)
 //!
-//! Recommended slice-1 completion: enrich the producer payload additively
-//! with `subtotal_minor`, `tax_total_minor`, `discount_minor`,
-//! `tip_minor`, `service_minor`, `payment_method`, and the sale's
-//! `created_at` (the queue row's `created_at` is restamped for delivery
-//! and must never be used as sale time for day-bucketing). Enriched
-//! payloads then re-derive EXACTLY (`total == subtotal + tax - discount +
-//! tip + service`, refuse any mismatch); legacy thin payloads keep the
-//! range rule below with the reason recorded. Producer enrichment is one
-//! enqueue change but touches core lanes, so it producer enrichment is post-freeze (slices 2–4).
+//! Enriched payloads re-derive EXACTLY (`total == subtotal + tax -
+//! discount + tip + service`, refuse any mismatch, a partial money
+//! block, a negative component, or a `tax_total_minor` that disagrees
+//! with the lines); legacy thin payloads keep the range rule below
+//! with the reason recorded. The sale's `created_at` rides along
+//! because the queue row's `created_at` is restamped for delivery and
+//! must never be used as sale time for day-bucketing.
 
 use foundation::Currency;
 use serde::{Deserialize, Deserializer};
@@ -58,7 +69,8 @@ where
     Option::<String>::deserialize(deserializer)
 }
 
-/// `complete_sale` queue payload, exactly as both producers emit it.
+/// `complete_sale` queue payload: enriched from the settlement outbox,
+/// thin from the legacy lane / already-queued rows (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct CompleteSalePayload {
     /// Sale identity; also the materializer's idempotency key (slice 3).
@@ -73,10 +85,39 @@ pub(crate) struct CompleteSalePayload {
     /// Sale lines; an explicitly empty array is a legitimate zero-line sale.
     pub(crate) line_items: Vec<CompleteSaleLine>,
     /// Present only when a market profile resolves; `null` if the producer
-    /// failed to serialize it. The one field allowed a default, because
-    /// the producer genuinely omits it.
+    /// failed to serialize it. Allowed a default, because the producer
+    /// genuinely omits it.
     #[serde(default)]
     pub(crate) market_profile: Option<MarketProfilePayload>,
+    /// Enriched money block (ARCH-01 D-A), all-or-none: present together
+    /// from the settlement outbox when the sale proves the identity,
+    /// absent together on legacy thin payloads. Each is optional-on-wire
+    /// for exactly that reason; a partial block is refused by
+    /// [`rederive_sale_totals`], never downgraded to the range rule.
+    #[serde(default)]
+    pub(crate) subtotal_minor: Option<i64>,
+    /// Σ line tax as settled; cross-checked against the lines.
+    #[serde(default)]
+    pub(crate) tax_total_minor: Option<i64>,
+    /// Residual reduction (module docs), never negative when emitted.
+    #[serde(default)]
+    pub(crate) discount_minor: Option<i64>,
+    /// Tip collected at checkout.
+    #[serde(default)]
+    pub(crate) tip_minor: Option<i64>,
+    /// Service charge collected at checkout (`service_charge_minor` on
+    /// the terminal's `Sale`).
+    #[serde(default)]
+    pub(crate) service_minor: Option<i64>,
+    /// Tender method as stamped on the sale; `null` when unstamped,
+    /// absent on legacy thin payloads.
+    #[serde(default)]
+    pub(crate) payment_method: Option<String>,
+    /// The SALE's creation timestamp — the day-bucket source. Absent on
+    /// legacy thin payloads, whose queue-row timestamp must not be
+    /// substituted for it.
+    #[serde(default)]
+    pub(crate) created_at: Option<String>,
 }
 
 /// One `complete_sale` line item (five keys, all always sent).
@@ -215,14 +256,38 @@ pub(crate) enum RederiveError {
     Overflow,
     /// Legacy range rule: total exceeds subtotal + tax. Discount can only
     /// lower a total and tip/service are unobservable in a thin payload,
-    /// so a total ABOVE gross is unprovable money and refused. (Once D-A
-    /// enrichment lands, enriched payloads get exact equality instead.)
+    /// so a total ABOVE gross is unprovable money and refused. Enriched
+    /// payloads get exact equality instead ([`Self::TotalMismatch`]).
     TotalExceedsGross {
         /// Payload `total_minor`.
         total_minor: i64,
         /// Re-derived subtotal + tax.
         gross_minor: i64,
     },
+    /// Some but not all of the enriched money block is present. The
+    /// producer emits it all-or-none, so a partial block is malformed —
+    /// refused, never downgraded to the legacy range rule.
+    PartialEnrichment,
+    /// Enriched exact rule: `total_minor` does not equal
+    /// `subtotal + tax - discount + tip + service`.
+    TotalMismatch {
+        /// Payload `total_minor`.
+        total_minor: i64,
+        /// The total the enriched block re-derives.
+        expected_minor: i64,
+    },
+    /// Enriched `tax_total_minor` disagrees with Σ line `tax_minor`:
+    /// the payload contradicts itself about the tax collected.
+    TaxTotalMismatch {
+        /// Payload `tax_total_minor`.
+        tax_total_minor: i64,
+        /// Σ line `tax_minor`.
+        lines_tax_minor: i64,
+    },
+    /// An enriched string field is present but blank (`created_at` /
+    /// `payment_method`): a blank day-bucket source or tender name is
+    /// malformed, not a value to materialize.
+    BlankEnrichedField(&'static str),
 }
 
 impl std::fmt::Display for RederiveError {
@@ -245,6 +310,22 @@ impl std::fmt::Display for RederiveError {
                 f,
                 "total_minor {total_minor} exceeds re-derived subtotal+tax {gross_minor}"
             ),
+            Self::PartialEnrichment => f.write_str("partial enriched money block (all-or-none)"),
+            Self::TotalMismatch {
+                total_minor,
+                expected_minor,
+            } => write!(
+                f,
+                "total_minor {total_minor} != subtotal+tax-discount+tip+service {expected_minor}"
+            ),
+            Self::TaxTotalMismatch {
+                tax_total_minor,
+                lines_tax_minor,
+            } => write!(
+                f,
+                "tax_total_minor {tax_total_minor} != sum of line tax_minor {lines_tax_minor}"
+            ),
+            Self::BlankEnrichedField(field) => write!(f, "blank {field}"),
         }
     }
 }
@@ -252,17 +333,28 @@ impl std::fmt::Display for RederiveError {
 impl std::error::Error for RederiveError {}
 
 /// Re-derive a `complete_sale` payload's totals from its lines and refuse
-/// anything unprovable (G1#10, legacy thin-payload form).
+/// anything unprovable (G1#10).
 ///
 /// Rules: currency must parse as ISO-4217 (canonicalized uppercase);
 /// `sale_id` non-blank; every qty > 0; no negative money anywhere;
-/// checked arithmetic throughout; and the legacy range rule
-/// `0 ≤ total_minor ≤ subtotal + tax`. Exact equality is NOT required:
-/// discount/tip/service are absent from the thin payload, so a discounted
-/// sale legitimately totals below gross, and refusing it would dead-letter
-/// real revenue. A total above gross, however, claims money no line
-/// accounts for and is refused. D-A enrichment (module docs) upgrades
-/// enriched payloads to exact re-derivation.
+/// checked arithmetic throughout. Then, by shape:
+///
+/// - Enriched (money block present, ARCH-01 D-A): EXACT re-derivation —
+///   `total == subtotal + tax_total - discount + tip + service`, and
+///   `tax_total` must equal Σ line tax. The legacy range rule does NOT
+///   also apply: tip/service legitimately carry a total above gross,
+///   which is the very sale the thin shape could not prove. The
+///   enriched `subtotal` is deliberately NOT cross-checked against
+///   Σ qty × unit_price: a price-overridden line settles at its
+///   overridden total while the payload line carries the list unit
+///   price, so the two legitimately differ.
+/// - Legacy thin (no money block): the range rule
+///   `0 ≤ total_minor ≤ subtotal + tax`. Exact equality cannot be
+///   required: discount/tip/service are absent, so a discounted sale
+///   legitimately totals below gross, and refusing it would dead-letter
+///   real revenue. A total above gross, however, claims money no line
+///   accounts for and is refused.
+/// - Partial money block: refused outright, never downgraded.
 pub(crate) fn rederive_sale_totals(
     payload: &CompleteSalePayload,
 ) -> Result<DerivedTotals, RederiveError> {
@@ -279,6 +371,14 @@ pub(crate) fn rederive_sale_totals(
             line: None,
             value: payload.total_minor,
         });
+    }
+    for (field, value) in [
+        ("created_at", &payload.created_at),
+        ("payment_method", &payload.payment_method),
+    ] {
+        if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(RederiveError::BlankEnrichedField(field));
+        }
     }
 
     let mut subtotal_minor: i64 = 0;
@@ -321,7 +421,49 @@ pub(crate) fn rederive_sale_totals(
     let gross_minor = subtotal_minor
         .checked_add(tax_total_minor)
         .ok_or(RederiveError::Overflow)?;
-    if payload.total_minor > gross_minor {
+
+    let money_block = [
+        ("subtotal_minor", payload.subtotal_minor),
+        ("tax_total_minor", payload.tax_total_minor),
+        ("discount_minor", payload.discount_minor),
+        ("tip_minor", payload.tip_minor),
+        ("service_minor", payload.service_minor),
+    ];
+    if money_block.iter().any(|(_, v)| v.is_some()) {
+        // Enriched: exact re-derivation replaces the range rule.
+        let mut values = [0_i64; 5];
+        for (slot, (field, value)) in values.iter_mut().zip(money_block) {
+            let value = value.ok_or(RederiveError::PartialEnrichment)?;
+            if value < 0 {
+                return Err(RederiveError::NegativeAmount {
+                    field,
+                    line: None,
+                    value,
+                });
+            }
+            *slot = value;
+        }
+        let [subtotal, tax_total, discount, tip, service] = values;
+        if tax_total != tax_total_minor {
+            return Err(RederiveError::TaxTotalMismatch {
+                tax_total_minor: tax_total,
+                lines_tax_minor: tax_total_minor,
+            });
+        }
+        let expected_minor = subtotal
+            .checked_add(tax_total)
+            .and_then(|v| v.checked_sub(discount))
+            .and_then(|v| v.checked_add(tip))
+            .and_then(|v| v.checked_add(service))
+            .ok_or(RederiveError::Overflow)?;
+        if payload.total_minor != expected_minor {
+            return Err(RederiveError::TotalMismatch {
+                total_minor: payload.total_minor,
+                expected_minor,
+            });
+        }
+    } else if payload.total_minor > gross_minor {
+        // Legacy thin: range rule, unchanged.
         return Err(RederiveError::TotalExceedsGross {
             total_minor: payload.total_minor,
             gross_minor,

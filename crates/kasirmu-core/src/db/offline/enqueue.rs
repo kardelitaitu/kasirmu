@@ -481,11 +481,14 @@ impl Store<'_> {
     /// Tenant comes from the sale row, not from a literal: the queue is read
     /// per tenant and `enqueue_offline_priority` hardcodes "default".
     ///
-    /// The payload is SHAPED like the one `SaleSyncEnqueuer` builds today
-    /// (`sale_id` / `total_minor` / currency / `customer_id` / `line_items` with the
-    /// same five line keys) so the apply side cannot tell the two writers
-    /// apart. It is NOT relied on to be byte-identical to it - which is why
-    /// the guard below keys on the sale id and not on the string.
+    /// The payload is the ENRICHED `complete_sale` shape
+    /// (`Sale::complete_sale_sync_payload`, ARCH-01 D-A): the legacy thin
+    /// keys plus `payment_method`, the sale's `created_at`, and — when
+    /// the sale's fields prove the money identity — the
+    /// subtotal/tax/discount/tip/service block the cloud materializer
+    /// re-derives exactly. `SaleSyncEnqueuer` (the legacy lane) still
+    /// emits the thin shape; both parse on every apply side, which is
+    /// why the guard keys on the sale id and not on the string.
     pub fn enqueue_sale_outbox_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sale: &crate::Sale,
@@ -510,26 +513,7 @@ impl Store<'_> {
             .as_deref()
             .and_then(|loc_id| crate::regional::load_active_market_profile(tx, loc_id).ok());
 
-        let line_items: Vec<serde_json::Value> = sale
-            .lines
-            .iter()
-            .map(|l| {
-                serde_json::json!({
-                    "sku": l.sku,
-                    "qty": l.qty,
-                    "unit_price_minor": l.unit_price.minor_units,
-                    "tax_minor": l.tax_amount.minor_units,
-                    "tax_rate_id": l.tax_rate_id,
-                })
-            })
-            .collect();
-        let mut payload_map = serde_json::json!({
-            "sale_id": sale.id,
-            "total_minor": sale.total.minor_units,
-            "currency": currency,
-            "customer_id": sale.customer_id,
-            "line_items": line_items,
-        });
+        let mut payload_map = sale.complete_sale_sync_payload(currency);
         if let Some(profile) = market_profile {
             payload_map["market_profile"] =
                 serde_json::to_value(profile).unwrap_or(serde_json::Value::Null);

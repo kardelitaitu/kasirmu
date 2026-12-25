@@ -1694,6 +1694,78 @@ fn wired_settlement_leaves_exactly_one_outbox_row() {
     );
 }
 
+/// ARCH-01 D-A: the settlement outbox payload is ENRICHED — the cloud
+/// materializer gets the sale's own subtotal/tax/discount/tip/service,
+/// payment method and `created_at`, and the money identity re-derives
+/// exactly (`total == subtotal + tax - discount + tip + service`).
+/// `discount_minor` is the residual reduction (cart/promo discounts plus
+/// any inclusive tax already embedded in the subtotal), the only
+/// discount figure the `Sale` struct can prove at enqueue time.
+#[test]
+fn settlement_outbox_payload_is_enriched_and_exact() {
+    let conn = fresh();
+    seed_item(&conn, "OUTBOX-ENRICHED", 5);
+    let s = store(&conn);
+    let mut sale = sale_with_one_line("OUTBOX-ENRICHED", 2, 500);
+    sale.created_at = "2026-12-25T04:00:00.000Z".into();
+    sale.subtotal = money(1000);
+    sale.tax_total = money(100);
+    sale.lines[0].tax_amount = money(100);
+    sale.tip_minor = 50;
+    sale.service_charge_minor = 25;
+    // 1000 + 100 - 75 + 50 + 25 = 1100.
+    sale.total = money(1100);
+    let id = sale.id.clone();
+
+    s.complete_sale_deduction(&sale, None, &[split(1100, None)], "user-a", None)
+        .unwrap();
+
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM offline_queue WHERE action = 'complete_sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(parsed["sale_id"], id);
+    assert_eq!(parsed["total_minor"], 1100);
+    assert_eq!(parsed["subtotal_minor"], 1000);
+    assert_eq!(parsed["tax_total_minor"], 100);
+    assert_eq!(parsed["discount_minor"], 75);
+    assert_eq!(parsed["tip_minor"], 50);
+    assert_eq!(parsed["service_minor"], 25);
+    assert_eq!(parsed["payment_method"], "cash");
+    assert_eq!(parsed["created_at"], "2026-12-25T04:00:00.000Z");
+    // Key-set pin (market_profile is the one genuinely optional key):
+    // producer drift must fail here and in the cloud fixture together.
+    parsed.as_object_mut().unwrap().remove("market_profile");
+    let mut keys: Vec<&str> = parsed
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "created_at",
+            "currency",
+            "customer_id",
+            "discount_minor",
+            "line_items",
+            "payment_method",
+            "sale_id",
+            "service_minor",
+            "subtotal_minor",
+            "tax_total_minor",
+            "tip_minor",
+            "total_minor",
+        ]
+    );
+}
+
 /// The rollback proof, and it is only possible because the enqueue sits
 /// BEFORE the payment inserts: two splits sharing one idempotency key collide
 /// on the UNIQUE index, the whole transaction rolls back, and the outbox row

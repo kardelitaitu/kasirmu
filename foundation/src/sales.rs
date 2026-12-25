@@ -255,6 +255,104 @@ impl Sale {
     pub fn is_terminal(&self) -> bool {
         self.status.is_terminal()
     }
+
+    /// The `complete_sale` sync-queue payload for this sale (ARCH-01 D-A).
+    ///
+    /// Lives with the type, not in core's outbox writer: the payload is a
+    /// pure function of the sale, and core's production-line ceiling is
+    /// exact-zero headroom — extraction is that ratchet's intended
+    /// pressure. The caller adds `market_profile` when one resolves; it
+    /// is the one key this builder cannot know.
+    ///
+    /// Enriched additively over the legacy thin shape (`sale_id` /
+    /// `total_minor` / `currency` / `customer_id` / `line_items`):
+    /// `payment_method` (nullable, key always present) and the sale's
+    /// own `created_at` always ride along — the queue row's timestamp is
+    /// restamped for delivery and must never bucket revenue by day.
+    /// The money block (`subtotal_minor` / `tax_total_minor` /
+    /// `discount_minor` / `tip_minor` / `service_minor`, the last from
+    /// `service_charge_minor`) is all-or-none and only emitted when the
+    /// identity `total == subtotal + tax - discount + tip + service`
+    /// re-derives exactly with a non-negative discount. `discount_minor`
+    /// is that residual reduction — cart and promotion discounts plus
+    /// any inclusive tax already embedded in `subtotal` (exclusive tax
+    /// is added on top of the total, inclusive tax is not, and the
+    /// `Sale` struct records no split) — because it is the only
+    /// discount figure provable at enqueue time: promotion applications
+    /// persist after the outbox row, in the same transaction. A sale
+    /// whose fields cannot prove the identity (tax never computed, so
+    /// `subtotal` is still zero; a negative charge; overflow) emits the
+    /// thin money shape instead of a negative or wrapped discount, and
+    /// the cloud keeps it on the legacy range rule rather than
+    /// dead-lettering real revenue.
+    #[must_use]
+    pub fn complete_sale_sync_payload(&self, currency: &str) -> serde_json::Value {
+        let line_items: Vec<serde_json::Value> = self
+            .lines
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "sku": l.sku,
+                    "qty": l.qty,
+                    "unit_price_minor": l.unit_price.minor_units,
+                    "tax_minor": l.tax_amount.minor_units,
+                    "tax_rate_id": l.tax_rate_id,
+                })
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "sale_id": self.id,
+            "total_minor": self.total.minor_units,
+            "currency": currency,
+            "customer_id": self.customer_id,
+            "payment_method": self.payment_method,
+            "created_at": self.created_at,
+            "line_items": line_items,
+        });
+        if let Some(discount_minor) = self.sync_discount_minor() {
+            payload["subtotal_minor"] = self.subtotal.minor_units.into();
+            payload["tax_total_minor"] = self.tax_total.minor_units.into();
+            payload["discount_minor"] = discount_minor.into();
+            payload["tip_minor"] = self.tip_minor.into();
+            payload["service_minor"] = self.service_charge_minor.into();
+        }
+        payload
+    }
+
+    /// The residual `discount_minor` for
+    /// [`Self::complete_sale_sync_payload`], or `None` when this sale's
+    /// fields cannot prove the money identity (see its docs).
+    fn sync_discount_minor(&self) -> Option<i64> {
+        // Header subtotal/tax must agree with the lines: an enriched
+        // payload whose `tax_total_minor` contradicts its lines is
+        // refused by the cloud, so emitting it would poison a sale the
+        // thin shape proves.
+        let line_subtotal = self
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, l| acc.checked_add(l.line_total.minor_units))?;
+        let line_tax = self
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, l| acc.checked_add(l.tax_amount.minor_units))?;
+        if line_subtotal != self.subtotal.minor_units || line_tax != self.tax_total.minor_units {
+            return None;
+        }
+        let parts = [
+            self.subtotal.minor_units,
+            self.tax_total.minor_units,
+            self.tip_minor,
+            self.service_charge_minor,
+        ];
+        if self.total.minor_units < 0 || parts.iter().any(|v| *v < 0) {
+            return None;
+        }
+        parts
+            .into_iter()
+            .try_fold(0_i64, i64::checked_add)?
+            .checked_sub(self.total.minor_units)
+            .filter(|discount| *discount >= 0)
+    }
 }
 
 /// A refund against a completed sale.

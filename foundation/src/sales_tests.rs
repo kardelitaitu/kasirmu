@@ -226,3 +226,113 @@ fn refund_serde_roundtrip() {
     assert_eq!(back.sale_id, refund.sale_id);
     assert_eq!(back.lines.len(), 1);
 }
+
+// ── Sale::complete_sale_sync_payload (ARCH-01 D-A) ─────────────
+
+fn enriched_sale() -> Sale {
+    let mut sale = Sale::from_cart(&cart_with_two_lines()).unwrap();
+    sale.payment_method = Some("qris".into());
+    sale.created_at = "2026-12-25T04:00:00.000Z".into();
+    sale.subtotal = Money {
+        minor_units: 1200,
+        currency: usd(),
+    };
+    sale.tax_total = Money {
+        minor_units: 132,
+        currency: usd(),
+    };
+    sale.lines[0].tax_amount = Money {
+        minor_units: 132,
+        currency: usd(),
+    };
+    sale.tip_minor = 50;
+    sale.service_charge_minor = 25;
+    // 1200 + 132 - 107 + 50 + 25 = 1300.
+    sale.total = Money {
+        minor_units: 1300,
+        currency: usd(),
+    };
+    sale
+}
+
+#[test]
+fn complete_sale_sync_payload_is_enriched_and_exact() {
+    let payload = enriched_sale().complete_sale_sync_payload("USD");
+    assert_eq!(payload["total_minor"], 1300);
+    assert_eq!(payload["currency"], "USD");
+    assert_eq!(payload["customer_id"], serde_json::Value::Null);
+    assert_eq!(payload["payment_method"], "qris");
+    assert_eq!(payload["created_at"], "2026-12-25T04:00:00.000Z");
+    assert_eq!(payload["subtotal_minor"], 1200);
+    assert_eq!(payload["tax_total_minor"], 132);
+    assert_eq!(payload["discount_minor"], 107);
+    assert_eq!(payload["tip_minor"], 50);
+    assert_eq!(payload["service_minor"], 25);
+    assert_eq!(payload["line_items"][0]["sku"], "COFFEE");
+    assert_eq!(payload["line_items"][0]["tax_minor"], 132);
+    // Key-set pin: the cloud fixture pins the same set from its side.
+    let mut keys: Vec<&str> = payload
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "created_at",
+            "currency",
+            "customer_id",
+            "discount_minor",
+            "line_items",
+            "payment_method",
+            "sale_id",
+            "service_minor",
+            "subtotal_minor",
+            "tax_total_minor",
+            "tip_minor",
+            "total_minor",
+        ]
+    );
+}
+
+#[test]
+fn complete_sale_sync_payload_stays_thin_when_identity_unprovable() {
+    // Tax never computed: subtotal/tax_total are still zero while the
+    // total is real, so the residual discount would be negative. The
+    // money block is omitted whole; payment_method/created_at still ride.
+    let sale = Sale::from_cart(&cart_with_two_lines()).unwrap();
+    let payload = sale.complete_sale_sync_payload("USD");
+    for key in [
+        "subtotal_minor",
+        "tax_total_minor",
+        "discount_minor",
+        "tip_minor",
+        "service_minor",
+    ] {
+        assert!(payload.get(key).is_none(), "{key} must be omitted");
+    }
+    assert_eq!(payload["payment_method"], serde_json::Value::Null);
+    assert!(payload.get("created_at").is_some());
+
+    // A negative charge is likewise unprovable, never a negative discount.
+    let mut sale = enriched_sale();
+    sale.tip_minor = -1;
+    let payload = sale.complete_sale_sync_payload("USD");
+    assert!(payload.get("discount_minor").is_none());
+
+    // Header tax contradicting the lines stays thin: the cloud refuses
+    // that enriched shape, so emitting it would poison the sale.
+    let mut sale = enriched_sale();
+    sale.tax_total.minor_units += 1;
+    let payload = sale.complete_sale_sync_payload("USD");
+    assert!(payload.get("discount_minor").is_none());
+
+    // Overflow refuses the block instead of wrapping.
+    let mut sale = enriched_sale();
+    sale.lines[0].line_total.minor_units = i64::MAX;
+    sale.subtotal.minor_units = i64::MAX;
+    let payload = sale.complete_sale_sync_payload("USD");
+    assert!(payload.get("discount_minor").is_none());
+}
