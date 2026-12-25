@@ -3,7 +3,7 @@
 
 Pilot domains: receivables, shifts, legal_entities; band domains:
 inventory, reports, loyalty, fiscal, edc, promotions, locations,
-analytics, stock_transfers, purchasing. Both shells get the
+analytics, stock_transfers, purchasing, auth, staff. Both shells get the
 same generated body; the manifest is the single source for command name,
 bridge path, argument list/order, return type, permission (enforced in
 the bridge, recorded here so a shim review sees the gate), and the
@@ -63,13 +63,22 @@ def render_command(cmd: dict, shell: str = "desktop") -> list[str]:
     if cmd.get("specta"):
         lines.append("#[specta::specta]")
     lines.extend(cmd.get("attrs", []))
-    lines.append(f"pub async fn {cmd['command']}(")
     args = list(cmd["args"])
     if not any(arg["name"] == "state" for arg in args):
         args.append({"name": "state", "type": "State<'_, AppState>"})
-    for arg in args:
-        lines.append(f"    {arg['name']}: {arg['type']},")
-    lines.append(f") -> Result<{cmd['returns']}, AppError> {{")
+    one_line = (
+        f"pub async fn {cmd['command']}({args[0]['name']}: {args[0]['type']})"
+        f" -> Result<{cmd['returns']}, AppError> {{"
+    )
+    if len(args) == 1 and len(one_line) <= 100:
+        lines.append(one_line)
+    else:
+        lines.append(f"pub async fn {cmd['command']}(")
+        for arg in args:
+            lines.append(f"    {arg['name']}: {arg['type']},")
+        lines.append(f") -> Result<{cmd['returns']}, AppError> {{")
+    for pre in cmd.get("pre_call", []):
+        lines.append(f"    {pre}")
     lines.append("    let ctx = state.bridge_ctx();")
     call = f"    {cmd['bridge_path']}({', '.join(cmd['call'])})"
     if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92):
@@ -80,8 +89,14 @@ def render_command(cmd: dict, shell: str = "desktop") -> list[str]:
             lines.append(f"        {piece},")
         lines.append("    )")
     indent = "        " if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92) else "    "
-    lines.append(f"{indent}.await")
-    lines.append(f"{indent}.map_err(Into::into)")
+    if cmd.get("sync"):
+        if len(call) + len(".map_err(Into::into)") <= 100:
+            lines[-1] = call + ".map_err(Into::into)"
+        else:
+            lines.append(f"{indent}.map_err(Into::into)")
+    else:
+        lines.append(f"{indent}.await")
+        lines.append(f"{indent}.map_err(Into::into)")
     lines.append("}")
     return lines
 

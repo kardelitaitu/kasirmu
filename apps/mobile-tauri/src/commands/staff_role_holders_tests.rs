@@ -20,6 +20,14 @@
 //! the cap and the uncapped total arrive as separate numbers rather than being
 //! collapsed into one clipped list.
 
+use kasirmu_core::Role;
+use kasirmu_core::db::Store;
+
+/// Build the authoring DTO from a domain role (bridge body, shell error shape).
+fn role_dto(store: &Store<'_>, role: Role) -> Result<RoleDto, AppError> {
+    kasirmu_bridge::staff::role_dto(store, role).map_err(AppError::from)
+}
+
 use super::*;
 use kasirmu_test_support::tempdir;
 

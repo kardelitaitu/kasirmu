@@ -613,6 +613,83 @@
         {"command": "receive_purchase_order_scoped", "bridge_path": "kasirmu_bridge::purchasing::receive_purchase_order_scoped", "doc": ["Receive purchase order resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Receive a purchase order resolved from a session token. ADR #7."]}}},
         {"command": "receive_purchase_order_with_lines_scoped", "bridge_path": "kasirmu_bridge::purchasing::receive_purchase_order_with_lines_scoped", "doc": ["Receive a purchase order with per-line received/damaged quantities resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "lines", "type": "Vec<ReceivePoLineDto>"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&lines", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "lines", "type": "Vec<ReceivePoLineDto>"}, {"name": "state", "type": "State<'_, AppState>"}]}}}
       ]
+    },
+    {
+      "module": "auth",
+      "doc": ["Staff authentication commands \u2014 login, logout, session verification.", "Bodies live in kasirmu_bridge::auth; generated shims delegate verbatim.", "Pre-auth and session-only doors are deliberately ungated (permission null);", "impersonate_user_scoped requires operator:impersonate in the bridge."],
+      "reexports": ["CheckUsernameArgs", "CheckUsernameResult", "CreateSessionArgs", "CreateSessionResult", "HasUsersResult", "IMPERSONATION_SESSION_TTL_SECONDS", "OrganizationSummary", "RefreshPickerTicketResult", "SessionContextDto", "SessionKeepaliveResult", "StaffLoginArgs", "StaffLoginResult"],
+      "test_modules": {
+        "mobile": "auth_tests"
+      },
+      "commands": [
+        {"command": "staff_check_username", "bridge_path": "kasirmu_bridge::auth::check_username", "doc": "Check a username before the PIN step (STAFF-06).", "args": [{"name": "args", "type": "CheckUsernameArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args"], "returns": "CheckUsernameResult", "permission": null, "specta": false},
+        {"command": "staff_login", "bridge_path": "kasirmu_bridge::auth::staff_login", "doc": "Authenticate a staff member by username and PIN.", "args": [{"name": "args", "type": "StaffLoginArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args"], "returns": "StaffLoginResult", "permission": null, "specta": false},
+        {"command": "create_session", "bridge_path": "kasirmu_bridge::auth::create_session", "doc": "Create a new session and return an opaque session token.", "args": [{"name": "args", "type": "CreateSessionArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args"], "returns": "CreateSessionResult", "permission": null, "specta": false},
+        {"command": "list_organizations", "bridge_path": "kasirmu_bridge::auth::list_organizations", "doc": "Enumerate the Organizations (legal entities) this device knows about.", "args": [{"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx"], "returns": "Vec<OrganizationSummary>", "permission": null, "specta": false},
+        {"command": "switch_organization", "bridge_path": "kasirmu_bridge::auth::switch_organization", "doc": "Switch the active Organization (legal entity) for an authenticated session.", "args": [{"name": "session_token", "type": "String"}, {"name": "org_id", "type": "String"}, {"name": "pin", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&org_id", "&pin"], "returns": "CreateSessionResult", "permission": null, "specta": false},
+        {"command": "impersonate_user_scoped", "bridge_path": "kasirmu_bridge::auth::impersonate_user_scoped", "doc": "Begin an operator impersonation session for support.", "args": [{"name": "session_token", "type": "String"}, {"name": "target_user_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&target_user_id"], "returns": "CreateSessionResult", "permission": "operator:impersonate", "specta": false},
+        {"command": "has_users", "bridge_path": "kasirmu_bridge::auth::has_users", "doc": "Check whether any staff accounts exist in the database.", "args": [{"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx"], "returns": "HasUsersResult", "permission": null, "specta": false},
+        {"command": "destroy_session", "bridge_path": "kasirmu_bridge::auth::destroy_session", "doc": "Destroy an active session, invalidating the token.", "args": [{"name": "state", "type": "State<'_, AppState>"}, {"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token"], "returns": "()", "permission": null, "specta": false},
+        {"command": "session_keepalive", "bridge_path": "kasirmu_bridge::auth::session_keepalive", "doc": "Refresh the current session's TTL so long-lived screens (analytics,", "args": [{"name": "state", "type": "State<'_, AppState>"}, {"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token"], "returns": "SessionKeepaliveResult", "permission": null, "specta": false, "sync": true},
+        {"command": "verify_pin", "bridge_path": "kasirmu_bridge::auth::verify_pin", "doc": "Verify the current session user's PIN.", "args": [{"name": "state", "type": "State<'_, AppState>"}, {"name": "session_token", "type": "String"}, {"name": "pin", "type": "String"}], "call": ["&ctx", "&session_token", "&pin"], "returns": "bool", "permission": null, "specta": false},
+        {"command": "refresh_picker_ticket", "bridge_path": "kasirmu_bridge::auth::refresh_picker_ticket", "doc": "Mint a fresh picker ticket for a caller who already holds a valid session token.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "RefreshPickerTicketResult", "permission": null, "specta": false, "sync": true}
+      ]
+    },
+    {
+      "module": "staff",
+      "doc": ["Staff management commands \u2014 list, create, update staff members and roles.", "Bodies live in kasirmu_bridge::staff; generated shims delegate verbatim."],
+      "reexports": ["AssignmentArgs", "AssignmentDto", "BootstrapOwnerArgs", "BootstrapOwnerResult", "CreateRoleArgs", "CreateStaffArgs", "CreateStaffScopedArgs", "PermissionKeyDto", "ProfileArgs", "ProfileViewDto", "RoleDto", "RoleHolderDto", "RoleHoldersDto", "StaffMemberDto", "UpdateRoleArgs", "UpdateStaffArgs", "UpdateStaffScopedArgs", "assignment_dto", "assignment_spec", "enforce_role_assignment_policy", "parse_scope_mode", "to_staff_dto"],
+      "prelude": {
+        "desktop": [
+          "/// Serialize a grant set into the JSON array roles.permissions stores.",
+          "/// Encoding needs serde_json, which is not a kasirmu-bridge dependency,",
+          "/// so the shim computes it and passes it into the bridge as a &str.",
+          "fn grants_json(keys: &[String]) -> Result<String, AppError> {",
+          "    serde_json::to_string(keys).map_err(|e| AppError::Internal(format!(\"encoding grants: {e}\")))",
+          "}"
+        ],
+        "mobile": [
+          "/// Serialize a grant set into the JSON array roles.permissions stores.",
+          "/// Encoding needs serde_json, which is not a kasirmu-bridge dependency,",
+          "/// so the shim computes it and passes it into the bridge as a &str.",
+          "fn grants_json(keys: &[String]) -> Result<String, AppError> {",
+          "    serde_json::to_string(keys).map_err(|e| AppError::Internal(format!(\"encoding grants: {e}\")))",
+          "}"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "#[cfg(test)]",
+          "#[path = \"staff_tests.rs\"]",
+          "mod tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"staff_security_events_tests.rs\"]",
+          "mod security_events_tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"staff_role_holders_tests.rs\"]",
+          "mod role_holders_tests;"
+        ]
+      },
+      "commands": [
+        {"command": "list_staff_scoped", "bridge_path": "kasirmu_bridge::staff::list_staff_scoped", "doc": "List staff members. Caller identity is resolved from the session token.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<StaffMemberDto>", "permission": "STAFF_READ", "specta": false},
+        {"command": "get_staff_profile_scoped", "bridge_path": "kasirmu_bridge::staff::get_staff_profile_scoped", "doc": "Load a staff member full profile as the session user sees it (ADR #35", "args": [{"name": "session_token", "type": "String"}, {"name": "user_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&user_id"], "returns": "ProfileViewDto", "permission": "STAFF_READ", "specta": false},
+        {"command": "list_roles_scoped", "bridge_path": "kasirmu_bridge::staff::list_roles_scoped", "doc": "List roles. Caller identity is resolved from the session token.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<RoleDto>", "permission": "STAFF_READ", "specta": false},
+        {"command": "list_permission_keys_scoped", "bridge_path": "kasirmu_bridge::staff::list_permission_keys_scoped", "doc": "List the registered permission keys.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<PermissionKeyDto>", "permission": "STAFF_READ", "specta": false},
+        {"command": "create_role_scoped", "bridge_path": "kasirmu_bridge::staff::create_role_scoped", "doc": "Create a custom role: a named key-set row in the same vocabulary", "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreateRoleArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args", "&grants"], "returns": "RoleDto", "permission": "STAFF_MANAGE_ROLES", "specta": false, "pre_call": ["let grants = grants_json(&args.permissions)?;"]},
+        {"command": "update_role_scoped", "bridge_path": "kasirmu_bridge::staff::update_role_scoped", "doc": "Re-name, re-describe, or re-grant an authored role.", "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpdateRoleArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args", "&grants"], "returns": "RoleDto", "permission": "STAFF_MANAGE_ROLES", "specta": false, "pre_call": ["let grants = grants_json(&args.permissions)?;"]},
+        {"command": "delete_role_scoped", "bridge_path": "kasirmu_bridge::staff::delete_role_scoped", "doc": "Delete an authored role.", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "()", "permission": "STAFF_MANAGE_ROLES", "specta": false},
+        {"command": "list_role_holders_scoped", "bridge_path": "kasirmu_bridge::staff::list_role_holders_scoped", "doc": "List the accounts that hold one role, org-wide.", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "RoleHoldersDto", "permission": "STAFF_READ", "specta": false},
+        {"command": "delete_staff_scoped", "bridge_path": "kasirmu_bridge::staff::delete_staff_scoped", "doc": "Move a staff member to the trash (the soft delete, 90-day retention window).", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "()", "permission": "STAFF_DELETE", "specta": false},
+        {"command": "restore_staff_scoped", "bridge_path": "kasirmu_bridge::staff::restore_staff_scoped", "doc": "Take a staff member back out of the trash.", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "StaffMemberDto", "permission": "STAFF_DELETE", "specta": false},
+        {"command": "list_staff_trash_scoped", "bridge_path": "kasirmu_bridge::staff::list_staff_trash_scoped", "doc": "The staff trash, newest first. Runs the 90-day purge sweep before listing.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<StaffMemberDto>", "permission": "STAFF_DELETE", "specta": false},
+        {"command": "restore_role_scoped", "bridge_path": "kasirmu_bridge::staff::restore_role_scoped", "doc": "Take a custom role back out of the trash.", "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "RoleDto", "permission": "STAFF_MANAGE_ROLES", "specta": false},
+        {"command": "list_role_trash_scoped", "bridge_path": "kasirmu_bridge::staff::list_role_trash_scoped", "doc": "The role trash, newest first. Runs the 90-day purge sweep before listing.", "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<RoleDto>", "permission": "STAFF_MANAGE_ROLES", "specta": false},
+        {"command": "create_staff_scoped", "bridge_path": "kasirmu_bridge::staff::create_staff_scoped", "doc": "Create a staff member. Caller identity is resolved from the session token.", "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreateStaffScopedArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "StaffMemberDto", "permission": "STAFF_CREATE", "specta": false},
+        {"command": "update_staff_scoped", "bridge_path": "kasirmu_bridge::staff::update_staff_scoped", "doc": "Update a staff member. Caller identity is resolved from the session token.", "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpdateStaffScopedArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "StaffMemberDto", "permission": "STAFF_UPDATE", "specta": false},
+        {"command": "bootstrap_owner", "bridge_path": "kasirmu_bridge::staff::bootstrap_owner", "doc": "Create the first owner user in a fresh installation.", "args": [{"name": "args", "type": "BootstrapOwnerArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args"], "returns": "BootstrapOwnerResult", "permission": null, "specta": false}
+      ]
     }
   ]
 }

@@ -1,3 +1,15 @@
+use kasirmu_core::db::Store;
+
+/// Business logic for `bootstrap_owner`, driven directly by the tests below.
+/// The body lives once in `kasirmu_bridge::staff::run_bootstrap_owner`; this
+/// adapter keeps the shell `AppError` shape the assertions read.
+fn run_bootstrap_owner(
+    conn: &rusqlite::Connection,
+    args: &BootstrapOwnerArgs,
+) -> Result<BootstrapOwnerResult, AppError> {
+    Ok(kasirmu_bridge::staff::run_bootstrap_owner(conn, args)?)
+}
+
 use super::*;
 use kasirmu_test_support::tempdir;
 use std::time::{SystemTime, UNIX_EPOCH};

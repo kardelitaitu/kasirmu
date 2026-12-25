@@ -9,6 +9,8 @@
 //! tenant records NOTHING here even in a debug build. That is the per-client
 //! invariant from dfbc41b2, pinned from the write side.
 
+use kasirmu_core::db::Store;
+
 use super::*;
 use kasirmu_test_support::tempdir;
 
