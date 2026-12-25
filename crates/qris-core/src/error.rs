@@ -50,6 +50,19 @@ pub enum QrisError {
     #[error("duplicate top-level tag {0:02}")]
     DuplicateTag(u8),
 
+    /// A tag is present but its value is not one the QRIS/EMVCo spec allows
+    /// for that tag (wrong payload format, unknown initiation method, empty
+    /// or malformed mandatory field, inconsistent tip/fee pairing).
+    #[error("tag {tag:02} has invalid value \"{value}\": {reason}")]
+    InvalidTagValue {
+        /// The tag whose value was refused.
+        tag: u8,
+        /// The refused value, verbatim.
+        value: String,
+        /// Rationale for the refusal.
+        reason: &'static str,
+    },
+
     /// No Merchant Account Information slot (tags 26–51) was found.
     #[error("no merchant account information (tags 26–51) found in payload")]
     NoMerchantAccount,

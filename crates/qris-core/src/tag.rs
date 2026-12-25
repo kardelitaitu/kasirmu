@@ -92,12 +92,16 @@ pub enum InitiationMethod {
 }
 
 impl InitiationMethod {
-    /// Parse the wire value (`"11"` or `"12"`).
-    pub(crate) fn from_wire(s: &str) -> Self {
-        if s == "12" {
-            Self::Dynamic
-        } else {
-            Self::Static
+    /// Parse the wire value (`"11"` static or `"12"` dynamic).
+    ///
+    /// Anything else is `None`: an unknown initiation method used to
+    /// default to Static, so a dynamic payload from a newer spec revision
+    /// (or a corrupted one) was silently read as a reusable static QR.
+    pub(crate) fn from_wire(s: &str) -> Option<Self> {
+        match s {
+            "11" => Some(Self::Static),
+            "12" => Some(Self::Dynamic),
+            _ => None,
         }
     }
 

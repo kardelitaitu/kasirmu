@@ -93,9 +93,19 @@ impl QrisPayload {
 
     /// Parse a raw QRIS string and verify its CRC.
     ///
+    /// Parsing is strict: structural and mandatory-tag violations refuse
+    /// here rather than defaulting (missing currency is not assumed IDR,
+    /// unknown initiation is not assumed static, duplicated tags are not
+    /// last-wins). A payload this accepts is one a payer app reads the
+    /// same way. [`QrisPayload::validate`] applies the same consistency
+    /// rules to payloads constructed in code instead of parsed.
+    ///
     /// # Errors
     /// - [`QrisError::TooShort`] — fewer than 8 characters
     /// - [`QrisError::CrcMismatch`] — CRC does not match
+    /// - [`QrisError::MissingTag`] — a mandatory tag is absent
+    /// - [`QrisError::InvalidTagValue`] — a tag value the spec does not allow
+    /// - [`QrisError::DuplicateTag`] — a tag appears more than once
     /// - [`QrisError::NoMerchantAccount`] — no tags 26–51 found
     /// - [`QrisError::MissingNmid`] — sub-tag 02 absent in slot 0
     pub fn parse(input: &str) -> Result<Self, QrisError> {
@@ -358,7 +368,45 @@ impl QrisPayload {
     // ── Internal ──────────────────────────────────────────────────────────
 
     fn from_tlvs(tlvs: Vec<tlv::Tlv>) -> Result<Self, QrisError> {
-        let mut initiation = InitiationMethod::Static;
+        // Head of payload: tag 00 (format, always "01") first, tag 01
+        // (initiation, "11"/"12") second — the order every producer emits
+        // (builder and the real Bank Jatim sticker alike) and the order
+        // payer apps read. A missing/wrong format or an unknown initiation
+        // used to be skipped/defaulted to Static.
+        match tlvs.first() {
+            Some(t) if t.tag == TAG_PAYLOAD_FORMAT && t.value == "01" => {}
+            Some(t) if t.tag == TAG_PAYLOAD_FORMAT => {
+                return Err(QrisError::InvalidTagValue {
+                    tag: TAG_PAYLOAD_FORMAT,
+                    value: t.value.clone(),
+                    reason: "payload format indicator must be \"01\"",
+                });
+            }
+            _ if tlvs.iter().any(|t| t.tag == TAG_PAYLOAD_FORMAT) => {
+                return Err(QrisError::InvalidTagValue {
+                    tag: TAG_PAYLOAD_FORMAT,
+                    value: String::new(),
+                    reason: "payload format indicator must be the first tag",
+                });
+            }
+            _ => return Err(QrisError::MissingTag(TAG_PAYLOAD_FORMAT)),
+        }
+        let initiation = match tlvs.get(1) {
+            Some(t) if t.tag == TAG_INITIATION_METHOD => InitiationMethod::from_wire(&t.value)
+                .ok_or_else(|| QrisError::InvalidTagValue {
+                    tag: TAG_INITIATION_METHOD,
+                    value: t.value.clone(),
+                    reason: "initiation method must be \"11\" (static) or \"12\" (dynamic)",
+                })?,
+            _ if tlvs.iter().any(|t| t.tag == TAG_INITIATION_METHOD) => {
+                return Err(QrisError::InvalidTagValue {
+                    tag: TAG_INITIATION_METHOD,
+                    value: String::new(),
+                    reason: "initiation method must be the second tag",
+                });
+            }
+            _ => return Err(QrisError::MissingTag(TAG_INITIATION_METHOD)),
+        };
         let mut merchant_accounts: Vec<MerchantAccountInfo> = Vec::new();
         let mut merchant_category_code = String::new();
         let mut currency = String::from("360");
@@ -385,9 +433,8 @@ impl QrisPayload {
             }
             seen_tags.push(t.tag);
             match t.tag {
-                TAG_PAYLOAD_FORMAT => {} // always "01", skip
-                TAG_INITIATION_METHOD => {
-                    initiation = InitiationMethod::from_wire(&t.value);
+                TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD => {
+                    // Validated as the head of the payload above.
                 }
                 26..=51 => {
                     merchant_accounts.push(MerchantAccountInfo::from_nested(t.tag, &t.value)?);
@@ -447,9 +494,13 @@ impl QrisPayload {
     }
 }
 
-/// Quick check: returns `true` if `s` has a valid QRIS CRC, `false` otherwise.
+/// Returns `true` only if `s` is a structurally valid QRIS payload —
+/// the same strictness as [`QrisPayload::parse`], as a boolean.
 ///
-/// Cheaper than `QrisPayload::parse` — no TLV parsing, just CRC verification.
+/// This used to check the CRC alone, so a string with a correct checksum
+/// but no merchant account (or a duplicated amount tag) reported "valid".
+/// For the cheap checksum-only pre-filter, use
+/// [`QrisPayload::is_valid_crc`].
 ///
 /// # Examples
 ///
@@ -458,7 +509,7 @@ impl QrisPayload {
 /// assert!(!is_valid_qris("corrupted"));
 /// ```
 pub fn is_valid_qris(s: &str) -> bool {
-    QrisPayload::is_valid_crc(s)
+    QrisPayload::parse(s).is_ok()
 }
 
 #[cfg(test)]

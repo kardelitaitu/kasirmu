@@ -121,3 +121,126 @@ fn duplicate_nmid_sub_tag_is_refused_not_last_wins() {
         "got {err:?}"
     );
 }
+
+fn reforge(partial: &str) -> String {
+    crc::append_crc(partial.to_string())
+}
+
+fn minimal_partial() -> String {
+    let s = minimal_payload();
+    s[..s.len() - 8].to_string()
+}
+
+#[test]
+fn missing_crc_tag_is_refused_even_with_correct_checksum() {
+    // Checksum digits appended without the 6304 tag/length prefix: the old
+    // verifier only compared the last four characters, so this passed.
+    let partial = minimal_partial();
+    let forged = format!("{partial}{:04X}", crc::crc16_ccitt(&partial));
+    let err = QrisPayload::parse(&forged).expect_err("missing 6304 must refuse");
+    assert!(matches!(err, QrisError::MissingTag(TAG_CRC)), "got {err:?}");
+    assert!(!QrisPayload::is_valid_crc(&forged));
+}
+
+#[test]
+fn lowercase_crc_hex_is_refused() {
+    // Find a payload whose CRC contains a hex letter, then lowercase it.
+    let mut forged = None;
+    for i in 0..100 {
+        let s = QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name(format!("Merchant {i}"))
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .build()
+            .unwrap()
+            .to_qris_string()
+            .unwrap();
+        if s[s.len() - 4..].chars().any(|c| c.is_ascii_alphabetic()) {
+            forged = Some(format!(
+                "{}{}",
+                &s[..s.len() - 4],
+                s[s.len() - 4..].to_lowercase()
+            ));
+            break;
+        }
+    }
+    let forged = forged.expect("some CRC in 100 tries contains a letter");
+    assert!(
+        QrisPayload::parse(&forged).is_err(),
+        "lowercase CRC must refuse"
+    );
+}
+
+#[test]
+fn payload_format_must_be_01_and_first() {
+    let partial = minimal_partial();
+    let wrong_value = reforge(&partial.replacen("000201", "000202", 1));
+    let err = QrisPayload::parse(&wrong_value).expect_err("format 02 must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_PAYLOAD_FORMAT,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let missing = reforge(&partial[6..]);
+    assert!(
+        QrisPayload::parse(&missing).is_err(),
+        "missing tag 00 must refuse"
+    );
+
+    let swapped = reforge(&format!("010211000201{}", &partial[12..]));
+    assert!(
+        QrisPayload::parse(&swapped).is_err(),
+        "tag 00 not first must refuse"
+    );
+}
+
+#[test]
+fn initiation_must_be_present_and_known() {
+    let partial = minimal_partial();
+    let unknown = reforge(&partial.replacen("010211", "010299", 1));
+    let err =
+        QrisPayload::parse(&unknown).expect_err("initiation 99 must refuse, not default static");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_INITIATION_METHOD,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let missing = reforge(&format!("000201{}", &partial[12..]));
+    assert!(
+        QrisPayload::parse(&missing).is_err(),
+        "missing tag 01 must refuse"
+    );
+}
+
+#[test]
+fn is_valid_qris_requires_a_parseable_payload_not_just_crc() {
+    let crc_only = reforge("000201010211");
+    assert!(QrisPayload::is_valid_crc(&crc_only));
+    assert!(
+        !crate::is_valid_qris(&crc_only),
+        "no merchant account: not a valid QRIS"
+    );
+    assert!(crate::is_valid_qris(&minimal_payload()));
+}
+
+#[test]
+fn compute_crc_does_not_double_append_6304() {
+    let partial = minimal_partial();
+    assert_eq!(
+        crate::compute_crc(&format!("{partial}6304")),
+        crate::compute_crc(&partial)
+    );
+}
