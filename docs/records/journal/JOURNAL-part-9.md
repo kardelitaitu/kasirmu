@@ -14309,3 +14309,15 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_tick_recovers_from_anchor_expiry` passes. Full-crate nextest deferred to the end of this batch.
 
 **Remaining risks / follow-ups:** Retryable page failure anchor retention across two ticks, cursor-stall stop, push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: retryable page failure retains anchor across ticks
+
+**Problem:** Anchor retention on a retryable page failure was pinned at the `apply_pulled_page` seam, but not through the daemon tick: nothing proved the tick stops paginating despite a handed-back cursor, re-pulls from the retained anchor on the next cycle, and advances only after the retry budget quarantines the item.
+
+**Solution:** Harness scenario driving three ticks against a scripted transient item (location FOREIGN KEY, three-attempt budget): ticks 1–2 retain the anchor, persist no cursor, land no stock delta, quarantine nothing, and make exactly one pull call each despite the cursor; tick 3 dead-letters the item and only then does the anchor advance. Mutation-proven: disabling the `!page_all_applied` retention return fails tick 1 (pagination continues, 2 pull calls); reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_retryable_page_failure` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Cursor-stall stop and push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
