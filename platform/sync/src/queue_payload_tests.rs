@@ -356,3 +356,32 @@ fn a_payment_without_amount_minor_refuses_instead_of_inserting_a_zero_tender() {
         "no receipt for a refusal"
     );
 }
+
+#[test]
+fn empty_sale_id_finalize_and_void_refuse_instead_of_silent_success() {
+    // Same silent-success class as the empty-SKU product.deleted fix: an
+    // empty/whitespace sale_id matches no row, both arms read that as
+    // "already satisfied", and the malformed item is receipted as applied.
+    // A payload naming no sale is malformed, not satisfied — permanent
+    // Validation, no receipt, so it quarantines on first failure.
+    for (i, action) in ["finalize_sale", "void_sale"].iter().enumerate() {
+        for (j, sale_id) in ["", "   "].iter().enumerate() {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let payload = format!(r#"{{"sale_id":"{sale_id}"}}"#);
+            let err = queue
+                .apply_remote_atomic_full(&store, &item(action, &payload, &format!("i{i}-{j}")))
+                .unwrap_err();
+            match err {
+                CoreError::Validation { field, .. } => assert_eq!(field, "sale_id"),
+                other => panic!("{action} empty sale_id: expected Validation, got {other:?}"),
+            }
+            assert_eq!(
+                count(&conn, "sync_applied_items"),
+                0,
+                "no receipt for a refusal"
+            );
+        }
+    }
+}

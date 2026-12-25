@@ -294,6 +294,20 @@ pub(super) struct SettingsUpdatePayload {
 
 /// Payload for the `finalize_sale` sync action — the cloud webhook path
 /// enqueues `{"sale_id": …}` after payment capture so the pending sale
+/// An empty/whitespace sale_id names no sale: both sale arms would match
+/// zero rows and read that as "already satisfied", receipting a malformed
+/// payload as applied. Refuse permanently instead (same class as the
+/// empty-SKU product.deleted fix).
+pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
+    if sale_id.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "sale_id",
+            message: "sale_id must not be empty".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 /// completes on the terminal.
 #[derive(Deserialize)]
 pub(super) struct FinalizeSalePayload {
