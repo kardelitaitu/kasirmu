@@ -207,7 +207,7 @@ existed. What is enforced now, all through `QuotaDimension`
 
 | Dimension | Cap fn | Enforced at |
 |---|---|---|
-| Locations | `max_locations()` | `enforce_location_quota` / `enforce_store_quota` (`db/locations.rs`) |
+| Locations | `max_locations()` | `enforce_location_quota` (`db/locations.rs`) |
 | POS registers | `max_pos_instances()` | `enforce_terminal_quota` (`db/terminals.rs`) |
 | Warehouses | `max_warehouses()` | `enforce_warehouse_quota` (`db/inventory.rs`) |
 | Staff | `max_staff_users()` | `enforce_staff_quota` (`db/staff.rs`) |

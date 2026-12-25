@@ -238,10 +238,10 @@ const ACCESSOR_WITHOUT_CONSUMER: Record<string, string> = {
 
 /** Declared keys that are deliberately NOT read yet, each with the reason. */
 const DECLARED_AHEAD_OF_IMPLEMENTATION: Record<string, string> = {
-  MEDIA_STORAGE_BACKEND: 'media pipeline is PLANNED stubs (crates/kasirmu-core/src/db/media.rs:1-12)',
-  MEDIA_ROOT_PATH: 'media pipeline is PLANNED stubs (media.rs:1-12)',
-  MEDIA_MAX_INPUT_BYTES: 'media pipeline is PLANNED stubs (media.rs:1-12)',
-  MEDIA_MAX_PIXELS: 'media pipeline is PLANNED stubs (media.rs:1-12)',
+  MEDIA_STORAGE_BACKEND: 'media pipeline storage is PLANNED stubs (crates/kasirmu-media/src/lib.rs)',
+  MEDIA_ROOT_PATH: 'media pipeline storage is PLANNED stubs (crates/kasirmu-media/src/lib.rs)',
+  MEDIA_MAX_INPUT_BYTES: 'media pipeline storage is PLANNED stubs (crates/kasirmu-media/src/lib.rs)',
+  MEDIA_MAX_PIXELS: 'media pipeline storage is PLANNED stubs (crates/kasirmu-media/src/lib.rs)',
   AUTH_TOKEN:
     'on the shared credential DENY LIST, so having no reader is the design — the test '
     + 'asserts the refusal instead (settings_tests.rs, `sync_auth_token_is_refused_on_read_'

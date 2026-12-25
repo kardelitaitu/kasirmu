@@ -1128,16 +1128,18 @@ RLS_EXEMPT = {
     ),
     "media_assets": (
         "no writer anywhere in the repo — no INSERT/UPDATE exists outside "
-        "the CREATE TABLE in 20260824_media_edc.sql; db/media.rs is a "
-        "fail-fast stub (create_media_asset returns PLANNED) and the image "
-        "GC loop only DELETEs. RLS is an isolation guarantee only where the "
-        "write path stamps tenant_id, so there is nothing for a policy to "
+        "the CREATE TABLE in 20260824_media_edc.sql; the zero-caller "
+        "PLANNED stub module that named this table was retired "
+        "2026-12-25 and the image GC loop only DELETEs. RLS is an "
+        "isolation guarantee only where the write path stamps tenant_id, "
+        "so there is nothing for a policy to "
         "gate yet — move back to RLS_TABLES when the media pipeline writes it"
     ),
     "media_thumbnails": (
         "no writer anywhere in the repo — no INSERT/UPDATE exists outside "
-        "the CREATE TABLE in 20260824_media_edc.sql; db/media.rs is a "
-        "fail-fast stub and the image GC loop only DELETEs. Nothing to gate "
+        "the CREATE TABLE in 20260824_media_edc.sql; the zero-caller "
+        "PLANNED stub module that named this table was retired "
+        "2026-12-25 and the image GC loop only DELETEs. Nothing to gate "
         "until the media pipeline persists thumbnails"
     ),
     "legal_entities": (
@@ -1155,11 +1157,10 @@ RLS_EXEMPT = {
         "db/payment_gateways.rs, reached through the scoped commands in "
         "kasirmu-bridge/src/local_payment.rs and registered on the desktop "
         "shell. It is still exempt from RLS for the original reason plus one "
-        "correction: the earlier note here called this file a fail-fast stub "
-        "(upsert_gateway returns PLANNED), and that stopped being true when the "
-        "CRUD landed — upsert_gateway is now a deprecated shim returning "
-        "CoreError::Internal and has ZERO callers. What remains true is that no "
-        "PG write path exists: every writer is device-local, tenant_id is the "
+        "correction: the earlier note here called this file a fail-fast stub, "
+        "and that stopped being true when the CRUD landed — the zero-caller "
+        "legacy stub functions were retired 2026-12-25. What remains true "
+        "is that no PG write path exists: every writer is device-local, tenant_id is the "
         "schema DEFAULT 'default' as it is for the other local-only tables, and "
         "the copier never selects this table, so there is no PG insert for a "
         "policy to gate. Cover when gateway config gains a cloud-sync path."
@@ -1167,9 +1168,9 @@ RLS_EXEMPT = {
     "payment_settlements": (
         "no writer anywhere in the repo — no INSERT/UPDATE exists outside "
         "the CREATE TABLE in 20260825_payment_infra.sql; "
-        "db/payment_settlements.rs is a fail-fast stub (record_settlement "
-        "returns PLANNED) and the copier's DEFAULT_TABLES excludes it. Nothing "
-        "to gate until the reconciliation job writes it"
+        "the zero-caller PLANNED stub module that named this table was "
+        "retired 2026-12-25 and the copier's DEFAULT_TABLES excludes it. "
+        "Nothing to gate until the reconciliation job writes it"
     ),
     "payable_payments": (
         "no PG write path yet; desktop-local AP settlement history — "

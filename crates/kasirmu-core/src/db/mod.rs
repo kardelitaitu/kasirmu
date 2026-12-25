@@ -87,7 +87,7 @@ pub mod offline;
 pub mod plans;
 pub mod stripe;
 pub use offline::RemoteSyncFailure;
-/// EDC terminal configuration CRUD — PLANNED (stubs).
+/// EDC terminal configuration CRUD.
 pub mod edc_terminals;
 /// The `ReportingFacade` trait — the sanctioned cross-vertical read path
 /// (Phase 4 P4.2, ADR-62 D5).
@@ -103,8 +103,6 @@ pub mod image_refs;
 pub mod legal_entities;
 /// Location profile CRUD.
 pub mod locations;
-/// Media asset (image) CRUD — PLANNED (stubs).
-pub mod media;
 /// Memo lifecycle repository — create/publish/stop, revisions, recipients.
 pub mod memos;
 /// A module-scoped, runtime-checked view over the shared connection (plan §7 Phase 2).
@@ -113,13 +111,11 @@ pub mod namespaced;
 pub mod ownership;
 /// Accounts Payable (Hutang) repository — create/settle/age supplier debts.
 pub mod payables;
-/// Payment gateway configuration CRUD — PLANNED (stubs).
+/// Payment gateway configuration CRUD.
 pub mod payment_gateways;
 /// Local payment methods — the market rail surface with entity→location
 /// inheritance and the tier/credential separations (slice 6).
 pub mod payment_methods;
-/// Payment settlement ledger CRUD — PLANNED (stubs).
-pub mod payment_settlements;
 /// Payment CRUD (tenders, transactions).
 pub mod payments;
 /// Popularity recompute (ADR #37) — sale/activity aggregation + score writes.

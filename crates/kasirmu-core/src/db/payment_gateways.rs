@@ -295,26 +295,6 @@ impl Store<'_> {
         Ok(affected > 0)
     }
 }
-
-/// Legacy stub for backward compatibility.
-pub fn upsert_gateway(_store: &Store<'_>) -> Result<(), CoreError> {
-    Err(CoreError::Internal(
-        "upsert_gateway — deprecated stub, use store.upsert_payment_gateway".into(),
-    ))
-}
-
-/// Legacy stub for backward compatibility.
-pub fn list_active_gateways(store: &Store<'_>) -> Result<Vec<PaymentGatewayConfig>, CoreError> {
-    store.list_active_payment_gateways("default")
-}
-
-/// Legacy stub for backward compatibility.
-pub fn get_gateway(_store: &Store<'_>) -> Result<Option<PaymentGatewayConfig>, CoreError> {
-    Err(CoreError::Internal(
-        "get_gateway — deprecated stub, use store.get_payment_gateway".into(),
-    ))
-}
-
 #[cfg(test)]
 #[path = "payment_gateways_tests.rs"]
 mod tests;

@@ -866,11 +866,11 @@ compiled cold-boot market profile.
 > wrong way, 85 unwired became 86: the tool caught my assertion inside the same edit that
 > introduced it.
 > Note the pre-rename rows said "Scoped variant of `create_store_profile`" and so on:
-> **no such unscoped command has ever existed in either app.** The only surviving
-> `store_profile` names are SQLite service methods in
-> `crates/kasirmu-core/src/db/locations.rs` (`list_store_profiles`, `get_store_profile`), which
-> are not IPC surface. A doc comment pointing at one of those as a command is how 7 rows
-> came to look like live API.
+> **no such unscoped command has ever existed in either app.** The deprecated
+> `store_profile` SQLite service aliases in
+> `crates/kasirmu-core/src/db/locations.rs` were retired 2026-12-25 (zero callers);
+> they were never IPC surface. A doc comment pointing at one of those as a command is
+> how 7 rows came to look like live API.
 > **Changed 2026-09-29:** `get_primary_location` is defined at
 > `apps/desktop-tauri/src/commands/locations.rs:100` and wired into no handler, so it is no <!-- dead-ref: ok: verified 2026-10-19; :100 IS the #[tauri::command] attribute on the unregistered fn the note describes -->
 > longer listed here as a command — see [Defined but in no handler](#defined-but-in-no-handler-3-names).

@@ -32,7 +32,7 @@ use crate::error::PlatformError;
 /// 2. The global DB (existing `kasir.db`) contains store_profiles,
 ///    terminals, users, and other cross-store data — it is accessed
 ///    via `AppState.db`, not through this manager.
-/// 3. When a second store is created via `create_store_profile`, the
+/// 3. When a second store is created via `create_location_profile`, the
 ///    manager creates a new `store-<id>.sqlite` file and runs all
 ///    migrations against it.
 /// 4. When a command needs data from a specific store, it calls
