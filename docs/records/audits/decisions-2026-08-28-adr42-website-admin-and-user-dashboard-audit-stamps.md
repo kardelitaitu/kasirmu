@@ -19,4 +19,4 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 
 > **Domain note (2026-10-11).** This record designs the admin and user dashboards on `ozpos.my.id` subdomains, and that architecture shipped as designed. The surfaces have since gained **`kasir.mu` equivalents that run alongside** the original names — the license server's OAuth redirect allowlist (`apps/license-server/web_otp.go:435-437`) carries both pairs (`ozpos.my.id` / `dashboard.kasir.mu` / `admin.kasir.mu`), and the admin panel is documented at `admin.kasir.mu` in `apps/license-server/admin_dashboard.go:4`. So a reader looking for the admin panel today should try `admin.kasir.mu` first; `admin.ozpos.my.id` remains a live alias rather than a retired one. Recorded, not rewritten, because the subdomain layout is this record's decision and the second pair is a later addition to the same design rather than a replacement of it.
 
-> last audited 28-08-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor

@@ -20,4 +20,4 @@ status: Accepted (2026-07-24)
 > status: ACCURATE (0 findings) · verified accurate: cargo check passed, no structural orphans, no stale version headers
 -->
 
-> last audited 24-07-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor

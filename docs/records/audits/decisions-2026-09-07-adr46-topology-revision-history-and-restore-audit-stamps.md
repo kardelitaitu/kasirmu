@@ -31,4 +31,4 @@ status: Accepted — phased; Phase 1 complete (racing-publishes gate met per 9b9
 > `topologyBranchCompare.ts` reads 489. The `audit.rs` citation moved from `:125` to `:624`
 > (`log_audit`), and `SENSITIVE_DETAIL_KEYS` from `:16` to `:31`.
 
-> last audited 07-09-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor

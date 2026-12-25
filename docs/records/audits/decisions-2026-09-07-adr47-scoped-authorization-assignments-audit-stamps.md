@@ -15,4 +15,4 @@ title: ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes
 status: Accepted — ruled 2026-09-07 (all five recommendations adopted)
 ---
 
-> last audited 07-09-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor
