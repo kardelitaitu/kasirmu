@@ -82,6 +82,18 @@ function auditedDate(text) {
 // df, so one doc's edit never churns another doc's entry. K by class:
 // claims carry the retrieval value, records are mass.
 const KEYWORD_K = { claims: 32, 'in-flight': 16, records: 8, generated: 0 };
+// Length-scaled claims K (2026-12-25 retrieval round 3, measured): flat
+// K=32 starves long claims docs (agent-gates 3,580 lines: coverage rank
+// 62, floor rank 118, cutoff tf43). Scaling by length is monotonic
+// (nothing displaced), +7.2KB (+0.8%) index, gains the canonical
+// coverage-floors doc. Dynamic QRIS / bluetooth pairing have no bounded
+// index-side fix measured (tf1-6; mates/IDF/boosts flood or displace).
+function keywordK(cls, lineCount) {
+  if (cls !== 'claims') return KEYWORD_K[cls] ?? 0;
+  if (lineCount > 1500) return 128;
+  if (lineCount > 500) return 64;
+  return 32;
+}
 const STOPWORDS = new Set(('the and for with that this from are was were has have had not but all can will would should could ' +
   'into than then them they their there these those when where which while about after before between through during ' +
   'each other more most only also just like over under such same own too very once here what whom whose being been ' +
@@ -96,7 +108,7 @@ function stem(w) {
 }
 
 function bodyKeywords(rel, text, title, headings, cls) {
-  const k = KEYWORD_K[cls] ?? 0;
+  const k = keywordK(cls, text.split('\n').length);
   if (!k) return null;
   const known = new Set();
   for (const s of [rel, title, ...headings]) {

@@ -65,6 +65,13 @@ function makeTree() {
   writeFileSync(join(root, 'docs/records/audits/subsectioned-record.md'), [
     '# Record', '', '## Top', '', '### Deep record heading', '', 'body', '',
   ].join('\n'));
+  // Long claims doc: length-scaled K must surface terms past rank 32.
+  const longTerms = [];
+  for (let i = 0; i < 40; i++) longTerms.push('kwterm' + String.fromCharCode(97 + Math.floor(i / 26)) + String.fromCharCode(97 + (i % 26)));
+  const longDoc = ['# Longdoc', ''];
+  for (const w of longTerms) longDoc.push(`${w} ${w}.`);
+  while (longDoc.length < 1600) longDoc.push('filler line about registers and terminals.');
+  writeFileSync(join(root, 'docs/guides/longdoc.md'), longDoc.join('\n'));
   // Synonym probe: licence/refund in body must pull their mates.
   writeFileSync(join(root, 'docs/guides/synonymed.md'), [
     '# Synonymed', '', 'The licence licence and refund refund paths.', '',
@@ -149,6 +156,17 @@ describe('generate-docs-index', () => {
         assert.ok(terms.includes(mate), mate + ' missing: ' + kw);
       }
       assert.deepEqual(terms, [...terms].sort(), 'alpha-sorted for stable diffs');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('scales claims keyword K with document length', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const kw = idx.docs.find((d) => d.path.endsWith('longdoc.md')).keywords;
+      const terms = kw.split(' ');
+      assert.ok(terms.length > 32, 'long doc K>32: ' + terms.length);
+      assert.ok(terms.includes('kwtermbn'), 'rank-40 term present: ' + kw);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

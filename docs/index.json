@@ -320,7 +320,7 @@
     "Phase 3: Northflank Deployment (Done 2026-07-15)",
     "Related"
    ],
-   "keywords": "activate activation admin apps auth build cashier container core crud days embedded implement json kasir langganan licence lisensi machine persistent post private pub public renew renewal rsa signed status step subscription tenant test tier time verification volume",
+   "keywords": "activate activation add added admin alpine any apps auth backup below build built cadangan cashier code container core crates create crud data days design dockerfile embedded expires full generate handler implement json kasir langganan licence lisensi local lock machine machines note original persistent post private pro pub public renew renewal response returns rsa separate service signature signed single status step subscription tenant test tier time trial updater verification volume zero",
    "audited": "2026-10-11"
   },
   {
@@ -408,7 +408,7 @@
     "Key Scaling Properties",
     "Related"
    ],
-   "keywords": "active api apps cashier chain client cloud columns commands core crates desktop every existing files hmac kasir layer needs open owner pengguna pos row src stores switch sync table tauri terminal test token toko tsx workspaces",
+   "keywords": "active any api apps assigned auto backend backup cadangan cargo cashier chain client cloud columns commands con connection core crates create created desktop every existing exists fail field files hmac kasir keyring layer log manager must needs never old open owner passes pengguna platform pos primary profiles query restaurant role row set since sql sqlcipher src stores switch sync table tauri terminal test time token toko tsx workspacecontext workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -629,7 +629,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "active add added adjust alerts audit cashier check column command complete core crates default delete gudang instances item kasir movements null penjualan row section shift shortfall single split src stok store table text threshold toko transit warehouse",
+   "keywords": "across active add added adjust admin aggregate alerts allow any archive audit auto aware back batch begin below bom both caller cashier change check column command complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end event every existing features finding foreign function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir ledger line list lookup low medium modules movements multiple name needs null old opens partial payment pembayaran pengguna penjualan pragma prevents primary pro qty reason rebuild received records references refund rename resolution resolved restrict retur returns row screen section shift shortfall silently single sku source split sql src staff status stok store summary table terminal text threshold toko transit tsx update updated user uses view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -741,7 +741,7 @@
     "§15 Acceptance Criteria",
     "COR-19 closed: stock transfers and stock counts write the canonical ledger (2026-10-04)"
    ],
-   "keywords": "add adjust apps audit cancel cashier column commands commit core crates credits default implemented json kasir movements override penjualan pos primary products qty reason refund resolve retur returns row sales sku source src stok store toko transaction void",
+   "keywords": "active add adjust apps audit back begin caller calls cancel capture cashier check client column commands commit core crates credits deducts default delta every existing explicit gudang immediate implemented json kasir kasirmu legacy level locked movements must offline order override panel partial penjualan pos pre primary products qty reads reason rebuild refund resolve resolved resolver retur returns row sales schema single sku source sqlite src stok store toko transaction void warehouse",
    "audited": "2026-10-11"
   },
   {
@@ -926,7 +926,7 @@
     "An unreadable pull anchor is not a rewind (2026-10-04)",
     "A negative refund total CREDITED lifetime spend instead of reversing it (2026-10-04)"
    ],
-   "keywords": "above apps call core count counter crates error every extra item karyawan kasirmu key local never nothing offline path payload pending penjualan pinned pins platform remote resolve retur run server src stock stok store terminal tests toko",
+   "keywords": "above appliers apps asserts because call changed consumer core correct count counter crates cycle different duplicate error every extra fails field fix four guard identical item karyawan kasirmu key lib line local merged never none nothing offline path payload pending penjualan pinned pins platform products rather recorded records remote repair replay resolve retur run section server src stays stock stok store tauri terminal tests tick timeout toko update winner",
    "audited": "2026-10-11"
   },
   {
@@ -1082,7 +1082,7 @@
     "Slice 2 — live validation badges",
     "Related decisions"
    ],
-   "keywords": "backend behavior cabang cardinality cashier diagram every existing feed gudang hardware inventory kasir kds may missing must never operation pengguna pos remain room routing schema stable stock stok store target ticket toko transfer user valid version warehouse wire workspace",
+   "keywords": "backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge error every exact existing explicit fails fan feed gudang hardware hub identity inbound invalid inventory kasir kds label load may missing multiple must needs never non operation pengguna persisted pos remain requires room routing schema scope stable stock stok store target ticket toko top transfer user valid version visual warehouse wire workspace workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1632,7 +1632,7 @@
     "Third whole-suite sweep (2026-09-02, closing rounds 38–43)",
     "Related decisions"
    ],
-   "keywords": "both branch cabang cashier change check editor error every exist fallback four graph gudang inventory kasir key label list location merchant never operation pos rather row socket source stock stok store three token toko type warehouse wire workspace wrong",
+   "keywords": "admin against any apply backend because both branch cabang canvas card cashier change check color component editor error evaluator every exactly exist fails fallback field four full golden graph gudang icon invalid inventory kasir kasirmu keeps key label list location merchant must needs never nodetopologyeditor nothing operation pos pre rather read real root row socket source stock stok store three token toko transfer tsx type typescript warehouse wire workspace written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -1671,7 +1671,7 @@
     "Verification",
     "Related decisions"
    ],
-   "keywords": "already branch cabang cleanup commit daemon database dialog editor exists field graph kds keep key log memo migration open order path publish rather read record session state step test today toko tsx who written",
+   "keywords": "add against already any app both branch browser cabang call cannot canvas cleanup commit contract daemon database detail dialog editor envelope exists field global graph input json kasirmu kds keep key landed lib lines list log loop memo merchant migration must nodetopologyeditor open order path pinned place publish rather read record recorded restorable rollback session snapshot state step test today toko tsx validation who without written",
    "audited": "2026-10-11"
   },
   {
@@ -1842,7 +1842,7 @@
     "9. Open questions",
     "10. References"
    ],
-   "keywords": "admin api app because both bridge browser callback cannot client device flow kasirmu key license link lisensi login must oauth otp rather refused request row shipped src state step sync tenant terminal test verified",
+   "keywords": "address admin api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry flow form half host kasirmu key license link linked lisensi login machine must next nothing oauth otp page password pengguna rather read record refusal refused registered request returns row shell shipped src state step still sync tauri tenant terminal test token uri url user verified",
    "audited": "2026-10-11"
   },
   {
@@ -1903,7 +1903,7 @@
     "Q4 — Is provisioning one row or keyed per terminal? [was deferrable] — DECIDED",
     "Amendment 2026-10-04 — an id whose uniqueness cannot be computed is not unique"
    ],
-   "keywords": "boot both bridge core default desktop features free gate init install kasirmu langganan linked location merchant must never option path rather record server setup setupwizard sql src step store subscription tenant test toko tsx",
+   "keywords": "against app boot bootstrap both bridge change claim column core crates default desktop fails features five flow free fresh gate init install kasirmu key langganan licence license link linked lisensi location login merchant must never option owner path pengguna primary provision provisioned rather real record region schema seeded sentinel server session set settings setup setupwizard shipped sql src status step store subscription table tenant test toko tsx user workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1944,7 +1944,7 @@
     "Q-D — Must the renewal-refusal response body be opaque? [deferrable] — DECIDED",
     "6. Non-Goals"
    ],
-   "keywords": "admin against alert android apk apps both cannot change channel device implemented kasirmu key langganan licence license lisensi never nothing operator option path pin quota rather read reporting row section src status subscription test why",
+   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core corrected count device email evidence fail failure gate hold human implemented kasirmu key langganan licence license lisensi mobile never nothing operator option path pin quota rather read reader recorded reporting returns row run section security shipped ships signal signature signed src status still subscription tauri terminal test why work",
    "audited": "2026-10-11"
   },
   {
@@ -1989,7 +1989,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "active admin arm auth because both bridge call change command crates create data every free gate grace grant implemented kasirmu langganan license lisensi lock option path pencabutan rather row src status subscription test twin window",
+   "keywords": "active admin any arm auth because below both bridge cache call canceled change client code command core crates create data earlier end every expires features field flip free gate grace grant implemented kasirmu keeps langganan license lisensi lock machines makes merchant nothing offline option paid path pencabutan rather reason recorded row run section ships src status still subscription sync test three tsx twin verification window without wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2031,7 +2031,7 @@
     "Q3 EU market — Which EU market is the second fiscalization target? [deferrable] — DECIDED",
     "A receipt's footer that cannot be read is not a receipt without a footer (appended 2026-10-04)"
    ],
-   "keywords": "admin anchor because chain change claim column country default different document every global licence lifecycle lisensi local migration must needs option pajak rather record row rule set settings sql src struk tax ten value why wrong",
+   "keywords": "admin anchor answer audit because certified chain change check claim closed column core country crates currency default dependency different document every exactly existing field formats global implemented kasirmu key level licence lifecycle lisensi local manifest means merchant migration must needs number numbering option pajak platform promotions rather record registered row rule scoped service set settings signing slice sql src struk tax ten test today token value why wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2519,7 +2519,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against any app audit auth both cashier crates default desktop exchange full inventory json kasirmu never openapi penjualan plan pos post products push rates register revision router sales scripts secret settings src stok store sync tauri tenant toko",
+   "keywords": "against any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev events every exchange full images install inventory json kasirmu lib limit list live memos never openapi panel pengguna penjualan permission plan pos post preset primary products pull push rates reference register reports returns revision router row sales scope scripts secret served settings src status stok store sync table tablet tauri tenant toko topology users valid",
    "audited": "2026-12-09"
   },
   {
@@ -2649,7 +2649,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps both cancel card cashier count create delete desktop device gift karyawan langganan licence line lisensi listed loyalitas order pajak payment pembayaran pengguna penjualan read registered resolved retur row sale scoped session set status stock stok store table token toko update user variant workspace",
+   "keywords": "active adr apps both cancel card cart cashier check count create delete desktop device entity every export generate gift items karyawan key langganan legal licence line lines lisensi listed local loyalitas marker module name number open order pajak payment pembayaran pengguna penjualan primary print profile qris rate read receipt record registered resolved retur return row sale sales scoped sections session set src status stock stok store struk summary surface table tablet tauri token toko transfer update user variant workspace",
    "audited": "2026-10-11"
   },
   {
@@ -2778,7 +2778,7 @@
     "14.3 Horizontal Scaling",
     "Appendix: Source Code References"
    ],
-   "keywords": "apps async based batch caddy concurrent container contention core cycle default endpoint gzip handler hmac impact items json langganan latency licence lisensi lock main mutex payload queue row rust single size src total transaction ttl",
+   "keywords": "active apps async based batch caching caddy component concurrent config container contention core count counter cursor cycle data day default duplicate endpoint env full gzip handler handles hmac impact insert items json jwt langganan larger latency licence limiter lisensi lock main may minimize mitigation month mutex offline payload poll processes queue read returns row rust single size skip src startup state status store toko total transaction ttl verification",
    "audited": "2026-10-11"
   },
   {
@@ -2823,7 +2823,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action back button camera cargo cashier check code criteria expected external feedback field file gen guide item list mobile ndk opens pass path pembayaran pin product returns src tap tauri ticket version webview works",
+   "keywords": "action appears attempts back below button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan landscape line list load locales locked lookup mobile mode ndk opens orientation pass path pembayaran pin play product reliably returns scanner shows split src staff string studio swipe tap tauri ticket tsx version visual webview works",
    "audited": "2026-12-08"
   },
   {
@@ -2926,7 +2926,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "android appears attempts button cashier check column criteria expected finger gen guide input ipados keyboard mobile open pass pembayaran pin printer printing product right run split tab tablet tap targets tauri ticket toko version workflow works",
+   "keywords": "airprint android any appears attempts back bak beta button card cashier certificate check cli column com criteria exists expected finger full gen guide input ipados item karyawan keyboard left load may memory mobile mode open orientation pass path pay pembayaran pin printer printing product receipt returns right run scan scroll search select shows split staff status struk submit tab tablet tap targets tauri testers ticket toko version workflow works yml",
    "audited": "2026-12-08"
   },
   {
@@ -2965,7 +2965,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action app appears card cashier check cli click command crates criteria display empty error expected file install karyawan kasirmu local module pass pembayaran penjualan pin product quantity release sale seed src staff struk try version window without",
+   "keywords": "action app appears attempts bundle card cargo cashier category check cli click command config correct correctly crates criteria database display empty enter error expected external file filter ftl gnome gtk guide init install karyawan kasirmu libssl line load loading local missing module name note nothing open pass pembayaran penjualan pin product quantity release root run sale search seed shared src staff struk target total try version wayland window without",
    "audited": "2026-12-09"
   },
   {
@@ -3170,7 +3170,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "apps audit auto cargo cash cashier category customer driver entry exchange expected export goal gudang init karyawan key list local log month order pajak pembayaran penjualan platform pos rate receipt sale sales server src status stock stok struk targets tauri tests toko",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan key list local log month name never order pajak pembayaran penjualan pin platform pos rate receipt records role sale sales scripts server shift src status step stock stok struk support tablet targets tauri tests time toko tsx type void windows yml",
    "audited": "2026-10-11"
   },
   {
@@ -3287,7 +3287,7 @@
     "Sensitivity Analysis",
     "Financial Model Assumptions"
    ],
-   "keywords": "bundle cap cashier custom customers daily dashboard email enforce harga history karyawan kasir kds langganan licence license lisensi location ltv max midtrans monthly mrr paddle pembayaran pengguna plan pos price products qris rate sales server src staff target terminal test usd",
+   "keywords": "add adr analytics arpu audit both bundle cac cap cards cashier checkout client contract count cta custom customers daily dashboard data default email end enforce expected field growth gudang harga history impact karyawan kasir kds langganan licence license lisensi list location loyalitas loyalty ltv max midtrans monthly mrr multi paddle page path paying pembayaran pengguna period plan pos price products qris rate row sales screen server src staff target terminal test unlimited untuk usd warehouse",
    "audited": "2026-12-09"
   },
   {
@@ -3626,7 +3626,7 @@
     "Re-run 2026-10-26 (round 243): 94 of 97, and the number keeps growing for a good reason",
     "Two environment prerequisites, and the red they produce when missing (2026-11-05)"
    ],
-   "keywords": "above because both cargo case claim dead drift exactly exit finding fix fixed found four function lines live mjs name nothing pin rather records returns row rule scripts src stale still tree",
+   "keywords": "above across added against answer any apps audit because block both branch bug cabang cargo carries case cases caught ceiling change citation claim clean comment core correct coverage covered dead desktop dev digest direction docker docstring documented drift edit error exactly exit failed false finding finds five fix fixed flag floor found four function grades holds index inside instead itself job json lane last lesson lines live measurement mirrors mjs module moved mutation name named naming next none nothing parity passed payment pembayaran pin plant planted point prints probe prose ran range rather reading recorded records ref release reported result returns right row rule runner rust scope scripts session set single sites src stale still symbol table target time total tree true tsx verified whole without workflow written yml zero",
    "audited": "2026-10-11"
   },
   {
@@ -3713,7 +3713,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "any api apply cadangan cashier cloud compose config data database default directory fails file generate health host kasirmu licence lisensi name network never ops ozpos password pos private project read secret server set src unset yml",
+   "keywords": "adr any api apply auth both cadangan cashier closed cloud compose config connect container data database default depends directory embedded endpoint env fails fast file flag generate health healthy host kasirmu licence lisensi migrate missing msys name network never open ops ozpos parse password pengguna plan pocketbase pos private project read schema secret server services set signing src string sync test time tmp unset user var variable waits yml",
    "audited": "2026-10-11"
   },
   {
@@ -3936,7 +3936,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "api build cadangan cashier commands copy core crates database github json kasirmu key licence license lisensi name nothing path pembayaran push read release scripts server set settings shell src status still tauri three total verify workflow yml",
+   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single size smtp source split sql src stale state status stays still store table tauri tests three toko total trigger true until value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4025,7 +4025,7 @@
     "Verification Checklist",
     "Related"
    ],
-   "keywords": "address api cashier checkpoint cloud compose connection connects container copy docker instance kasir logs method migrated mode name ozpos path pengguna port returns run secret section set subdomain sync toko true ttl url users wal",
+   "keywords": "address any api apps backup below cadangan cashier cause checkpoint client cloud com compose config connection connects container copy docker down error every firewall fix follow health http instance kasir kasirmu likely logs match method migrated mode name need next normal ops ozpos path pengguna port postgres record returns run running scp secret section set src subdomain sync tls toko traffic true ttl url users wal without works",
    "audited": "2026-10-11"
   },
   {
@@ -4083,7 +4083,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "black box check commands core error exit file json key list release run settings src store toko",
+   "keywords": "black box cashier check commands core error exit file json kasir key list pos release run src store toko",
    "token": "plan"
   },
   {
@@ -18927,7 +18927,7 @@
     "B. Quick Reference Card",
     "C. Version History"
    ],
-   "keywords": "admin affected alert api apps artefacts backup business cadangan cashier ceo checklist days dss exist file hours kasirmu lead legal licence license lisensi operations pci pembayaran pending pos records report responsibility server status sync system tenant terminals within",
+   "keywords": "activation admin affected alert api apps artefacts attack backup business cadangan call cardholder cashier ceo checklist cloud compliance crates database days detected developer dss entries exist file full hours initial kasirmu lead legal licence license lisensi logging login lua may min missing months offline operations outcome pci pembayaran pending pengguna pos rate records report responsibility revoke rotation server slack src status store sync system tenant terminals time toko user verify warning within",
    "audited": "2026-12-09"
   },
   {
