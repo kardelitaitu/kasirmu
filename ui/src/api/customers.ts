@@ -1,44 +1,41 @@
 // ── Customers: CRUD ───────────────────────────────────────────────
+//
+// Specta H2 (2026-12-25): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same seven customer commands). Generated calls route through
+// loggedInvoke. Do not hand-mirror these DTOs here. Response DTOs
+// re-export the generated `_Serialize` shape; argument types the
+// `_Deserialize` shape.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  CreateCustomerScopedArgs_Deserialize,
+  CustomerDto_Serialize,
+  CustomerHistoryDto_Serialize,
+  CustomerLoyaltySummaryDto_Serialize,
+  CustomerSaleSummaryDto,
+  CustomerSearchPage_Serialize,
+  UpdateCustomerScopedArgs_Deserialize,
+} from './generated/tablet';
 
 /** A customer record. */
-export interface CustomerDto {
-  id: string;
-  name: string;
-  email: string | null;
-  phone: string | null;
-  notes: string;
-  created_at: string;
-  updated_at: string;
-}
-
+export type CustomerDto = CustomerDto_Serialize;
 /** Arguments for creating a customer in the session's store. */
-export interface CreateCustomerScopedArgs {
-  name: string;
-  email?: string;
-  phone?: string;
-  notes?: string;
-}
-
+export type CreateCustomerScopedArgs = CreateCustomerScopedArgs_Deserialize;
 /** Arguments for updating a customer in the session's store. */
-export interface UpdateCustomerScopedArgs {
-  id: string;
-  name: string;
-  email?: string;
-  phone?: string;
-  notes?: string;
-}
+export type UpdateCustomerScopedArgs = UpdateCustomerScopedArgs_Deserialize;
+/** Bounded page of customer search results (CUST-06). */
+export type CustomerSearchPage = CustomerSearchPage_Serialize;
+/** A single sale in the customer history view (CUST-05). */
+export type CustomerSaleSummary = CustomerSaleSummaryDto;
+/** Loyalty summary in the customer history view (CUST-05). */
+export type CustomerLoyaltySummary = CustomerLoyaltySummaryDto_Serialize;
+/** Read-only customer history: profile, loyalty summary, recent sales. */
+export type CustomerHistory = CustomerHistoryDto_Serialize;
 
 /** List all customers for the store resolved from a session token. ADR #7. */
 export const listCustomersScoped = (sessionToken: string): Promise<CustomerDto[]> =>
-  loggedInvoke<CustomerDto[]>('list_customers_scoped', { sessionToken });
-
-/** Bounded page of customer search results (CUST-06). */
-export interface CustomerSearchPage {
-  items: CustomerDto[];
-  total: number;
-}
+  commands.listCustomersScoped(sessionToken);
 
 /**
  * Server-side customer search (CUST-06): the query runs in the store DB
@@ -51,37 +48,7 @@ export const searchCustomersScoped = (
   limit?: number,
   offset?: number,
 ): Promise<CustomerSearchPage> =>
-  loggedInvoke<CustomerSearchPage>('search_customers_scoped', {
-    sessionToken,
-    query,
-    limit,
-    offset,
-  });
-
-/** A single sale in the customer history view (CUST-05). */
-export interface CustomerSaleSummary {
-  id: string;
-  total_minor: number;
-  currency: string;
-  status: string;
-  line_count: number;
-  created_at: string;
-}
-
-/** Loyalty summary in the customer history view (CUST-05). */
-export interface CustomerLoyaltySummary {
-  points: number;
-  lifetime_points: number;
-  tier_name: string | null;
-}
-
-/** Read-only customer history: profile, loyalty summary, recent sales. */
-export interface CustomerHistory {
-  customer: CustomerDto;
-  loyalty: CustomerLoyaltySummary | null;
-  sales: CustomerSaleSummary[];
-  sales_total: number;
-}
+  commands.searchCustomersScoped(sessionToken, query, limit ?? null, offset ?? null);
 
 /**
  * Get a customer's read-only history (CUST-05): profile, loyalty summary,
@@ -93,34 +60,26 @@ export const getCustomerHistoryScoped = (
   limit?: number,
   offset?: number,
 ): Promise<CustomerHistory> =>
-  loggedInvoke<CustomerHistory>('get_customer_history_scoped', {
-    sessionToken,
-    customerId,
-    limit,
-    offset,
-  });
+  commands.getCustomerHistoryScoped(sessionToken, customerId, limit ?? null, offset ?? null);
 
 /** Get a single customer by id, scoped to the session's store (CRM-02). */
 export const getCustomerScoped = (
   sessionToken: string,
   id: string,
-): Promise<CustomerDto | null> =>
-  loggedInvoke<CustomerDto | null>('get_customer_scoped', { sessionToken, id });
+): Promise<CustomerDto | null> => commands.getCustomerScoped(id, sessionToken);
 
 /** Create a customer in the store resolved from a session token. ADR #7. */
 export const createCustomerScoped = (
   sessionToken: string,
   args: CreateCustomerScopedArgs,
-): Promise<CustomerDto> =>
-  loggedInvoke<CustomerDto>('create_customer_scoped', { sessionToken, args });
+): Promise<CustomerDto> => commands.createCustomerScoped(sessionToken, args);
 
 /** Update a customer in the store resolved from a session token. ADR #7. */
 export const updateCustomerScoped = (
   sessionToken: string,
   args: UpdateCustomerScopedArgs,
-): Promise<CustomerDto> =>
-  loggedInvoke<CustomerDto>('update_customer_scoped', { sessionToken, args });
+): Promise<CustomerDto> => commands.updateCustomerScoped(sessionToken, args);
 
 /** Delete a customer from the store resolved from a session token. ADR #7. */
 export const deleteCustomerScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke('delete_customer_scoped', { sessionToken, id });
+  commands.deleteCustomerScoped(sessionToken, id).then(() => undefined);

@@ -78,6 +78,7 @@ fn validate_customer_fields(
 /// not a security boundary; the command must enforce the declared
 /// permission itself.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_customers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -103,6 +104,7 @@ pub async fn list_customers_scoped(
 /// The session supplies both the store database and authenticated user;
 /// no caller-provided user ID is accepted. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_customer_scoped(
     session_token: String,
     args: CreateCustomerScopedArgs,
@@ -116,6 +118,7 @@ pub async fn create_customer_scoped(
 
 /// Update a customer in the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_customer_scoped(
     session_token: String,
     args: UpdateCustomerScopedArgs,
@@ -129,6 +132,7 @@ pub async fn update_customer_scoped(
 
 /// Delete a customer from the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_customer_scoped(
     session_token: String,
     id: String,
@@ -147,6 +151,7 @@ pub async fn delete_customer_scoped(
 /// CUST-06: the query runs server-side (LIKE over name/email/phone) with a
 /// bounded page size so the renderer never holds the full customer list.
 #[tauri::command]
+#[specta::specta]
 pub async fn search_customers_scoped(
     session_token: String,
     query: String,
@@ -168,6 +173,7 @@ pub async fn search_customers_scoped(
 /// bounded (max 100/page) so a heavy-spending customer cannot bloat the
 /// renderer.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_customer_history_scoped(
     session_token: String,
     customer_id: String,
@@ -185,6 +191,7 @@ pub async fn get_customer_history_scoped(
 
 /// Get customer resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_customer_scoped(
     id: String,
     session_token: String,

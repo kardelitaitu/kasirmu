@@ -78,6 +78,7 @@ pub use kasirmu_bridge::customers::{
 /// not a security boundary; the command must enforce the declared
 /// permission itself.
 #[command]
+#[specta::specta]
 pub async fn list_customers_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -111,6 +112,7 @@ pub async fn list_customers_scoped(
 /// scope-aware; the create/update/delete/search/history twins gate with the same
 /// non-scope-aware helper this module still uses, so no other door moved.
 #[command]
+#[specta::specta]
 pub async fn get_customer_scoped(
     id: String,
     session_token: String,
@@ -129,6 +131,7 @@ pub async fn get_customer_scoped(
 /// ADR #49 §4: **not delegated.** Gate order fixed under R10 (BR-X4):
 /// session -> gate -> store, matching `kasirmu_bridge::customers::create_scoped`, which gates first.
 #[command]
+#[specta::specta]
 pub async fn create_customer_scoped(
     session_token: String,
     args: CreateCustomerScopedArgs,
@@ -163,6 +166,7 @@ pub async fn create_customer_scoped(
 /// ADR #49 §4: **not delegated.** Gate order fixed under R10 (BR-X4):
 /// session -> gate -> store, matching `kasirmu_bridge::customers::update_scoped`, which gates first.
 #[command]
+#[specta::specta]
 pub async fn update_customer_scoped(
     session_token: String,
     args: UpdateCustomerScopedArgs,
@@ -196,6 +200,7 @@ pub async fn update_customer_scoped(
 /// ADR #49 §4: **not delegated.** Gate order fixed under R10 (BR-X4):
 /// session -> gate -> store, matching `kasirmu_bridge::customers::delete_scoped`, which gates first.
 #[command]
+#[specta::specta]
 pub async fn delete_customer_scoped(
     session_token: String,
     id: String,
@@ -227,6 +232,7 @@ pub async fn delete_customer_scoped(
 /// ADR #49 §4: **not delegated.** Gate order fixed under R10 (BR-X4):
 /// session -> gate -> store, matching `kasirmu_bridge::customers::search_scoped`, which gates first.
 #[command]
+#[specta::specta]
 pub async fn search_customers_scoped(
     session_token: String,
     query: String,
@@ -265,6 +271,7 @@ pub async fn search_customers_scoped(
 /// ADR #49 §4: **not delegated.** Gate order fixed under R10 (BR-X4):
 /// session -> gate -> store, matching `kasirmu_bridge::customers::history_scoped`, which gates first.
 #[command]
+#[specta::specta]
 pub async fn get_customer_history_scoped(
     session_token: String,
     customer_id: String,
