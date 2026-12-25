@@ -7,6 +7,8 @@
 <!-- Governing ADRs: docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md (D1–D5, §6 sketch, §7 status);
      finding: docs/records/findings/audit-open-findings.md — ARCH-01 -->
 
+> **Status update 2026-12-25:** Slices 0+1 landed (`64f550ab46`): payload contract + re-derive validator in `apps/cloud-server/src/sync_store/materialize.rs`, unwired. ADR-79: enrich producer (D-A(ii)), PG only (D-B), refund/void-before-sale retryable (D-C), slices 2–4 post-freeze. ARCH-01 stays OPEN until dispatch lands.
+
 **Acceptance Command:** `cargo test -p kasirmu-api --lib pg::sync` (plus the REST sale tests) — a queued
 `complete_sale` pushed to `/api/sync/push` appears in the cloud daily-revenue aggregate, a retried push does
 not double it, a malformed item rejects only its own item, and a foreign tenant cannot land a sale under
@@ -24,7 +26,7 @@ ARCH-01 stays OPEN until that lands and is proven.
 
 1. Extract `materialize_sale(tx, tenant_id, payload)` from the `POST /api/v1/sales` path so both callers
    share one money/line/stock implementation (ADR-69 D4).
-2. In `push_batch`'s transaction, dispatch `complete_sale` → `materialize_sale` and `void_sale` → the refund
+2. In `push_batch`'s transaction, dispatch `complete_sale` → `materialize_sale`, `refund_sale` and `void_sale` → the refund
    path (D2).
 3. Idempotency: the terminal-generated sale id checked through `sale_idempotency (tenant_id, key, sale_id)`
    so a retried push is a no-op, not a duplicate (D3, D5 at-least-once).

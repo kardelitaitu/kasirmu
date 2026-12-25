@@ -2408,7 +2408,7 @@
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
    "class": "claims",
    "title": "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
-   "lines": 156,
+   "lines": 157,
    "headings": [
     "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
     "1. Context",
@@ -2420,7 +2420,7 @@
     "ARCH-01 - drain implementation rulings (extends ADR-69)",
     "3. Consequences"
    ],
-   "keywords": "android any artifact build cli cloud cutover dev entry incremental installs ios key lands manual merchant migration mode option owner post question record rejected required restore schema series signed slice unsigned update"
+   "keywords": "android any artifact build cli cloud cutover dev entry incremental installs ios key lands manual merchant migration mode option owner post question record rejected release required restore schema signed slice unsigned update"
   },
   {
    "path": "docs/decisions/README.md",
@@ -3936,14 +3936,14 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "api build cadangan candidate cashier commands copy core crates database github json kasirmu key licence license lisensi name nothing path pembayaran push read release scripts server set settings shell src status still tauri three total workflow yml",
+   "keywords": "api build cadangan cashier commands copy core crates database github json kasirmu key licence license lisensi name nothing path pembayaran push read release scripts server set settings shell src status still tauri three total verify workflow yml",
    "audited": "2026-12-17"
   },
   {
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 209,
+   "lines": 210,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -3960,7 +3960,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "app appdata boot build candidate cashier core data dir exe exits install installer json kasir kasirmu lock migrations msi nsis path plugin pos request run schema settings sqlite src tauri update updater windows without",
+   "keywords": "app appdata boot build candidate cashier core data date dir exits install installer json kasir kasirmu lock migrations msi nsis path plugin pos request run schema settings sqlite src tauri update updater windows without",
    "audited": "2026-12-18"
   },
   {
@@ -4678,14 +4678,14 @@
    "path": "docs/plans/_backlog/plan-arch01-cloud-drain.md",
    "class": "in-flight",
    "title": "Plan: ARCH-01 — the cloud drains offlinequeue into the sales tables",
-   "lines": 42,
+   "lines": 44,
    "headings": [
     "Plan: ARCH-01 — the cloud drains offlinequeue into the sales tables",
     "Why",
     "Work (ADR-69 §6)",
     "Out of scope"
    ],
-   "keywords": "aggregate api freeze idempotency item land offline path penjualan post push queue queued refund rest retur sale tenant",
+   "keywords": "aggregate api freeze idempotency item land materialize offline open path penjualan post push refund retur sale sync tenant",
    "token": "plan"
   },
   {

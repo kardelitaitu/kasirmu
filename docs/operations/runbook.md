@@ -1730,9 +1730,9 @@ from `Debug`, so a refactor cannot silently change what the file and the IPC sur
 
 | Verdict | Meaning | Restorable? | What the boot does |
 |---|---|---|---|
-| `Acceptable` | Candidate schema is exactly this build's. | yes | Promotes it. |
+| `Acceptable` | Newest dated id matches this build's and no unknown at-or-after id is present. | yes | Promotes it. |
 | `OlderButAcceptable` | Candidate is behind this build; migrations re-apply forward. Also the verdict for a candidate with **no** `schema_migrations` at all. | yes | Promotes it; the forward runner brings it up to date. |
-| `NewerThanThisBuild` | Candidate schema is ahead — columns and tables this build cannot read. | **no** | Refuses; this is the boot-brick path. |
+| `NewerThanThisBuild` | Candidate carries an unknown migration dated at or after this build's newest (incl. same-day newer build), or a newer dated schema. | **no** | Refuses; this is the boot-brick path. |
 | `Corrupt` | Could not be opened, or failed `PRAGMA integrity_check`. | **no** | Refuses. |
 
 `OlderButAcceptable` is what keeps a **pre-migration snapshot restorable**
@@ -1807,7 +1807,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:124-159`).
      `list_restore_candidates` is itself an IPC command on the desktop shell (§11.2), so you can
      read the verdicts without leaving the app.
-   - `NewerThanThisBuild` — the candidate came from a **newer** build. Do not force it: run the
+   - `NewerThanThisBuild` — the candidate came from a **newer** build (including a same-day build, G6.2). Do not force it: run the
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted

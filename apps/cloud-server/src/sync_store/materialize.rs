@@ -33,7 +33,7 @@
 //! a breaking change gets a new action name. The fixture tests pin the
 //! exact current key sets, so drift is caught in CI, not in production.
 //!
-//! # Enrichment design (D-A, NOT implemented — ruling pending)
+//! # Enrichment design (D-A(ii), ruled ADR-79 2026-12-25 — NOT yet implemented)
 //!
 //! Recommended slice-1 completion: enrich the producer payload additively
 //! with `subtotal_minor`, `tax_total_minor`, `discount_minor`,
@@ -43,7 +43,7 @@
 //! payloads then re-derive EXACTLY (`total == subtotal + tax - discount +
 //! tip + service`, refuse any mismatch); legacy thin payloads keep the
 //! range rule below with the reason recorded. Producer enrichment is one
-//! enqueue change but touches core lanes, so it waits for the D-A ruling.
+//! enqueue change but touches core lanes, so it producer enrichment is post-freeze (slices 2–4).
 
 use foundation::Currency;
 use serde::{Deserialize, Deserializer};
