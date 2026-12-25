@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 // Generate docs/index.json — the machine-readable retrieval index over the
-// documentation tree. Agents search this before grepping 875 markdown files.
+// documentation tree. Agents search this before grepping 1,000+ markdown files.
 //
 // Deterministic: sorted paths, stable key order, no timestamps. `--check`
 // exits 1 when the committed index differs from a fresh generation, so CI
 // can gate drift the same way generate-records-index.mjs does.
-import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, dirname } from 'node:path';
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { join, relative, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+// KASIRMU_DOCS_ROOT points the generator at a throwaway tree so
+// scripts/__tests__/generate-docs-index.test.mjs drives the live code
+// (same precedent as KASIRMU_RECORDS_ROOT in generate-records-index.mjs).
+const root = process.env.KASIRMU_DOCS_ROOT
+  ? resolve(process.env.KASIRMU_DOCS_ROOT)
+  : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const docsDir = join(root, 'docs');
 const outPath = join(docsDir, 'index.json');
 
@@ -36,6 +41,36 @@ function walk(dir) {
   return out;
 }
 
+// `audited` means last audit date, derived only from explicit stamp
+// evidence — never from a date that merely sits near the word "audit".
+// The previous regex parsed the pointer filename
+// (audits/decisions-2026-01-15-... -> audited: 2026-01-15, the ADR's own
+// date) for 79 of 127 claim docs. Sources, in order: the stamp-history
+// pointer target's newest `Audit stamp:` date; an in-file `Audit stamp:`
+// date; the `last audited DD-MM-YY` footer. Absent evidence, absent field.
+function auditedDate(text) {
+  const head = text.split('\n').slice(0, 12).join('\n');
+  const pointer = head.match(/<!-- Audited — full stamp history: (\S+) -->/);
+  if (pointer) {
+    const target = join(root, pointer[1]);
+    if (existsSync(target)) {
+      const dates = [...readFileSync(target, 'utf8').matchAll(/Audit stamp:\s*(20\d\d-\d\d-\d\d)/g)]
+        .map((m) => m[1]).sort();
+      if (dates.length) return dates[dates.length - 1];
+    }
+    return null;
+  }
+  const stamps = [...text.matchAll(/Audit stamp:\s*(20\d\d-\d\d-\d\d)/g)]
+    .map((m) => m[1]).sort();
+  if (stamps.length) return stamps[stamps.length - 1];
+  const footers = [...text.matchAll(/last audited (\d\d)-(\d\d)-(\d\d)/gi)];
+  if (footers.length) {
+    const [, dd, mm, yy] = footers[footers.length - 1];
+    return `20${yy}-${mm}-${dd}`;
+  }
+  return null;
+}
+
 function parseDoc(rel, text) {
   const lines = text.split('\n');
   const headings = [];
@@ -49,14 +84,14 @@ function parseDoc(rel, text) {
       const heading = m[2].replace(/[`*_]/g, '').trim();
       if (m[1] === '#') {
         if (!title) title = heading;
-        headings.push(heading);
-      } else if (headings.length < 24) {
-        headings.push(heading);
       }
+      // No heading cap: the old 24-heading limit dropped 1,659 H2s
+      // (journal, findings register, agent-gates), making exactly the
+      // register entries an agent searches for unfindable in the index.
+      headings.push(heading);
     }
   }
   if (!title) title = rel.split('/').pop().replace(/\.md$/, '').replace(/[-_]/g, ' ');
-  const audit = text.match(/audit(?:ed)?[^0-9]{0,24}(20\d\d-\d\d-\d\d)/i);
   const entry = {
     path: rel,
     class: classify(rel),
@@ -64,9 +99,13 @@ function parseDoc(rel, text) {
     lines: lines.length,
     headings,
   };
-  if (audit) entry.audited = audit[1];
-  const token = rel.match(/(done-todo-|todo-|plan-|prd-)/);
-  if (token) entry.token = token[1].replace(/-$/, '');
+  const audited = auditedDate(text);
+  if (audited) entry.audited = audited;
+  // Lifecycle token is a filename PREFIX, anchored to the basename: the
+  // unanchored match read `floor-plan-drag` as token `plan` and stripped
+  // the done-ness from every `done-plan-*` file.
+  const token = rel.split('/').pop().match(/^(done-todo|done-plan|done|todo|plan|prd)-/);
+  if (token) entry.token = token[1];
   return entry;
 }
 

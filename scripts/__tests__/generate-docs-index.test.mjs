@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+/**
+ * scripts/__tests__/generate-docs-index.test.mjs
+ *
+ * Pins the retrieval-index semantics the 2026-12-25 audit found broken:
+ * `audited` parsed from pointer filenames (the ADR's date, not an audit
+ * date), a 24-heading cap that dropped register entries, and an
+ * unanchored lifecycle-token regex (`floor-plan-drag` read as `plan`,
+ * `done-plan-*` losing its done-ness).
+ *
+ * Driven through KASIRMU_DOCS_ROOT against a throwaway tree — the live
+ * generator, never a copy of its logic.
+ *
+ * Run:  node --test scripts/__tests__/generate-docs-index.test.mjs
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const GENERATOR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'dev', 'generate-docs-index.mjs');
+
+function makeTree() {
+  const root = mkdtempSync(join(tmpdir(), 'docs-index-'));
+  for (const d of ['docs/decisions', 'docs/records/audits', 'docs/plans/_done', 'docs/guides']) {
+    mkdirSync(join(root, d), { recursive: true });
+  }
+  // Pointer claim: audited must come from the stamp target, not the
+  // 2026-01-15 date inside the pointer filename.
+  writeFileSync(join(root, 'docs/decisions/2026-01-15-adr1-probe.md'), [
+    '---', 'num: 1', 'area: probe', 'title: ADR #1: Probe', 'status: Implemented', '---', '',
+    '<!-- Audited — full stamp history: docs/records/audits/decisions-2026-01-15-adr1-probe-audit-stamps.md -->',
+    '', '# ADR #1: Probe', '',
+  ].join('\n'));
+  writeFileSync(join(root, 'docs/records/audits/decisions-2026-01-15-adr1-probe-audit-stamps.md'), [
+    '# Stamp history', '',
+    '<!-- Audit stamp: 2026-09-29 · docs-auditor · first -->', '',
+    '<!-- Audit stamp: 2026-10-11 · docs-auditor · newest -->', '',
+  ].join('\n'));
+  // Register with more than 24 H2s: none may be dropped.
+  const register = ['# Register', ''];
+  for (let i = 1; i <= 40; i++) register.push(`## Entry ${i}`, '', 'body', '');
+  writeFileSync(join(root, 'docs/guides/register.md'), register.join('\n'));
+  // Token anchoring.
+  writeFileSync(join(root, 'docs/plans/_done/done-plan-probe.md'), '# Done plan\n');
+  writeFileSync(join(root, 'docs/guides/floor-plan-drag.md'), '# Floor plan drag\n');
+  // Footer-only audit evidence.
+  writeFileSync(join(root, 'docs/guides/footered.md'),
+    '# Footered\n\n> last audited 29-09-26 by docs-auditor\n');
+  return root;
+}
+
+function generate(root) {
+  const r = spawnSync('node', [GENERATOR], {
+    env: { ...process.env, KASIRMU_DOCS_ROOT: root }, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(readFileSync(join(root, 'docs/index.json'), 'utf8'));
+}
+
+describe('generate-docs-index', () => {
+  it('derives audited from stamp evidence, never the pointer filename', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const adr = idx.docs.find((d) => d.path.endsWith('adr1-probe.md'));
+      assert.equal(adr.audited, '2026-10-11');
+      const footered = idx.docs.find((d) => d.path.endsWith('footered.md'));
+      assert.equal(footered.audited, '2026-09-29');
+      const register = idx.docs.find((d) => d.path.endsWith('register.md'));
+      assert.equal(register.audited, undefined);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('indexes every H2, past the old 24-heading cap', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const register = idx.docs.find((d) => d.path.endsWith('register.md'));
+      assert.equal(register.headings.length, 41);
+      assert.equal(register.headings[40], 'Entry 40');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('anchors the lifecycle token to the filename prefix', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      assert.equal(idx.docs.find((d) => d.path.endsWith('done-plan-probe.md')).token, 'done-plan');
+      assert.equal(idx.docs.find((d) => d.path.endsWith('floor-plan-drag.md')).token, undefined);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
