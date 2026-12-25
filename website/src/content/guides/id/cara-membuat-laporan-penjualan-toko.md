@@ -110,4 +110,6 @@ butuh satu langkah lagi, dibahas di
 
 Tiga puluh laporan harian menjadi satu halaman bulanan: lihat [panduan laporan laba rugi sederhana](/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/) untuk pendapatan, HPP dari persediaan, dan beban operasional dalam satu laporan.
 
+Setiap hari hanya serapi serah terima shift-nya: lihat [panduan serah terima shift kasir](/id/panduan/cara-serah-terima-shift-kasir/) untuk modal yang dihitung, rumus tunai diharapkan, dan rutinitas menangani selisih di balik angka-angka di atas.
+
 > last audited 08-12-26 by docs-auditor

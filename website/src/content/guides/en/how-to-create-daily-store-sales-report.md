@@ -119,4 +119,6 @@ one more step, worked through in
 
 Thirty daily reports become one monthly page: see the [simple profit and loss statement guide](/en/guides/simple-profit-and-loss-statement/) for revenue, COGS from inventory, and operating expenses in a single statement.
 
+Each day is only as clean as its shift handovers: see the [cashier shift handover guide](/en/guides/cashier-shift-handover/) for the counted float, expected-cash formula, and variance routine behind the numbers above.
+
 > last audited 08-12-26 by docs-auditor
