@@ -14,9 +14,8 @@
 //! (constant-time).
 
 use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 
-type HmacSha256 = Hmac<Sha256>;
+type HmacSha256 = Hmac<sha2::Sha256>;
 
 /// How long a picker ticket stays valid, in seconds.
 ///
