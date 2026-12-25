@@ -26,6 +26,7 @@ const PAGES = [
   { name: 'login', path: '/en/login/', maxCls: 0.01 },
   { name: 'docs', path: '/en/docs/', maxCls: 0.01 },
   { name: 'guide', path: '/en/guides/offline-pos-app/', maxCls: 0.01 },
+  { name: 'account', path: '/en/account/', maxCls: 0.01, signedIn: true },
 ] as const;
 
 const VIEWPORTS = [
@@ -80,7 +81,8 @@ function sessionWindowCls(shifts: Shift[]): number {
 }
 
 test.describe('cumulative layout shift', () => {
-  for (const { name, path, maxCls } of PAGES) {
+  for (const { name, path, maxCls, ...rest } of PAGES) {
+    const signedIn = 'signedIn' in rest && rest.signedIn;
     for (const theme of ['light', 'dark'] as const) {
       for (const vp of VIEWPORTS) {
         test(`${name} ${theme} ${vp.name}px CLS < ${maxCls}`, async ({ page }) => {
@@ -101,7 +103,40 @@ test.describe('cumulative layout shift', () => {
                 "window.dispatchEvent(new Event('oz:runtime-config'));",
             }),
           );
+          if (signedIn) {
+            // Signed-in account (stub shapes from a11y.spec.ts): the
+            // deferred sections + placeholder geometry are the shift
+            // risk this route pins.
+            await page.addInitScript(() => {
+              sessionStorage.setItem('oz_session', 'e2e-stub-token');
+              sessionStorage.setItem('oz_email', 'owner@example.com');
+            });
+            const json = (body: unknown) => ({
+              contentType: 'application/json',
+              body: JSON.stringify(body),
+            });
+            await page.route('**/api/v1/web/me', (route) =>
+              route.fulfill(json({
+                tenant: { email: 'owner@example.com', emailVerified: true, status: 'active' },
+                license: { key: 'OZ-E2E-STUB', tierKey: 'pro', status: 'activated', expiresAt: '2027-01-01T00:00:00Z' },
+                subscription: { tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
+              })),
+            );
+            await page.route('**/api/v1/web/devices', (route) =>
+              route.fulfill(json({
+                devices: [
+                  { id: 'd1', machine_id: 'POS-ONE', created: '2026-12-01T00:00:00Z', revoked_at: null, status: 'active' },
+                ],
+              })),
+            );
+            await page.route('**/api/v1/web/identities', (route) =>
+              route.fulfill(json({ identities: [] })),
+            );
+          }
           await page.goto(path);
+          if (signedIn) {
+            await expect(page.getByText('owner@example.com').first()).toBeVisible();
+          }
           await page.waitForLoadState('networkidle');
           await page.evaluate(() => document.fonts.ready.then(() => {}));
           // Scroll through the whole page so lazy/below-fold content

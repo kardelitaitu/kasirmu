@@ -27,7 +27,12 @@ const AccountLicense = lazy(() => import('./account/AccountLicense'));
 const AccountQuickActions = lazy(() => import('./account/AccountQuickActions'));
 const AccountSubscription = lazy(() => import('./account/AccountSubscription'));
 
-function DeferredSection({ children }: { children: ReactNode }) {
+// Reserve approximates the section's rendered height (measured
+// 2026-12-25 at 1280px: license 203, quick 196, devices 188,
+// sign-in 166, billing 204, password 380, region 152, subscription
+// 187). The old flat min-h-24 placeholder expanded 100-280px per
+// section during scroll — account CLS 0.107 at 1280px.
+function DeferredSection({ children, reserve = 'min-h-24' }: { children: ReactNode; reserve?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(
     () => typeof IntersectionObserver === 'undefined',
@@ -47,7 +52,7 @@ function DeferredSection({ children }: { children: ReactNode }) {
     return () => io.disconnect();
   }, [visible]);
   return (
-    <div ref={ref} className="min-h-24">
+    <div ref={ref} className={reserve}>
       {visible ? <Suspense fallback={null}>{children}</Suspense> : null}
     </div>
   );
@@ -797,9 +802,11 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     window.location.href = `/${locale}`;
   };
 
+  // min-h reserve: skeleton must push the footer below the fold, else
+  // ready content expanding to full height shifts it (CLS 0.26 measured).
   if (state === 'loading') {
     return (
-      <div className="space-y-4 animate-pulse" role="status" aria-label={t(labels, 'account.loading')}>
+      <div className="mx-auto min-h-[75svh] max-w-2xl space-y-4 animate-pulse" role="status" aria-label={t(labels, 'account.loading')}>
         <p className="sr-only">{t(labels, 'account.loading')}</p>
         <div className="rounded-xl border border-ink/10 bg-surface/40 p-6">
           <div className="flex items-center gap-3.5">
@@ -833,7 +840,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
   if (state === 'anon') {
     return (
-      <div className="rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
+      <div className="mx-auto max-w-2xl rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
         <p className="text-muted">{t(labels, 'account.notSignedIn')}</p>
         <a
           href={`/${locale}/login`}
@@ -942,15 +949,15 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       )}
 
       {tenant && (
-        <DeferredSection><AccountLicense locale={locale} labels={labels} tenantStatus={tenant.status} tierKey={effectiveTier} license={license} /></DeferredSection>
+        <DeferredSection reserve="min-h-24 sm:min-h-52"><AccountLicense locale={locale} labels={labels} tenantStatus={tenant.status} tierKey={effectiveTier} license={license} /></DeferredSection>
       )}
 
       {/* Quick Action Navigation Grid */}
-      {tenant && <DeferredSection><AccountQuickActions locale={locale} labels={labels} /></DeferredSection>}
+      {tenant && <DeferredSection reserve="min-h-24 sm:min-h-48"><AccountQuickActions locale={locale} labels={labels} /></DeferredSection>}
 
       {/* Device / Terminal Management */}
       {tenant && (
-        <DeferredSection><AccountDevices
+        <DeferredSection reserve="min-h-24 sm:min-h-48"><AccountDevices
           locale={locale}
           labels={labels}
           devices={devices}
@@ -964,7 +971,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
       {/* Linked sign-in methods (ADR #54) */}
       {tenant && (
-        <DeferredSection><AccountSignInMethods
+        <DeferredSection reserve="min-h-24 sm:min-h-40"><AccountSignInMethods
           locale={locale}
           labels={labels}
           identities={identities}
@@ -976,10 +983,10 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       )}
 
       {/* Billing & Tax Invoices */}
-      {tenant && <DeferredSection><AccountBilling labels={labels} tenantEmail={tenant.email} /></DeferredSection>}
+      {tenant && <DeferredSection reserve="min-h-24 sm:min-h-52"><AccountBilling labels={labels} tenantEmail={tenant.email} /></DeferredSection>}
 
       {tenant && (
-        <DeferredSection><AccountPassword
+        <DeferredSection reserve="min-h-24 sm:min-h-96"><AccountPassword
           labels={labels}
           email={tenant.email}
           pw={pw}
@@ -1000,7 +1007,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
 
       {/* Region selector */}
       {tenant && (
-        <DeferredSection><AccountRegion
+        <DeferredSection reserve="min-h-24 sm:min-h-40"><AccountRegion
           labels={labels}
           region={region}
           onRegionChange={(next) => {
@@ -1010,7 +1017,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         /></DeferredSection>
       )}
 
-      <DeferredSection><AccountSubscription
+      <DeferredSection reserve="min-h-24 sm:min-h-48"><AccountSubscription
         locale={locale}
         labels={labels}
         subscription={subscription ?? null}
