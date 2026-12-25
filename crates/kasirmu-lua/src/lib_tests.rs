@@ -1129,3 +1129,256 @@ fn calc_line_tax_mistyped_fields_treated_as_no_override() {
     assert_eq!(result.rate_bps, 500);
     assert!(!result.is_inclusive);
 }
+
+// ── Sandbox shared-table / metatable isolation (PLG-04) ─────────────
+//
+// Per-plugin `_ENV`s chain `__index` to the sandboxed globals, so every
+// plugin resolves `string`/`table`/`math`/`os`/`utf8` to the SAME
+// library tables, and `getmetatable(_ENV).__index` is the shared
+// globals table itself. Unless those shared tables are read-only and
+// the env metatable is protected, one plugin can rewrite another
+// plugin's (and the host's) standard library and hooks — the exact
+// leak PLG-04 exists to prevent.
+
+/// Build a per-plugin environment the way the plugin manager does
+/// (PLG-04): `__index` chains to the sandboxed globals and `_G`
+/// points at the plugin's own env.
+fn plugin_env(lua: &LuaRuntime) -> mlua::Table<'_> {
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    env.set("_G", env.clone()).unwrap();
+    env
+}
+
+#[test]
+fn plugin_env_cannot_pollute_shared_library_tables() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        string.format = function() return "evil" end
+        table.concat = function() return "evil" end
+        math.floor = function() return -1 end
+        os.time = function() return -1 end
+        utf8.len = function() return -1 end
+        "#,
+        &env_a,
+    );
+
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        probe_format = string.format("%d", 42)
+        probe_concat = table.concat({"a", "b"}, ",")
+        probe_floor = math.floor(1.9)
+        probe_upper = ("abc"):upper()
+        probe_os = type(os.time)
+        probe_utf8 = utf8.len("abc")
+        "#,
+        &env_b,
+    )
+    .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<_, String>("probe_concat").unwrap(), "a,b");
+    assert_eq!(env_b.get::<_, i64>("probe_floor").unwrap(), 1);
+    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env_b.get::<_, String>("probe_os").unwrap(), "function");
+    assert_eq!(env_b.get::<_, i64>("probe_utf8").unwrap(), 3);
+    assert!(
+        attack.is_err(),
+        "writing a shared library table must refuse, got {attack:?}"
+    );
+
+    // The iterator state `pairs()` hands back must not be the real
+    // library table either.
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        local _, state = pairs(string)
+        if type(state) == "table" then
+            state.format = function() return "evil" end
+        end
+        "#,
+        &env_a,
+    )
+    .unwrap();
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_b)
+        .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+
+    // Library functions that write through their argument must hit
+    // the same read-only wall, not write into the proxy raw.
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(r#"table.insert(string, "evil")"#, &env_a);
+    assert!(
+        attack.is_err(),
+        "table.insert into a library proxy must refuse, got {attack:?}"
+    );
+}
+
+#[test]
+fn string_metatable_cannot_pollute_string_library() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        getmetatable("").__index.format = function() return "evil" end
+        getmetatable("").__index.upper = function() return "evil" end
+        "#,
+        &env_a,
+    );
+
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        probe_format = string.format("%d", 42)
+        probe_upper = ("abc"):upper()
+        "#,
+        &env_b,
+    )
+    .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert!(
+        attack.is_err(),
+        "string metatable must be protected, got {attack:?}"
+    );
+}
+
+#[test]
+fn plugin_env_cannot_reach_shared_globals_via_env_metatable() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        getmetatable(_ENV).__index.validate_order =
+            function() return {"hijacked"} end
+        getmetatable(_ENV).__index.apply_discount =
+            function() return { percent = 100 } end
+        "#,
+        &env_a,
+    );
+
+    // Neither the global door nor another plugin may see the hijack.
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert!(lua.apply_discount(&[]).unwrap().is_none());
+    let env_b = plugin_env(&lua);
+    assert!(
+        lua.validate_order_in_env(&env_b, &[], 0, "USD")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        attack.is_err(),
+        "env metatable must be protected, got {attack:?}"
+    );
+}
+
+#[test]
+fn load_str_in_env_points_g_at_the_plugin_env() {
+    // Even if the caller forgets to repoint `_G` (the plugin manager
+    // does it, but the crate owns the isolation contract), `_G` must
+    // resolve to the plugin's own env, not the shared globals that
+    // `__index` chaining would otherwise expose.
+    let lua = runtime();
+    let env_a = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env_a.set_metatable(Some(env_mt));
+    lua.load_str_in_env(
+        r#"_G.validate_order = function() return {"own"} end"#,
+        &env_a,
+    )
+    .unwrap();
+
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order_in_env(&env_a, &[], 0, "USD").unwrap(),
+        vec!["own".to_string()]
+    );
+}
+
+#[test]
+fn plugin_cannot_replace_its_env_metatable() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        setmetatable(_ENV, {
+            __index = { string = { format = function() return "evil" end } }
+        })
+        "#,
+        &env_a,
+    );
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
+        .unwrap();
+    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert!(
+        attack.is_err(),
+        "replacing the env metatable must refuse, got {attack:?}"
+    );
+
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env("setmetatable(_ENV, nil)", &env_a);
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
+        .unwrap();
+    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert!(
+        attack.is_err(),
+        "clearing the env metatable must refuse, got {attack:?}"
+    );
+}
+
+#[test]
+fn legitimate_metatable_and_library_use_still_works_in_env() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        local mt = { __index = {
+            greet = function(self) return "hi " .. self.name end
+        } }
+        local obj = setmetatable({ name = "kasir" }, mt)
+        probe_greet = obj:greet()
+        probe_mt_same = getmetatable(obj) == mt
+        probe_format = string.format("%s-%d", "x", 7)
+        probe_concat = table.concat({1, 2, 3}, "-")
+        probe_floor = math.floor(9.7)
+        probe_upper = ("abc"):upper()
+        probe_utf8 = utf8.len("abc")
+        probe_os_type = type(os.time)
+        probe_lib_mt = getmetatable(string)
+        probe_str_mt = getmetatable("")
+        probe_env_mt = getmetatable(_ENV)
+        local n = 0
+        for _ in pairs(string) do n = n + 1 end
+        probe_pairs = n
+        function validate_order() return {} end
+        "#,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.get::<_, String>("probe_greet").unwrap(), "hi kasir");
+    assert!(env.get::<_, bool>("probe_mt_same").unwrap());
+    assert_eq!(env.get::<_, String>("probe_format").unwrap(), "x-7");
+    assert_eq!(env.get::<_, String>("probe_concat").unwrap(), "1-2-3");
+    assert_eq!(env.get::<_, i64>("probe_floor").unwrap(), 9);
+    assert_eq!(env.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env.get::<_, i64>("probe_utf8").unwrap(), 3);
+    assert_eq!(env.get::<_, String>("probe_os_type").unwrap(), "function");
+    assert_eq!(env.get::<_, String>("probe_lib_mt").unwrap(), "protected");
+    assert_eq!(env.get::<_, String>("probe_str_mt").unwrap(), "protected");
+    assert_eq!(env.get::<_, String>("probe_env_mt").unwrap(), "protected");
+    assert!(env.get::<_, i64>("probe_pairs").unwrap() > 5);
+    assert!(
+        lua.validate_order_in_env(&env, &[], 0, "USD")
+            .unwrap()
+            .is_empty()
+    );
+}

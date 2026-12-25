@@ -51,6 +51,10 @@ end
   instruction limit.
 - Restricted `os` table retains read-only time access (`os.date`, `os.time`, `os.clock`) while stripping execution capabilities.
 - Safe libraries preserved: `math`, `string`, `table`, `pairs`, `ipairs`, `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`.
+- Shared library tables (`string`, `table`, `math`, `utf8`, restricted `os`) are read-only
+  proxies and the string/plugin-env metatables are protected, so one plugin cannot rewrite
+  another plugin's standard library or hooks through shared tables (PLG-04);
+  `getmetatable`/`setmetatable` remain available for plugin-local tables.
 
 ## Tests
 

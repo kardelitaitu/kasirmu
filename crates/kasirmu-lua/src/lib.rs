@@ -21,6 +21,13 @@ next: none — crate stable | perf: N/A
 //!   (read-only); `os.execute`, `os.remove`, `os.rename`, `os.exit` are nil
 //! - **Allowed**: safe `math`, `string`, `table`, `pairs`, `ipairs`,
 //!   `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`
+//! - **Read-only shared libraries**: `string`, `table`, `math`, `utf8`,
+//!   and the restricted `os` are read-only proxies. Every plugin
+//!   resolves the same library tables through its `_ENV` chain
+//!   (PLG-04), so a writable table would let one plugin rewrite
+//!   another plugin's standard library. `getmetatable`/`setmetatable`
+//!   stay available for plugin-local tables; the string metatable
+//!   and each plugin env's metatable are protected.
 //! - **Instruction limit**: scripts are aborted after 100 000 Lua
 //!   instructions to prevent infinite loops.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
@@ -187,6 +194,62 @@ impl LuaRuntime {
             globals
                 .set("os", safe_os)
                 .map_err(|e| LuaError::Init(e.to_string()))?;
+
+            // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
+            // `__index` to these globals, so every plugin resolves
+            // `string`/`table`/`math`/`utf8`/`os` to the SAME tables:
+            // measured, plugin A assigning `string.format = evil`
+            // (or reaching the table via
+            // `getmetatable("").__index`) rewrote plugin B's standard
+            // library. A `__newindex` guard on the real tables would
+            // not stop that — it only fires for ABSENT keys, and
+            // `format` already exists — so each library is replaced
+            // by an empty read-only proxy whose `__index` is the real
+            // table. The proxy metatable is protected
+            // (`__metatable`), so `getmetatable` cannot hand back the
+            // real table, and `__pairs` iterates through a closure
+            // because the stock iterator state IS the real table.
+            // The string metatable's `__index` is repointed at the
+            // proxy (so `("x"):upper()` still resolves) and protected
+            // the same way. `getmetatable`/`setmetatable` themselves
+            // stay available: plugin-local tables are a legitimate
+            // pattern, and every shared table a plugin can reach is
+            // now either a proxy or protected.
+            lua.load(
+                r#"
+                local next, error = next, error
+                local setmetatable, getmetatable = setmetatable, getmetatable
+                local function readonly(real)
+                    local proxy = {}
+                    setmetatable(proxy, {
+                        __index = real,
+                        __newindex = function()
+                            error("attempt to modify a read-only sandbox library table")
+                        end,
+                        __metatable = "protected",
+                        __pairs = function()
+                            local key
+                            return function()
+                                local value
+                                key, value = next(real, key)
+                                return key, value
+                            end
+                        end,
+                    })
+                    return proxy
+                end
+                string = readonly(string)
+                table = readonly(table)
+                math = readonly(math)
+                utf8 = readonly(utf8)
+                os = readonly(os)
+                local string_mt = getmetatable("")
+                string_mt.__index = string
+                string_mt.__metatable = "protected"
+                "#,
+            )
+            .exec()
+            .map_err(|e| LuaError::Init(e.to_string()))?;
         }
 
         // Instruction limit hook: interrupts scripts after INSTRUCTION_LIMIT operations
@@ -225,7 +288,24 @@ impl LuaRuntime {
     /// own `_ENV` table so plugins cannot overwrite one another's globals. The
     /// environment should chain `__index` to the sandboxed globals so standard
     /// libraries still resolve.
+    ///
+    /// The isolation contract is enforced here, at the crate boundary,
+    /// not left to the caller: `_G` is pointed at the plugin's own env
+    /// (otherwise `_G` resolves through the `__index` chain to the
+    /// shared globals, and `_G.validate_order = ...` hijacks the
+    /// global hook), and the env metatable is protected (otherwise
+    /// `getmetatable(_ENV).__index` hands the plugin the shared
+    /// globals table itself, and `setmetatable(_ENV, ...)` can break
+    /// the chain later loads in the same env rely on). Both were
+    /// measured escapes before this hardening.
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
+        env.set("_G", env.clone())
+            .map_err(|e| LuaError::Script(e.to_string()))?;
+        if let Some(env_mt) = env.get_metatable() {
+            env_mt
+                .set("__metatable", "protected")
+                .map_err(|e| LuaError::Script(e.to_string()))?;
+        }
         let sandbox_code = wrap_sandbox(code);
         self.lua
             .load(&sandbox_code)
