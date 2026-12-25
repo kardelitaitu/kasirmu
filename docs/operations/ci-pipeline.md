@@ -161,6 +161,8 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | API reference surface | `ci-docs-drift` | Required | `check.sh` (api surface) — the page against both `generate_handler!` registries: registered-not-listed, listed-not-registered, listed-and-nonexistent, and wrong availability marker. Added 2026-09-29 with the page repair (gates.json `api-surface`) |
 | Docs dead references | `ci-docs-drift` | Required | `check.sh` (docs dead refs) — **flipped to blocking 2026-09-25 (C62)** once the last 9 findings were cleared to 0, and the CI step dropped `continue-on-error` in the same change; gates.json `dead-refs` records the flip condition and how it was met |
 | Plan citations | `static-gates` | Required | `check.sh` (plan citations) — open rows in `docs/plans/_active` cite repo paths as receipts; a renamed/deleted path expires the row. Historical or to-be-created citations carry a counted `plan-citation: ok` pragma. Ungated job on purpose: the rename that stales a citation sits outside the docs path router |
+| Shell size ratchet | `static-gates` | Required | `check.sh` (shell size ratchet) — bridge/desktop/mobile command ceilings (policy E); shell raises only paired with bridge extraction |
+| Sync serde-default budget | `static-gates` | Required | `check.sh` (sync serde-default budget) — per-file `#[serde(default)]` ceilings in non-test `platform/sync/src`, the silent-success class; increase or new file fails |
 | ADR status drift | `static-gates` | Required | `check.sh` (adr status drift) |
 | Website route links | `static-gates` | Required | `check.sh` (site links) |
 | Windows config drift | `static-gates` | Required | `check.sh` (windows config) |
