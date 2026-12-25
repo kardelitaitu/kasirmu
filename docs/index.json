@@ -18411,7 +18411,7 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo cashier check json pos run scripts tag version yml",
+   "keywords": "cargo cashier gate json pos run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {

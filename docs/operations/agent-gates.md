@@ -3314,7 +3314,7 @@ $ TEMP=<repo>/target/.tmp-check  python scripts/verify/verify-agents-mirrors.py 
   count line: 39 green = 31 CAUGHT + 8 CLEAN; 1 red; exit 1
 ```
 
-`scripts/check.sh:446-448` sets `TMP` and `TEMP` to `$PWD/target/.tmp-check`. The mirrors
+`scripts/check.sh:480` sets `TMP` and `TEMP` to `$PWD/target/.tmp-check`. The mirrors
 self-test builds its fixtures with `tempfile.TemporaryDirectory()`, so under the matrix those live
 **inside the checkout**, and `committed_hook_text` runs `git show HEAD:.githooks/pre-commit` with
 `cwd=<fixture>`. Git walks UP from its cwd, so instead of failing it answered with the REAL

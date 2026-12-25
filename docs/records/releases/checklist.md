@@ -56,7 +56,7 @@
 
 - [ ] All CI jobs pass — `dev-ci.yml` jobs are `changes` (path router),
       `website`, `rust-fmt` (cargo fmt --check, in a job of its own so a
-      formatting nit reports in ~20s), `cli-build` (release CLI build + black-box suite, ubuntu/macos/windows matrix), `cargo-check` (runs cargo check with
+      formatting nit reports in ~20s), `cli-build` (release CLI build + black-box suite, ubuntu/macos/windows matrix), `cli-build-gate` (matrix aggregator), `cli-build-gate` (aggregator grading the matrix under the required "CLI Build" context), `cargo-check` (runs cargo check with
       all targets and all features), `cargo-clippy` (runs cargo clippy across
       the workspace with all targets and denies warnings; added 2026-09-25 by
       C25 — the old text here said clippy was local-only and not a CI step,
