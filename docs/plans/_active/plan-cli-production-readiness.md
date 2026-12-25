@@ -439,7 +439,7 @@ result in the progress ledger below in the same commit.
 
 1. Every command in §6 has its tests and has run its acceptance block.
 2. `cargo test -p kasirmu-cli`, clippy `-D warnings`, and `cargo fmt --check` are green.
-3. `--help` lists the new commands; README and `EXTENDING.md` agree with the code.
+3. `--help` lists the new commands; the crate `README.md` agrees with the code. (`EXTENDING.md`, cited when this plan was written, is no longer in the tree — the README is the CLI contract document.)
 4. JSON output for every read lane is covered by a black-box test.
 5. `migrate --check` is wired into a CI/release check (or explicitly documented as
    manual).
