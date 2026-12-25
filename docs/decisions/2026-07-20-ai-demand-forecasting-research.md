@@ -195,7 +195,7 @@ When implemented:
 
 > **Path note (2026-10-11).** The two `crates/oz-core/...` citations above were the pre-rebrand
 > crate name; the crate is `kasirmu-core`. Both targets exist at the corrected paths
-> (`crates/kasirmu-core/src/export/mod.rs`, `crates/kasirmu-core/src/db/reports.rs`). Also worth
+> (`crates/kasirmu-core/src/export.rs`, `crates/kasirmu-core/src/db/reports.rs`). Also worth
 > knowing for anyone reading this as live intent: the deferred model itself is still deferred, but
 > a narrow prototype shipped — `Store::category_forecast` (ADR #37,
 > `docs/decisions/2026-08-11-adr37-product-popularity-index.md`), a linear least-squares fit with

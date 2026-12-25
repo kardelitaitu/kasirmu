@@ -76,8 +76,8 @@ TMP_ENV = ("TMPDIR", "TMP", "TEMP")
 #: Grandfathered unmarked-heading counts, measured 2026-12-25. The ratchet
 #: only tightens: growth means a new statusless heading, shrinkage means
 #: normalization happened and the baseline drops in the same commit.
-UNMARKED_H2_BASELINE = 1
-UNMARKED_H3_BASELINE = 38
+UNMARKED_H2_BASELINE = 0
+UNMARKED_H3_BASELINE = 22
 
 _STATUS_VOCAB = ("REOPENED", "PARTIALLY REMEDIATED", "REMEDIATED IN PART",
                  "PARTLY MITIGATED", "PARTIAL", "OPEN", "FIXED", "CLOSED",

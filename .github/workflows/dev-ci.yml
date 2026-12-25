@@ -800,7 +800,7 @@ jobs:
       # kasirmu-bridge was excluded from 2026-09-27 because llvm-cov ABORTS
       # on any failing test and one in-flight bridge test failure cost the
       # whole report. The bridge suite is green and bridge now carries a
-      # floor (58.1, measured 60.18 twice identical 2026-12-25 -- see
+      # floor (63.5, measured 65.58 twice identical 2026-12-25 -- see
       # _measured_bridge_2026_12_25 in scripts/coverage-floors.json), so the
       # exclusion is removed: excluding a floored crate would grade nothing.
       # Bridge carries no PG-gated case (0 files under crates/kasirmu-bridge

@@ -6,6 +6,8 @@ This document specifies the standard operating procedure for upgrading kasir.mu 
 
 ---
 
+> Scope: this procedure applies once a signed multi-platform release exists. v0.0.43 is macOS-only (unsigned arm64 DMG + checksum), with no updater manifest and no Windows rollback installer.
+
 ## 1. Cryptographic Signature & Manifest Verification
 
 All automated updates and release installers are signed with an Ed25519 Minisign key before distribution. The public key is embedded at `apps/desktop-tauri/tauri.conf.json` under `plugins.updater.pubkey`.

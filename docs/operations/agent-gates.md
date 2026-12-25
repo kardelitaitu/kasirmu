@@ -102,7 +102,7 @@ Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --a
 
 ## What CI actually runs
 
-Six live workflows — re-derive with `ls .github/workflows/*.yml`, never quote this list:
+Seven live workflows — re-derive with `ls .github/workflows/*.yml`, never quote this list:
 
 | Workflow | Triggers |
 |---|---|
@@ -112,10 +112,11 @@ Six live workflows — re-derive with `ls .github/workflows/*.yml`, never quote 
 | `website.yml` | `push` to `main` filtered to `website/**`, `prototypes/**`, `scripts/release/wrangler-deploy.sh` and the workflow file itself, plus `workflow_dispatch` |
 | `docker-digest-drift.yml` | `schedule` (Monday 05:00 UTC), `workflow_dispatch` — advisory: it **opens an issue** on pin drift rather than failing a branch, because the pinned images use moving tags and drift is expected. Restored 2026-10-24 (`54d877434`) after seven pins rotted for two months with nothing alerting |
 | `website-visual-baselines.yml` | `workflow_dispatch` only — manual Linux visual-regression baseline generator; uploads an artefact for human review, never commits, not a merge gate |
+| `cli-package-dev.yml` | `workflow_dispatch` only — manual unsigned CLI packaging proof, internal artifact, never a release asset |
 
 Everything else lives in `.github/workflows/attic/` as inert `.bak`. A push to `main` runs CI, deploys the backend (`northflank-deploy`) and deploys the site; a push to a non-`main` branch runs nothing.
 `dev-ci.yml` jobs (21): `changes`, `website`, `rust-fmt`, `cargo-check`, `migration`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `release-bridge-test` (push-only, desktop bridge tests in release profile), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`.
-`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes seven: `migration`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `rust-doc`, `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, `docker-digest-drift.yml`, and `website-visual-baselines.yml` one each — the six files together are the live set that `scripts/verify/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
+`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes seven: `migration`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `rust-doc`, `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, `docker-digest-drift.yml`, `website-visual-baselines.yml`, and `cli-package-dev.yml` one each — the seven files together are the live set that `scripts/verify/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
 `rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
 `scripts/verify/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else is ungraded prose that can go stale silently (`docs/operations/agent-gates.md` IS in `PROSE_FILES` for other mirror checks at `scripts/verify/verify-agents-mirrors.py:259`, just not in `JOB_PROSE_FILES`). This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
 
@@ -3539,7 +3540,7 @@ behaviour and is why one missing module reads as three red gates.
 With it, the same three report:
 
 ```
-verify-workflow-syntax: OK — 6 live workflow(s) parse and declare jobs.
+verify-workflow-syntax: OK — 7 live workflow(s) parse and declare jobs.
 verify-release-workflow: release.yml validates (pins, paths, inventory, signing guard, ordering, privileges)
 verify-selftest-sweep: OK — 99 self-test(s) across 102 checker(s); 3 declare none and were skipped.
 ```

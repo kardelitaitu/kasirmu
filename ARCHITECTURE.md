@@ -22,7 +22,7 @@ codebase from a flat monolith to the modular architecture described below.
 - **Offline First** — POS works without internet. Cloud is optional, sync is eventual.
 - **Modular** — Every feature is a self-contained module with its own backend + frontend.
 - **Rust First** — Core business logic, database, and API are all Rust.
-- **Multi-Platform** — Pilot-promised: Windows, macOS, Android tablet (signed; ADR-79 G7.2/G7.3). Linux is built/published for developers/operators with no pilot promise. iOS/iPad is out for beta (ADR-79 G7.1): no build, TestFlight track or support promise. Canonical matrix: ADR-79 D-PLATFORM.
+- **Multi-Platform** — Pilot-promised (target signed shape, ADR-79 G7.2/G7.3): Windows, macOS, Android tablet; v0.0.43 publishes only an unsigned macOS arm64 DMG. Linux is built for developers/operators, not published in v0.0.43, with no pilot promise. iOS/iPad is out for beta (ADR-79 G7.1): no build, TestFlight track or support promise. Canonical matrix: ADR-79 D-PLATFORM.
 - **Feature Toggle System** — Modules are enabled/disabled at runtime.
 - **Multi-Store Ready** — Architecture supports single store, multi-store, and franchise.
 - **Sync Ready** — Offline-first with eventual consistency.

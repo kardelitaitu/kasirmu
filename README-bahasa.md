@@ -52,8 +52,8 @@ tidak pernah memotong hasil penjualan Anda.
 
 | Platform | Status |
 |---|---|
-| **Windows 10/11** | Siap produksi |
-| **macOS** | Pilot — sudah ditandatangani dan dinotarisasi |
+| **Windows 10/11** | Mesin siap produksi; **tidak ada installer Windows pada v0.0.43** |
+| **macOS** | Pilot (Apple Silicon) — DMG v0.0.43 diterbitkan **tanpa tanda tangan dan tanpa notarisasi**; Gatekeeper akan memberi peringatan saat pertama dibuka |
 | **Tablet Android** | Pilot — APK bertanda tangan (sideload / closed track), sudah dikembangkan dan masih dalam pengujian |
 | **Linux** | Dibangun untuk developer dan operator; tanpa janji dukungan merchant |
 | **iOS / iPad** | Di luar beta |

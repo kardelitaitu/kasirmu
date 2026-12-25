@@ -6,8 +6,8 @@
 
 ## Installation
 
-1. Download the latest release from GitHub Releases
-2. Run the installer (Windows: `.msi`, Linux: `.AppImage`)
+1. Download v0.0.43 from GitHub Releases: the macOS arm64 `.dmg` (+`.sha256`) — unsigned and not notarized, Gatekeeper will warn. No Windows, Linux or Android installer is attached to this release.
+2. Open the DMG and install the app
 3. On first launch, follow the setup wizard to:
    - Set store name, currency, and tax settings
    - Create the owner account (username + PIN)

@@ -52,10 +52,10 @@ kafe, dan restoran.*
 
 | Platform | Status |
 |---|---|
-| **Windows 10/11** | Production-ready |
-| **macOS** | Pilot — signed and notarized |
-| **Android tablet** | Pilot — signed APK (sideload / closed track), developed and still in testing |
-| **Linux** | Built for developers and operators; no merchant-support promise |
+| **Windows 10/11** | Production-ready engine; **no Windows installer is attached to v0.0.43** |
+| **macOS** | Pilot (Apple Silicon) — v0.0.43 DMG published **unsigned and not notarized**; Gatekeeper will warn on first launch |
+| **Android tablet** | Pilot — signed APK via sideload/closed track only, still in testing; **not attached to the v0.0.43 release** |
+| **Linux** | Developer/operator build only; **no Linux package in v0.0.43**, no merchant-support promise |
 | **iOS / iPad** | Out for beta |
 | **Current release** | **v0.0.43** |
 
@@ -110,7 +110,7 @@ lives in [`README-technical.md`](./README-technical.md) and
 - **13,000+ Rust test functions** and **900+ frontend test files**, with
   per-crate coverage floors enforced in CI
   ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json);
-  workspace line coverage measured 73.9% on 2026-09-27).
+  per-crate floors and measurement protocol in that file).
 - **Invariants at the type and database layer:** `Money` is an `i64` of
   minor units, all writes run in explicit transactions, and pre-commit
   gates check formatting, schema drift, and staged-crate compilation.
@@ -135,7 +135,9 @@ zero-compute cloud. Next is Phase 8, a full financial ledger.
   pilot cohort, not yet production-proven at scale; the Android APK is
   developed and signed, but still needs more testing before a production
   promise. Linux has no pilot or merchant-support promise, iOS/iPad is out
-  for beta, and the `kasir` CLI is internal-only.
+  for beta, and the `kasir` CLI is internal-only. v0.0.43 publishes only
+  the unsigned macOS arm64 DMG (+checksum); Windows, Android and Linux
+  builds are not attached and there is no auto-update in this build.
 - **No full accounting ledger yet:** revenue, COGS, gross profit, shift
   cash tracking, and purchase history exist; chart of accounts and journal
   entries arrive with Phase 8.

@@ -118,7 +118,7 @@ Release notes: see docs/releases/CHANGELOG-0.0.34.md (reviewed before tagging).
 
 ## [0.0.33] — 2026-08-31
 
-Release notes: see [docs/releases/CHANGELOG-0.0.33.md](docs/releases/CHANGELOG-0.0.33.md) (reviewed before tagging).
+Release notes: see docs/releases/CHANGELOG-0.0.33.md (reviewed before tagging; file not retained in tree).
 
 ---
 

@@ -107,7 +107,7 @@ function stem(w) {
   return w;
 }
 
-const MUST_INDEX = ['pause', 'resume', 'specta', 'envelope', 'quota', 'sideload'];
+const MUST_INDEX = ['pause', 'resume', 'specta', 'envelope', 'quota', 'sideload', 'refund', 'bindings'];
 
 function bodyKeywords(rel, text, title, headings, cls) {
   const k = keywordK(cls, text.split('\n').length);

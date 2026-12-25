@@ -675,3 +675,36 @@ committing the three stale UI test edits the currency-door round had left dirty
 change. This is the item round 154 recorded as "NOT met"; it is met now, on today's tree, and the only
 item still uncertified is the full `scripts/check.sh` at a quiet tree (other lanes were dirty again
 when this run started).
+
+## Freeze-successor decision brief (2026-12-26, doc auditor)
+
+Decision needed before 2026-12-31: what governs the tree from 2027-01-01,
+and retroactively what governed 2026-12-25→31 given v0.0.43 merged inside
+the v0.0.42 freeze window. This is distinct from the ADR-79 G6.1 pilot
+cloud-schema freeze, which does not expire on Dec 31.
+
+Options: A. Successor freeze declaration for v0.0.43 to pilot entry
+(recommended, with correction-forward note recording the 0.0.42
+declaration superseded in fact on 2026-12-25, five invariants and P0–P3
+triage carried unchanged, evidence re-baselined at 0.0.43, G6.1 stated
+unaffected, parked items O-M68/O-M69/§11CR and the unmet quiet-tree
+check.sh criterion dispositioned explicitly). B. Extend/relabel existing
+window correction-forward (cheapest, rewrites a declared record).
+C. Close at Dec 31 with window-close report, govern January by beta plan
+alone. D. Let it lapse undocumented — rejected.
+
+Doc-ready successor header: "This declaration succeeds
+docs/operations/freeze-declaration-0.0.42.md. That declaration froze
+feature development and scope additions for v0.0.42 over 2026-12-15 →
+2026-12-31; it was superseded in fact when v0.0.43 merged on 2026-12-25,
+inside its own window. The maintainer therefore re-declares the freeze
+against v0.0.43 from the date of this document until pilot entry, on the
+same five invariants (schema, money, database writes, IPC parity,
+contract ladder) and the same P0–P3 triage matrix. Evidence figures are
+measured against v0.0.43 and do not inherit the v0.0.42 readings. The
+pilot cloud PostgreSQL schema remains frozen under ADR-79 G6.1 until the
+incremental migration series exists; this declaration neither lifts nor
+extends that freeze. Items parked past 2026-12-31 under the prior
+declaration remain parked until separately ruled on."
+
+Ruling owed by the maintainer; this brief frames it, it does not decide.

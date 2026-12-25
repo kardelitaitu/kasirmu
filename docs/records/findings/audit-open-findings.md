@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 17 partial H2, 2 open + 8 partial H3; 1 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=17 h2-closed=515 h2-other=35 h2-unmarked=1 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 17 partial H2, 3 open + 12 partial H3; 0 H2 / 22 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=17 h2-closed=515 h2-other=36 h2-unmarked=0 h3-open=3 h3-partial=12 h3-closed=78 h3-other=9 h3-unmarked=22 -->
 
 ---
 
@@ -784,7 +784,7 @@ KDS unit suites 875 passed (71 files) after the change.
   wait strict, which turned 32 tests red for stale markers (`.warehouse` never
   renders) and was corrected to the tolerant wait the file had.
 
-### Acceptance
+### Acceptance — VERIFIED
 
 `cd ui && npm run e2e -- --build` (run-e2e.mjs, `VITE_DEV_TOOLBAR=0`) →
 **612 passed, 0 failed, exit 0** on 2026-12-24. The 2-worker default remains
@@ -1716,7 +1716,7 @@ must run the filter**, not a function that happens to read the same data. One ad
   different tips inside twenty minutes because the tree is shared and moving, so cite it only with its
   minute and its tip. This belongs to `apps/mobile-tauri`, not to this lane.
 
-### Dated correction (2026-09-20, 13:53 +07) — GI-1's note half is closed, and the `ci` keys were the true half
+### Dated correction (2026-09-20, 13:53 +07) — GI-1's note half is closed, and the `ci` keys were the true half — PARTIAL
 
 **The finding reproduced exactly, a week after it was filed.** Re-ran GI-1's pattern
 (`local[- ]only|no ci key` matched against `_note`, restricted to records that also carry a `ci` key)
@@ -1801,7 +1801,7 @@ Re-measured each finding against the current tree (tip `0b11d9246`, 149 gates in
   Self-test case 10 in `verify-ipc-parity.py` guards this invariant, asserting that unsuffixed entries are
   dropped while all 24 allowlisted entries match the collector filter. The invariant remains unbroken.
 
-### Dated correction (2026-10-27) — GI-7's F-TWO is closed; the empty-corpus green now refuses
+### Dated correction (2026-10-27) — GI-7's F-TWO is closed; the empty-corpus green now refuses — PARTIAL
 
 **Re-measured by reproducing it, not by reading the code.** A throwaway root was built from
 HEAD blobs — `scripts/verify-scoped-reads.py`, `scripts/ipc-parity-allowlist.json` and the
@@ -1840,7 +1840,7 @@ therefore **one open, four closed**, not the two-of-five this entry last recorde
 No workflow and no `scripts/check.sh` line was edited by this pass; nothing
 outside this file was edited.
 
-### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance
+### Dated addition (2026-12-22, 20:40 +07) — GI-5's mechanism is now checked, not just its one instance — PARTIAL
 
 The 2026-11-06 census repaired the `doc-uniqueness` INSTANCE by adding the steps to
 `dev-ci.yml#static-gates` (the wiring commit is `9b0fed0c6`, which is why
@@ -2109,7 +2109,7 @@ mechanism note, not a defect, and is unchanged.
 
 ---
 
-### Dated correction (2026-09-13, 14:18) — the three-command-line table above is now history, not a standing defect
+### Dated correction (2026-09-13, 14:18) — the three-command-line table above is now history, not a standing defect — CLOSED
 
 The row that said strict unknown-argument handling was "being added right now, outcome
 deliberately not recorded" can be closed against measured exits: `7b4c2bc5a` and
@@ -2139,7 +2139,7 @@ both outside this session’s authority, recorded here rather than done.
 and emits a 62-byte line identical to a real run — index-bound, a different class).
 
 
-### Dated correction (2026-09-13, 14:47) — F-2 and its wrong-shape sibling are closed in `verify-scoped-reads.py`
+### Dated correction (2026-09-13, 14:47) — F-2 and its wrong-shape sibling are closed in `verify-scoped-reads.py` — CLOSED
 
 `4d103182c` (158/3, one file, `973 → 1125` lines) put a `require_allowlist_shape()` guard between
 reading the parsed JSON and any `.get` on it, refusing when the object it wanted — a JSON object
@@ -2163,7 +2163,7 @@ commit); and `--shell ''`, which exits 0 printing `clean for .` because with no 
 there is no key to require. The last is the same class one level further in: a refusal needs a
 named section before the shape question exists.
 
-### Dated correction (2026-09-13, 15:00) — the UTF-16 cell above is closed, and my own count corrected
+### Dated correction (2026-09-13, 15:00) — the UTF-16 cell above is closed, and my own count corrected — CLOSED
 
 `dd4888194` (58/2, one file) added `AllowlistUndecodable` as a subclass of the existing
 `AllowlistUnreadable` with one `except UnicodeDecodeError` arm placed *after* `JSONDecodeError`
@@ -2196,7 +2196,7 @@ received ""…` line and no `clean` anywhere in the output where HEAD exited **0
 `568 production file(s) graded`, `--shell desktop` exit 0 and `--shell desktop --shell tablet`
 exit 1 on the pre-existing tablet violations, so neither path regressed.
 
-### Dated correction (2026-09-13, 16:15) — `coverage_top.py` is closed, and the worker corrected *my* diagnosis of it
+### Dated correction (2026-09-13, 16:15) — `coverage_top.py` is closed, and the worker corrected *my* diagnosis of it — CLOSED
 
 `dfb3e10e9` (36/2, one file) names `encoding="utf-8"` at the open and refuses with one `UNREADABLE:`
 line. Director-measured on the committed blob at 16:12: a real UTF-16 JSON file now exits **1** with
@@ -2254,7 +2254,7 @@ forcing the race (hold the file open, or point the parser at a path that denies 
 than by an absence of crashes in a quiet tree. A green here proves nothing; mechanism 9 with the
 receipt inverted.
 
-### New finding (2026-09-13, 20:47) — the census step is labelled informational and is not
+### New finding (2026-09-13, 20:47) — the census step is labelled informational and is not — OPEN
 
 `.github/workflows/dev-ci.yml:338-339` (read at 20:46):
 
@@ -2527,7 +2527,7 @@ since the flag is today an inert alias.
 **Standing rule, restated where it will hurt:** before asserting a file contains a value, grep the file
 in the same breath as writing the sentence. Two of my four retracted numbers tonight were about
 *structure* I had looked at and *values* I had not.
-### Dated correction (2026-09-13, 22:55) — the ninth gate: an api layer that resolves to nothing no longer grades clean
+### Dated correction (2026-09-13, 22:55) — the ninth gate: an api layer that resolves to nothing no longer grades clean — CLOSED
 
 `2fabafb78b` (252/9), `scripts/verify-scoped-reads.py` only — the residual the eighth gate named, closed
 in the same fence. Verified by me at 22:52: numstat **one file**; allowlist still `e5663346ef`; default
@@ -2678,7 +2678,7 @@ a busy-rename lock collision, the exact case the ftl file says must never leave 
 so a hole in the walked corpus is a shorter walk, not a refusal. Each is real; (1) is the cheapest to
 follow next because it is a small file that already has an `AllowlistUndecodable` precedent.
 
-### Dated corrections (2026-09-13, 20:30) — the live-writer race, and the same class in a fifth gate
+### Dated corrections (2026-09-13, 20:30) — the live-writer race, and the same class in a fifth gate — CLOSED
 
 **The 19:45 finding is closed by `4d1a85b15`** (20:28, `scripts/verify-ftl-orphans.py`, 186/7 — one
 file). A locale file that cannot be *read* is now routed instead of crashing: `PermissionError`
@@ -2760,7 +2760,7 @@ mutation: reverting `l10nErrorMessage(e, l10n, 'sync-conflicts-load-failed')` to
 reddens exactly one test (the load-path case) and the file was restored byte-identically
 (`3e9d5e7e5e` before and after).
 
-### Dated correction (2026-09-13, 19:28) — the hollow-root census finding is closed by `ef2058f28`
+### Dated correction (2026-09-13, 19:28) — the hollow-root census finding is closed by `ef2058f28` — CLOSED
 
 `ef2058f28` (38/1, one file) adds a `hollow_root_reason()` gate on the `LOCALES` surface. Proven by
 me on the committed tree, not on the report: run from outside any repository `--census` now exits
@@ -4624,7 +4624,7 @@ residue. A PG test must put two tenants on the same barcode/email and observe bo
 `migrations_tests.rs:1841` EXISTS-only shape is the test gap this ruling closes). This is a schema migration,
 so freeze §4 keeps it out of the 0.0.42 window; the entry stays OPEN until the migration lands.
 
-## How to close these
+## How to close these — OBSERVATION
 
 Each finding's original remediation guidance lives in git history under
 `audit/<NN>-<slug>.md` (the file was consolidated into this document; the
@@ -5397,7 +5397,7 @@ Not repaired in this entry, by design: all three files, and the module layout th
 
 The docs-auditor half of this class is already repaired: `check-api-surface.py` read only `src/lib.rs` and reported `registered desktop=0 tablet=0` with 527 discrepancies; it now walks the tree and refuses (exit 2) when no file holds the macro — commit `44eece7b5`. Re-derive the remaining set with `grep -rn 'src/lib.rs' apps/desktop-tauri/tests/ apps/mobile-tauri/tests/`.
 
-### 2026-12-10 (later) — TEST HALF REPAIRED, uncommitted in the working tree
+### 2026-12-10 (later) — TEST HALF REPAIRED, uncommitted in the working tree — PARTIAL
 
 **State: repaired and verified, NOT committed** — the ledger was clean and the three test files were
 unowned, so the repair landed in the working tree without racing the split lane; it must travel in the
@@ -6134,7 +6134,7 @@ pre-existing ones, bounded in the round-16 entry above.
 
 **CLOSED 2026-12-12 in `a0d7b3e84`** — `fix(modules-settings): write the settings upsert inside a rusqlite transaction`, 2 files, +88/-1. `set` now opens `let tx = self.ns.conn().unchecked_transaction()?;`, rebuilds `NamespacedStore` over `Store::new(&tx)` with this module's own manifest grants, executes the UPSERT against `ns.own()`, treats `rows == 0` as a rolled-back `SettingsError::validation` ("the settings write matched no row"), and commits with `tx.commit()?;`. A source pin `set_writes_inside_a_transaction` (`modules/settings/src/repository_tests.rs:174-196`) refuses the two regressions — dropping the transaction, or dropping the commit (which would silently roll the write back on drop). Verified at the repair: `cargo test -p modules-settings` 23 passed / 0 failed + 1 doctest, and again on 2026-12-17 round: same green. **Two things stay open and are deliberately not closed by this repair:** the MSL-5 hazard that this door writes a deny-listed credential in cleartext (`known_hazard_set_writes_a_deny_listed_credential_in_cleartext` still pins it), and zero production callers of `SettingsRepository`/`SettingsService` — the door is still dormant. The historical body below is preserved as filed.
 
-### Original body (filed 2026-12-10 round 16)
+### Original body (filed 2026-12-10 round 16) — OBSERVATION
 
 `SettingsRepository::set` (`modules/settings/src/repository.rs:105-113` at filing) runs its `INSERT … ON CONFLICT … DO UPDATE` in autocommit, outside any rusqlite transaction, and reads no rows-affected count. It is the second and last write door in `modules/` that is not transaction-scoped.
 
@@ -6544,7 +6544,7 @@ counts as declaring also matches the sweep's `DECLARES_RE` (measured, the skew s
 
 **Reachability, stated honestly:** the guard is deliberately NOT wired into `.githooks/pre-commit` (`scripts/wtree-guard.sh:35-39`, because the claim file is per-repository, not per-agent) and no CI job runs it, so it is agent discipline only — which is exactly why its exit-0-on-empty was cheap to ship and expensive to trust: the only reader of a green `check` is the agent who skipped the step that would have made it mean anything. The census row's "a gate with no off-machine backstop" wording is now true of this one. `scripts/check.sh` is the named place for the new self-test to be wired.
 
-### Area 8's harvest, with the suspects this round did not take.
+### Area 8's harvest, with the suspects this round did not take. — OBSERVATION
 
 The `harvest-tooling` subagent's area-8 corpus is recorded here as the census in the shape MISC-AREASWEEP-CENSUS asked for: **gate → the one thing it proves**. Hooks: `.githooks/pre-commit` (8 steps, counted by `grep -c '^# ── '`, names read by `verify-agents-mirrors.py` rule 1b), `.githooks/commit-msg` (subject format over the 11 documented types), `.githooks/post-commit` (records, never enforces), `.githooks/pre-push` + `scripts/run-pre-push.py` (routes the push's diff to area gates and names each drop). Local: `scripts/check.sh` (201 steps), `scripts/release.sh`. Truthfulness: `verify-agents-mirrors.py`, `verify-ci-docs-drift.py` + `gates.json` (154 gates), `check-gate-runners.py`, `census-checker-contracts.py` (self-declared a census, not a gate, `:14-19`). i18n: `lint-i18n.sh`, `verify-bundle-parity.py`, `dedupe-ftl.py`, `verify-ftl-orphans.py`, `test-lint-i18n.sh`. Rust/signing: `verify-ipc-parity.py`, `verify-shell-registration.py`, `verify-pg-tests-ran.py`, `verify-coverage-floors.py`, `verify-architecture-boundaries.py`, `verify-quota-coverage.sh`, `scan-unwrap-panic.py`, `check-rust-doc-paths.py`, `verify-debt-markers.py`, and the four updater-signing `.mjs` files. Web: `verify-website-assets.py`, `check-seo.mjs`, `check-orphan-prototype-files.py`.
 
@@ -7431,7 +7431,7 @@ This is the exact failure D64 binding condition (a) was written to prevent, in t
 
 **Remaining risk.** The client still *forbids* nothing about a payload that omits `rounding_mode`, and the PG projection's key set is only pinned transitively (same author, same commit, no test). Extending the guard to `pg_snapshot_tax_rates` needs a PG connection, so it belongs with the PG integration lane rather than here.
 
-### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`)
+### Envelope-wide coverage (round 80, `461ec7af2` + `1b796ddea`) — CLOSED
 
 Round 79 fixed the instance; round 80 made the class mechanical. All three snapshot sections are now pinned to the wire contract: `sqlite_product_projection_carries_every_contract_field`, `sqlite_user_projection_carries_every_contract_field`, and the round-79 tax guard refactored onto the same helpers (`keys_of`, `assert_key_sets_match`). Each derives the expected key set by serializing `platform_sync::transport::*` rather than by typing names out, so a contract field with no producer fails the test.
 
