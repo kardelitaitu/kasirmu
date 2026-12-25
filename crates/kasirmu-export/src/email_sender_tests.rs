@@ -1032,3 +1032,376 @@ fn recorded_timestamps_are_parseable_rfc3339() {
         );
     }
 }
+
+// ── Report-type filtering + load/render/generate pipeline ────────────
+//
+// `filter_analytics_bundle` is the only thing standing between the
+// checkbox list and the email body: a section it fails to clear is
+// mailed to every recipient, and a section it clears wrongly is a
+// silently missing report. The pipeline tests pin the lookback window
+// arithmetic, the error wrapping, and that filtering actually reaches
+// the rendered subject/body.
+
+fn full_bundle() -> AnalyticsBundle {
+    use crate::ExportMetadata;
+    use crate::rows::*;
+    AnalyticsBundle {
+        metadata: ExportMetadata {
+            exported_at: String::new(),
+            tenant_id: String::new(),
+            store_name: "Corner Shop".into(),
+            version: String::new(),
+        },
+        daily_revenue: vec![DailyRevenueRow {
+            date: "2026-01-01".into(),
+            total_minor: 1000,
+            currency: "USD".into(),
+            sale_count: 1,
+            cogs_minor: 0,
+            gross_profit_minor: 1000,
+            gross_margin_percent: 100.0,
+            refund_minor: 0,
+            net_revenue_minor: 1000,
+        }],
+        weekly_revenue: vec![WeeklyRevenueRow {
+            week_start: "2026-01-01".into(),
+            total_minor: 1000,
+            currency: "USD".into(),
+            sale_count: 1,
+            cogs_minor: 0,
+            gross_profit_minor: 1000,
+            gross_margin_percent: 100.0,
+            refund_minor: 0,
+            net_revenue_minor: 1000,
+        }],
+        monthly_revenue: vec![MonthlyRevenueRow {
+            month: "2026-01".into(),
+            total_minor: 1000,
+            currency: "USD".into(),
+            sale_count: 1,
+            cogs_minor: 0,
+            gross_profit_minor: 1000,
+            gross_margin_percent: 100.0,
+            refund_minor: 0,
+            net_revenue_minor: 1000,
+        }],
+        top_products: vec![TopProductRow {
+            currency: "USD".into(),
+            product_id: "p1".into(),
+            sku: "SKU-1".into(),
+            name: "Widget".into(),
+            total_qty: 2,
+            total_minor: 1000,
+            cogs_minor: 0,
+            gross_profit_minor: 1000,
+            gross_margin_percent: 100.0,
+        }],
+        hourly_heatmap: vec![HourlyHeatmapRow {
+            currency: "USD".into(),
+            day_of_week: 1,
+            hour: 9,
+            total_minor: 1000,
+            sale_count: 1,
+        }],
+        category_breakdown: vec![CategoryBreakdownRow {
+            currency: "USD".into(),
+            category_id: Some("c1".into()),
+            category_name: "Gadgets".into(),
+            total_minor: 1000,
+            sale_count: 1,
+            percentage: 100.0,
+        }],
+        low_stock_alerts: vec![LowStockAlert {
+            product_id: "p1".into(),
+            sku: "SKU-1".into(),
+            name: "Widget".into(),
+            current_qty: 1,
+            threshold: 5,
+            currency: "USD".into(),
+            price_minor: 500,
+            cost_minor: 250,
+        }],
+        active_stock_alerts: vec![StockAlertEvent {
+            id: "a1".into(),
+            threshold_id: "t1".into(),
+            product_id: "p1".into(),
+            location_id: "loc1".into(),
+            current_qty: 1,
+            threshold: 5,
+            status: "active".into(),
+            triggered_at: "2026-01-01T00:00:00Z".into(),
+            acknowledged_at: None,
+            resolved_at: None,
+            acknowledged_by: None,
+            product_sku: "SKU-1".into(),
+            product_name: "Widget".into(),
+        }],
+        category_popularity: vec![CategoryPopularityRow {
+            category_id: "c1".into(),
+            category_name: Some("Gadgets".into()),
+            product_count: 1,
+            mean_score: 1.0,
+            catalog_ratio: 1.0,
+            top_products: vec![],
+        }],
+        category_forecast: vec![CategoryForecastRow {
+            category_id: "c1".into(),
+            category_name: Some("Gadgets".into()),
+            forecast_units: 3,
+            trend_per_period: 0.5,
+            recent_avg_units: 2.0,
+        }],
+    }
+}
+
+/// (daily, weekly, monthly, top, hourly, category, low, active) lengths.
+fn section_lens(bundle: &AnalyticsBundle) -> [usize; 8] {
+    [
+        bundle.daily_revenue.len(),
+        bundle.weekly_revenue.len(),
+        bundle.monthly_revenue.len(),
+        bundle.top_products.len(),
+        bundle.hourly_heatmap.len(),
+        bundle.category_breakdown.len(),
+        bundle.low_stock_alerts.len(),
+        bundle.active_stock_alerts.len(),
+    ]
+}
+
+#[test]
+fn filter_keeps_exactly_the_checked_section() {
+    // low_stock_alerts is the one checkbox governing two sections.
+    let cases: [(&str, [usize; 8]); 7] = [
+        ("daily_revenue", [1, 0, 0, 0, 0, 0, 0, 0]),
+        ("weekly_revenue", [0, 1, 0, 0, 0, 0, 0, 0]),
+        ("monthly_revenue", [0, 0, 1, 0, 0, 0, 0, 0]),
+        ("top_products", [0, 0, 0, 1, 0, 0, 0, 0]),
+        ("hourly_heatmap", [0, 0, 0, 0, 1, 0, 0, 0]),
+        ("category_breakdown", [0, 0, 0, 0, 0, 1, 0, 0]),
+        ("low_stock_alerts", [0, 0, 0, 0, 0, 0, 1, 1]),
+    ];
+    for (checked, expected) in cases {
+        let mut bundle = full_bundle();
+        filter_analytics_bundle(&mut bundle, &[checked.to_string()]);
+        assert_eq!(section_lens(&bundle), expected, "only {checked} checked");
+        // Popularity/forecast are not email sections (the builder never
+        // renders them); the filter leaves them for other consumers.
+        assert_eq!(bundle.category_popularity.len(), 1);
+        assert_eq!(bundle.category_forecast.len(), 1);
+    }
+}
+
+#[test]
+fn filter_with_no_types_checked_clears_every_email_section() {
+    let mut bundle = full_bundle();
+    filter_analytics_bundle(&mut bundle, &[]);
+    assert_eq!(section_lens(&bundle), [0; 8]);
+}
+
+#[test]
+fn filter_with_every_type_checked_keeps_everything() {
+    let mut bundle = full_bundle();
+    let all: Vec<String> = [
+        "daily_revenue",
+        "weekly_revenue",
+        "monthly_revenue",
+        "top_products",
+        "hourly_heatmap",
+        "category_breakdown",
+        "low_stock_alerts",
+        // Duplicates from a double-save are harmless.
+        "daily_revenue",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    filter_analytics_bundle(&mut bundle, &all);
+    assert_eq!(section_lens(&bundle), [1; 8]);
+}
+
+#[test]
+fn filter_unknown_or_miscased_types_match_nothing() {
+    // Matching is exact: a typo'd, miscased, or padded report type
+    // keeps no section rather than guessing. "active_stock_alerts"
+    // has no checkbox of its own — it rides on low_stock_alerts — so
+    // naming it alone clears both stock sections.
+    for types in [
+        vec!["revenue".to_string()],
+        vec!["Daily_Revenue".to_string()],
+        vec![" daily_revenue ".to_string()],
+        vec!["active_stock_alerts".to_string()],
+        vec!["".to_string()],
+    ] {
+        let mut bundle = full_bundle();
+        filter_analytics_bundle(&mut bundle, &types);
+        assert_eq!(section_lens(&bundle), [0; 8], "types {types:?}");
+    }
+    // An unknown entry alongside a real one does not poison the real one.
+    let mut bundle = full_bundle();
+    filter_analytics_bundle(
+        &mut bundle,
+        &["nonsense".to_string(), "top_products".to_string()],
+    );
+    assert_eq!(section_lens(&bundle), [0, 0, 0, 1, 0, 0, 0, 0]);
+}
+
+// ── Load / render / generate ─────────────────────────────────────────
+
+struct RecordingSource {
+    fail: bool,
+    seen: std::cell::RefCell<Option<(ExportConfig, String, String)>>,
+}
+
+impl RecordingSource {
+    fn ok() -> Self {
+        Self {
+            fail: false,
+            seen: std::cell::RefCell::new(None),
+        }
+    }
+    fn failing() -> Self {
+        Self {
+            fail: true,
+            seen: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+impl AnalyticsBundleSource for RecordingSource {
+    type Error = ExportError;
+
+    fn export_analytics_bundle(
+        &self,
+        config: ExportConfig,
+        tenant_id: &str,
+        store_name: &str,
+    ) -> Result<AnalyticsBundle, ExportError> {
+        *self.seen.borrow_mut() = Some((config, tenant_id.to_string(), store_name.to_string()));
+        if self.fail {
+            Err(ExportError::Internal("aggregate query exploded".into()))
+        } else {
+            Ok(full_bundle())
+        }
+    }
+}
+
+fn pipeline_schedule(report_types: &[&str], lookback_days: u32) -> ReportScheduleConfig {
+    ReportScheduleConfig {
+        report_types: report_types.iter().map(|s| s.to_string()).collect(),
+        lookback_days,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn load_analytics_bundle_requests_the_lookback_window_unfiltered() {
+    let source = RecordingSource::ok();
+    let schedule = pipeline_schedule(&["daily_revenue"], 7);
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let week_ago = (Utc::now() - chrono::Duration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let bundle = load_analytics_bundle(&source, &schedule, "Corner Shop").unwrap();
+    // Filtering is the render phase's job: load returns every section.
+    assert_eq!(section_lens(&bundle), [1; 8]);
+
+    let (config, tenant, store_name) = source.seen.borrow().clone().unwrap();
+    assert_eq!(config.end_date, today);
+    assert_eq!(config.start_date, week_ago);
+    assert_eq!(config.top_product_limit, 25, "ExportConfig default");
+    assert_eq!(config.low_stock_threshold, 10, "ExportConfig default");
+    assert_eq!(tenant, "", "single-tenant desktop path");
+    assert_eq!(store_name, "Corner Shop");
+}
+
+#[test]
+fn load_analytics_bundle_zero_and_overflow_lookback_mean_today() {
+    for lookback in [0, u32::MAX] {
+        let source = RecordingSource::ok();
+        let schedule = pipeline_schedule(&["daily_revenue"], lookback);
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        load_analytics_bundle(&source, &schedule, "Corner Shop").unwrap();
+        let (config, _, _) = source.seen.borrow().clone().unwrap();
+        assert_eq!(config.end_date, today, "lookback {lookback}");
+        assert_eq!(
+            config.start_date, today,
+            "lookback {lookback}: zero is today-only, overflow falls back to today"
+        );
+    }
+}
+
+#[test]
+fn load_analytics_bundle_wraps_the_source_error() {
+    let source = RecordingSource::failing();
+    let schedule = pipeline_schedule(&["daily_revenue"], 7);
+    let err = load_analytics_bundle(&source, &schedule, "Corner Shop")
+        .expect_err("a failed aggregate must surface, not render an empty report");
+    let message = err.to_string();
+    assert!(
+        message.contains("Failed to export analytics")
+            && message.contains("aggregate query exploded"),
+        "the wrap must name the phase and keep the cause; got: {message}"
+    );
+}
+
+#[test]
+fn render_report_email_filters_sections_and_labels_the_window() {
+    let schedule = pipeline_schedule(&["daily_revenue"], 7);
+    let email = render_report_email(full_bundle(), &schedule, "Corner Shop");
+    assert!(
+        email.subject.contains("Corner Shop") && email.subject.contains(" to "),
+        "subject carries store and window: {}",
+        email.subject
+    );
+    assert!(email.html_body.contains("Daily Revenue"));
+    assert!(email.text_body.contains("DAILY REVENUE"));
+    assert!(
+        !email.html_body.contains("Weekly Revenue"),
+        "an unchecked section must not reach the body"
+    );
+    assert!(!email.text_body.contains("WEEKLY"));
+}
+
+#[test]
+fn render_report_email_overflow_lookback_still_renders() {
+    let schedule = pipeline_schedule(&["daily_revenue"], u32::MAX);
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let email = render_report_email(full_bundle(), &schedule, "Corner Shop");
+    assert!(
+        email.subject.contains(&format!("{today} to {today}")),
+        "overflow lookback labels today-to-today: {}",
+        email.subject
+    );
+}
+
+#[test]
+fn generate_filtered_report_email_is_load_then_render() {
+    let source = RecordingSource::ok();
+    let schedule = pipeline_schedule(&["top_products"], 3);
+    let email = generate_filtered_report_email(&source, &schedule, "Corner Shop").unwrap();
+    assert!(email.subject.contains("Corner Shop"));
+    assert!(
+        !email.html_body.contains("Daily Revenue"),
+        "the schedule's report_types must filter the generated email"
+    );
+    let (config, _, _) = source.seen.borrow().clone().unwrap();
+    assert_eq!(
+        config.start_date,
+        (Utc::now() - chrono::Duration::days(3))
+            .format("%Y-%m-%d")
+            .to_string()
+    );
+}
+
+#[test]
+fn generate_filtered_report_email_propagates_the_load_error() {
+    let source = RecordingSource::failing();
+    let schedule = pipeline_schedule(&["daily_revenue"], 7);
+    let err = generate_filtered_report_email(&source, &schedule, "Corner Shop")
+        .expect_err("generate must not render past a failed load");
+    assert!(
+        err.to_string().contains("Failed to export analytics"),
+        "got: {err}"
+    );
+}
