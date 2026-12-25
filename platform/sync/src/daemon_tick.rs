@@ -411,10 +411,43 @@ async fn handle_pull_error(db: &DbConnection, cfg: &SyncConfig, e: SyncError) ->
     }
 }
 
+/// The transport one tick phase runs on: built from settings in
+/// production, borrowed from the harness in tests. Derefs to the
+/// transport so phase bodies are identical either way.
+enum TickTransport<'a> {
+    Owned(SyncTransport),
+    Borrowed(&'a SyncTransport),
+}
+
+impl std::ops::Deref for TickTransport<'_> {
+    type Target = SyncTransport;
+    fn deref(&self) -> &SyncTransport {
+        match self {
+            TickTransport::Owned(t) => t,
+            TickTransport::Borrowed(t) => t,
+        }
+    }
+}
+
 pub(super) async fn run_tick(
     db: &DbConnection,
     daemon_status: &Arc<RwLock<DaemonStatus>>,
     settings_sink: &SettingsChangedSink,
+) {
+    run_tick_with_transport_override(db, daemon_status, settings_sink, None).await
+}
+
+/// `transport_override` is the harness seam: production passes `None`
+/// and each phase builds its transport from settings exactly as
+/// before; tests pass a scripted [`SyncTransport`] (see
+/// `SyncTransport::scripted`) used for both phases, while the
+/// config/read phase still runs for real against the seeded DB.
+/// Mirror of the pg_daemon harness seam.
+pub(super) async fn run_tick_with_transport_override(
+    db: &DbConnection,
+    daemon_status: &Arc<RwLock<DaemonStatus>>,
+    settings_sink: &SettingsChangedSink,
+    transport_override: Option<&SyncTransport>,
 ) {
     // Phase 1: Read config + pending items from DB (blocking)
     let db_clone = db.clone();
@@ -452,20 +485,23 @@ pub(super) async fn run_tick(
             // RUST-05: fail closed — never sync through an
             // unauthenticated, timeout-less client. A construction
             // failure records the error and skips the push phase.
-            let transport = match SyncTransport::try_new(&cfg.server_url, cfg.api_key.as_deref()) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    pushed = 0;
-                    sync_error = Some(format!("transport construction failed: {e}"));
-                    tracing::error!(
-                        error = %e,
-                        "sync transport construction failed — skipping push (RUST-05 fail-closed)"
-                    );
-                    None
-                }
+            let transport = match transport_override {
+                Some(t) => Some(TickTransport::Borrowed(t)),
+                None => match SyncTransport::try_new(&cfg.server_url, cfg.api_key.as_deref()) {
+                    Ok(t) => Some(TickTransport::Owned(with_stamping_seed(db, t).await)),
+                    Err(e) => {
+                        pushed = 0;
+                        sync_error = Some(format!("transport construction failed: {e}"));
+                        tracing::error!(
+                            error = %e,
+                            "sync transport construction failed — skipping push (RUST-05 fail-closed)"
+                        );
+                        None
+                    }
+                },
             };
             if let Some(transport) = transport {
-                let transport = with_stamping_seed(db, transport).await;
+                let transport = &*transport;
 
                 // O-H19: split the backlog into ≤ MAX_BATCH_BYTES requests and
                 // push them in turn, instead of POSTing the whole queue in one
@@ -490,7 +526,7 @@ pub(super) async fn run_tick(
                 // strategy the immediate SyncEngine uses, never a blanket LWW)
                 // and stops at the first failed batch, leaving earlier batches
                 // committed and the rest queued for the next cycle.
-                let run = push_batches(db, &transport, batches.clone()).await;
+                let run = push_batches(db, transport, batches.clone()).await;
                 pushed = run.pushed;
 
                 if let Some(e) = run.error {
@@ -577,21 +613,25 @@ pub(super) async fn run_tick(
             // anchor — conflating them would skip a perfectly good pull.
 
             // RUST-05: fail closed for the pull phase as well.
-            let transport = match SyncTransport::try_new(&cfg.server_url, cfg.api_key.as_deref()) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    pulled = 0;
-                    if sync_error.is_none() {
-                        sync_error = Some(format!("transport construction failed: {e}"));
+            let transport = match transport_override {
+                Some(t) => Some(TickTransport::Borrowed(t)),
+                None => match SyncTransport::try_new(&cfg.server_url, cfg.api_key.as_deref()) {
+                    Ok(t) => Some(TickTransport::Owned(t)),
+                    Err(e) => {
+                        pulled = 0;
+                        if sync_error.is_none() {
+                            sync_error = Some(format!("transport construction failed: {e}"));
+                        }
+                        tracing::error!(
+                            error = %e,
+                            "sync transport construction failed — skipping pull (RUST-05 fail-closed)"
+                        );
+                        None
                     }
-                    tracing::error!(
-                        error = %e,
-                        "sync transport construction failed — skipping pull (RUST-05 fail-closed)"
-                    );
-                    None
-                }
+                },
             };
             if let Some(transport) = transport.filter(|_| anchor_readable) {
+                let transport = &*transport;
                 match transport
                     .pull_updates(pull_since.as_deref(), pull_cursor.as_deref())
                     .await
@@ -655,7 +695,7 @@ pub(super) async fn run_tick(
                         pulled = 0;
                         if sync_error.is_none() {
                             sync_error =
-                                recover_expired_anchor(db, cfg, &transport, oldest_available).await;
+                                recover_expired_anchor(db, cfg, transport, oldest_available).await;
                         }
                     }
                     Err(e) => {

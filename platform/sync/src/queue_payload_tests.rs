@@ -433,3 +433,39 @@ fn empty_refund_and_payment_identity_refuse_instead_of_silent_success() {
         );
     }
 }
+
+#[test]
+fn empty_identity_sweep_refuses_instead_of_silent_success() {
+    // Final empty-identity sweep (follow-ups from 47a9761f9): every pull
+    // arm identity field that names nothing must refuse permanently,
+    // naming the field, with no receipt — never receipt as applied.
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("settings.update", r#"{"key":"","value":"x","terminal_id":"t1"}"#.to_string(), "key"),
+        ("settings.change", r#"{"key":"  ","value":"x","terminal_id":"t1"}"#.to_string(), "key"),
+        ("complete_sale", r#"{"sale_id":"sale-1","line_items":[{"sku":"","qty":1}]}"#.to_string(), "sku"),
+        ("complete_sale", r#"{"sale_id":"","line_items":[]}"#.to_string(), "sale_id"),
+        ("stock.adjusted", r#"{"sku":"","delta":5}"#.to_string(), "sku"),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":5,"location_id":""}"#.to_string(), "location_id"),
+        ("product.created", r#"{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0,"category_id":""}"#.to_string(), "category_id"),
+        ("product.created", r#"{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0,"barcode":" "}"#.to_string(), "barcode"),
+    ];
+    for (i, (action, payload, want_field)) in cases.iter().enumerate() {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let err = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("s{i}")))
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, *want_field, "{action} payload {payload}")
+            }
+            other => panic!("{action} empty {want_field}: expected Validation, got {other:?}"),
+        }
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            0,
+            "no receipt for a refusal"
+        );
+    }
+}

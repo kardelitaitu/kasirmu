@@ -4679,3 +4679,381 @@ fn a_stock_movement_with_empty_identity_fields_refuses_instead_of_sharing_a_rece
         "no refused movement may reach the ledger"
     );
 }
+
+/// Numeric-bounds audit (2026-12-25): the atomic `complete_sale` arm
+/// refuses a non-positive line qty, but the legacy `apply_remote` mirror
+/// still negated it unchecked — qty -5 CREDITED five units, qty 0 was a
+/// silent no-op success, and qty `i64::MIN` panicked on negation
+/// (overflow-checks are on in release too). The mirror must refuse the
+/// same payloads the live arm refuses, before any stock moves.
+#[test]
+fn legacy_complete_sale_refuses_non_positive_and_min_qty() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for qty in [-5_i64, 0, i64::MIN] {
+        let remote = OfflineQueueItem::new(
+            "complete_sale",
+            format!(r#"{{"line_items":[{{"sku":"COFFEE","qty":{qty}}}]}}"#),
+        );
+        let err = queue
+            .apply_remote(&store, &remote)
+            .expect_err("a non-positive sale line qty must refuse on the legacy arm too");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "qty"),
+            "qty {qty}: expected Validation on qty, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "qty {qty}: a refused sale line must not move stock"
+        );
+    }
+}
+
+/// Numeric-bounds audit (2026-12-25): refund lines for one sale line are
+/// aggregated with unchecked `+=`, so two lines of qty `i64::MAX` wrapped
+/// in dev and failed as a transient Db "integer overflow" (and panic
+/// under the release profile's overflow-checks) instead of quarantining
+/// as a permanent Validation.
+/// The aggregate and the already-refunded sum must be checked.
+#[test]
+fn a_remote_refund_with_overflowing_line_quantities_refuses_not_panics() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-qty-overflow", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = format!(
+        concat!(
+            "{{\"id\":\"refund-qty-overflow\",\"sale_id\":\"sale-qty-overflow\",",
+            "\"total_minor\":0,\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",",
+            "\"processed_by\":\"user-1\",\"created_at\":\"2026-01-02T00:00:00.000Z\",",
+            "\"lines\":[",
+            "{{\"id\":\"rl-overflow-a\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":{max},\"unit_minor\":0,\"line_minor\":0,\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}},",
+            "{{\"id\":\"rl-overflow-b\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":{max},\"unit_minor\":0,\"line_minor\":0,\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+        ),
+        max = i64::MAX
+    );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("overflowing refund quantities must refuse, not panic or apply");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.qty"),
+        "expected Validation on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-qty-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Numeric-bounds audit (2026-12-25): the sale-level money cap bounds a
+/// refund's TOTAL, never its booked line money. A refund totalling 350
+/// whose line claims `line_minor = i64::MAX` was inserted verbatim, while
+/// the originator (`create_refund`) refuses claimed line money above the
+/// pro-rata ceiling of the sold line (+1 minor unit of rounding slack).
+/// Mirror that ceiling when the sale line is present here.
+#[test]
+fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    // Sold line: qty 1, line_minor 1000, so the ceiling is 1001.
+    seed_refundable_sale(&store, "sale-line-ceiling", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = refund_payload_with_total("refund-line-ceiling", "sale-line-ceiling", 350)
+        .replace(
+            "\"line_minor\":350",
+            &format!("\"line_minor\":{}", i64::MAX),
+        );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("line money above the sold line's ceiling must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_minor"),
+        "expected Validation on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-line-ceiling"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Numeric-bounds audit (2026-12-25): a replicated non-cash tender above
+/// the sale total was inserted verbatim (up to `i64::MAX`), while the
+/// originator's split validation refuses any non-cash overage — only cash
+/// change may exceed the bill. A single non-cash split can therefore
+/// never exceed the total it was minted against. Cash overage stays
+/// legitimate, and a tender in another currency than the sale's is not
+/// comparable money at all.
+#[test]
+fn a_remote_non_cash_payment_above_the_sale_total_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-bound", "completed");
+
+    for (id, amount) in [("pay-card-over", 1001_i64), ("pay-card-max", i64::MAX)] {
+        let remote = OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"{id}","sale_id":"sale-pay-bound","method":"CARD","amount_minor":{amount},"currency":"USD","created_at":"2026-01-01T00:00:00Z"}}"#
+            ),
+        );
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a non-cash tender above the sale total must refuse");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+            "amount {amount}: expected Validation on amount_minor, got {err:?}"
+        );
+    }
+
+    let foreign = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-eur","sale_id":"sale-pay-bound","method":"CARD","amount_minor":1000,"currency":"EUR","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(
+        matches!(
+            queue.apply_remote_atomic(&store, &foreign),
+            Err(CoreError::CurrencyMismatch(..))
+        ),
+        "a tender denominated unlike the sale must refuse"
+    );
+    assert_eq!(
+        payments_row_count(&store),
+        0,
+        "refused tenders write no row"
+    );
+
+    // Cash change is the one legitimate overage.
+    let cash = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-cash-over","sale_id":"sale-pay-bound","method":"CASH","amount_minor":1500,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &cash).unwrap());
+    assert_eq!(payments_row_count(&store), 1);
+}
+
+/// Pin (already correct): extreme stock deltas refuse through the
+/// checked writers — `i64::MAX` on top of 50 would overflow the quantity,
+/// `i64::MIN` would drive it negative. Neither may land or be receipted.
+#[test]
+fn extreme_stock_deltas_refuse_and_move_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for delta in [i64::MAX, i64::MIN] {
+        let remote = OfflineQueueItem::new(
+            "stock.adjusted",
+            format!(r#"{{"sku":"COFFEE","delta":{delta}}}"#),
+        );
+        assert!(
+            queue.apply_remote_atomic(&store, &remote).is_err(),
+            "delta {delta} must refuse"
+        );
+        assert!(
+            !store.is_remote_item_applied(&remote.id).unwrap(),
+            "delta {delta}: a refused delta must not be receipted as applied"
+        );
+        assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    }
+}
+
+/// Pin (already correct): a `complete_sale` line of qty `i64::MAX`
+/// refuses as insufficient stock instead of wrapping the deduction.
+#[test]
+fn a_complete_sale_line_of_max_qty_refuses_and_deducts_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "complete_sale",
+        format!(
+            r#"{{"line_items":[{{"sku":"COFFEE","qty":{}}}]}}"#,
+            i64::MAX
+        ),
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(!store.is_remote_item_applied(&remote.id).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+}
+
+/// Pin (already correct): `product.created` with a negative price or a
+/// negative initial stock refuses at the store boundary and creates
+/// nothing (the live arm's `-1` price sentinel rides the same guard).
+#[test]
+fn product_created_with_negative_price_or_initial_stock_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    for (sku, payload) in [
+        (
+            "NEG-PRICE",
+            r#"{"sku":"NEG-PRICE","name":"New","price_minor":-5,"currency":"USD","initial_stock":5}"#,
+        ),
+        (
+            "NEG-STOCK",
+            r#"{"sku":"NEG-STOCK","name":"New","price_minor":100,"currency":"USD","initial_stock":-5}"#,
+        ),
+    ] {
+        let remote = OfflineQueueItem::new("product.created", payload);
+        assert!(
+            queue.apply_remote_atomic(&store, &remote).is_err(),
+            "{sku} must refuse"
+        );
+        assert!(
+            store.product_id_by_sku(sku).unwrap().is_none(),
+            "{sku}: no product may be created from a refused payload"
+        );
+        assert!(!store.is_remote_item_applied(&remote.id).unwrap());
+    }
+}
+
+/// A remote-won resolution whose applier REFUSES must not consume the
+/// local item. `apply_resolution` used to mark the local row resolved
+/// (status `synced`, "remote won" marker) BEFORE applying the winner, so
+/// a refusal propagated an error while the local row was already gone
+/// from the pending set: the conflict could never be re-presented, the
+/// winner never landed, and the marker claimed the opposite. The whole
+/// resolution — marker, winner application, receipt — is one outcome
+/// and must commit or roll back together, leaving the local item
+/// pending for the next cycle on refusal.
+#[test]
+fn apply_resolution_refusal_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 100, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Different Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+        "product_type": "retail",
+    })
+    .to_string();
+    let mut remote = OfflineQueueItem::new("product.created", &payload);
+    remote.id = "remote-winner-refused-pending".into();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote.clone()),
+            winner: remote,
+        },
+    );
+
+    assert!(
+        matches!(result, Err(CoreError::Conflict { .. })),
+        "an applier refusal must propagate: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a refused winner must leave the local item pending so the          conflict is re-presented, not mark it resolved"
+    );
+    assert!(
+        row.last_error.is_none(),
+        "no resolution marker may claim a resolution that did not land: {:?}",
+        row.last_error
+    );
+}
+
+/// The CRDT arm of the same atomicity rule: if enqueueing the merged
+/// winner fails (here its id collides with an existing queue row), the
+/// local item must not already be marked resolved — that ordering lost
+/// the merged delta silently, because a synced local row is never
+/// re-pushed and the merge is never recomputed.
+#[test]
+fn apply_resolution_failed_merge_enqueue_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":5}"#)
+        .unwrap();
+    let squatter = queue.enqueue(&store, "test", "{}").unwrap();
+    let remote = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-3}"#);
+    let mut winner = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    winner.id = squatter.id.clone();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote),
+            winner,
+        },
+    );
+
+    assert!(
+        result.is_err(),
+        "a merged winner that cannot be enqueued must surface: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a failed merge enqueue must leave the local item pending,          not mark it resolved and drop the merged delta"
+    );
+    assert_eq!(
+        store.list_all_offline().unwrap().len(),
+        2,
+        "no partial winner row may be left behind"
+    );
+}

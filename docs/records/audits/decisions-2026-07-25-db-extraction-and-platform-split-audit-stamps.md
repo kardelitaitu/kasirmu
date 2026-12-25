@@ -56,3 +56,5 @@ status: Implemented (amended 2026-12-08)
 > **Amendment 2026-12-08 (docs-auditor):** that ruling has now been exercised — the front matter, the
 > in-body `Status:` line and the decisions-index row all read `Implemented (amended 2026-12-08)`.
 > The measurements above are what justify it and are not restated here.
+
+> last audited 25-07-26 by docs-auditor

@@ -18,3 +18,5 @@ area: products
 title: ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting
 status: Implemented (2026-08-12)
 ---
+
+> last audited 11-08-26 by docs-auditor

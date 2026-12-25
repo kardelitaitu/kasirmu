@@ -130,6 +130,10 @@ pub(super) fn apply_stock_adjustment_delta_in_tx(
     tx: &rusqlite::Transaction<'_>,
     sub: &StockAdjustmentPayload,
 ) -> Result<(), CoreError> {
+    refuse_empty_identity("sku", &sub.sku)?;
+    if let Some(location_id) = &sub.location_id {
+        refuse_empty_identity("location_id", location_id)?;
+    }
     apply_stock_delta_in_tx(tx, &sub.sku, sub.delta, sub.location_id.as_deref(), None)
 }
 
@@ -157,6 +161,7 @@ pub(super) fn apply_sale_line_deduction_in_tx(
     sku: &str,
     qty: i64,
 ) -> Result<(), CoreError> {
+    refuse_empty_identity("sku", sku)?;
     if qty <= 0 {
         return Err(CoreError::Validation {
             field: "qty",
@@ -330,6 +335,27 @@ pub(super) fn refuse_empty_payment_identity(payload: &PaymentPayload) -> Result<
     refuse_empty_sale_id(&payload.sale_id)?;
     if let Some(key) = &payload.idempotency_key {
         refuse_empty_identity("idempotency_key", key)?;
+    }
+    Ok(())
+}
+
+/// Identity gate for `settings.update`/`settings.change`: an empty key
+/// writes a settings row naming nothing and reports a change for it.
+pub(super) fn refuse_empty_settings_key(payload: &SettingsUpdatePayload) -> Result<(), CoreError> {
+    refuse_empty_identity("key", &payload.key)
+}
+
+/// Identity gate for `complete_sale`: a present-but-empty sale_id keys
+/// the receipt on `sale::deduct` (every such sale dedupes against the
+/// others) and an empty line sku deducts against no product. Absent
+/// sale_id stays legitimate (pre-field payloads). All lines checked
+/// before any deduction moves.
+pub(super) fn refuse_empty_complete_sale_identity(payload: &SalePayload) -> Result<(), CoreError> {
+    if let Some(sale_id) = &payload.sale_id {
+        refuse_empty_sale_id(sale_id)?;
+    }
+    for line in &payload.line_items {
+        refuse_empty_identity("sku", &line.sku)?;
     }
     Ok(())
 }
@@ -843,6 +869,7 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // `sale_line_id` first, exactly like the originator: one refund carrying
     // two lines for the same sale line counts as their sum.
     let mut requested_qty: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+    let mut claimed_value: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
     for line in &payload.lines {
         if line.qty <= 0 {
             return Err(CoreError::Validation {
@@ -853,7 +880,26 @@ pub(super) fn apply_refund_with_sale_in_tx(
                 ),
             });
         }
-        *requested_qty.entry(line.sale_line_id.as_str()).or_insert(0) += line.qty;
+        // Checked aggregation: two lines of qty i64::MAX for one sale line
+        // wrapped the unchecked sum in dev (overflow-checks off) and then
+        // failed as a transient Db "integer overflow" in a later SUM, and
+        // panics outright under the release profile's overflow-checks
+        // (measured 2026-12-25). A poison payload must quarantine as a
+        // permanent Validation on first failure, like every other bound.
+        let requested = requested_qty.entry(line.sale_line_id.as_str()).or_insert(0);
+        *requested = requested
+            .checked_add(line.qty)
+            .ok_or_else(|| CoreError::Validation {
+                field: "refund_line.qty",
+                message: "refund quantity overflow".into(),
+            })?;
+        let claimed = claimed_value.entry(line.sale_line_id.as_str()).or_insert(0);
+        *claimed = claimed
+            .checked_add(line.line_minor)
+            .ok_or_else(|| CoreError::Validation {
+                field: "refund_line.line_minor",
+                message: "refund line total overflow".into(),
+            })?;
     }
     // SYNC-REFUND-SKU-MISMATCH-01: the sale line's SKU is the recorded one. The
     // credit below used to move whatever SKU the PAYLOAD named, so a message could
@@ -861,17 +907,17 @@ pub(super) fn apply_refund_with_sale_in_tx(
     // this (`crates/kasirmu-core/src/db/refunds.rs:230-248`, "refund TEA's line
     // claiming GOLD and the quantity ceiling becomes units of any product").
     for (sale_line_id, requested) in &requested_qty {
-        let sold: Option<(i64, String)> = tx
+        let sold: Option<(i64, String, i64)> = tx
             .query_row(
-                "SELECT qty, sku FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
+                "SELECT qty, sku, line_minor FROM sale_lines WHERE id = ?1 AND sale_id = ?2",
                 rusqlite::params![sale_line_id, payload.sale_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         // Sale lines never travel through sync: a peer's sale arrives as a row
         // only, so an absent line means "not verifiable here", not "invalid".
         // The money cap above still bounds every unverifiable refund.
-        let Some((sold_qty, recorded_sku)) = sold else {
+        let Some((sold_qty, recorded_sku, sold_line_minor)) = sold else {
             continue;
         };
         for line in payload
@@ -896,11 +942,36 @@ pub(super) fn apply_refund_with_sale_in_tx(
             rusqlite::params![payload.sale_id, sale_line_id],
             |row| row.get(0),
         )?;
-        if already + requested > sold_qty {
+        let after = already
+            .checked_add(*requested)
+            .ok_or_else(|| CoreError::Validation {
+                field: "refund_line.qty",
+                message: "refund quantity overflow".into(),
+            })?;
+        if after > sold_qty {
             return Err(CoreError::Validation {
                 field: "refund_line.qty",
                 message: format!(
                     "refund of {requested} unit(s) on sale line {sale_line_id} exceeds the {sold_qty} sold (already refunded {already})"
+                ),
+            });
+        }
+        // ORIGINATOR PARITY (create_refund per-line money ceiling): the
+        // sale-level cap bounds the refund TOTAL, never the booked line
+        // money — a 350 refund whose line claimed line_minor = i64::MAX
+        // was inserted verbatim (measured 2026-12-25). Mirror the
+        // originator's pro-rata ceiling (+1 minor unit for the UI's
+        // rounding) in i128 so the multiplication cannot overflow.
+        let claimed = claimed_value.get(sale_line_id).copied().unwrap_or(0);
+        let ceiling = (i128::from(sold_line_minor) * i128::from(*requested)
+            / i128::from(sold_qty).max(1))
+        .max(0)
+            + 1;
+        if i128::from(claimed) > ceiling {
+            return Err(CoreError::Validation {
+                field: "refund_line.line_minor",
+                message: format!(
+                    "refund line total {claimed} exceeds the {ceiling} minor units refundable for sale line {sale_line_id} (line booked {sold_line_minor}, {sold_qty} units sold, {requested} refunded)"
                 ),
             });
         }
@@ -1274,6 +1345,41 @@ pub(super) fn insert_payment_in_tx(
                 payload.currency
             ),
         });
+    }
+    // ORIGINATOR PARITY (validate_payment_splits_cover_total): only cash
+    // change may exceed the bill; a non-cash tender above the sale total
+    // is money taken twice, and the shift close reads it back as takings.
+    // A single replicated split can therefore never exceed the total it
+    // was minted against — yet amount_minor = i64::MAX on a CARD tender
+    // inserted verbatim (measured 2026-12-25). The comparison needs the
+    // sale's own currency: a tender denominated unlike the sale (which
+    // the originator never mints — splits carry the sale currency) is
+    // not comparable money. Cash overage stays legitimate.
+    let sale: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT total_minor, currency FROM sales WHERE id = ?1",
+            rusqlite::params![payload.sale_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((sale_total, sale_currency)) = sale {
+        if payload.currency.trim().to_ascii_uppercase() != sale_currency.trim().to_ascii_uppercase()
+        {
+            return Err(CoreError::CurrencyMismatch(
+                sale_currency,
+                payload.currency.clone(),
+            ));
+        }
+        if !payload.method.trim().eq_ignore_ascii_case("cash") && payload.amount_minor > sale_total
+        {
+            return Err(CoreError::Validation {
+                field: "amount_minor",
+                message: format!(
+                    "non-cash payment amount {} exceeds the sale total {} for sale {}",
+                    payload.amount_minor, sale_total, payload.sale_id
+                ),
+            });
+        }
     }
     let method = payload.method.to_ascii_lowercase();
     let gateway_status = payload

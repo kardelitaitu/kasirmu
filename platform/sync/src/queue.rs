@@ -52,8 +52,9 @@ use appliers::{
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
     payment_already_applied, record_refund_effect, refund_already_applied,
-    refund_effect_already_applied, refuse_empty_payment_identity, refuse_empty_refund_identity,
-    refuse_empty_sale_id, refuse_empty_stock_movement_identity, remote_effect_key,
+    refund_effect_already_applied, refuse_empty_complete_sale_identity,
+    refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
+    refuse_empty_settings_key, refuse_empty_stock_movement_identity, remote_effect_key,
     remote_sync_admits, sale_completed_here_in_tx,
 };
 
@@ -146,6 +147,21 @@ impl SyncQueue {
     /// Marks the local item with a conflict-resolution marker in its
     /// `last_error` field so the status summary can count it. If the
     /// winner is a merged (CRDT) item, a new queue entry is created.
+    ///
+    /// The marker, the winning remote row's application (plus its
+    /// receipt), and the merged winner's enqueue commit or roll back
+    /// TOGETHER in one transaction. They used to run as separate
+    /// autocommitted writes, marker first: an applier refusal or a
+    /// failed merge enqueue then propagated an error while the local
+    /// row was already `synced`, so the conflict was never re-presented
+    /// and the winner (or merged delta) was silently dropped behind a
+    /// marker claiming the resolution had landed. Rolling the marker
+    /// back with the failure leaves the local item pending, which is
+    /// what makes the next cycle retry the conflict. Reordering alone
+    /// would not do: a crash after applying a remote winner but before
+    /// marking would re-apply a non-idempotent arm (a `complete_sale`
+    /// deduction) on the retry. Opens its own transaction, like
+    /// `apply_remote_atomic_full`; the caller must not hold one.
     pub fn apply_resolution(
         &self,
         store: &Store<'_>,
@@ -157,7 +173,10 @@ impl SyncQueue {
             (_, Some(remote)) if resolved.winner.id == remote.id => "remote won",
             _ => "crdt merge",
         };
-        // Mark the local item with a conflict marker and sync it.
+        let tx = store.conn().unchecked_transaction()?;
+        // Mark the local item with a conflict marker and sync it. This
+        // joins the transaction above (`mark_offline_resolved` opens
+        // its own only in autocommit), so a failure below un-marks it.
         if let Some(ref local) = resolved.local {
             store.mark_offline_resolved(&local.id, resolution_tag)?;
         }
@@ -185,7 +204,7 @@ impl SyncQueue {
         // old behaviour with a warning rather than turning a resolution into an
         // error the caller cannot act on.
         if remote_won && let Some(remote) = resolved.remote.as_ref() {
-            self.apply_remote_winner_locally(store, remote)?;
+            self.apply_remote_winner_in_tx(store, &tx, remote)?;
         }
         if is_new_winner {
             // Preserve the winner's IDENTITY, not just its action and payload.
@@ -200,47 +219,46 @@ impl SyncQueue {
             // the SAME row id is what keeps the replay idempotent (ADR #6).
             store.enqueue_offline_preserving_item(&resolved.winner)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Apply the winning REMOTE row to the local store.
+    /// Apply the winning REMOTE row to the local store, inside the
+    /// caller's resolution transaction.
     ///
-    /// The pull lane's applier plus its idempotency receipt, in one transaction,
-    /// minus the origin gate: the origin column on a conflict row can name THIS
-    /// terminal (the server echoes the item it was pushed) while its payload is
-    /// the server's newer version, and the gate would then skip the very value
-    /// the conflict resolver just declared the winner.
-    fn apply_remote_winner_locally(
+    /// The pull lane's applier plus its idempotency receipt, minus the
+    /// origin gate: the origin column on a conflict row can name THIS
+    /// terminal (the server echoes the item it was pushed) while its
+    /// payload is the server's newer version, and the gate would then
+    /// skip the very value the conflict resolver just declared the
+    /// winner. Any error other than the no-applier case propagates and
+    /// the caller drops the transaction, un-marking the local item.
+    fn apply_remote_winner_in_tx(
         &self,
         store: &Store<'_>,
+        tx: &rusqlite::Transaction<'_>,
         item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
-        let tx = store.conn().unchecked_transaction()?;
-        match self.apply_remote_in_tx(&tx, item) {
-            Ok(()) => {
-                store.mark_remote_item_applied_with_effect_in_tx(
-                    &tx,
-                    &item.id,
-                    &item.action,
-                    remote_effect_key(&item.action, &item.payload).as_deref(),
-                )?;
-                tx.commit()?;
-                Ok(())
-            }
+        match self.apply_remote_in_tx(tx, item) {
+            Ok(()) => store.mark_remote_item_applied_with_effect_in_tx(
+                tx,
+                &item.id,
+                &item.action,
+                remote_effect_key(&item.action, &item.payload).as_deref(),
+            ),
             Err(CoreError::Validation {
                 field: "action", ..
             }) => {
-                drop(tx);
+                // The unsupported-action arm is the dispatcher's default
+                // and writes nothing before refusing, so the resolution
+                // transaction can still commit the marker alone.
                 tracing::warn!(
                     action = %item.action,
                     "conflict resolution: the winning remote action has no local applier in this build; it will arrive through the next snapshot"
                 );
                 Ok(())
             }
-            Err(error) => {
-                drop(tx);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
@@ -445,6 +463,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_complete_sale_identity(&payload)?;
                 // C3 (slice S4) SECONDARY guard: the origin column is absent on
                 // every row written before the schema slice and on any producer
                 // that did not stamp it, so the pre-transaction gate cannot see
@@ -610,6 +629,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_settings_key(&payload)?;
                 // The funnel accessor decides AND warns (key + policy label,
                 // never the value). A false return is a refusal — the row and its
                 // delta are both skipped and the batch continues; an Err is a SQL
@@ -757,9 +777,19 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_complete_sale_identity(&payload)?;
+                // Same deduction door as the atomic arm: negating qty
+                // unchecked here CREDITED stock for a negative line, silently
+                // consumed a zero line, and panicked on i64::MIN under the
+                // release profile's overflow-checks (measured 2026-12-25).
+                // apply_sale_line_deduction_in_tx refuses non-positive qty
+                // and dispatches by install shape, so the mirror cannot
+                // drift from the live arm again.
+                let tx = store.conn().unchecked_transaction()?;
                 for line in &payload.line_items {
-                    store.adjust_stock(&line.sku, -line.qty)?;
+                    apply_sale_line_deduction_in_tx(&tx, &line.sku, line.qty)?;
                 }
+                tx.commit()?;
                 Ok(())
             }
             // Stock adjustment from another terminal. Supports BOTH a flat
@@ -871,13 +901,19 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
-                if !sku.is_empty() && store.get_product(sku).ok().flatten().is_none() {
+                if sku.trim().is_empty() {
+                    return Err(CoreError::Validation {
+                        field: "sku",
+                        message: "sku must not be empty".to_string(),
+                    });
+                }
+                if store.get_product(sku).ok().flatten().is_none() {
                     let price = kasirmu_core::Money {
                         minor_units: price_minor,
                         currency: currency_parsed,
                     };
-                    let category_id = payload["category_id"].as_str();
-                    let barcode = payload["barcode"].as_str();
+                    let category_id = optional_payload_str(&payload, "category_id")?;
+                    let barcode = optional_payload_str(&payload, "barcode")?;
                     let initial_stock = payload["initial_stock"].as_i64().unwrap_or(0);
                     let product_type = payload["product_type"].as_str().unwrap_or("retail");
                     store.create_product(
@@ -935,6 +971,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_settings_key(&payload)?;
                 // Same accessor as the atomic arm, and the ONLY value write
                 // on this arm: a refusal returns false (the accessor warned,
                 // nothing was written) and the early return consumes the item
@@ -1115,7 +1152,17 @@ fn optional_payload_str<'a>(
 ) -> Result<Option<&'a str>, CoreError> {
     match payload.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value)),
+        Some(Value::String(value)) => {
+            // Present-but-empty names nothing: an empty category_id/barcode
+            // would land as a real identity value on the product row.
+            if value.trim().is_empty() {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be empty"),
+                });
+            }
+            Ok(Some(value))
+        }
         Some(_) => Err(CoreError::Validation {
             field: "payload",
             message: format!(
