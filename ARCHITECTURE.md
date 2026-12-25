@@ -681,7 +681,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 - **Stack**: React 18 + TypeScript + Vite 6 + `@fluent/react` (i18n) + Vitest (testing).
 - **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
 - **i18n rule**: All user-visible strings use `@fluent/react`. No hardcoded English in JSX.
-- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money).
+- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money). Pilot IPC DTOs are the exception: since 2026-12-25 (`8adefc812`) currency/categories commands (15 desktop / 14 tablet) dispatch through each shell's `ipc_specta.rs` tauri-specta Builder ahead of the legacy `generate_handler!` list, with DTOs generated into `ui/src/api/generated/{desktop,tablet}.ts`, routed through `loggedInvoke`, re-exported by `ui/src/api/currency.ts`, and drift-gated by `verify-ipc-bindings.py`. The rest of `ui/src/api/*` remains hand-written.
 
 ---
 

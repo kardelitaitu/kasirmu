@@ -1860,4 +1860,10 @@ not rulings, remain there.
   Pinned by 48 new unit tests in `foundation/src/cart_tests.rs`, 159 bridge pos tests,
   and 54 UI coursing vitests.
 
+## 43. R7 superseded for the Specta pilot scope only (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record
+
+- **R7 = NO (§25, 2026-09-16) is superseded for the pilot scope only.** Adikara approved the pilot 2026-12-25 (`docs/plans/_active/plan-specta-ipc-pilot.md`); `8adefc812` landed specta/tauri-specta =2.0.0-rc.28 + specta-typescript 0.0.15, a tauri-specta Builder dispatching 15 desktop / 14 tablet currency+categories commands through `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the legacy `generate_handler!` list, committed generated bindings at `ui/src/api/generated/{desktop,tablet}.ts` routed through `loggedInvoke`, and the required `verify-ipc-bindings` drift gate. `3442ffb1f` added the shared `AppErrorDto` and KDS specta events; `75c7ab7cb` taught the parity gates the specta registry shape.
+- **What did not change:** ts-rs is not adopted; WO1 is still NOT APPROVED and `scripts/verify-dto-parity.py` is still absent; outside the pilot, `ui/src/api/*` remains hand-written and ungraded for field shape (including the categories wrapper in `ui/src/api/products.ts`, which does not yet consume the generated bindings); `ui/src/api/currency.ts` was not deleted — its hand DTO interfaces were replaced by generated re-exports.
+- **Read §25 and the §41 summary ("R3/R7 no") as the 2026-09-16 disposition, not the current state.** Expansion beyond the pilot scope needs a new ruling (R7's reversal clause named an ADR; none exists yet).
+
 > last audited 11-10-26 by docs-auditor

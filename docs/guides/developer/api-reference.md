@@ -16,7 +16,14 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 > **Live 2026-12-08** — `check-api-surface.py` prints `registered   desktop=510 tablet=437 distinct=527`, `documented 527 entries`, and all four drift buckets 0. Derived from the `generate_handler!` registries of both clients, and it lists
 > exactly the callable surface — every name here can be invoked on the shells its
-> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
+> marker names, and no registered command is missing.**
+>
+> **Live 2026-12-25** — Specta pilot: 15 desktop / 14 tablet currency+categories
+> commands dispatch through `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the
+> legacy `generate_handler!` list (`8adefc812`). Pilot names remain in the legacy
+> lists, so the registry-derivation method above is unchanged, but
+> `generate_handler!` is no longer the sole dispatch path. Re-run
+> `check-api-surface.py` before quoting counts — the 2026-12-08 tuple above is dated. Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
 > registered surface is **454 distinct commands** (re-measured 08-09-26; 429 in
 > `apps/desktop-tauri/src/lib.rs`, 301 in `apps/mobile-tauri/src/lib.rs`, 276 in
 > both) — a point-in-time record, kept as written. **Re-measured 2026-09-14: 478

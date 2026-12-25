@@ -2690,7 +2690,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1074,
+   "lines": 1081,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -3848,7 +3848,7 @@
    "path": "docs/operations/agent-lanes.md",
    "class": "claims",
    "title": "Agent Lanes — parallel work without collisions",
-   "lines": 134,
+   "lines": 136,
    "headings": [
     "Agent Lanes — parallel work without collisions",
     "1. What actually collides",
@@ -4363,7 +4363,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1864,
+   "lines": 1870,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4513,7 +4513,8 @@
     "42. Two release branches open the SAME SQLite file, because the app identifier is identical and resolvedbpath has no override -- 764cf2225 makes the collision legible, it does not remove it",
     "43. The file-wide prefers-reduced-motion amnesty in animationCompliance.test.ts is a per-sheet PROXY for a cross-sheet guarantee, not a defect -- measured at e6d211b98, and this item exists so nobody briefs it as an accessibility bug",
     "44. Two WorkspaceContext fallbacks that read as fail-open are deliberate -- getDeviceId().catch(() => '') and listWorkspaceScreens(...).catch(() => []), measured at e6d211b98 -- plus the one real open item that pass left behind",
-    "45. Restaurant coursing persists the ASSIGNMENT but not the FIRE -- and the asymmetry is a product ruling, not a bug to guess at"
+    "45. Restaurant coursing persists the ASSIGNMENT but not the FIRE -- and the asymmetry is a product ruling, not a bug to guess at",
+    "43. R7 superseded for the Specta pilot scope only (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record"
    ],
    "keywords": "both bridge cabang cadangan call core crates default every files grep karyawan lane licence lisensi loyalitas never pajak question rather rule stok toko tsx verify",
    "audited": "2026-10-11",

@@ -242,9 +242,16 @@ still builds and ships Windows installers.
 
 ### 6.3 Tauri & UI
 - Tauri IPC commands live in `apps/desktop-tauri/src/commands/` or
-  `apps/mobile-tauri/src/commands/`, registered in the shell's `lib.rs`.
+  `apps/mobile-tauri/src/commands/`. Legacy registration is each shell's
+  `app_builder.rs` `generate_handler!` list; the Specta pilot commands
+  (currency/exchange-rates/categories, 15 desktop / 14 tablet) dispatch first
+  through `apps/<shell>-tauri/src/ipc_specta.rs` and also remain in the legacy
+  list for the parity gates.
 - Front-end calls route through `ui/src/api/` — **never `invoke(...)` inside React
-  components**.
+  components**. Generated pilot bindings `ui/src/api/generated/{desktop,tablet}.ts`
+  are do-not-edit (regen: `scripts/dev/gen-ipc-bindings.sh`), route through
+  `loggedInvoke`, and are the source of the pilot DTOs — do not hand-mirror
+  them in `currency.ts`.
 - **"Settings" disambiguation:** the Tauri Settings page is
   `ui/src/features/settings/SettingsPage.tsx` (route `settings`, master–detail, top-right
   Save). Not `ui/src/api/settings.ts`, not `SettingsContext.tsx`, not `settings.rs` IPC,

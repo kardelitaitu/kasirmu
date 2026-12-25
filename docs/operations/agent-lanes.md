@@ -40,7 +40,7 @@ registry, so they contend by construction.
 These files belong to everyone and therefore to no one. They are append-mostly, and a change to
 one usually belongs with a change to another:
 
-1. `apps/*-tauri/src/lib.rs` — `generate_handler!` registration
+1. `apps/*-tauri/src/app_builder.rs` — legacy `generate_handler!` registration (Specta pilot: `ipc_specta.rs`)
 2. `apps/*/capabilities/*.json` — Tauri v2 permissions
 3. `apps/desktop-tauri/tests/gate_audit.rs` — the pinned gate census
 4. `scripts/ipc-parity-allowlist.json` — per-shell registration gaps, with reasons
@@ -103,7 +103,9 @@ Touch these together, or expect four CI cycles to tell you one at a time:
 
 ```
 apps/<shell>-tauri/src/commands/<module>.rs   the command + its gate( call
-apps/<shell>-tauri/src/lib.rs                 generate_handler! entry
+apps/<shell>-tauri/src/app_builder.rs         generate_handler! entry
+apps/<shell>-tauri/src/ipc_specta.rs          pilot domains only: PILOT_COMMANDS + collect_commands!
+ui/src/api/generated/{desktop,tablet}.ts     pilot domains only: regenerated bindings, never hand-edited
 apps/<shell>/capabilities/<shell>.json        the permission the UI needs
 ui/src/api/<domain>.ts                         the wrapper the UI calls
 apps/desktop-tauri/tests/gate_audit.rs         the census pin (count/keys per module)

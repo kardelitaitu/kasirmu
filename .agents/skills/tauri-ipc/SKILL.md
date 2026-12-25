@@ -29,7 +29,7 @@ kasir.mu uses Tauri v2 to bridge Rust and a React/TypeScript front-end. The IPC 
 | # | Rule | Why |
 |---|------|-----|
 | 1 | **Rust commands live in `apps/<shell>-tauri/src/commands/<feature>.rs`** — `apps/desktop-tauri` (crate `kasirmu-app`, lib `kasirmu_app_lib`) and `apps/mobile-tauri` (crate `kasirmu-mobile`, lib `kasirmu_mobile_lib`, the tablet shell). | One folder per feature per shell, easy to find. |
-| 2 | **A command is registered in BOTH shells' `lib.rs`**, or the shell that lacks it is recorded in `scripts/ipc-parity-allowlist.json`. | Registration lives next to `Builder::default()` in each `invoke_handler!` list, and the two lists are not the same list (measured 2026-10-12: 544 entries in `apps/desktop-tauri/src/lib.rs` vs 482 in `apps/mobile-tauri/src/lib.rs`). |
+| 2 | **A command is registered in BOTH shells' `app_builder.rs` legacy `generate_handler!` list** (Specta pilot commands additionally in each shell's `ipc_specta.rs` `PILOT_COMMANDS` + `collect_commands!`, dispatched there first), or the shell that lacks it is recorded in `scripts/ipc-parity-allowlist.json`. | Registration lives next to `Builder::default()` in each `invoke_handler!` list, and the two lists are not the same list (measured 2026-10-12: 544 entries in `apps/desktop-tauri/src/lib.rs` vs 482 in `apps/mobile-tauri/src/lib.rs`). |
 | 3 | **Front-end calls go through `ui/src/api/` (per-domain files).** Components never call `invoke()` directly. |
 | 4 | **Every command is `async fn` and returns `Result<T, AppError>`.** | Errors are typed on both sides; no stringified blobs. |
 | 5 | **Every command takes its dependencies via `tauri::State<...>`.** | No globals, no thread-locals. |
@@ -199,7 +199,7 @@ export async function addLine(sessionToken: string, args: AddLineArgs): Promise<
 **Rules:**
 - One TypeScript function per Rust command. Names are camelCase; Rust is snake_case — `invoke()` does the conversion automatically.
 - Route calls through `loggedInvoke` (`ui/src/utils/logged-invoke.ts`) so every IPC call gets timing/telemetry logging. Components and hooks never import `@tauri-apps/api/*` — that's the enforceable line; `ui/src/api/tauri.ts` is the sanctioned re-export surface.
-- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type.
+- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type. Exception: Specta pilot DTOs (currency/categories) are generated in `ui/src/api/generated/{desktop,tablet}.ts` — re-export them, never hand-mirror; regen via `scripts/dev/gen-ipc-bindings.sh` and keep `verify-ipc-bindings.py` green.
 - All errors are `Result<T, AppError>`; Tauri serializes `AppError` with a camelCase `kind` discriminator (and a typed `subKind` on core/hardware failures) — branch on those fields, never on message strings.
 - Domain types (`CartId`, `Sku`, `Money`, …) live in `ui/src/types/domain.ts` and are imported everywhere.
 
@@ -283,7 +283,7 @@ export const onBarcodeScanned = (
 - [ ] Rust: write the `#[tauri::command] async fn` taking `State<'_, AppState>`.
 - [ ] Rust: register the command in `lib.rs`'s `invoke_handler!` list — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python3.12 scripts/verify/verify-ipc-parity.py`.
 - [ ] TS: define `*Args` and `*Result` interfaces in `ui/src/api/<feature>.ts`.
-- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper.
+- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper. Pilot domains only: instead add the command to `ipc_specta.rs` in both shells, regen bindings, and call the generated `commands.<camelCase>()` (routes through `loggedInvoke`); do not hand-write the DTO or wrapper.
 - [ ] TS: create a hook in `ui/src/features/<feature>/` that calls the wrapper.
 - [ ] Tests: add unit tests in the sibling `commands/<feature>_tests.rs` (wired via `#[cfg(test)] #[path = ...] mod tests;` — see `rust-backend`), using a mock `AppState`.
 - [ ] Tests: add a component test in `ui/src/__tests__/` for the hook.
@@ -297,7 +297,7 @@ export const onBarcodeScanned = (
 1. **Calling `invoke()` from a component** to "save time." It works, but it makes the API surface un-mockable for tests and hides the call from code search.
 2. **Returning `String` errors** from a command. Front-end has to string-match. Use `AppError` with variants.
 3. **Putting a command in `mod.rs` of `commands/`** instead of a sub-module. Bloats `mod.rs` and breaks the feature-folder convention.
-4. **Forgetting `tauri::generate_handler!`** — the command compiles but is not callable at runtime. Easy to miss; lint with a startup smoke test.
+4. **Forgetting `tauri::generate_handler!`** — the command compiles but is not callable at runtime. Easy to miss; lint with a startup smoke test. Pilot commands must also be in `ipc_specta.rs` `PILOT_COMMANDS`/`collect_commands!` or they dispatch through the legacy path with stale generated bindings.
 5. **Reusing a domain type from `kasirmu-core` directly in a command's `*Result`** without wrapping. Tauri serializes via JSON, and internal fields may include `i64` IDs that the JS side can't represent. Wrap with a serializable `Id(String)` or similar.
 6. **`State<'_, T>` borrowing across an `await`** — fine on the outer `async fn`, but if you call helper functions, pass `&T` from the state, not the `State` guard.
 7. **Returning raw `Money.minor_units` into the UI without a renderer.** The number is correct but `123456` cents reads as "123,456" in the UI. Render through the front-end's `formatMoney` helper (`ui/src/types/domain.ts`).
