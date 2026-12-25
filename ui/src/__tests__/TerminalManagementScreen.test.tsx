@@ -36,6 +36,10 @@ vi.mock('@/api/terminals', () => ({
   clearDeviceBindingScoped: () => Promise.resolve(),
 }));
 
+// A terminal's last-seen and created stamps are store events; the table must print
+// the STORE's clock, not the host's. Fixed +07:00 so 12:00Z reads as 7:00 PM.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
+
 vi.mock('@/hooks/useFeatures', () => ({
   FEATURES: {
     SIMPLE_RETAIL: 'simple-retail', RESTAURANT: 'restaurant',
@@ -180,6 +184,21 @@ describe('TerminalManagementScreen', () => {
     mockListTerminals.mockResolvedValue([makeTerminal({ lastSeenAt: null })]);
     renderScreen();
     await waitFor(() => expect(screen.getByText('Never')).toBeDefined());
+  });
+
+  // ── STORE-EVENT-STAMP, the terminals table ───────────────────────────────
+  //
+  // `lastSeenAt` is a heartbeat reported INTO the store. The old formatDate read it
+  // with a bare toLocaleString(), so a manager in a +07:00 store viewing from a UTC
+  // laptop saw the device as last seen five hours before the shift it was in.
+  it('prints last-seen on the store clock, not the host clock', async () => {
+    // The fixture's 2026-07-01T12:00:00Z is 19:00 in a +07:00 store.
+    mockListTerminals.mockResolvedValue([makeTerminal({ lastSeenAt: '2026-07-01T12:00:00Z' })]);
+    renderScreen();
+    await waitFor(() => {
+      expect(screen.getByText('Jul 1, 2026, 07:00 PM')).toBeDefined();
+    });
+    expect(screen.queryByText('Jul 1, 2026, 12:00 PM')).toBeNull();
   });
 
   it('has Edit and Delete buttons per row', async () => {

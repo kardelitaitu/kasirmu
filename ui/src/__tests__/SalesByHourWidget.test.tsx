@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import { CurrencyProvider } from '@/contexts/CurrencyContext';
 import SalesByHourWidget from '@/features/sales/widgets/SalesByHourWidget';
@@ -16,6 +16,14 @@ vi.mock('@/api/sales', () => ({
   exportSalesByHour: (...args: unknown[]) => mockExportSalesByHour(...args),
   exportSalesByHourScoped: (...args: unknown[]) => mockExportSalesByHour(...args),
 }));
+
+// The tile turns its day over at the STORE's midnight, and the store's zone comes from
+// `get_primary_location_scoped` — whose dev-mock answer is `+07:00` (mockSeedData.ts:158).
+// Pin it here: with the zone still null at mount the hook seeds a UTC day and the fetch
+// then moves it, so the refetch could fire for a ZONE CHANGE instead of the midnight the
+// test is about. '+07:00' also means the boundary is 17:00:00Z, not 00:00:00Z.
+const STORE_TZ = '+07:00';
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => STORE_TZ }));
 
 // ── access ─────────────────────────────────────────────────────────
 // The tile no longer decides its own access; what its own suite pins is the
@@ -103,13 +111,49 @@ describe('SalesByHourWidget', () => {
     });
   });
 
-  it('handles API error gracefully', async () => {
+  // ── a failed read is not a quiet day ──────────────────────────────
+  //
+  // This case used to assert 'No data for today' after a REJECTED read, i.e. it
+  // pinned the defect: the widget caught the failure and set the rows to [] so the
+  // dashboard's Busiest Hours tile reported an empty day beside three sibling
+  // widgets (CategoryPieChart, HourlyHeatmap, RevenueLineChart) that each carry an
+  // error state. A manager reading a failed query as "no sales" is the same
+  // false all-clear as DASHBOARD-PAYABLES-TABLET-ALL-CLEAR-01.
+  it('shows the failure instead of a quiet day when the read fails', async () => {
     mockExportSalesByHour.mockRejectedValue(new Error('API error'));
     renderWithFluentSync(<SalesByHourWidget />, salesFtl);
 
     await waitFor(() => {
-      expect(screen.getByText('No data for today')).toBeTruthy();
+      expect(
+        screen.queryByText('No data for today'),
+        'a failed read was reported as a quiet day',
+      ).toBeNull();
     });
+    expect(screen.getByRole('alert').textContent).toContain('Something went wrong');
+  });
+
+  // The rows are the backend's "today"; a tile left open past the store's midnight
+  // must ask again rather than keep yesterday's bars under today's chart.
+  it('refetches when the store day turns over', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // 23:59:50 in the store's zone (+07:00) — ten seconds before ITS midnight. Written as
+    // the UTC instant, 16:59:50Z, because that is what the fake clock takes: using 23:59:50Z
+    // here would be 06:59 the NEXT store day, ten hours from the boundary, and the only
+    // refetch the widget could make would be the zone change at mount.
+    vi.setSystemTime(new Date('2026-07-07T16:59:50Z'));
+    try {
+      mockExportSalesByHour.mockResolvedValue([createRow({ hour: 9, total_minor: 1000, sale_count: 1 })]);
+      renderWithFluentSync(<SalesByHourWidget />, salesFtl);
+      await waitFor(() => expect(mockExportSalesByHour).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        vi.advanceTimersByTime(20_000);
+      });
+
+      await waitFor(() => expect(mockExportSalesByHour).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('scales bar widths relative to peak', async () => {

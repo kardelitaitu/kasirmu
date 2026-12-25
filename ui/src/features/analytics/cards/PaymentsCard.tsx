@@ -32,7 +32,7 @@ interface PaymentCurrencyGroup {
 
 export function PaymentsCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
   const { l10n } = useLocalization();
-  const { fmt, fmtIn } = useMoney();
+  const { fmtIn } = useMoney();
   const getString = useGetString();
   const { data: rows, prev: prevRows, error } = useCardDataCompare<PaymentMethodRow[]>('payments', q, compare ?? false);
   // REP-06: `PaymentMethodRow` is per (method, currency). Adding the rows into
@@ -86,7 +86,7 @@ export function PaymentsCard({ q, title, expanded, compare }: { q: AnalyticsQuer
           : topSeg && <Kpi value={`${topSeg.name} · ${topPct}%`} label={l10n.getString('analytics-card-payments-top')} />}
         <div className="analytics-kpi-actions">
           {delta !== null && <DeltaChip value={delta} compare={compare === true} />}
-          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-payments-aria')} onClick={() => exportPaymentsCsv(rows, q.from, q.to, fmt, (id) => l10n.getString(id))} />
+          <ExportCsvButton ariaLabel={l10n.getString('analytics-export-payments-aria')} onClick={() => exportPaymentsCsv(rows, q.from, q.to, fmtIn, (id) => l10n.getString(id))} />
         </div>
       </div>
       <div className="analytics-card-chart" role="img" aria-label={title}>

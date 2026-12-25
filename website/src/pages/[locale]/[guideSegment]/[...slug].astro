@@ -29,12 +29,18 @@ export async function getStaticPaths() {
           guideSegment: segmentFor(locale),
           slug: entry.id.slice(locale.length + 1),
         },
-        props: { guide: entry },
+        props: {
+          guide: entry,
+          related: guides
+            .filter((g) => g.id.startsWith(`${locale}/`) && g.id !== entry.id)
+            .slice(0, 4)
+            .map((g) => ({ slug: g.id.slice(locale.length + 1), title: g.data.title })),
+        },
       })),
   );
 }
 
-const { guide } = Astro.props;
+const { guide, related } = Astro.props;
 const locale = Astro.params.locale ?? 'en';
 const slug = guide.id.slice(locale.length + 1);
 const { Content } = await render(guide);
@@ -92,5 +98,17 @@ const alternatePaths = Object.fromEntries(
     <div class="prose mt-8">
       <Content />
     </div>
+    <nav aria-label={t(locale, 'guides.related')} class="mt-12 border-t border-ink/10 pt-6">
+      <h2 class="text-lg font-semibold">{t(locale, 'guides.related')}</h2>
+      <ul class="mt-3 space-y-2">
+        {related.map((g) => (
+          <li>
+            <a class="text-link hover:underline" href={`/${locale}/${segmentFor(locale)}/${g.slug}/`}>
+              {g.title}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
   </article>
 </Base>

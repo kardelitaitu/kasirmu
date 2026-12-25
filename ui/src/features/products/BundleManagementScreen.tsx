@@ -13,7 +13,8 @@ import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
 import { SettingsPopup } from '@/components';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
-import { formatMoney } from '@/types/domain';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { formatMoney, formatMoneyInput, parseMoneyInput } from '@/types/domain';
 import './BundleManagementScreen.css';
 import { asArray } from '@/utils/ipc-payload';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -21,14 +22,16 @@ import { l10nErrorMessage } from '@/utils/app-error';
 interface BundleItemForm {
   sku: string;
   qty: string;
-  unitPriceMinor: string;
+  /** Price override as TYPED, in the bundle's currency ("9.99"), not its minor units. */
+  unitPriceInput: string;
 }
 
 interface FormData {
   bundle_sku: string;
   name: string;
   description: string;
-  bundle_price_minor: string;
+  /** Bundle price as TYPED, in the bundle's currency ("12.50"), not its minor units. */
+  priceInput: string;
   items: BundleItemForm[];
 }
 
@@ -36,11 +39,11 @@ const EMPTY_FORM: FormData = {
   bundle_sku: '',
   name: '',
   description: '',
-  bundle_price_minor: '',
-  items: [{ sku: '', qty: '1', unitPriceMinor: '' }],
+  priceInput: '',
+  items: [{ sku: '', qty: '1', unitPriceInput: '' }],
 };
 
-const EMPTY_ITEM: BundleItemForm = { sku: '', qty: '1', unitPriceMinor: '' };
+const EMPTY_ITEM: BundleItemForm = { sku: '', qty: '1', unitPriceInput: '' };
 
 /** Bundle management screen — create and manage product bundles with multiple items, custom pricing, and SKU assignment. */
 export default function BundleManagementScreen() {
@@ -59,6 +62,12 @@ export default function BundleManagementScreen() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { l10n } = useLocalization();
+  // The store currency is the only hint the create form has about the units its
+  // amount is in; an existing bundle carries its OWN currency (the bridge derives
+  // it from the items, BUNDLE-CURRENCY-DEFAULT-01), which wins when editing.
+  const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
+  const editingBundle = editingId ? bundles.find((b) => b.bundle.id === editingId) : undefined;
+  const formCurrency = editingBundle?.bundle.currency ?? storeCurrency;
 
   const closeModal = useCallback(() => setShowModal(false), []);
 
@@ -93,11 +102,17 @@ export default function BundleManagementScreen() {
       bundle_sku: b.bundle.bundle_sku,
       name: b.bundle.name,
       description: b.bundle.description,
-      bundle_price_minor: b.bundle.bundle_price_minor != null ? String(b.bundle.bundle_price_minor) : '',
+      // The list row renders this amount through `formatMoney`; the editor must
+      // open on the SAME number, so it prefills the formatted human amount.
+      priceInput:
+        b.bundle.bundle_price_minor != null
+          ? formatMoneyInput(b.bundle.bundle_price_minor, b.bundle.currency)
+          : '',
       items: b.items.map((i) => ({
         sku: i.sku,
         qty: String(i.qty),
-        unitPriceMinor: i.unit_price_minor != null ? String(i.unit_price_minor) : '',
+        unitPriceInput:
+          i.unit_price_minor != null ? formatMoneyInput(i.unit_price_minor, b.bundle.currency) : '',
       })),
     });
     setEditingId(b.bundle.id);
@@ -137,13 +152,15 @@ export default function BundleManagementScreen() {
     setSaving(true);
     setSaveError(null);
     try {
-      // BUND-05: prices are integer minor units — `parseInt('4.50')` would
-      // silently truncate to 4, so reject any non-integer input instead.
-      const priceMinor = form.bundle_price_minor
-        ? Number(form.bundle_price_minor)
-        : null;
-      if (priceMinor !== null && (!Number.isInteger(priceMinor) || priceMinor < 0)) {
-        setSaving(false);
+      // BUNDLE-PRICE-MINOR-UNIT-ENTRY-01: the field holds the HUMAN amount the row
+      // above the modal displays ("12.50"), not the integer minor units behind it.
+      // `parseMoneyInput` is the canonical boundary (ui/src/types/domain.ts) and
+      // answers null for input it cannot read — refused here, never read as 0.
+      // The old `Number()` route made "$12.50" unenterable ("must be a whole,
+      // non-negative number") and read a typed "12" as 12 MINOR UNITS, i.e. $0.12.
+      const priceText = form.priceInput.trim();
+      const priceMinor = priceText === '' ? null : parseMoneyInput(priceText, formCurrency);
+      if (priceText !== '' && priceMinor === null) {
         setSaveError(l10n.getString('bundles-error-invalid-price'));
         return;
       }
@@ -152,9 +169,9 @@ export default function BundleManagementScreen() {
         .filter((i) => i.sku.trim().length > 0)
         .map((i) => {
           const qty = Number(i.qty);
-          const unitPrice = i.unitPriceMinor ? Number(i.unitPriceMinor) : null;
-          if (!Number.isInteger(qty) || qty < 1 ||
-              (unitPrice !== null && (!Number.isInteger(unitPrice) || unitPrice < 0))) {
+          const unitText = i.unitPriceInput.trim();
+          const unitPrice = unitText === '' ? null : parseMoneyInput(unitText, formCurrency);
+          if (!Number.isInteger(qty) || qty < 1 || (unitText !== '' && unitPrice === null)) {
             throw new BundleValidationError();
           }
           return {
@@ -206,7 +223,7 @@ export default function BundleManagementScreen() {
       savePendingRef.current = false;
       setSaving(false);
     }
-  }, [form, editingId, bundles, load, l10n, sessionToken]);
+  }, [form, editingId, bundles, load, l10n, sessionToken, formCurrency]);
 
   const confirmDelete = useCallback(async (id: string) => {
     setDeleting(id);
@@ -431,16 +448,28 @@ export default function BundleManagementScreen() {
         </label>
 
         <label className="bundle-mgmt-field" htmlFor="bundle-field-price">
-          {l10n.getString('bundles-price')}
+          <Localized id="bundles-price-field" vars={{ currency: formCurrency }}>
+            <span>{'Price (' + formCurrency + ')'}</span>
+          </Localized>
           <Localized id="bundles-price-placeholder" attrs={{ placeholder: true }}>
+            {/* type="text", not "number": a number input cannot hold a grouped
+                "1.250,00" an Indonesian operator types, and it refuses amounts
+                whose decimals the operator does write. The canonical parsers do
+                not need the browser's number widget. */}
             <input
               className="bundle-mgmt-input"
-              type="number"
+              type="text"
+              inputMode="decimal"
               id="bundle-field-price"
-              min="0"
-              value={form.bundle_price_minor}
-              onChange={(e) => setForm((prev) => ({ ...prev, bundle_price_minor: e.target.value }))}
+              value={form.priceInput}
+              onChange={(e) => setForm((prev) => ({ ...prev, priceInput: e.target.value }))}
               placeholder="Leave empty to use sum of items"
+              aria-invalid={
+                form.priceInput.trim() !== '' &&
+                parseMoneyInput(form.priceInput, formCurrency) === null
+                  ? true
+                  : undefined
+              }
             />
           </Localized>
         </label>
@@ -472,15 +501,24 @@ export default function BundleManagementScreen() {
 
                   />
                 </Localized>
-                <Localized id="bundles-item-price-field" attrs={{ placeholder: true, 'aria-label': true }} vars={{ number: idx + 1 }}>
+                <Localized
+                  id="bundles-item-price-field"
+                  attrs={{ placeholder: true, 'aria-label': true }}
+                  vars={{ number: idx + 1, currency: formCurrency }}
+                >
                   <input
                     className="bundle-mgmt-input bundle-mgmt-item-price"
-                    type="number"
-                    min="0"
-                    value={item.unitPriceMinor}
-                    onChange={(e) => updateItem(idx, 'unitPriceMinor', e.target.value)}
+                    type="text"
+                    inputMode="decimal"
+                    value={item.unitPriceInput}
+                    onChange={(e) => updateItem(idx, 'unitPriceInput', e.target.value)}
                     placeholder="Price override"
-
+                    aria-invalid={
+                      item.unitPriceInput.trim() !== '' &&
+                      parseMoneyInput(item.unitPriceInput, formCurrency) === null
+                        ? true
+                        : undefined
+                    }
                   />
                 </Localized>
                 {form.items.length > 1 && (

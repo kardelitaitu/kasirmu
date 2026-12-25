@@ -323,3 +323,338 @@ fn the_pull_tenant_falls_back_to_the_installs_own_queued_work() {
         "an empty licence value is not a tenant"
     );
 }
+
+/// CRL polling: never-checked and unparseable timestamps poll now
+/// (fail toward checking revocation), fresh checks wait, stale poll.
+#[test]
+fn should_poll_crl_matrix() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(super::should_poll_crl(None, now, 900));
+    assert!(super::should_poll_crl(Some("not-a-date"), now, 900));
+    assert!(!super::should_poll_crl(
+        Some("2026-01-01T11:50:00Z"),
+        now,
+        900
+    ));
+    assert!(super::should_poll_crl(
+        Some("2026-01-01T11:45:00Z"),
+        now,
+        900
+    ));
+    assert!(super::should_poll_crl(
+        Some("2026-01-01T11:00:00Z"),
+        now,
+        900
+    ));
+}
+
+/// The pull anchor never moves backwards, even when a page arrives
+/// out of order or older than the stored anchor.
+#[test]
+fn monotonic_anchor_never_rewinds() {
+    let item = |ts: &str| {
+        let mut i = kasirmu_core::offline::OfflineQueueItem::new("test", "{}");
+        i.created_at = ts.into();
+        i
+    };
+    let page = vec![
+        item("2026-01-01T10:00:00.000Z"),
+        item("2026-01-01T12:00:00.000Z"),
+        item("2026-01-01T11:00:00.000Z"),
+    ];
+    assert_eq!(
+        super::monotonic_anchor(Some("2026-01-01T09:00:00.000Z"), &page).as_deref(),
+        Some("2026-01-01T12:00:00.000Z")
+    );
+    assert_eq!(
+        super::monotonic_anchor(Some("2026-01-01T13:00:00.000Z"), &page).as_deref(),
+        Some("2026-01-01T13:00:00.000Z"),
+        "an older page must not rewind the anchor"
+    );
+    assert_eq!(super::monotonic_anchor(None, &[]), None);
+}
+
+/// The pull tenant comes from the licence first; an empty licence value
+/// falls back to the oldest pending item's tenant, and no signal at all
+/// is None (the pull must not guess a tenant).
+#[test]
+fn expected_tenant_prefers_licence_then_pending() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    assert_eq!(expected_tenant_for_pull(&store), None);
+
+    conn.execute(
+        "INSERT INTO offline_queue (id, action, payload, status, tenant_id, created_at)
+         VALUES ('q1', 'test', '{}', 'pending', 'tenant-pending', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-pending")
+    );
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('license.tenant_id', 'tenant-licensed')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-licensed"),
+        "the licence tenant wins over the pending item"
+    );
+}
+
+/// A clean page advances the durable anchor to the page watermark and
+/// collects the settings event for re-emission.
+#[test]
+fn apply_pulled_page_advances_anchor_and_collects_settings_event() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+    let mut settings_item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Pulled","terminal_id":"term-remote"}"#,
+    );
+    settings_item.id = "settings-1".into();
+    settings_item.created_at = "2026-01-03T00:00:00.000Z".into();
+    let page = [settings_item];
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+    assert!(err.is_none(), "clean page reports no anchor error: {err:?}");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].changed_keys, vec!["store.name".to_string()]);
+    assert_eq!(events[0].terminal_id, "term-remote");
+    let state = store.get_sync_pull_state().unwrap();
+    assert_eq!(state.since.as_deref(), Some("2026-01-03T00:00:00.000Z"));
+}
+
+#[test]
+fn apply_pulled_page_validation_failure_quarantines_and_advances() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    let mut events = Vec::new();
+    let mut bad = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-9","name":"New","price_minor":100,"currency":"US"}"#,
+    );
+    bad.id = "bad-1".into();
+    bad.created_at = "2026-01-04T00:00:00.000Z".into();
+    let page = [bad];
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+    // A validation refusal can never succeed on retry, so it dead-letters
+    // immediately: the anchor advances past it (the queue must not stall)
+    // and the quarantine is surfaced as the page error.
+    assert!(
+        store.is_remote_failure_dead_lettered("bad-1").unwrap(),
+        "validation failure must be quarantined"
+    );
+    let state = store.get_sync_pull_state().unwrap();
+    assert_eq!(state.since.as_deref(), Some("2026-01-04T00:00:00.000Z"));
+    assert!(
+        err.as_deref().is_some_and(|e| e.contains("dead-lettered")),
+        "quarantine must surface in daemon status, got {err:?}"
+    );
+    assert!(events.is_empty());
+}
+
+// ── HTTP daemon harness (scripted transport seam) ────────────────
+//
+// Mirror of the pg_daemon harness: `run_tick` takes a
+// `transport_override`; production passes `None` and builds the real
+// HTTP transport from settings exactly as before, tests pass a
+// `SyncTransport::scripted` whose push/pull/snapshot answers are
+// scripted entries. Always-run: everything above the wire is daemon
+// logic; the wire itself stays pinned by the mock-server tests in
+// daemon_tests.rs and transport_tests.rs.
+
+fn http_harness_db(anchor: Option<&str>) -> DbConnection {
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+    if let Some(since) = anchor {
+        Store::new(&conn)
+            .set_sync_pull_state(Some(since), None)
+            .unwrap();
+    }
+    Arc::new(Mutex::new(conn))
+}
+
+fn enqueue_local(db: &DbConnection, id: &str) {
+    let mut item = OfflineQueueItem::new("settings.update", "{}");
+    item.id = id.into();
+    item.created_at = "2026-01-02T00:00:00.000Z".into();
+    let conn = db.try_lock().expect("seed lock");
+    Store::new(&conn)
+        .enqueue_offline_preserving_item(&item)
+        .unwrap();
+}
+
+async fn harness_status() -> Arc<RwLock<DaemonStatus>> {
+    Arc::new(RwLock::new(DaemonStatus::default()))
+}
+
+fn noop_sink() -> SettingsChangedSink {
+    Arc::new(|_: &SettingsUpdated| {})
+}
+
+#[tokio::test]
+async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![stock_adjustment("remote-1", 10, "default")],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.pushed_ids(), vec!["local-1".to_string()]);
+    assert_eq!(script.pull_calls(), vec![(None, None)]);
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.last_pulled, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "anchor advances to the pulled page watermark"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+#[tokio::test]
+async fn http_harness_pull_transport_error_retains_anchor_then_recovers() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![
+            Err(crate::SyncError::Transport("connection refused".into())),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("pull phase")),
+            "transport failure surfaces as a pull error: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(store.get_stock("prod-coffee").unwrap(), 50);
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "a failed pull must not move the durable anchor"
+        );
+    }
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        script.pull_calls(),
+        vec![
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+        ],
+        "recovery re-pulls from the retained anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    assert!(
+        s.last_error.is_none(),
+        "recovery clears the error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z")
+    );
+}
+#[tokio::test]
+async fn http_harness_short_push_results_leave_trailing_item_pending_and_surface() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-1");
+    enqueue_local(&db, "local-2");
+    // Server answers ONE outcome for TWO items: the trailing item was
+    // never acknowledged, so it must stay pending and the shortfall
+    // must surface — absorbing it into a clean cycle would strand it.
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1, "only acknowledged outcomes count");
+    assert_eq!(s.pending_count, 1);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("unacknowledged")),
+        "short results surface in daemon status: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let statuses: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, status FROM offline_queue ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        statuses,
+        vec![
+            ("local-1".to_string(), "synced".to_string()),
+            ("local-2".to_string(), "pending".to_string()),
+        ]
+    );
+}

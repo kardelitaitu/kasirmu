@@ -3561,6 +3561,40 @@ body:has([aria-modal="true"]) .retail-reminder-popup {
   border-radius: var(--radius-md);
 }
 
+/* Close-shift modal: the expectation the counted cash is compared against.
+   RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the same five terms the POS copy shows
+   (round 87); rules inherit line-height rather than freezing one. */
+.retail-shift-recon {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-pos-modal-fg);
+  background: var(--color-pos-modal-input-bg);
+  border: 1px solid var(--color-pos-modal-input-border);
+  border-radius: var(--radius-md);
+}
+
+.retail-shift-recon-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.retail-shift-recon-total {
+  padding-top: var(--space-1);
+  font-weight: 600;
+  border-top: 1px solid var(--color-pos-modal-input-border);
+}
+
+.retail-shift-recon-unavailable {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-danger);
+}
 /* Close-shift modal: notes label */
 .retail-shift-notes-label { margin-top: var(--space-3); }
 

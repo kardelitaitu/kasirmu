@@ -254,7 +254,7 @@ export default function WarehouseCountFlow({ sessionToken, locationId, onComplet
 
   // ── Record / remove / complete ──────────────────────────────────
   const handleRecord = useCallback(
-    async (lineId: string, countedQty: number) => {
+    async (lineId: string, countedQty: number | null) => {
       if (!sessionToken) return;
       try {
         await updateCountLine(sessionToken, { lineId, countedQty, notes: '' });
@@ -370,7 +370,17 @@ export default function WarehouseCountFlow({ sessionToken, locationId, onComplet
                       value={line.counted_qty ?? ''}
                       aria-label={`Counted ${line.sku}`}
                       onChange={(e) => {
-                        void handleRecord(line.id, parseInt(e.target.value, 10) || 0);
+                        // COUNT-CLEAR-RECORDS-ZERO-01: clearing the field means
+                        // UNCOUNTED (complete skips NULL), not a physical zero
+                        // — and Number() + isInteger replaces parseInt||0, which
+                        // also silently truncated a fractional keystroke.
+                        const raw = e.target.value.trim();
+                        if (raw === '') {
+                          void handleRecord(line.id, null);
+                          return;
+                        }
+                        const v = Number(raw);
+                        if (Number.isInteger(v) && v >= 0) void handleRecord(line.id, v);
                       }}
                     />
                     <button

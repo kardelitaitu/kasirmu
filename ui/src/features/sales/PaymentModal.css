@@ -636,6 +636,23 @@ input.payment-other-input:focus-visible {
   margin-top: var(--space-2);
 }
 
+/* LOYALTY-TENDER-NOT-IN-SALE-01: the reason Complete is off while points ride
+ * on a split or gateway tender. Sits above the actions row, same wash and
+ * contrast treatment as .payment-pay-later-warning beside it. */
+.payment-points-tender-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-3);
+  background: var(--color-warning-subtle);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  color: color-mix(in srgb, var(--color-warning) 65%, var(--color-fg));
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-medium);
+  margin: 0 0 var(--space-2);
+}
+
 /* The card-terminal selector block shown when a payment has more than one
  * bound EDC terminal (CardTenderPanel.tsx:86). Was inline; the rule carries the
  * block's separation from the tender rows below it. */

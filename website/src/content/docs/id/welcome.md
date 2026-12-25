@@ -74,7 +74,7 @@ sesuaikan fitur per perangkat. Lihat [Terminal](../terminals/) dan
 
 kasir.mu **gratis selamanya** untuk memulai — satu lokasi, satu register, dan
 riwayat penjualan 3 bulan. Paket berbayar menambahkan lebih banyak register, dan
-mulai Pro lebih banyak lokasi, plus QRIS dinamis, sinkron cloud, dan otomasi;
+mulai Pro lebih banyak lokasi, plus sinkron cloud dan otomasi;
 ruang kerja gudang mulai paket Premium. Lihat [Lisensi & Paket](../licensing/).
 
 ## Pilih titik awal Anda
@@ -126,7 +126,7 @@ kasir yang siap dihitung dalam sekitar 15 menit.
 2. Jalankan [Wizard Pengaturan](../setup-wizard/) — akun (atau offline
    saja), jenis toko, login owner.
 3. [Aktifkan kunci lisensi](../activation/) saat siap membuka lebih banyak
-   register, QRIS dinamis, sinkron cloud dan, mulai Pro, lokasi tambahan.
+   register, sinkron cloud dan, mulai Pro, lokasi tambahan.
 4. [Transaksi pertama Anda](../first-sale/) dari ruang kerja yang Anda
    butuhkan — [Ruang Kerja](../workspaces/) mencakup POS Ritel, POS
    Restoran, Layar Dapur, dan Gudang — bahkan tanpa internet.

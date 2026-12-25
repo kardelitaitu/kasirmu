@@ -108,6 +108,22 @@ ATTR_RE = re.compile(
 #: the format actually produces; a space before copy is written as `{" "}`.
 TEXT_RE = re.compile(r"<[a-zA-Z][^<>]*>([A-Z][A-Za-z][^<>{}]{2,})\s*<")
 
+#: Copy that starts on the line AFTER its opening tag. TEXT_RE cannot see it: the
+#: text arm deliberately allows no whitespace between `>` and the capture (that is
+#: what keeps TypeScript generics out), so `<p className="x">\n  Could not load …\n</p>`
+#: scored ZERO and every such sentence was invisible to this gate.
+#:
+#: Measured 2026-12-24 (round 89, SALES-BY-HOUR-ERROR-AS-EMPTY-01 review): the Daily
+#: Summary tile's failure sentence — the only user-visible copy on a dashboard money
+#: KPI — sat on its own line, so it shipped as untranslated English in an Indonesian
+#: app while this gate printed "OK: no file exceeds its hardcoded-copy budget"
+#: (file score 4, exactly its budget, because the 5th string was uncounted).
+#: The newline is REQUIRED by this arm: copy must open a fresh line, which no
+#: TypeScript generic does, so the generic window stays closed.
+TEXT_MULTILINE_RE = re.compile(
+    r"<[a-zA-Z][^<>]*>[ \t]*\n[ \t]+([A-Z][A-Za-z][^<>{}]{2,})\s*(?:\{|<)"
+)
+
 #: Tokens that are not translatable copy even when they look like a sentence.
 BRAND_AND_KEY = frozenset(
     """
@@ -219,6 +235,9 @@ def count_copy_in_text(text: str) -> int:
     for match in TEXT_RE.finditer(body):
         if _is_copy(match.group(1)):
             hits += 1
+    for match in TEXT_MULTILINE_RE.finditer(body):
+        if _is_copy(match.group(1)):
+            hits += 1
     return hits
 
 
@@ -279,6 +298,8 @@ REGRESSION_CATCH = [
     '<input placeholder="Search products" />',
     '<button aria-label="Close dialog">x</button>',
     '<span>Could not load the list</span>',
+    # #5 -- copy that opens a fresh line under its tag (TEXT_RE cannot see it).
+    '<p className="reporting-widget-error" role="alert">\n  Could not load today figures.\n</p>',
     '<img alt="Store logo" />',
     '<div title="Increase Width" />',
 ]

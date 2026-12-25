@@ -602,15 +602,14 @@ data-mgmt-analyse-file = Analyse file
 data-mgmt-import-start = Start import
 data-mgmt-import-confirm-title = Import Data
 data-mgmt-import-confirm-message = Importing will overwrite current data with the contents of the backup file. This cannot be undone. Do you want to proceed?
-data-mgmt-import-analysing = Analysing file…
-data-mgmt-import-dry-run-complete = Dry-run complete — importing…
-data-mgmt-import-dry-run-title = Changes to be applied
-data-mgmt-import-dry-run-added = New items
-data-mgmt-import-dry-run-updated = Updated
-data-mgmt-import-dry-run-skipped = Skipped
+data-mgmt-import-dry-run-complete = Importing…
+data-mgmt-import-dry-run-title = What this package carries
+data-mgmt-import-package-rows = { $count } rows in this package.
+data-mgmt-import-overwrite-note = Products, categories, customers, users and settings from the package replace the ones already here — a product with the same SKU takes the package's price and cost. Sales already in this store are left untouched.
 data-mgmt-import-complete = Import complete
 data-mgmt-import-done-text = All data has been imported successfully.
-data-mgmt-import-done-summary = { $added } items added, { $updated } updated, { $skipped } skipped.
+data-mgmt-import-done-written = { $count } rows written.
+data-mgmt-import-done-sales-skipped = { $count } sale(s) were already in this store and were left untouched.
 data-mgmt-import-new-import = New import
 
 # Backup section
@@ -664,6 +663,9 @@ data-mgmt-restore-tablet-unavailable = Restoring a backup is not available on th
 data-mgmt-toast-restore-success = Restore requested. It will run the next time kasir.mu starts.
 data-mgmt-toast-restore-fail = Could not request the restore
 data-mgmt-toast-restore-store-mismatch = That store name does not match the backup
+# Any OTHER refusal: a corrupt candidate, no room on disk, a path outside the store,
+# a lost permission. It must not blame the typed name, which only one refusal is about.
+data-mgmt-toast-restore-refused = The restore request was refused, so nothing will be restored
 data-mgmt-toast-backup-success = Backup created successfully
 data-mgmt-export-complete-aria = Export complete
 data-mgmt-import-complete-aria = Import complete
@@ -1055,6 +1057,12 @@ settings-credit-error-load = Could not load credit settings.
 settings-credit-error-save = Could not save credit settings.
 settings-credit-error-limit = Enter a valid limit amount.
 settings-credit-error-reminder = Enter a valid reminder interval.
+# CREDIT-CEILING-UNKNOWN-CURRENCY-01: the ceiling is typed in MAJOR units, so
+# the field names the currency it converts with, and withholds itself when that
+# currency could not be read.
+settings-credit-limit-currency = Entered in { $currency }
+settings-credit-currency-unknown = The store's currency could not be read, so no ceiling can be entered.
+settings-credit-error-currency = The store's currency could not be read. Reload before setting a ceiling.
 
 # ── Diagnostics (feature-availability verdicts) ──
 settings-diagnostics-title = Diagnostics

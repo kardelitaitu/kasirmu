@@ -13,7 +13,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode, product type `retail`/`restaurant`/`service`); `create` without `--currency` uses the store's `currency.default` (USD when unset) instead of pinning USD (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
 | `kasir inventory get\|adjust` | Stock query by SKU; signed-delta adjustment for retail products only — `adjust` refuses a `service` or `restaurant` product (CLI-INVENTORY-ADJUST-NON-RETAIL-01; a restaurant item's stock is its recipe ingredients), and `get` reports an untracked type instead of `0` (CLI-INVENTORY-GET-NON-RETAIL-01) |
-| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. Both `list` and `get` accept `--format json`: the listing's entries carry the sale header fields without a `lines` key (the list query never loads lines — CLI-SALE-LIST-JSON-LINES-01), while `get --format json` includes `lines` (CLI-SALE-LIST-FORMAT-01). `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects |
+| `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. Both `list` and `get` accept `--format json`: the listing's entries carry the sale header fields without a `lines` key (the list query never loads lines — CLI-SALE-LIST-JSON-LINES-01), while `get --format json` includes `lines` (CLI-SALE-LIST-FORMAT-01). `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects. In the text detail, the `Unit` column names the currency of the line's own `unit_price`, not the sale header's (CLI-SALE-GET-LINE-CURRENCY-MIXED-01 — a legacy/imported mixed-currency line printed the wrong code); the `Total:` and `Currency:` rows stay the sale's |
 | `kasir inventory adjust <sku> <delta>` | Records the delta ledger under the named reason `cli-inventory-adjust` and the actor `system` (CLI-INVENTORY-ADJUST-UNATTRIBUTED-01), so a hand adjustment is distinguishable from a register movement |
 | `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes); a new customer takes the store's `currency.default` as its currency, falling back to USD when unset (CLI-CUSTOMER-CURRENCY-DEFAULT-01) |
 | `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id); `create` validates `--pin-hash` as an argon2 PHC hash the verifier can actually accept — `argon2d`/`argon2i`/`argon2id`, salt and hash output present, version 16/19, params accepted by `argon2::Params` (CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01). On a migrated-only store (empty `roles` table, what `kasir migrate` alone leaves) the role refusal names the remedy — run `kasir init-db --db <path>` to seed the built-in presets (CLI-USER-CREATE-UNSEEDED-ROLES-01) |
@@ -33,16 +33,24 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
-- `kasir --db` must name a real file: an empty path, `:memory:`, `file::memory:` or a bare `file:` URI all name a private temporary/in-memory SQLite database that vanishes when the process exits, so `open_db` refuses them before any lane runs (previously `--db '' migrate` printed "migrations up to date" and `--db '' init-db` printed "database initialised successfully" while creating no file).
-- `kasir seed-demo` requires a positive history window: `--days 0` is refused before the database is opened (it used to exit 0 with 35 products and zero sales), and a bare run without `--retail`/`--restaurant`/`--all` is refused before anything is created.
+- `kasir --db` must name a real file: an empty path, `:memory:`, `file::memory:` or a bare `file:` URI all name a private temporary/in-memory SQLite database that vanishes when the process exits, so `open_db` refuses them before any lane runs (previously `--db '' migrate` printed "migrations up to date" and `--db '' init-db` printed "database initialised successfully" while creating no file). The same guard covers a `file:` URI whose path is empty or `:memory:` or whose query carries `mode=memory` (percent-encoded values decoded), and after opening, `PRAGMA database_list` must report a main database file (CLI-DB-URI-MEMORY-01); a missing parent of a `file:` URI database is created at its real path, not under a literal `file:` directory in the cwd (CLI-DB-URI-PARENT-01).
+- `kasir seed-demo` requires a positive history window: `--days 0` is refused before the database is opened (it used to exit 0 with 35 products and zero sales), and a bare run without `--retail`/`--restaurant`/`--all` is refused before anything is created. It also refuses any non-empty SQLite file that is not a kasir.mu store before migrating or seeding it (CLI-SEED-DEMO-FOREIGN-FILE-01) — a foreign file with a `settings` table used to get 131 kasir.mu tables migrated into it and die on `no such column: updated_at` — and the same check covers every `store-*.sqlite` in the database directory (CLI-SEED-DEMO-FOREIGN-PER-STORE-01): a foreign file merely named like a per-store DB used to be migrated with 132 kasir.mu tables and exit 0.
+- `kasir migrate` is the same: a SQLite file that already holds tables but is not a kasir.mu store, and carries no `schema_migrations` ledger, is refused before anything is applied (CLI-MIGRATE-FOREIGN-FILE-01) — it used to apply all 84 migrations into a foreign `settings`-table file and fail half-way with `no such column: category_id in CREATE INDEX …` on a foreign `products` table, leaving partial tables behind. A fresh or empty file, a real store, and a store with a ledger (interrupted migration resume) still migrate.
+- `kasir init-db` is a first-run provisioner: besides refusing an already-initialised store (setup-complete flag or store name set, CLI-INITDB-RESETS-LIVE-STORE-01), it now refuses any store that already holds data in the tables it does not own — products, categories, customers, sales, payments, inventory, stock ledgers, tables, suppliers, shifts (CLI-INITDB-RESEEDS-DATA-STORE-01). A `seed-demo` store (65 products, 184 IDR sales, `currency.default` IDR, no store name, no setup flag) used to pass the marker guard and `init-db` printed "database initialised successfully" after re-denominating it to USD and renaming it `My Store`. A migrated-only store and a fresh path still seed.
 - Only `migrate`, `init-db`, `restore` and `seed-demo` provision a database. Every other lane —
   including `backup` and the read-only reports — refuses a `--db` path that does not exist instead
   of creating a ghost store; a bare `kasir` prints help without opening a database.
-- A `--db` path that EXISTS but holds no kasir.mu schema is refused before any lane runs: an empty
-  or foreign SQLite file (`no settings table`) is told to run `kasir migrate --db <path>` (or
+- A `--db` path that EXISTS but holds no kasir.mu schema is refused before any lane runs: an
+  empty or foreign SQLite file is told to run `kasir migrate --db <path>` (or
   `init-db`, which also seeds the built-in roles and admin user) instead of dying with a raw
   `no such table: ...` chain, and a non-SQLite file is named as such instead of failing at
-  `enabling WAL` with `file is not a database` (CLI-READ-UNMIGRATED-LANE-SCHEMA-01).
+  `enabling WAL` with `file is not a database` (CLI-READ-UNMIGRATED-LANE-SCHEMA-01). The schema
+  probe requires every core store table from the initial migration (settings, products,
+  categories, sales, customers, users, roles, stock_movements, setting_updated), so an unrelated
+  application's SQLite file that merely has a table named `settings` is refused too
+  (CLI-FOREIGN-SETTINGS-TABLE-01); `import` and `init-db` use the same check. `init-db` now also
+  refuses any non-empty SQLite file that is not a kasir.mu store before migrating or seeding it
+  (CLI-INITDB-FOREIGN-FILE-01).
   `import --dry-run` still opens an existing unmigrated file because it reads the package, not the
   target schema.
 - `kasir backup --output` and `kasir export --output` create a missing parent directory for the
@@ -77,8 +85,11 @@ the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lin
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
 `Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:74`) seeds the ISO-4217
-currency table in the same transaction. The four `--preset` arms are at `crates/kasirmu-cli/src/commands/db.rs:93-96`.
+(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:177`) seeds the ISO-4217
+currency table in the same transaction. The preset slugs are not four hand-written arms any more:
+`run_init_db` asks `preset_registry` for one of SIX (`simple-retail`, `restaurant`, `full-store`,
+`cafe`, `franchise`, `custom`) and refuses an unknown one before writing
+(`crates/kasirmu-cli/src/commands/db.rs:202`).
 (The coordinates moved again when `init-db` became able to provision a fresh
 database (`d9c00b6e5`), and once more when it refused to re-seed an already
 initialised store (`be3dec251`, +19 lines above them).)

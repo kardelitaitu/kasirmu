@@ -417,17 +417,28 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
             )}
 
           <div className="dashboard-debt-actions">
-            <button
-              type="button"
-              className="dashboard-debt-btn"
-              onClick={() => {
-                window.location.hash = '#vendor-bills';
-              }}
-            >
-              <Localized id="dashboard-view-vendor-bills">
-                <span>View Vendor Bills</span>
-              </Localized>
-            </button>
+            {/* The door, not the read. The vendor-bills ROUTE is still registered on
+                both shells, but on a tablet VendorBillsScreen renders
+                VendorBillsTabletNotice (round 51) because every command behind it is
+                desktop-only -- so this button walked a tablet merchant from one panel
+                that had just told them bills live on the desktop to a screen saying the
+                same thing. It reuses the payables shell flag deliberately: the same
+                reason that skips the read (no payables commands on this shell) is the
+                reason there is no screen to open. The receivables door stays, because
+                its screen works on both shells. */}
+            {canReadPayables && (
+              <button
+                type="button"
+                className="dashboard-debt-btn"
+                onClick={() => {
+                  window.location.hash = '#vendor-bills';
+                }}
+              >
+                <Localized id="dashboard-view-vendor-bills">
+                  <span>View Vendor Bills</span>
+                </Localized>
+              </button>
+            )}
             {/* The dashboard is a tablet-reachable route (requiredPermission
                 reports:view, and TabletAppShell resolves it through the same page
                 registry), but get_ap_aging_report_scoped is registered by the

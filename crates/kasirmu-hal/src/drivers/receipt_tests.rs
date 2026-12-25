@@ -59,6 +59,9 @@ fn sample_receipt() -> SalesReceipt {
             },
         ],
         subtotal: usd_money(1200),
+        discount: None,
+        service_charge: None,
+        tip: None,
         tax: Some(usd_money(120)),
         total: usd_money(1320),
         balance_due: None,
@@ -69,6 +72,7 @@ fn sample_receipt() -> SalesReceipt {
         )],
         credit_terms: None,
         faktur_pajak: None,
+        document_kind: None,
     }
 }
 
@@ -484,12 +488,16 @@ fn sales_receipt_prints_idr_without_trailing_decimal() {
             note: None,
         }],
         subtotal: money(4_450_000),
+        discount: None,
+        service_charge: None,
+        tip: None,
         tax: None,
         total: money(4_450_000),
         balance_due: None,
         payments: vec![PaymentInfo::new("CASH", money(4_450_000), None)],
         credit_terms: None,
         faktur_pajak: None,
+        document_kind: None,
     };
 
     let data = format_sales_receipt(&r, &default_config());
@@ -1120,5 +1128,217 @@ fn receipt_neutralises_control_bytes_in_user_text() {
     assert!(
         text.contains("TeaVLatte"),
         "the visible characters of the name survive"
+    );
+}
+
+#[test]
+fn a_discounted_tipped_receipt_prints_the_rows_that_reach_its_total() {
+    // RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01 / RECEIPT-TIP-SERVICE-ROW-ABSENT-01:
+    // the paper printed SUBTOTAL / TAX / TOTAL only, so a discounted, tipped or
+    // service-charged sale handed the customer a slip whose printed rows could not
+    // add up to its own TOTAL. Each adjustment now has its row, in the order a till
+    // receipt uses: SUBTOTAL, DISCOUNT, TAX, SERVICE, TIP, TOTAL.
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        ..default_config()
+    };
+    let mut r = sample_receipt();
+    // 10.00 - 1.00 discount + 0.90 tax + 0.50 service + 0.40 tip = 10.80.
+    r.subtotal = usd_money(1000);
+    r.discount = Some(usd_money(100));
+    r.tax = Some(usd_money(90));
+    r.service_charge = Some(usd_money(50));
+    r.tip = Some(usd_money(40));
+    r.total = usd_money(1080);
+
+    let data = String::from_utf8_lossy(&format_sales_receipt(&r, &cfg)).into_owned();
+
+    assert!(
+        data.contains("DISCOUNT:"),
+        "the discount row is missing:\n{data}"
+    );
+    assert!(
+        data.contains("-$1.00"),
+        "the discount must print as a negative amount:\n{data}"
+    );
+    assert!(
+        data.contains("SERVICE:"),
+        "the service-charge row is missing:\n{data}"
+    );
+    assert!(data.contains("TIP:"), "the tip row is missing:\n{data}");
+
+    // Position matters: a row printed after TOTAL cannot be part of the sum the
+    // customer is checking.
+    let pos = |needle: &str| {
+        data.find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}"))
+    };
+    assert!(pos("SUBTOTAL:") < pos("DISCOUNT:"));
+    assert!(pos("DISCOUNT:") < pos("TAX:"));
+    assert!(pos("TAX:") < pos("SERVICE:"));
+    assert!(pos("SERVICE:") < pos("TIP:"));
+    // `TOTAL:` is a SUBSTRING of `SUBTOTAL:`, so the first hit is not the total
+    // row — the last one is (the payment section below only prints methods).
+    assert!(pos("TIP:") < data.rfind("TOTAL:").expect("the total row is missing"));
+}
+
+#[test]
+fn a_receipt_without_adjustments_prints_no_empty_rows() {
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        ..default_config()
+    };
+    let data = String::from_utf8_lossy(&format_sales_receipt(&sample_receipt(), &cfg)).into_owned();
+    assert!(!data.contains("DISCOUNT:"));
+    assert!(!data.contains("SERVICE:"));
+    assert!(!data.contains("TIP:"));
+}
+
+#[test]
+fn a_kitchen_chit_prints_no_prices_and_no_totals() {
+    // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01 (round 98): the UI sends a kitchen chit with
+    // unit_price / total_price / subtotal / total all zero on purpose (a kitchen ticket
+    // is not a bill), and the formatter printed every one of them. A 32-column ticket
+    // therefore read `2x @ Rp 0` under each item and closed with `SUBTOTAL: Rp 0` /
+    // `TOTAL: Rp 0` - money nobody owes on a document that is not a receipt. The kind
+    // travels in document_kind (both shells already use it to pick the kitchen/bar
+    // printer), so the formatter can honour it instead of printing the zeroes.
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        // Explicit even though a production ticket now prints its table regardless of
+        // this flag: this case is about the money lines, and
+        // a_kitchen_chit_names_its_table_even_when_receipts_hide_it covers the flag.
+        show_table_number: true,
+        ..default_config()
+    };
+    let mut r = sample_receipt();
+    r.document_kind = Some("kitchen".into());
+    r.table_number = Some("T4".into());
+    r.items = vec![LineItem {
+        name: "Nasi Goreng".into(),
+        quantity: 2,
+        unit_price: idr_money(0),
+        total_price: idr_money(0),
+        tax_amount: None,
+        note: Some("pedas".into()),
+    }];
+    r.subtotal = idr_money(0);
+    r.discount = None;
+    r.service_charge = None;
+    r.tip = None;
+    r.tax = None;
+    r.total = idr_money(0);
+    r.payments = vec![];
+
+    let data = String::from_utf8_lossy(&format_sales_receipt(&r, &cfg)).into_owned();
+
+    // What the kitchen needs is still there.
+    assert!(
+        data.contains("Nasi Goreng"),
+        "the item name is missing:\n{data}"
+    );
+    assert!(data.contains("pedas"), "the line note is missing:\n{data}");
+    assert!(data.contains("T4"), "the table number is missing:\n{data}");
+
+    // What it must not carry: a price, a subtotal, a total.
+    assert!(
+        !data.contains(" @ "),
+        "a kitchen chit must not price its lines:\n{data}"
+    );
+    assert!(
+        !data.contains("SUBTOTAL:"),
+        "a kitchen chit must not print a subtotal:\n{data}"
+    );
+    assert!(
+        !data.contains("TOTAL:"),
+        "a kitchen chit must not print a total:\n{data}"
+    );
+}
+
+#[test]
+fn a_bar_chit_prints_no_prices_and_no_totals() {
+    // The bar is the same document shape as the kitchen (buildKitchenChitReceipt,
+    // documentKind "bar"), so it is graded separately rather than assumed to follow.
+    let cfg = ReceiptConfig {
+        show_currency: true,
+        ..default_config()
+    };
+    let mut r = sample_receipt();
+    r.document_kind = Some("bar".into());
+    r.items = vec![LineItem {
+        name: "Es Teh".into(),
+        quantity: 1,
+        unit_price: idr_money(0),
+        total_price: idr_money(0),
+        tax_amount: None,
+        note: None,
+    }];
+    r.subtotal = idr_money(0);
+    r.total = idr_money(0);
+    r.payments = vec![];
+
+    let data = String::from_utf8_lossy(&format_sales_receipt(&r, &cfg)).into_owned();
+    assert!(
+        data.contains("Es Teh"),
+        "the drink name is missing:\n{data}"
+    );
+    assert!(
+        !data.contains("SUBTOTAL:"),
+        "a bar chit must not print a subtotal:\n{data}"
+    );
+    assert!(
+        !data.contains("TOTAL:"),
+        "a bar chit must not print a total:\n{data}"
+    );
+}
+
+#[test]
+fn a_kitchen_chit_names_its_table_even_when_receipts_hide_it() {
+    // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): `show_table_number` is a RECEIPT
+    // layout option ("Show table number" under Receipt format, settings.ftl:1108)
+    // and it DEFAULTS TO FALSE - ReceiptConfig::default at receipt.rs:208, the bridge's
+    // unwrap_or(false) at crates/kasirmu-bridge/src/hardware.rs:479, pinned by
+    // crates/kasirmu-bridge/src/settings_tests.rs:47. The table
+    // line honoured it for every document, so a restaurant on shipped defaults sent
+    // kitchen and bar tickets that named their items and no table, with nothing for the
+    // pass to route by. A production ticket has no privacy to protect: its only job is
+    // to say what to make and where it goes.
+    let cfg = default_config();
+    assert!(
+        !cfg.show_table_number,
+        "this case is only meaningful while the flag defaults to false"
+    );
+    let mut r = sample_receipt();
+    r.document_kind = Some("kitchen".into());
+    r.table_number = Some("T4".into());
+
+    let data = String::from_utf8_lossy(&format_sales_receipt(&r, &cfg)).into_owned();
+    assert!(
+        data.contains("Table: T4"),
+        "a kitchen ticket must name its table even when receipts hide theirs:\n{data}"
+    );
+}
+
+#[test]
+fn a_customer_receipt_still_honours_the_table_number_flag() {
+    // The other half of KITCHEN-CHIT-TABLE-SETTING-01: the flag keeps its meaning on
+    // customer paper, where the table number is a privacy choice rather than routing.
+    let mut r = sample_receipt();
+    r.table_number = Some("T4".into());
+
+    let hidden = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).into_owned();
+    assert!(
+        !hidden.contains("Table: T4"),
+        "a receipt must still hide the table when the store asked it to:\n{hidden}"
+    );
+
+    let shown = ReceiptConfig {
+        show_table_number: true,
+        ..default_config()
+    };
+    let visible = String::from_utf8_lossy(&format_sales_receipt(&r, &shown)).into_owned();
+    assert!(
+        visible.contains("Table: T4"),
+        "a receipt must print the table when the store asked it to:\n{visible}"
     );
 }

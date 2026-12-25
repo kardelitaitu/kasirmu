@@ -269,3 +269,34 @@ describe('useAutoQr — settlement and polling', () => {
     expect(qrisAutoStatusScoped).toHaveBeenCalledWith('tok', 'ORDER-A1');
   });
 });
+
+describe('useAutoQr — a double-tapped Dynamic QR Pay creates one pending sale', () => {
+  it('builds the gateway sale once when Pay is dispatched twice', async () => {
+    // AUTOQR-DOUBLE-PENDING-SALE-01. `handleDynamicQrPay` had no latch: the panel's
+    // disabled state is React state, so two dispatches inside one await both ran
+    // `buildGatewaySale` — and that prop starts a NEW cart (`startSaleScoped` in
+    // PaymentModal.tsx:984) before completing it, so each dispatch creates its own
+    // pending sale. The QRIS charge is deduped (both calls carry the attempt id as
+    // the idempotency key while autoIssueSeq is 0), so the customer pays once while a
+    // SECOND pending sale is left orphaned: `voidPendingSale` can only reach the one
+    // the hook kept, and the phantom is money to reconcile later.
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    const p = params();
+    p.buildGatewaySale = vi.fn(() => held) as unknown as typeof p.buildGatewaySale;
+
+    const hook = renderHook(() => useAutoQr(p));
+
+    await act(async () => {
+      void hook.result.current.handleDynamicQrPay();
+      void hook.result.current.handleDynamicQrPay();
+    });
+
+    expect(
+      (p.buildGatewaySale as unknown as { mock: { calls: unknown[] } }).mock.calls.length,
+      'a second tap started a second pending sale for one checkout',
+    ).toBe(1);
+
+    release(sale);
+  });
+});

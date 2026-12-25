@@ -121,9 +121,14 @@ describe('readHeldCartPriceSettings', () => {
     expect(readHeldCartPriceSettings(cart())).toEqual({
       discountPercent: 0,
       tipPercent: 0,
+      includedTaxMinor: 0,
       serviceChargeEnabled: false,
       serviceChargePercent: 0,
     });
+  });
+
+  it('reports the exclusive tax a tab was parked with', () => {
+    expect(readHeldCartPriceSettings(cart({ includedTaxMinor: 18000 })).includedTaxMinor).toBe(18000);
   });
 
   it('ignores a value of the wrong type instead of coercing it', () => {
@@ -131,6 +136,12 @@ describe('readHeldCartPriceSettings', () => {
     // malformed record look like a 10 % discount and silently change a bill.
     expect(
       readHeldCartPriceSettings(cart({ discountPercent: '10', tipPercent: null, serviceChargePercent: 'x', serviceChargeEnabled: 'true' })),
-    ).toEqual({ discountPercent: 0, tipPercent: 0, serviceChargeEnabled: false, serviceChargePercent: 0 });
+    ).toEqual({
+      discountPercent: 0,
+      tipPercent: 0,
+      serviceChargeEnabled: false,
+      serviceChargePercent: 0,
+      includedTaxMinor: 0,
+    });
   });
 });

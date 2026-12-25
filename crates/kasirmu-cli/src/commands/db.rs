@@ -50,14 +50,117 @@ pub(crate) fn migrate_outcome_line(applied_before: i64, applied_after: i64) -> S
     }
 }
 
+/// Tables that hold merchant/operational data and are NOT written by
+/// `init-db` itself. A store with rows in any of these has been used: it is
+/// past first-run provisioning and `init-db` must not touch it.
+///
+/// Deliberately excludes the four tables init-db owns (`settings`, `roles`,
+/// `currencies`, `users`) — a fresh `init-db` run fills those, and a
+/// pre-existing migrated-only store (all zero rows) must still be seedable.
+/// Also excludes schema/seed tables every migrated store carries populated
+/// (schema_migrations, workspace_*, loyalty_tiers, inventory_locations).
+const INIT_DB_OCCUPIED_TABLES: &[&str] = &[
+    "products",
+    "categories",
+    "customers",
+    "sales",
+    "sale_lines",
+    "payments",
+    "inventory",
+    "stock_movements",
+    "stock_summary",
+    "tax_rates",
+    "tables",
+    "suppliers",
+    "shifts",
+];
+
+/// Tables from [`INIT_DB_OCCUPIED_TABLES`] that hold at least one row.
+///
+/// CLI-INITDB-RESEEDS-DATA-STORE-01. A table absent from this build's schema
+/// is skipped rather than failing the count (older stores may predate some).
+pub(crate) fn init_db_occupied_tables(conn: &Connection) -> Result<Vec<(&'static str, i64)>> {
+    let mut stmt =
+        conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+    let mut occupied = Vec::new();
+    for table in INIT_DB_OCCUPIED_TABLES {
+        let present: i64 = stmt.query_row([table], |row| row.get(0))?;
+        if present == 0 {
+            continue;
+        }
+        let rows: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| {
+                row.get(0)
+            })?;
+        if rows > 0 {
+            occupied.push((*table, rows));
+        }
+    }
+    Ok(occupied)
+}
+
 /// Apply pending database migrations.
 pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
+    // CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
+    // that ran the whole chain into whatever SQLite file `--db` named. On an
+    // unrelated application's database that happened to have a `settings`
+    // table, the init migration's `CREATE TABLE IF NOT EXISTS` skipped the
+    // foreign table and the remaining statements/triggers failed on missing
+    // columns — after partially creating kasir tables, leaving the foreign
+    // file damaged and the error naming no file. A file that already holds
+    // tables but is not a kasir.mu store (and carries no migration ledger
+    // that would mark it as a store mid-upgrade) is refused before anything
+    // is applied. A fresh/empty file and a real store (ledger present, or
+    // all core tables present) still migrate.
+    require_migratable_target(&conn)?;
     eprintln!("applying migrations...");
     let before = applied_migration_count(&conn)?;
     kasirmu_core::migrations::run(&mut conn).context("applying migrations")?;
     let after = applied_migration_count(&conn)?;
     eprintln!("{}", migrate_outcome_line(before, after));
     Ok(())
+}
+
+/// Refuse `migrate` on a non-empty SQLite file that is not a kasir.mu store.
+///
+/// A store mid-upgrade (the ledger has rows, or every core table is already
+/// present) is allowed through so a previously interrupted real migration can
+/// resume; only a file with tables, no ledger rows and missing core tables —
+/// another application's database — is refused.
+fn require_migratable_target(conn: &Connection) -> Result<()> {
+    // `schema_migrations` is the runner's own bookkeeping table; a database
+    // holding ONLY that (an interrupted first migration) has no user tables
+    // and must stay resumable.
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name <> 'schema_migrations'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the schema of the database at {}", path_label(conn)))?;
+    if table_count == 0 {
+        return Ok(());
+    }
+    let path = path_label(conn);
+    let missing = crate::commands::missing_core_store_tables(conn, &path)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let ledger_rows = applied_migration_count(conn)?;
+    if ledger_rows > 0 {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "kasir migrate refuses to migrate the database at {path}: it already contains tables but is not a kasir.mu store ({}) and carries no schema_migrations ledger. Running this build's migrations here would modify another application's database. Nothing was migrated or written by this command. Point --db at a new path for a fresh store, or at a real kasir.mu store.",
+        crate::commands::missing_core_tables_note(&missing)
+    );
+}
+
+/// Human-readable path of the opened database for messages.
+fn path_label(conn: &Connection) -> String {
+    conn.path()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "<unknown path>".to_string())
 }
 
 /// Seed the database with default settings and a feature preset.
@@ -84,12 +187,32 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     // migrations here makes the promise true and removes the ordering trap
     // (`kasir migrate` then `kasir init-db`) that the message never named. An
     // already-migrated store pays one sqlite_master lookup.
-    let has_schema: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+    // CLI-INITDB-FOREIGN-FILE-01: the probe above is `settings`-only, so an
+    // unrelated SQLite file with a table named `settings` (a common name)
+    // skipped the migration — it was treated as already migrated — and the
+    // next Settings read died on a raw `no such column: updated_at` (or
+    // `no such column: value`), naming neither the file nor the real problem.
+    // When the file is not empty (any table at all) and is NOT a kasir.mu
+    // store (missing core tables), refuse it before touching anything, so
+    // `init-db` never "provisions" another application's database and never
+    // reports success against a store that is not one. An empty / brand-new
+    // file still migrates and seeds; an existing migrated-only store still
+    // seeds.
+    let table_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
         [],
         |row| row.get(0),
     )?;
-    if has_schema == 0 {
+    let missing = crate::commands::missing_core_store_tables(conn, &path_label(conn))?;
+    let has_schema = table_count > 0 && missing.is_empty();
+    if table_count > 0 && !missing.is_empty() {
+        anyhow::bail!(
+            "kasir init-db refuses to provision the database at {}: it already contains tables but is not a kasir.mu store ({}); running migrations and seeding here would modify another application's database. Nothing was created, migrated or written. Point --db at a new path for a fresh store, or at a real kasir.mu store.",
+            path_label(conn),
+            crate::commands::missing_core_tables_note(&missing)
+        );
+    }
+    if !has_schema {
         eprintln!("applying migrations before seeding (fresh database)");
         kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
     }
@@ -110,6 +233,35 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
             "kasir init-db refuses to re-seed an already initialised store (setup complete = {:?}, store name = {:?}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path.",
             setup_complete.as_deref().unwrap_or("<unset>"),
             store_name.as_deref()
+        );
+    }
+
+    // CLI-INITDB-RESEEDS-DATA-STORE-01: the guard above only looks at the two
+    // markers init-db itself sets. A store already carrying business data but
+    // neither marker — e.g. a `seed-demo` store (65 products, 184 IDR sales,
+    // currency.default=IDR, no store name, setup_complete unset) — passed the
+    // guard, and `init-db` printed "database initialised successfully" after
+    // silently re-denominating it: currency.default IDR -> USD and
+    // store.name -> 'My Store'. Later CLI-created products and customers read
+    // currency.default, so existing IDR stock was priced 100x off. init-db is a
+    // FIRST-RUN provisioner: refuse any store that already holds rows in the
+    // tables it does not own (it owns settings, currencies, roles and the admin
+    // user only), before the transaction starts.
+    let occupied = init_db_occupied_tables(conn)?;
+    if !occupied.is_empty() {
+        let shown = occupied
+            .iter()
+            .take(6)
+            .map(|(table, rows)| format!("{table}: {rows} row(s)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if occupied.len() > 6 {
+            format!(" and {} more table(s)", occupied.len() - 6)
+        } else {
+            String::new()
+        };
+        anyhow::bail!(
+            "kasir init-db refuses to provision a store that already holds data ({shown}{more}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path."
         );
     }
 

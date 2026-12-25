@@ -32,6 +32,9 @@ export function registerStoresFeature() {
     requiredRole: 'manager',
     i18nKey: 'nav-topology',
     section: 'tools',
+    // Authoring draws on the desktop-only topology commands; the tablet
+    // screen is TopologyTabletNotice, so its nav item stays off the tablet.
+    shells: ['desktop'],
     icon: (
       <svg fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" width={20} height={20} viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="18" cy="5" r="3" />

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type CSSProperties } from 'react';
 import { usePosState } from '@/features/sales/usePosState';
+import { payableTotalMinor } from '@/features/sales/cartTotals';
 import { useBarcodeScanner } from '@/features/sales/useBarcodeScanner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/Toast';
@@ -1592,18 +1593,28 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     if (holdingRef.current) return;
     holdingRef.current = true;
     try {
+      const parkedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
       const cartData = JSON.stringify({
         lines: lines.map((l) => ({ sku: l.sku, name: l.name, category: l.category, qty: l.qty, unit_price: l.unit_price })),
         discountPercent,
         discountLabel,
+        // The exclusive tax inside the parked total, stamped so any surface that has to
+        // present the tab's figure can print the row inside it (same key and gate as
+        // PosScreen's hold payload).
+        ...(parkedTaxMinor > 0 ? { includedTaxMinor: parkedTaxMinor } : {}),
       });
       if (!subtotal) return;
+      // The figure the cart quotes, not the pre-discount line sum
+      // (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). The footer shows the discounted total plus
+      // an EXCLUSIVE tax while that estimate is fresh, and resuming this hold charges
+      // exactly that — so parking the subtotal made the badge lie.
+      const parkedTotal = payableTotalMinor(subtotal, discountPercent, {}, parkedTaxMinor);
       const { id } = await holdCartScoped(sessionToken, {
         label: `Hold #${Date.now()}`,
         cart_data: cartData,
         item_count: lines.length,
-        total_minor: subtotal.minor_units,
-        currency: subtotal.currency,
+        total_minor: parkedTotal.minor_units,
+        currency: parkedTotal.currency,
         bill_type: 'hold',
       });
       setHeldCartId(id);
@@ -1616,7 +1627,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // dropped rather than queued.
       holdingRef.current = false;
     }
-  }, [lines, discountPercent, discountLabel, subtotal, resetCart, addToast, l10n, sessionToken]);
+  }, [lines, discountPercent, discountLabel, subtotal, cartTax, cartTaxExclusive, cartTaxFresh, resetCart, addToast, l10n, sessionToken]);
 
   const handleResumeCart = useCallback(async (cartId: string) => {
     try {
@@ -2036,7 +2047,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   if (showPayment && total) {
     return (
       // Crash isolation (F9) on the money dialog — see the twin in
-      // PosScreen.tsx:2588 for the boundary and :2581-2586 for the reasoning. `onReset` closes the dialog and
+      // PosScreen.tsx:2234 for the boundary and :2230-2233 for the reasoning. `onReset` closes the dialog and
       // returns to the cart instead of letting AppProviders' full-page boundary
       // reload the app, which would log the cashier out mid-transaction.
       <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>

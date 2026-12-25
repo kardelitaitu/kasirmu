@@ -74,7 +74,7 @@ const total = Date.now();
 // failure arrives as two stray `node: bad option` lines from npm's children
 // plus a stack trace pointing at this file's run() helper — naming neither the
 // flag nor the version, so the obvious conclusion is that the build is broken.
-// Measured 2026-10-12 on v18.19.1 (Ubuntu/WSL's apt node). CI pins Node 24; the
+// Measured 2026-10-12 on v18.19.1 (Ubuntu/WSL's apt node). CI selects Node 26; the
 // floor below is what the code actually needs, not what CI happens to run.
 const NODE_FLOOR = [22, 6];
 {
@@ -84,7 +84,7 @@ const NODE_FLOOR = [22, 6];
   if (tooOld) {
     process.stderr.write(
       `[prebuild] ✗ Node >= ${NODE_FLOOR.join('.')} is required; this is ${process.versions.node}.\n` +
-      `            Install a newer Node (CI uses 24 — see the root .nvmrc) and re-run.\n` +
+      `            Install a newer Node (CI uses 26 — see the root .nvmrc) and re-run.\n` +
       `            The scripts that fail first are check-ui-strings.mjs and\n` +
       `            check-password-policy.mjs, which need --experimental-strip-types.\n`
     );

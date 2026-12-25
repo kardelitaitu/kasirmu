@@ -41,9 +41,14 @@ fn extract_status(payload: &str) -> Option<String> {
 const SALE_STATUS_ORDER: &[&str] = &["active", "pending", "completed", "voided", "refunded"];
 
 fn sale_status_rank(status: &str) -> usize {
+    // Known statuses rank 1..=5; unknown ranks 0, BELOW active. Ranking
+    // unknown at active's old position tied them, so the version
+    // fallback let a garbled status with a higher version override a
+    // real active sale.
     SALE_STATUS_ORDER
         .iter()
         .position(|&s| s == status)
+        .map(|pos| pos + 1)
         .unwrap_or(0)
 }
 
@@ -191,9 +196,20 @@ fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
         }
     }
     // The surplus deltas a prior flatten carried, in their original order.
-    if let Some(extras) = value.get("extra").and_then(|e| e.as_array()) {
-        for extra in extras {
-            push_side(extra, &mut deltas);
+    // A present but non-array `extra` is preserved as a side rather than
+    // dropped: this resolver's job is to lose no fact, and the applier is
+    // the authority on malformed shapes (it refuses a non-array `extra`
+    // on the pull path, and its deserialiser refuses a preserved side
+    // that is not a delta). Dropping it here lost the fact silently,
+    // before any authority saw it (measured 2026-12-25).
+    if let Some(extra) = value.get("extra") {
+        match extra.as_array() {
+            Some(extras) => {
+                for extra in extras {
+                    push_side(extra, &mut deltas);
+                }
+            }
+            None => push_side(extra, &mut deltas),
         }
     }
     // Legacy keys, kept for rows written before `extra` existed.

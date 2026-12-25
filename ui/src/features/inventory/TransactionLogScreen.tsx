@@ -5,6 +5,9 @@ import { useToast } from '@/components/Toast';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { transactionTypeLabel } from './transactionTypeLabel';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
+import { storeDayOf } from '@/features/sales/eodReportRows';
 import {
   listInventoryTransactions,
   listInventoryLocations,
@@ -18,6 +21,11 @@ import './TransactionLogScreen.css';
 export default function TransactionLogScreen() {
   const { sessionToken } = useWorkspace();
   const { addToast } = useToast();
+  // A day input names a STORE day; a transaction instant belongs to the store day it
+  // fell on. Comparing the raw UTC instant (round 95) shifted the window seven hours
+  // both ways at +07:00: it hid the first seven hours of the start day and showed the
+  // first seven hours of the day after the end day.
+  const storeTz = useStoreTimezone(sessionToken);
   const { l10n } = useLocalization();
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;
@@ -98,16 +106,12 @@ export default function TransactionLogScreen() {
     if (filterStaff && tx.staff_id !== filterStaff) return false;
     if (filterType && tx.type !== filterType) return false;
     
-    if (startDate) {
-      const txTime = new Date(tx.created_at).getTime();
-      const startTime = new Date(startDate).getTime();
-      if (txTime < startTime) return false;
-    }
-    if (endDate) {
-      const txTime = new Date(tx.created_at).getTime();
-      // Set end time to the end of that day (23:59:59)
-      const endTime = new Date(endDate).getTime() + 86400000 - 1;
-      if (txTime > endTime) return false;
+    // Compare calendar days in the store zone, never instants: the input is a
+    // YYYY-MM-DD label, so a lexicographic compare is exact and DST-safe.
+    if (startDate || endDate) {
+      const txDay = storeDayOf(new Date(tx.created_at), storeTz);
+      if (startDate && txDay < startDate) return false;
+      if (endDate && txDay > endDate) return false;
     }
     return true;
   });
@@ -251,7 +255,7 @@ export default function TransactionLogScreen() {
                     aria-expanded={isExpanded}
                     aria-label={l10n.getString(
                       isExpanded ? 'inv-log-row-collapse-aria' : 'inv-log-row-expand-aria',
-                      { date: new Date(tx.created_at).toLocaleString(numLocale) },
+                      { date: formatStoreTimestamp(tx.created_at, storeTz, numLocale) },
                     )}
                     onClick={() => handleRowClick(tx.id)}
                     onKeyDown={(e) => {
@@ -261,7 +265,7 @@ export default function TransactionLogScreen() {
                       }
                     }}
                   >
-                    <td>{new Date(tx.created_at).toLocaleString(numLocale)}</td>
+                    <td>{formatStoreTimestamp(tx.created_at, storeTz, numLocale)}</td>
                     <td>
                       <span className={`badge badge-${tx.type}`}>
                         {transactionTypeLabel(l10n, tx.type)}

@@ -22,10 +22,12 @@
 // deliberately NO pos-open-shift-* rules - Open Shift borrows the
 // close-shift stylesheet. That is current behaviour, not a defect to fix.
 import { useLocalization } from '@fluent/react';
-import { useRef, type Dispatch, type SetStateAction } from 'react';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '../eodReportRows';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Localized } from '@/components/Localized';
 import { formatMoney, minorUnitExponent, parseBalanceInput } from '@/types/domain';
-import type { ShiftDto } from '@/api/shifts';
+import { getShiftExpectedCashScoped, type ShiftDto, type ShiftExpectedCashDto } from '@/api/shifts';
 import type { UseExitAnimationResult } from '@/hooks/useExitAnimation';
 import { isEditableTarget } from '@/utils/isEditableTarget';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -51,6 +53,11 @@ export interface CloseShiftConfirmProps {
   setShowCloseShift: Dispatch<SetStateAction<boolean>>;
   handleConfirmCloseShift: () => void;
   currency?: string;
+  /**
+   * Session token for the drawer-expectation read. Optional so the dialog still
+   * renders where no session exists (tests, and the pre-session render path).
+   */
+  sessionToken?: string;
 }
 
 /**
@@ -71,9 +78,41 @@ export function CloseShiftConfirm({
   setShowCloseShift,
   handleConfirmCloseShift,
   currency,
+  sessionToken,
 }: CloseShiftConfirmProps) {
   const { l10n } = useLocalization();
+  // The shift OPENED at a store instant; the close dialog is reconciled against paper
+  // and the expected-cash figure, so its clock must be the store's (round 96).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const storeCurrency = currency ?? 'IDR';
+  // POS-CLOSE-SHIFT-BLIND-01. The close stores an expected figure and diffs the
+  // counted drawer against it (crates/kasirmu-core/src/db/shifts.rs:
+  // opening + cash tenders + kasbon cash - cash refunds - payouts). This dialog used
+  // to ask for the count with no expectation beside it, so the shortage it recorded
+  // was measured against a number the cashier never saw. Round 69 added the read for
+  // the Shift Management screen; this is the dialog most closes actually go through.
+  const [expected, setExpected] = useState<ShiftExpectedCashDto | null>(null);
+  const [expectedFailed, setExpectedFailed] = useState(false);
+  const shiftId = activeShift?.id ?? null;
+  const open = closeShiftExit.shouldRender && shiftId !== null;
+  useEffect(() => {
+    if (!open || !shiftId || !sessionToken) return;
+    let live = true;
+    setExpected(null);
+    setExpectedFailed(false);
+    getShiftExpectedCashScoped(sessionToken, shiftId)
+      .then((value) => {
+        if (live) setExpected(value);
+      })
+      .catch(() => {
+        // An unreadable expectation is UNKNOWN, never a derived sum: round 69's rule.
+        if (live) setExpectedFailed(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [open, shiftId, sessionToken]);
   // Focus management. Escape is owned HERE and removed from the overlay's own
   // onKeyDown below, so exactly one handler closes the dialog: the hook listens on
   // document and the overlay keydown bubbled to it as well, and two closers would
@@ -131,7 +170,7 @@ export function CloseShiftConfirm({
                 <Localized id="pos-close-shift-opened">
                   <span>Opened</span>
                 </Localized>
-                <span>{new Date(activeShift.openedAt).toLocaleString()}</span>
+                <span>{formatStoreTimestamp(activeShift.openedAt, storeTz, numLocale)}</span>
               </div>
               <div className="pos-close-shift-info-row">
                 <Localized id="pos-close-shift-opening-balance">
@@ -140,6 +179,56 @@ export function CloseShiftConfirm({
                 <span>{formatMoney({ minor_units: activeShift.openingBalanceMinor, currency: storeCurrency })}</span>
               </div>
             </div>
+
+            {/* POS-CLOSE-SHIFT-BLIND-01: the drawer expectation this close will diff
+                the count against. Numbers come from the backend (the same five terms
+                `close_shift` sums); nothing here is derived locally. */}
+            {expected && (
+              <div className="pos-close-shift-recon" data-testid="pos-close-shift-recon">
+                <div className="pos-close-shift-info-row">
+                  <Localized id="shift-recon-cash-sales">
+                    <span>+ Cash sales</span>
+                  </Localized>
+                  <span>{formatMoney({ minor_units: expected.totalCashMinor, currency: storeCurrency })}</span>
+                </div>
+                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-receivable-cash">
+                  <Localized id="shift-recon-receivable-cash">
+                    <span>+ Kasbon cash collected</span>
+                  </Localized>
+                  <span>{formatMoney({ minor_units: expected.receivableCashMinor, currency: storeCurrency })}</span>
+                </div>
+                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-cash-refunds">
+                  <Localized id="shift-recon-cash-refunds">
+                    <span>− Cash refunds</span>
+                  </Localized>
+                  <span>−{formatMoney({ minor_units: expected.cashRefundsMinor, currency: storeCurrency })}</span>
+                </div>
+                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-payouts">
+                  <Localized id="shift-recon-payouts">
+                    <span>− Payouts</span>
+                  </Localized>
+                  <span>−{formatMoney({ minor_units: expected.totalPayoutsMinor, currency: storeCurrency })}</span>
+                </div>
+                <div className="pos-close-shift-info-row pos-close-shift-recon-total" data-testid="pos-close-shift-expected">
+                  <Localized id="shift-recon-expected">
+                    <span>Expected cash</span>
+                  </Localized>
+                  <span>{formatMoney({ minor_units: expected.expectedCashMinor, currency: storeCurrency })}</span>
+                </div>
+              </div>
+            )}
+
+            {expectedFailed && (
+              <p className="pos-close-shift-recon-unavailable" role="alert" data-testid="pos-close-shift-expected-unavailable">
+                <Localized id="shift-recon-expected-unavailable">
+                  <span>
+                    Could not read the expected cash for this shift. Check the connection
+                    and reopen this window; the drawer total is recorded when the shift
+                    closes.
+                  </span>
+                </Localized>
+              </p>
+            )}
 
             <div className="pos-close-shift-field">
               <Localized id="pos-close-shift-counted-label">

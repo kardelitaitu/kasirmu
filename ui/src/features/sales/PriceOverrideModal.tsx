@@ -154,8 +154,15 @@ export default function PriceOverrideModal({
       setPriceError(requiredLocalized(l10n, 'price-override-error-zero'));
       return;
     }
-    const maxPrice = currentPrice.minor_units * 10;
-    if (newPriceMinor > maxPrice) {
+    // PRICE-OVERRIDE-ZERO-CEILING-01: a zero-priced line has no reference price to
+    // bound against — 10 x 0 IS 0, so every positive amount "exceeded" the ceiling
+    // while zero itself is refused, and no amount could satisfy both messages. The
+    // ceiling is a typo guard relative to the current price; with no current price
+    // the manager PIN is the control. Negative current prices cannot reach here
+    // (Next disabled, and the core refuses a negative price), but they are treated
+    // the same rather than multiplied.
+    const maxPrice = currentPrice.minor_units > 0 ? currentPrice.minor_units * 10 : null;
+    if (maxPrice !== null && newPriceMinor > maxPrice) {
       // The ceiling is a MONEY amount, so it is shown as money: this message
       // interpolated raw minor units ("Maximum allowed is 15000") beside a
       // "$ 15,00" current price.

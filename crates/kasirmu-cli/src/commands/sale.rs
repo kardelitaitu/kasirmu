@@ -163,6 +163,12 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
 /// screen printed `62500 IDR` and `sale list` rows carry their code — two
 /// amounts in one view, only one naming its currency. Every money column of
 /// the text view now carries the code (`format_money_with_code`).
+///
+/// CLI-SALE-GET-LINE-CURRENCY-MIXED-01: the code is the LINE's own
+/// `unit_price.currency`, not the sale's. A legacy or imported row can carry
+/// a line priced in another currency (sale USD, line EUR); labelling the line
+/// with the sale's code printed a converted amount that was never computed.
+/// The `Total:` line stays the sale's currency, as does the `Currency:` row.
 pub(crate) fn render_sale_get(sale: &Sale, format: &str) -> Result<String> {
     check_sale_format(format, "get")?;
     if format == "json" {
@@ -192,7 +198,8 @@ pub(crate) fn render_sale_get(sale: &Sale, format: &str) -> Result<String> {
         ));
         out.push_str(&format!("{:-<4} {:-<24} {:->6} {:->10}\n", "", "", "", ""));
         for line in &sale.lines {
-            let unit_str = format_money_with_code(line.unit_price.minor_units, sale.currency);
+            let unit_str =
+                format_money_with_code(line.unit_price.minor_units, line.unit_price.currency);
             out.push_str(&format!(
                 "{:<4} {:<24} {:>6} {:>10}\n",
                 line.line_position, line.sku, line.qty, unit_str

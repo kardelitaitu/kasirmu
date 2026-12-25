@@ -109,7 +109,7 @@ is current:
 
 - **D1 (standing constraint, not a task)** `docs/src/` + `docs/book.toml` + `scripts/build-docs.sh` / `.ps1` — **17 tooling hits.**
       `docs/src/` is a **generated** directory (`ui/package.json` runs `typedoc --out ../docs/src/api/ts`)
-      and the mdBook portal's source. [docs/README.md:114-118](docs/README.md:114) records that the
+      and the mdBook portal's source. [docs/README.md:111-115](docs/README.md:111) records that the
       mdBook config was archived once and then **restored**; this has already been got wrong.
 - **D2 (standing constraint, not a task)** `docs/archived/manager-2-journal.md` and `manager-2-journal-posscreen.md` — move to
       `records/campaigns/` **together and separately**. Their own stamps: *"NEVER write the sibling's
@@ -229,7 +229,7 @@ retitle the H1. §7.4: *"the name is shared state, like the index."*
 The collisions are real. **Renumbering them is not the fix**, for reasons unknown when this was written:
 
 - **ADR #43 is already a documented, tolerated state, not an undiscovered bug.**
-  [docs/decisions/README.md:31-36](docs/decisions/README.md) names both files and explains the
+  [docs/decisions/README.md:24-29](docs/decisions/README.md) names both files and explains the
   collision in prose, and `check-adr-status.py` **resolves table rows by file path** so each `#43` row
   checks its own file — it exits **0 by design**, not despite the duplicate.
 - **A published ADR number is an immutable identifier.** Renumbering React-only → `#16` would break
@@ -260,7 +260,7 @@ Deleting a stamped record destroys audit history — the same trade refused in A
       marker date). Content **byte-identical**: `f4305617` before and after.
       Date-**prefix** chosen to match the dominant convention in `docs/archived/` — these two were
       the exceptions.
-- [x] Repointed the **one** external reference, `docs/guides/product/ROADMAP.md:536`.
+- [x] Repointed the **one** external reference, `docs/guides/product/ROADMAP.md:529`.
 - [x] **Collision resolved:** `ci-pipeline.md` now resolves to exactly one file
       (`docs/operations/ci-pipeline.md`); the bare basename `benchmarks.md` no longer exists.
 - [x] **Verified:** both sources clean before moving · `git mv` exit 0 ×2 · post-move hashes equal
@@ -438,7 +438,7 @@ because the pair looked expensive; in the event it cost **5**, not the 10 estima
 - `docs/README.md` ×2 (directory table + Conventions) → `./records/findings/audit-open-findings.md`
 - `records/audits/2026-08-30-glm-5.3-tauri-app-review.md:15` — the link B1 wrote as
   `../audit-open-findings.md` and deliberately deferred updating to this batch → `../findings/…`
-- `docs/decisions/2026-09-11-adr49-headless-command-bridge.md:108` → `../records/findings/…`
+- `docs/decisions/2026-09-11-adr49-headless-command-bridge.md:101` → `../records/findings/…`
 
 The 7 internal links between the pair (`./audit-closed-findings.md` ×5, `./audit-open-findings.md` ×2)
 needed no change — they are siblings and moved together. The 5 links inside the **generated** index
@@ -1230,7 +1230,7 @@ wc -l docs/plans/_backlog/0.0.36-backlog.md
 
 ## 10. Out of scope — rejected on purpose
 
-- **No topic reorganisation.** The tree is already organised by function ([docs/README.md:6](docs/README.md:6)).
+- **No topic reorganisation.** The tree is already organised by function ([docs/README.md:3](docs/README.md:3)).
   Re-cutting it by subject would churn all 292 files, break the most links, and buy nothing §1.2 does not
   already give.
 - **No move of the 8 live `todo-*`/`plan-*` docs at the repo root.** (Re-measured 2026-10-11: there are now **9** — `todo-restaurant-pos-reliability.md` landed 2026-10-12 after this was written, and it is the ninth of the same class. The question below is unaffected; only the count moved.) AGENTS.md §7.4 says plan renames

@@ -213,6 +213,9 @@ dashboard-delta-new = New
 
 # Dashboard — CSV export columns
 dashboard-export-col-date = Date
+# Column header for the ISO code of the row's own currency, so a range that took
+# more than one denomination cannot read as one money column with two scales.
+dashboard-export-col-currency = Currency
 dashboard-export-col-revenue = Revenue
 dashboard-export-col-profit = Gross Profit
 dashboard-export-col-orders = Orders

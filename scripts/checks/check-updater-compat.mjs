@@ -153,6 +153,11 @@ if (!noBuild) {
     // Build environment: if sccache is not available on PATH, explicitly unset
     // RUSTC_WRAPPER so .cargo/config.toml's `rustc-wrapper = "sccache"` doesn't fail.
     const cargoEnv = { ...process.env };
+    // Pin the harness's target dir to the path `EXE` already expects. A user-level
+    // CARGO_TARGET_DIR (this machine sets one on an external volume) otherwise sends
+    // the binary elsewhere and the check reports ENOENT on a build that SUCCEEDED --
+    // a false red that only the presence of a stale binary hid.
+    cargoEnv.CARGO_TARGET_DIR = join(HARNESS_DIR, "target");
     const sccacheProbe = spawnSync("sccache", ["--version"], { stdio: "ignore" });
     if (sccacheProbe.error || sccacheProbe.status !== 0) {
       cargoEnv.RUSTC_WRAPPER = "";

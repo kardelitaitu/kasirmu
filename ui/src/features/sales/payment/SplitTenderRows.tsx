@@ -68,7 +68,8 @@ export interface SplitTenderRowsProps {
   splitMode: boolean;
   /** The shell's splits value, verbatim — this file never allocates an id. */
   splits: SplitTenderRow[];
-  /** total.currency: the row's currency chip and the Remaining unit. */
+  /** The CHARGE currency (`cartCurrency`) — the unit rows are parsed in and
+   *  `remainingMinor` is computed in. */
   currency: string;
   /** splitTotals.remaining from useTenderMath, minor units, BigInt. */
   remainingMinor: bigint;

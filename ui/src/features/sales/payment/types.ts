@@ -57,6 +57,15 @@ export interface PaymentModalProps {
    * printed subtotal equals the printed total.
    */
   cartTaxExclusive?: boolean;
+  /**
+   * The exclusive-tax AMOUNT already included in `total` (0 or omitted when the
+   * estimate was not fresh or the store's tax is inclusive).
+   *
+   * It exists for the Open Bill tender: a parked tab stores one total, and without
+   * this figure the floor-plan bill cannot print the tax inside it — it would have to
+   * either omit the row or invent one from the difference.
+   */
+  cartTaxMinor?: number;
   /** Tip amount in minor units collected at checkout (default 0). Persisted on the sale. */
   tipMinor?: number;
   /** Service-charge amount in minor units collected at checkout (default 0). Persisted on the sale. */

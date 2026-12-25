@@ -34,6 +34,9 @@ export function registerPurchasingFeature() {
     feature: 'purchase-orders',
     i18nKey: 'nav-vendor-bills',
     section: 'inventory',
+    // The screen renders VendorBillsTabletNotice on the tablet (its payables
+    // commands are desktop-only), so the tablet sidebar must not offer it.
+    shells: ['desktop'],
     icon: icon('M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z', <line x1="12" y1="2" x2="12" y2="6" />, <line x1="12" y1="18" x2="12" y2="22" />, <line x1="4" y1="10" x2="20" y2="10" />),
   });
 }

@@ -664,3 +664,98 @@ fn handler_multiple_line_items() {
     assert_eq!(store.get_stock(&coffee_id).unwrap(), 8); // 10 - 2
     assert_eq!(store.get_stock(&tea_id).unwrap(), 10); // 15 - 5
 }
+
+fn sale_event(sku: &str, qty: i64) -> SaleCompleted {
+    SaleCompleted {
+        sale_id: "sale-coverage".into(),
+        store_id: None,
+        line_items: vec![kasirmu_core::events::SaleCompletedLine {
+            sku: sku.into(),
+            qty,
+            unit_price_minor: 350,
+            tax_minor: 0,
+            tax_rate_id: None,
+        }],
+        total_minor: 350 * qty,
+        currency: "USD".into(),
+        customer_id: None,
+    }
+}
+
+/// Selling more than the shelf holds must refuse the whole deduction:
+/// stock going negative silently is how inventory records stop meaning
+/// anything.
+#[test]
+fn handler_refuses_a_sale_beyond_available_stock() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE, qty 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let r = handler.handle(&sale_event("COFFEE", 11));
+    assert!(r.is_err(), "overselling must refuse, got: {r:?}");
+    let conn = db.lock().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 10, "a refused sale must not move stock");
+}
+
+/// The BOM arm has the same rule per ingredient: one short ingredient
+/// refuses the sale and names that ingredient.
+#[test]
+fn handler_refuses_when_a_bom_ingredient_is_short() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn);
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p1', 6);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    // 2 cakes need 12 COFFEE; only 10 exist.
+    let r = handler.handle(&sale_event("CAKE", 2));
+    assert!(r.is_err(), "a short ingredient must refuse, got: {r:?}");
+}
+
+/// An unmapped stored product_type still deducts (the deliberate product
+/// decision recorded in handle_line) rather than skipping the line.
+#[test]
+fn handler_deducts_despite_an_unmapped_product_type() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn);
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(
+            "UPDATE products SET product_type = 'mystery' WHERE id = 'p1'",
+            [],
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    handler
+        .handle(&sale_event("COFFEE", 3))
+        .expect("unmapped type deducts anyway");
+    let conn = db.lock().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |x| x.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 7);
+}

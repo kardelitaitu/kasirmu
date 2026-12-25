@@ -19,12 +19,12 @@ order: 5
      for free/plus/pro. The sentence now names offline checkout and digital payment
      generation as the all-tier capabilities and records the audit log as the exception.
      FINDING 2 — the lean year-one band "$95 - $130" did not cover the Plus column its own row
-     names. Free path = 35 + 0 + 60 = $95; Plus path = 35 + 49.99 + 60 = $144.99. Band
+     names. Free path = 35 + 0 + 60 = $95; Plus path = 35 + 49.90 + 60 = $144.90. Band
      corrected to "$95 - $145" and the savings sentence from $1,200 to $1,175, which is
      1,320 - 145 — the conservative end. The left column ($1,320) summed correctly and is
      unchanged.
      VERIFIED AND KEPT: every tier price against `pricing` (`website/src/content/pricing/en.ts:17`)
-     — Free $0, Plus $4.99/mo and $49.99/yr, Pro $9.99/mo; "offline checkout on all tiers",
+     — Free $0, Plus $4.99/mo and $49.90/yr, Pro $9.99/mo; "offline checkout on all tiers",
      which holds because a Free tenant can still sell; and the MDR percentages, which are
      Bank Indonesia's published tariffs rather than a claim about this product.
      NOT MEASURED, left as written: the competitor hardware and software figures ($600-$1,500
@@ -92,7 +92,7 @@ Here is a realistic comparison of total first-year expenses between a convention
 |---|---|---|
 | POS Hardware | Proprietary bundle: $500 | Existing tablet or laptop: $0 |
 | Thermal Printer | Proprietary vendor printer: $120 | Standard 58mm ESC/POS printer: $35 |
-| Software Licensing (Year 1) | $40/month x 12 = $480 | Free tier ($0) or Plus tier ($49.99/year) |
+| Software Licensing (Year 1) | $40/month x 12 = $480 | Free tier ($0) or Plus tier ($49.90/year) |
 | Onboarding & Setup Fees | $100 mandatory setup | $0 (self-install in minutes) |
 | Internet & Paper Consumables | $120 / year | $60 / year (bandwidth-efficient) |
 | **Total Year-One Cost** | **$1,320** | **$95 – $145** |

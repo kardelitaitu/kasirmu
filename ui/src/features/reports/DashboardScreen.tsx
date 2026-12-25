@@ -18,7 +18,9 @@ import { Card } from '@/components/Card';
 import { Spinner } from '@/components/Spinner';
 import { minorUnitExponent } from '@/types/domain';
 import { sumRevenueByCurrency, sumGrossProfitByCurrency } from './revenueTotals';
+import { comparableSingleCurrency } from '@/features/analytics/analytics-data';
 import { downloadCsv } from '@/utils/export-csv';
+import { groupRowsByCurrency } from '@/utils/moneyByCurrency';
 import ReactEChartsCore from 'echarts-for-react/lib/core';
 import * as echarts from 'echarts/core';
 import { BarChart, LineChart, PieChart, HeatmapChart } from 'echarts/charts';
@@ -37,7 +39,7 @@ import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { isoDaysAgo, isoToday } from '@/features/analytics/analytics-data';
 import { DebtRemindersCard } from './DebtRemindersCard';
 import './DashboardScreen.css';
-import { joinPerCurrency, shareWithinCurrency, sumRowsByCurrency } from './dashboardCategoryTotals';
+import { shareWithinCurrency, sumRowsByCurrency } from './dashboardCategoryTotals';
 
 echarts.use([
   BarChart, LineChart, PieChart, HeatmapChart,
@@ -302,18 +304,54 @@ function DashboardScreenContent() {
 
   const revenueSeries = useMemo(() => {
     switch (granularity) {
-      case 'daily': return dailyRevenue.map((r) => ({ date: r.date, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+      case 'daily': return dailyRevenue.map((r) => ({ date: r.date, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       case 'weekly': {
         const rows = series?.granularity === 'weekly' ? (series.rows as WeeklyRevenueRow[]) : [];
-        return rows.map((r) => ({ date: r.week_start, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+        return rows.map((r) => ({ date: r.week_start, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       }
       case 'monthly': {
         const rows = series?.granularity === 'monthly' ? (series.rows as MonthlyRevenueRow[]) : [];
-        return rows.map((r) => ({ date: r.month, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count }));
+        return rows.map((r) => ({ date: r.month, total: r.total_minor, profit: r.gross_profit_minor, count: r.sale_count, currency: r.currency }));
       }
     }
   }, [granularity, dailyRevenue, series]);
 
+  // One denomination per axis. Every revenue aggregate returns one row per
+  // (period, currency) and each row carries its OWN currency, so flattening
+  // them into a single series put IDR minor units and USD minor units on the
+  // same scale under one currency label — and two points sharing one x label.
+  // The widgets already split this way (RevenueLineChartWidget's
+  // groupRowsByCurrency); the dashboard chart did not.
+  const revenueGroups = useMemo(() => {
+    // `groupRowsByCurrency` wants a `total_minor` row and these points are a
+    // typed series, so the split is the same idea written over the series.
+    const byCurrency = new Map<string, typeof revenueSeries>();
+    for (const row of revenueSeries) {
+      const code = row.currency || currency;
+      const bucket = byCurrency.get(code);
+      if (bucket) bucket.push(row);
+      else byCurrency.set(code, [row]);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, rows]) => ({ currency: code, points: rows, dates: rows.map((r) => r.date) }));
+  }, [revenueSeries, currency]);
+
+  // Top products are per product AND currency (REP-06). Ordering them by their
+  // own currency keeps each ranking meaningful; a shared ranking compared minor
+  // integers across denominations.
+  const topProductGroups = useMemo(() => {
+    const byCurrency = new Map<string, TopProductRow[]>();
+    for (const row of topProducts) {
+      const code = row.currency || currency;
+      const bucket = byCurrency.get(code);
+      if (bucket) bucket.push(row);
+      else byCurrency.set(code, [row]);
+    }
+    return Array.from(byCurrency.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([code, rows]) => ({ currency: code, rows }));
+  }, [topProducts, currency]);
   // ── KPI computed values with deltas ──────────────────────────────
 
   // KPI totals are sums over the WHOLE selected range (not "today") — the
@@ -333,68 +371,159 @@ function DashboardScreenContent() {
     const prevProfit = prevProfitTotals.reduce((s, t) => s + t.gross_profit_minor, 0);
     const prevOrders = prevDaily.reduce((s, r) => s + r.sale_count, 0);
     const top = topProducts[0];
+    // A 'top product' is only a ranking inside one denomination: the backend
+    // orders by minor value, so Rp 1.000.000 (about USD 62) outranks a real
+    // $5,000.00. Name a winner per currency instead of one across both.
+    const tops = topProductGroups.map((group) => group.rows[0]).filter((r): r is TopProductRow => !!r);
 
+    // REP-02/BUG-238: a delta is a subtraction, so BOTH operands must be one
+    // denomination. Only the current period was gated, so a USD-only today
+    // against a USD+IDR yesterday subtracted a mixed sum and printed "▼ 98.0%".
+    const revenueComparable = comparableSingleCurrency(
+      revenueTotals,
+      prevRevenueTotals,
+      (t) => t.total_minor,
+    );
+    const profitComparable = comparableSingleCurrency(
+      profitTotals,
+      prevProfitTotals,
+      (t) => t.gross_profit_minor,
+    );
     const multiCurrency = revenueTotals.length > 1;
     // For single-currency periods, use that currency; otherwise undefined
     // signals the render layer to display per-currency breakdown.
     const singleCurrency = multiCurrency ? undefined : revenueTotals[0]?.currency ?? currency;
 
     return {
-      rangeRev, rangeProfit, rangeOrders, top,
+      rangeRev, rangeProfit, rangeOrders, top, tops,
       prevRev, prevProfit, prevOrders,
       currency: singleCurrency,
       multiCurrency,
+      revenueComparable,
+      profitComparable,
       revenueTotals,
       profitTotals,
     };
-  }, [dailyRevenue, prevDaily, topProducts, currency]);
+  }, [dailyRevenue, prevDaily, topProducts, topProductGroups, currency]);
 
   // ── ECharts options (same as before, trimmed for space) ──────────
 
+
   const revenueChartOption = useMemo(() => {
-    const dates = revenueSeries.map((r) => r.date);
+    const multi = revenueGroups.length > 1;
+    // The union keeps one x label per point across every currency; a group that
+    // has no row for a period contributes null, so the line BREAKS instead of
+    // pretending the day earned zero.
+    const dates = multi
+      ? Array.from(new Set(revenueGroups.flatMap((g) => g.dates))).sort()
+      : (revenueGroups[0]?.dates ?? []);
+    const baseRevenue = l10n.getString('dashboard-chart-revenue');
+    const baseProfit = l10n.getString('dashboard-chart-profit');
+    const named = (name: string, code: string) => (multi ? `${name} (${code})` : name);
+    const currencyOfSeries = new Map<string, string>();
+    const palette = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#fc8452'];
+    const seriesOut: Array<{
+      name: string; type: 'line'; data: Array<number | null>;
+      areaStyle: { opacity: number }; smooth: boolean;
+      itemStyle: { color: string }; symbol: string; symbolSize: number;
+    }> = [];
+    revenueGroups.forEach((group, i) => {
+      const byDate = new Map(group.points.map((p) => [p.date, p]));
+      const revenueName = named(baseRevenue, group.currency);
+      const profitName = named(baseProfit, group.currency);
+      currencyOfSeries.set(revenueName, group.currency);
+      currencyOfSeries.set(profitName, group.currency);
+      const revenueColor = palette[(i * 2) % palette.length] ?? '#5470c6';
+      const profitColor = palette[(i * 2 + 1) % palette.length] ?? '#91cc75';
+      seriesOut.push({
+        name: revenueName, type: 'line',
+        data: dates.map((d) => byDate.get(d)?.total ?? null),
+        areaStyle: { opacity: 0.15 }, smooth: true, itemStyle: { color: revenueColor }, symbol: 'circle', symbolSize: 4,
+      });
+      seriesOut.push({
+        name: profitName, type: 'line',
+        data: dates.map((d) => byDate.get(d)?.profit ?? null),
+        areaStyle: { opacity: 0.08 }, smooth: true, itemStyle: { color: profitColor }, symbol: 'circle', symbolSize: 4,
+      });
+    });
     return {
-      tooltip: { trigger: 'axis' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
-      legend: { data: [l10n.getString('dashboard-chart-revenue'), l10n.getString('dashboard-chart-profit')], top: 0 },
+      // The tooltip formats each point in ITS OWN currency. A single
+      // workspace-currency valueFormatter printed a USD 50,00 point as
+      // IDR 5.000,00 beside IDR rows on the same axis.
+      tooltip: {
+        trigger: 'axis' as const,
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? (params as Array<{ seriesName?: string; marker?: string; value?: unknown }>) : [];
+          return list
+            .filter((p) => p.value !== null && p.value !== undefined)
+            .map((p) => {
+              const code = currencyOfSeries.get(p.seriesName ?? '') ?? currency;
+              return `${p.marker ?? ''}${p.seriesName ?? ''}: ${fmtCurrency(Number(p.value), code, numLocale)}`;
+            })
+            .join('<br/>');
+        },
+      },
+      legend: { data: seriesOut.map((s) => s.name), top: 0 },
       grid: { left: '3%', right: '4%', bottom: '3%', top: 40, containLabel: true },
       xAxis: { type: 'category' as const, data: dates, axisLabel: { rotate: granularity === 'monthly' ? 45 : 0 } },
-      yAxis: { type: 'value' as const, axisLabel: { formatter: (v: number) => fmtShort(v, currency, numLocale) } },
-      series: [
-        { name: l10n.getString('dashboard-chart-revenue'), type: 'line' as const, data: revenueSeries.map((r) => r.total), areaStyle: { opacity: 0.15 }, smooth: true, itemStyle: { color: '#5470c6' }, symbol: 'circle', symbolSize: 4 },
-        { name: l10n.getString('dashboard-chart-profit'), type: 'line' as const, data: revenueSeries.map((r) => r.profit), areaStyle: { opacity: 0.08 }, smooth: true, itemStyle: { color: '#91cc75' }, symbol: 'circle', symbolSize: 4 },
-      ],
+      yAxis: {
+        type: 'value' as const,
+        // A compact axis cannot name a currency once two are plotted, so it
+        // stays unitless in that case and the tooltip carries the code.
+        axisLabel: {
+          formatter: multi
+            ? (v: number) => new Intl.NumberFormat(numLocale, { notation: 'compact', maximumFractionDigits: 1 }).format(v)
+            : (v: number) => fmtShort(v, revenueGroups[0]?.currency ?? currency, numLocale),
+        },
+      },
+      series: seriesOut,
     };
-  }, [revenueSeries, currency, granularity, l10n, numLocale]);
+  }, [revenueGroups, currency, granularity, l10n, numLocale]);
 
-  const categoryDonutOption = useMemo(() => {
-    if (categoryBreakdown.length === 0) return null;
+  // One pie per currency. Rows are per (category, currency) and `percentage`
+  // normalises WITHIN its currency (REP-06), so a single pie drew IDR and USD
+  // slices of 'one whole' that no real total existed for, under one currency
+  // tooltip. The centre figure was already per-currency (joinPerCurrency); the
+  // slices and their tooltip were not.
+  const categoryDonutGroups = useMemo(() => {
+    if (categoryBreakdown.length === 0) return [];
     // ECharts renders to <canvas>, which cannot resolve CSS variables in a
     // fill — read the theme foreground color into a concrete value here so it
     // only re-reads when the donut inputs change (not on every render).
     const fgColor = getComputedStyle(document.documentElement).getPropertyValue('--color-fg').trim() || '#111';
-    // Per currency, never one mixed number: rows are per (category, currency)
-    // (REP-06), so summing them under the workspace currency printed a total
-    // that added IDR minor units to USD minor units.
-    const categorySums = sumRowsByCurrency(categoryBreakdown);
+    return groupRowsByCurrency(categoryBreakdown, currency).map((group) => ({
+      currency: group.currency,
+      sums: sumRowsByCurrency(group.rows),
+      fgColor,
+      rows: group.rows,
+    }));
+  }, [categoryBreakdown, currency]);
+
+  const categoryDonutOptions = useMemo(() => categoryDonutGroups.map((group) => {
+    const total = group.sums[0]?.total_minor ?? 0;
     return {
-      tooltip: { trigger: 'item' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
-      legend: { orient: 'vertical' as const, right: 0, top: 'middle', textStyle: { fontSize: 11 } },
-      series: [{
-        name: l10n.getString('dashboard-chart-category'), type: 'pie' as const,
-        radius: ['45%', '75%'], center: ['35%', '50%'],
-        avoidLabelOverlap: false,
-        itemStyle: { borderRadius: 4, borderColor: 'var(--color-bg)', borderWidth: 2 },
-        label: { show: false },
-        emphasis: { label: { show: true, fontWeight: 'bold' } },
-        data: categoryBreakdown.map((c) => ({ value: c.total_minor, name: c.category_name })),
-      }],
-      graphic: categorySums.length > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
-        style: {
-          text: joinPerCurrency(categorySums, (minor, code) => fmtShort(minor, code, numLocale)),
-          textAlign: 'center' as const, fill: fgColor, fontSize: 14, fontWeight: 'bold',
-        } }] : undefined,
+      currency: group.currency,
+      option: {
+        // Every slice and its tooltip speak the pie's OWN currency.
+        tooltip: { trigger: 'item' as const, valueFormatter: (val: unknown) => fmtCurrency(Number(val), group.currency, numLocale) },
+        legend: { orient: 'vertical' as const, right: 0, top: 'middle', textStyle: { fontSize: 11 } },
+        series: [{
+          name: l10n.getString('dashboard-chart-category'), type: 'pie' as const,
+          radius: ['45%', '75%'], center: ['35%', '50%'],
+          avoidLabelOverlap: false,
+          itemStyle: { borderRadius: 4, borderColor: 'var(--color-bg)', borderWidth: 2 },
+          label: { show: false },
+          emphasis: { label: { show: true, fontWeight: 'bold' } },
+          data: group.rows.map((c) => ({ value: c.total_minor, name: c.category_name })),
+        }],
+        graphic: group.sums.length > 0 ? [{ type: 'text' as const, left: '24%', top: 'middle',
+          style: {
+            text: fmtShort(total, group.currency, numLocale),
+            textAlign: 'center' as const, fill: group.fgColor, fontSize: 14, fontWeight: 'bold',
+          } }] : undefined,
+      },
     };
-  }, [categoryBreakdown, currency, l10n, numLocale]);
+  }), [categoryDonutGroups, l10n, numLocale]);
 
   const heatmapOption = useMemo(() => {
     if (heatmap.length === 0) return null;
@@ -413,21 +542,63 @@ function DashboardScreenContent() {
 
   const topProductsOption = useMemo(() => {
     if (topProducts.length === 0) return null;
+    const multi = topProductGroups.length > 1;
     // Reverse once (instead of mutating inside the axis/series config) so
     // the highest-revenue product renders at the top of the horizontal bar
     // chart — ECharts draws category-axis items bottom-up.
-    const names = topProducts.map((p) => p.name).reverse();
-    const values = topProducts.map((p) => p.total_minor).reverse();
+    const names = Array.from(new Set(topProducts.map((p) => p.name))).reverse();
+    const baseName = l10n.getString('dashboard-chart-top-products');
+    const palette = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#fc8452'];
+    const currencyOfSeries = new Map<string, string>();
+    const series = topProductGroups.map((group, i) => {
+      const name = multi ? `${baseName} (${group.currency})` : baseName;
+      currencyOfSeries.set(name, group.currency);
+      const byName = new Map(group.rows.map((r) => [r.name, r.total_minor]));
+      const color = palette[i % palette.length] ?? '#5470c6';
+      return {
+        name, type: 'bar' as const, barMaxWidth: 28,
+        // A product with no sale in this currency gets null, not a zero bar.
+        data: names.map((n) => {
+          const value = byName.get(n);
+          return value === undefined ? null : { value, itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+            { offset: 0, color }, { offset: 1, color: multi ? color : '#91cc75' },
+          ]) } };
+        }),
+      };
+    });
     return {
-      tooltip: { trigger: 'axis' as const, axisPointer: { type: 'shadow' as const }, valueFormatter: (val: unknown) => fmtCurrency(Number(val), currency, numLocale) },
+      // Each bar is priced in its own currency; one valueFormatter could only
+      // speak the workspace's.
+      tooltip: {
+        trigger: 'axis' as const,
+        axisPointer: { type: 'shadow' as const },
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? (params as Array<{ seriesName?: string; marker?: string; value?: unknown }>) : [];
+          return list
+            .filter((p) => p.value !== null && p.value !== undefined)
+            .map((p) => {
+              const code = currencyOfSeries.get(p.seriesName ?? '') ?? currency;
+              const value = typeof p.value === 'object' && p.value !== null ? (p.value as { value?: unknown }).value : p.value;
+              return `${p.marker ?? ''}${p.seriesName ?? ''}: ${fmtCurrency(Number(value), code, numLocale)}`;
+            })
+            .join('<br/>');
+        },
+      },
       grid: { left: '3%', right: '4%', bottom: '3%', top: 0, containLabel: true },
-      xAxis: { type: 'value' as const, axisLabel: { formatter: (v: number) => fmtShort(v, currency, numLocale) } },
+      // Two denominations cannot share a labelled axis; the tick stays unitless
+      // in that case and every tooltip carries its own code.
+      xAxis: {
+        type: 'value' as const,
+        axisLabel: {
+          formatter: multi
+            ? (v: number) => new Intl.NumberFormat(numLocale, { notation: 'compact', maximumFractionDigits: 1 }).format(v)
+            : (v: number) => fmtShort(v, topProductGroups[0]?.currency ?? currency, numLocale),
+        },
+      },
       yAxis: { type: 'category' as const, data: names, axisLabel: { width: 120, overflow: 'truncate', fontSize: 10 } },
-      series: [{ name: l10n.getString('dashboard-chart-top-products'), type: 'bar' as const, barMaxWidth: 28,
-        data: values.map((v) => ({ value: v, itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [{ offset: 0, color: '#5470c6' }, { offset: 1, color: '#91cc75' }]) } })),
-      }],
+      series,
     };
-  }, [topProducts, currency, l10n, numLocale]);
+  }, [topProducts, topProductGroups, currency, l10n, numLocale]);
 
   // Localized period-over-period delta label. A zero previous period has no
   // meaningful %, so a genuinely new metric shows a localized "New" badge
@@ -470,7 +641,11 @@ function DashboardScreenContent() {
           {revenueSeries.length > 0 && (
             <button type="button" className="dashboard-export-btn"
               onClick={() => downloadCsv(`reports-dashboard-${from}-to-${to}.csv`,
+                // The currency column is not decoration: a range that took both
+                // IDR and USD writes one row per (day, currency), and without it
+                // the CSV reads as one money column with two scales in it.
                 [{ key: 'date', label: l10n.getString('dashboard-export-col-date') },
+                 { key: 'currency', label: l10n.getString('dashboard-export-col-currency') },
                  { key: 'total', label: l10n.getString('dashboard-export-col-revenue') },
                  { key: 'profit', label: l10n.getString('dashboard-export-col-profit') },
                  { key: 'count', label: l10n.getString('dashboard-export-col-orders') }],
@@ -522,8 +697,10 @@ function DashboardScreenContent() {
           ) : (
             <span className="dashboard-kpi-value">{fmtCurrency(rangeKPIs.rangeRev, rangeKPIs.currency ?? currency, numLocale)}</span>
           )}
-          <span className={`dashboard-kpi-delta${!rangeKPIs.multiCurrency && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
-            {!rangeKPIs.multiCurrency ? renderDelta(rangeKPIs.rangeRev, rangeKPIs.prevRev) : null}
+          <span className={`dashboard-kpi-delta${rangeKPIs.revenueComparable && rangeKPIs.rangeRev >= rangeKPIs.prevRev ? '' : ' dashboard-kpi-delta--down'}`}>
+            {rangeKPIs.revenueComparable
+              ? renderDelta(rangeKPIs.revenueComparable.current, rangeKPIs.revenueComparable.previous)
+              : null}
           </span>
         </Card>
         <Card shadow="sm" className="dashboard-kpi">
@@ -537,8 +714,10 @@ function DashboardScreenContent() {
               {fmtCurrency(rangeKPIs.rangeProfit, rangeKPIs.currency ?? currency, numLocale)}
             </span>
           )}
-          <span className={`dashboard-kpi-delta${!rangeKPIs.multiCurrency && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
-            {!rangeKPIs.multiCurrency ? renderDelta(rangeKPIs.rangeProfit, rangeKPIs.prevProfit) : null}
+          <span className={`dashboard-kpi-delta${rangeKPIs.profitComparable && rangeKPIs.rangeProfit >= rangeKPIs.prevProfit ? '' : ' dashboard-kpi-delta--down'}`}>
+            {rangeKPIs.profitComparable
+              ? renderDelta(rangeKPIs.profitComparable.current, rangeKPIs.profitComparable.previous)
+              : null}
           </span>
         </Card>
         <Card shadow="sm" className="dashboard-kpi">
@@ -550,7 +729,11 @@ function DashboardScreenContent() {
         </Card>
         <Card shadow="sm" className="dashboard-kpi">
           <span className="dashboard-kpi-label"><Localized id="dashboard-top-product"><span>Top Product</span></Localized></span>
-          <span className="dashboard-kpi-value dashboard-kpi-value--name">{rangeKPIs.top?.name ?? '-'}</span>
+          <span className="dashboard-kpi-value dashboard-kpi-value--name">
+            {rangeKPIs.tops.length > 1
+              ? rangeKPIs.tops.map((t) => `${t.name} (${t.currency})`).join(' · ')
+              : rangeKPIs.top?.name ?? '-'}
+          </span>
         </Card>
       </div>
 
@@ -562,17 +745,25 @@ function DashboardScreenContent() {
             <div className="dashboard-chart-loading"><Spinner aria-label={l10n.getString('spinner-label')} /></div>
           ) : granularity !== 'daily' && seriesError ? (
             <p className="dashboard-error">{seriesError}</p>
-          ) : revenueSeries.length > 0 ? (
+          ) : revenueGroups.length > 0 ? (
             <ReactEChartsCore echarts={echarts} option={revenueChartOption} style={{ height: 320 }} notMerge aria-label={l10n.getString('dashboard-chart-revenue-aria')} />
           ) : <p className="dashboard-no-data"><Localized id="dashboard-no-data"><span>No data yet</span></Localized></p>}
         </Card>
         <Card shadow="sm" className="dashboard-chart-card">
           <Localized id="dashboard-chart-category-breakdown"><h2 className="dashboard-section-title">Category Breakdown</h2></Localized>
-          {categoryDonutOption ? (
+          {categoryDonutOptions.length > 0 ? (
             <>
-              <ReactEChartsCore echarts={echarts} option={categoryDonutOption} style={{ height: 280 }} notMerge
-                onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
-                aria-label={l10n.getString('dashboard-chart-category-aria')} />
+              {categoryDonutOptions.map((grouped) => (
+                <div key={grouped.currency}>
+                  {categoryDonutOptions.length > 1 && (
+                    <span className="dashboard-category-currency">{grouped.currency}</span>
+                  )}
+                  <ReactEChartsCore echarts={echarts} option={grouped.option}
+                    style={{ height: categoryDonutOptions.length > 1 ? 220 : 280 }} notMerge
+                    onEvents={{ click: (params: { name?: string }) => setSelectedCategory(params.name ?? null) }}
+                    aria-label={l10n.getString('dashboard-chart-category-aria')} />
+                </div>
+              ))}
               {selectedCategory && (
                 <div className="dashboard-category-detail">
                   <span className="dashboard-category-detail-name">{selectedCategory}</span>

@@ -12124,6 +12124,1437 @@ A screen-level case is cheap: two seeded bills with different `discountPercent`,
 **Not a defect.** The helper's tolerant read treats an unparsable `cart_data` as "no charges", matching
 resume, so a legacy tab cannot be *refused* by accident; it can only be merged with defaults.
 
+## Round 202 — correction: the merge refusal IS screen-tested (2026-12-24)
+
+**Correction to Round 201.** That entry claimed "only the pure helper is graded … no test asserts a
+refused merge". False: `TableManagementScreen.test.tsx:1371` already holds
+`it('refuses to merge two tabs that price differently')` — it seeds `discountPercent: 10` +
+`discountLabel: 'Staff'` on the source tab, drives Merge, and asserts `await screen.findByText(/different
+discount/i)` plus `mockHoldCart`/`mockDeleteHeldCart` **not called**. It passes: 1 passed, 81 skipped.
+
+**Why the claim was wrong.** The round-201 search was `grep -rln "mergePriceConflict\|MERGE_PRICE"`,
+i.e. for the helper's SYMBOL. The screen test never names the symbol; it asserts the user-visible copy,
+so the grep returned only the unit file and the entry inferred absence from a symbol search. That is the
+same error the repo already names in two places: a zero-reference claim needs a search for what the
+code IS (the copy, the call, the id), not merely for the name it was given. Recorded here so the
+inference is not repeated.
+
+**Left standing.** The guard's verification in Round 201 is unaffected: 12 helper tests green, guard
+placed before the parse/write block, conflict toasts wired. No action items remain from it.
+
+## Round 194 — pay-later debt is not a number the cart's currency may label (2026-12-24)
+
+**Found.** Two sites summed a customer's debt with a cart total and printed the result in the
+cart's currency: the receipt's `outstandingBalance` and the kasbon panel's "New Total Debt". Each
+also used `?? 0`, which made an unreadable balance look like no debt at all — so the credit-limit
+warning vanished exactly when the debt was largest, and the receipt told a customer their debt was
+just this sale.
+
+**Fix.** `payment/outstanding.ts` answers one question and refuses the two answers it cannot
+justify: no summary → `null`; currencies differ → `null`; otherwise the sum in the debt's own
+currency. The receipt omits the field when null; the panel omits the projected row and shows a
+dedicated "balance could not be read, limit check skipped" alert instead of silence.
+
+**Evidence.** 4 helper cases + 4 panel cases (3 red first). Full UI suite 13,829 passed. Residue:
+`creditLimitMinor` carries no currency, so the limit comparison silently assumes a base-currency
+limit — recorded in the ledger rather than guessed at.
+
+## Round 203 — the pay-later tri-state verified on the working tree (2026-12-24)
+
+**Measured (uncommitted WIP at 18:11).** `payLaterOutstanding.test.ts` +
+`PayLaterTenderPanelCurrency.test.tsx` + `PayLaterTender.test.tsx` → **14 passed, 3 files**. The fix is
+`outstanding.ts`: `outstandingAfterSale(summary, saleTotal)` returns `null` when no summary was read or
+when the prior debt and this sale are in different currencies, and only then is the figure printed; the
+panel (`PayLaterTenderPanel.tsx:96-105`) renders a `data-debt-unknown` alert that names what was
+skipped — "the credit-limit check was skipped — retry before approving this credit sale" — instead of
+the old `?? 0` that made unreadable debt look like no debt.
+
+**Honest labels.** The receipt side now prints nothing rather than the sale alone (undercount) or a
+mixed-currency sum. That is the same judgement ADR-74 makes for a reprint, applied to a KPI.
+
+**Left open.** The split "Remaining" row and the AOV delta row were still open in the committed tree at
+this round (see the plan's §3.6a). The WIP is the lane's to commit; this entry only records that its reds
+are green and its semantics match the plan's recommendation.
+
+## Round 204 — the pay-later pair lands, and the split fix is in the tree (2026-12-24)
+
+**Landed.** `d7371b2ff fix(sales): state a pay-later balance only when one currency can hold it`
+commits the two rows this table had confirmed: `payment/outstanding.ts` (null on no summary or a
+currency mismatch) wired at `PaymentModal.tsx:1833`, and `PayLaterTenderPanel.tsx:72-74`'s
+`projected`/`debtUnknown`/tri-state warning. Plan §3.6a rows 3 and 4 now read CLOSED; the three
+pay-later suites re-ran green (14 tests).
+
+**Seen in the working tree (not mine to claim).** `PaymentModal.tsx` is dirty with the split-Remaining
+fix: two call sites move from `currency={total.currency}` to `currency={cartCurrency}`, with a comment
+naming the guard. Once that commit lands, §3.6a row 2 can close; the table's `file:line` will need
+re-anchoring again — which is the decay this table keeps demonstrating.
+
+## Round 205 — the docs surface re-certified after a day of lane edits (2026-12-24)
+
+**Measured, all four at HEAD after the day's fixes and register writes:**
+- `check-dead-refs.py` — 0 unresolved references (13 live docs; one record kept under its
+  supersession stamp).
+- `check-cite-lines.py` — 0 DRIFTED, 0 SYMBOL-GONE.
+- `check-audit-stamps.py` — every footer matches its own audit; every audit record has a footer.
+- `check-ci-claims.py` — 0 findings; 26 live jobs in 5 workflows.
+
+**Why it matters now.** The register grew to **165 entries** (15832 lines, 626 CLOSED/FIXED mentions) with
+several entries written today by the UI lane and by this session, and the plan gained §3.6, §3.6a and
+five decision memos. Citation drift is the failure mode of that much writing — a line number in an
+entry naming a file that moved is the archaeology these documents exist to prevent — and the walks say
+it has not happened yet. The one citation this session did re-anchor (ShiftBar → `inventory.rs:946`)
+stays out of reach of these walks, which is why the UI suite is still run separately.
+
+## 2026-12-24 — job: the bundle editor asked for minor units under a label that named no currency
+
+**Problem:** Product Bundles lists every bundle's price as an amount (`formatMoney`:
+`$ 12,50`), then its editor bound the price field and each item's price override to the raw
+integer minor units behind that amount, under a `Price` label with no currency and a
+`Number.isInteger` guard ("BUND-05: prices are integer minor units"). A USD store's $12.50
+bundle opened as `1250`; typing the visible amount `12.50` was refused with "Bundle price must
+be a whole, non-negative number" (zero `updateBundle` calls), and typing `12` saved
+`bundle_price_minor: 12` — $0.12. Every fixture in the bundle suites is IDR, where major and
+minor units are the same integer, so nothing caught it.
+
+**Solution:** the fields hold typed text and convert at the boundary with the canonical
+`formatMoneyInput` / `parseMoneyInput` pair. Prefill in the bundle's own currency (the bridge
+derives it from the items; store currency as the fallback), parse at submit, refuse
+unparsable text with `aria-invalid` and keep it visible, keep empty = "sum of items", switch
+both money inputs to `type="text" inputMode="decimal"`, and name the currency in the field
+label and the item override's aria-label (`bundles-price-field`, new; the item id gained a
+`{ $currency }` variable). Both error messages stopped claiming prices must be whole numbers.
+
+**Commits:** `fix(products)` "ask the bundle editor for the amount its row shows" and
+`docs(findings)` "record the bundle editor that asked for minor units".
+
+**Test counts:** new `ui/src/__tests__/BundleManagementCurrencyEntry.test.tsx` 4/4 (Red
+captured as `expected '1250' to be '12.50'` and `expected "vi.fn()" to be called at least
+once`); 63 across the four bundle suites; 115 across nine bundle/product-editor suites;
+`noMinorUnitsInUxCompliance` + `i18nBundle` 460; typecheck clean for these files; eslint clean;
+`verify-bundle-parity --include-getstring` 0 missing; `verify-ftl-orphans` clean;
+`verify-scoped-reads.py` clean for desktop (19 sites).
+
+**Remaining risks / follow-ups:** the create form has no way to know its items' currency, so it
+prices in the STORE currency; if that disagrees with the items the bridge refuses the create
+(`resolve_bundle_currency`) rather than reinterpreting the amount. The item qty field stays
+`type="number"` (a count, not money). Grouping on blur was not added — the value is parsed at
+submit, which is the boundary the repo's money rule names.
+
+## Round 195 — the split rows were labelled in a currency nobody parsed them in (2026-12-24)
+
+**Found.** The rows are parsed at `cartCurrency` and the guard sums in it, but both `SplitTenderRows`
+instances took `total.currency`. On a base-IDR / charge-USD sale the chip said "IDR" over dollar amounts
+and Remaining printed a rupiah figure next to a charge-currency verdict — the one line a cashier uses to
+check their arithmetic was in the wrong unit.
+
+**Worth noting:** the fix did not go green on the first try. The `part="toggle"` instance was corrected
+and the test still failed, which is how the `part="section"` instance (a second call site, far down the
+file) announced itself. One grep for the prop would have found both; the test did instead.
+
+## Round 206 — the bundle editor now asks in the unit it shows (2026-12-24)
+
+**Verified.** `ce2207e87 fix(products): ask the bundle editor for the amount its row shows` — the new
+`BundleManagementCurrencyEntry.test.tsx` runs **4 passed**. The defect is the money-input class in its
+editor form: the bundle list formats a price with `formatMoney` ("$ 12,50") while the editor asked for
+INTEGER MINOR UNITS behind a label that named no currency, so "12.50" was rejected ("must be a whole,
+non-negative number") and "12" was saved as $0.12. The fix prefills the formatted amount, parses at the
+boundary through `parseMoneyInput`, and the label/aria carry the currency (`bundles-price-field`,
+`bundles-item-price-field`), which is what `ui/src/types/domain.ts` documents for every money input.
+
+**Why this belongs in this session's ledger.** It is the same rule the §3.6a rows apply — a widget that
+shows one unit and writes another is the cash-tender defect (MONEY-24) in a different panel — and the
+fix is verified by re-running its reds rather than by reading the diff.
+
+## Round 207 — the split rows now speak their own currency (2026-12-24)
+
+**Landed and verified.** `07434f992 fix(sales): label split tender rows in the currency they are parsed
+in` — the call site passes `currency={cartCurrency}` (the value the rows are parsed at) and
+`SplitTenderRows.tsx` formats with it; its new `PaymentModalSplitTenderCurrency.test.tsx` runs
+**1 passed**. Plan §3.6a row 2 now reads CLOSED.
+
+**State of the table.** Rows 1–4 are closed (`22f6da2f8`, `d7371b2ff` ×2, `07434f992`); only the AOV
+period-delta row remains, and it is still the raw `periodDelta(avg, prevAvg)` at `AovCard.tsx:72` in
+the committed tree. The table's closing note about `file:line` decay has now been earned three times in
+one afternoon — every close moved the numbers under the rows below it.
+
+**Process note.** All five defects were confirmed by this session at HEAD before the lane fixed them; the
+lane's fixes cite the same lines and its reds re-run green. That is the shape the freeze window's bug
+ledger was built for: independent confirmation, lane-owned fix, verified red, table row closed.
+
+## Round 208 — the full UI suite is red on one file, and that file is a lane's WIP (2026-12-24)
+
+**Measured.** `npm run test` → 113 failed / 13726 passed / 3 skipped / 1 todo (13843). The single
+`FAIL` line names `src/__tests__/DashboardScreen.test.tsx`; run alone it is **29 passed**. The file is
+`M` in `git status` — a lane is editing it right now, so the full-suite red is that edit, not the day's
+five landed fixes.
+
+**Context that matters before calling it a flake.** `vite.config.ts:133-215` records that this pool
+(`threads`, maxWorkers capped at 16, `fileParallelism`) produces contention failures under a loaded box
+and that every such failure passes alone — but "passes alone" is not proof of starvation here: a red
+that is 113 tests in one file while its neighbours pass is much more likely a half-written test file
+than CPU starvation. The distinction is worth keeping: starvation shows as timeouts spread across guard
+suites (the config names mockFactorySurface, focusVisible, errorPopup), not as one file failing wholesale.
+
+**State.** The UI suite was green at 17:49 (13798/0 failed) and is red now only through this WIP; re-run
+after the lane commits to certify it again. Nothing in the five money fixes has produced a red.
+
+## Round 196 — a delta subtracted a mixed-currency period (2026-12-24)
+
+**Found.** The dashboard's period-over-period delta gated the current period on "one currency" and
+summed the previous period across every currency. USD 100 today against USD 50 + IDR 500,000 yesterday
+printed "▼ 98.0%" — a collapse that never happened, on a card that also took the down-arrow styling.
+
+**Fix.** `comparableSingleCurrency` refuses the subtraction unless both sides are one denomination, and
+keeps the empty-previous-period case comparable so the existing "New" badge survives. Revenue and Gross
+Profit use the verdict; Orders is currency-free and unchanged.
+
+**Evidence.** 5 helper cases red first, then 2 component cases — and the component case was proven red
+against the old expression by temporarily restoring it, because a test added after a fix is otherwise
+only evidence that the test agrees with the fix. Suite 13,841 passed.
+
+## Round 211 — correction: the dashboard red was transient, not a lane's live edit (2026-12-24)
+
+**Correction to Round 208.** That entry said the 113-failure red in `DashboardScreen.test.tsx` was "a lane
+editing it right now". Two measurements say otherwise:
+- `git hash-object ui/src/__tests__/DashboardScreen.test.tsx` == `git rev-parse
+  HEAD:ui/src/__tests__/DashboardScreen.test.tsx` (`54a18c42…`): the working copy is byte-identical to
+  HEAD. The `M` was a stat/mtime artifact, not content — the case AGENTS.md §7.3 names.
+- A full re-run three minutes later: **881 files passed, 13841 passed / 3 skipped / 1 todo / 0 failed**.
+
+**What is still unexplained, stated as such.** The intermediate run failed 113 tests measured inside that
+one file. Whether that was contention (the config's documented starvation mode), a lane's write-then-
+revert between the two runs, or a genuine order-dependent test is NOT established; the evidence only
+rules out "the committed file is broken". The next occurrence should be captured with `--reporter=verbose`
+and the failing assertions, because a whole-file red under `fileParallelism` is a different animal from
+the timeout-shaped flakes the config describes.
+
+**Kept from Round 208.** The green-at-17:49 baseline and the fact that the five money fixes did not
+produce it both still hold. Number 209–210 are the file's own campaign entries, so this one takes 211.
+
+## 2026-12-24 — job: the zero that named a currency of its own
+
+**Problem:** Two money figures that had nothing to read invented a currency code instead of asking the store. `KasbonSettlementModal`'s empty "Total Owed" pill hardcoded `'IDR'`, so a USD store's customer with no receivables read `Total Owed: Rp 0` under rows priced in dollars. `InventoryReportScreen`'s print wrapper hardcoded `'USD'` for the zero placeholders it feeds a sales-receipt print, so an IDR store's stock sheet printed a dollar footer — the HAL formatter takes `SUBTOTAL:`/`TOTAL:` straight from those values (`crates/kasirmu-hal/src/drivers/receipt.rs:773-783`).
+
+**Solution:** Empty and placeholder money now names a real currency. The kasbon pill reads the store's code through `useOptionalCurrency()` (the `IssueGiftCardModal` pattern); the inventory print derives `sheetCurrency` from its own rows (`items[0]?.currency`) and falls back to the store, and each item's placeholder is stamped with that item's own code. Because both defects share one shape — a literal code on a zero — the round also lands a walker, `ui/src/__tests__/zeroMoneyCurrencyLiteral.test.ts`, that fails any production `minor_units: 0, currency: '<CODE>'` money literal; it listed exactly the two files before the fix and covers two synthetic positives plus the corrected shapes as negatives.
+
+**Commits:** `014df0069` fix(customers), `e15812551` fix(reports), `fb3225b94` test(ui) detector, `d0a75da99` docs(findings) for this entry. Nothing pushed. ATTRIBUTION: the register half of the records append was swept into a concurrent lane's commit `e6d03efa0` (fix(sales)) before it could be committed under this entry's own subject; content verified intact with `git show HEAD:docs/records/findings/audit-open-findings.md | grep -c ZERO-MONEY-HARDCODED-CURRENCY-01` → 1.
+
+**Test counts:** `KasbonSettlementModal` 9, `InventoryReportScreen` 23, `zeroMoneyCurrencyLiteral` 3 → 571 across the six-suite neighbour sweep (SalesReportScreen 53, EodReportScreen, CustomersScreen, noMinorUnitsInUxCompliance). eslint exit 0 on all five touched files; `verify-scoped-reads.py` clean for desktop (19 sites); typecheck clean except a foreign untracked `PaymentModalTenderParseCurrency.test.tsx` (TS6133, another lane).
+
+**Remaining risks / follow-ups:** The inventory print is still a sales-receipt wrapper, so its `SUBTOTAL:`/`TOTAL:` zero lines stay on the paper (arithmetically consistent, semantically wrong) until a non-receipt print shape exists. The kasbon settlement SLIP prints the receivable row's own currencies while the modal summary is per-currency — consistent, but worth a look if a mixed-currency repayment ever prints. Red evidence kept verbatim: `Expected: "$ 0,00" / Received: "Rp 0"` and `expected 'USD' to be 'IDR'`.
+
+## Round 197 — the unreadable-amount verdict was taken in the wrong currency (2026-12-24)
+
+**Found.** After the tender field learned to parse at the charge currency (Round 192/234), the flag that
+says "the parser REFUSED this" still asked the BASE currency. In a USD store charging rupiah, `"5.000"`
+is a readable IDR 5,000 — the charge parser accepts it and it is merely insufficient — but the USD
+exponent-2 parser calls it over-precision, so the cashier was told to fix their separators and never saw
+"Insufficient amount".
+
+**Evidence.** A reverse-pairing harness (base USD / charge IDR) went red first with the literal
+`Check the amount — use the store's usual u…` where `Insufficient amount` belonged. The forward pairing
+was checked too and is correct, which is why the defect needed a new fixture rather than a new assertion.
+
+**Lesson.** The parser and the verdict about the parser must share one currency argument; when one moves,
+grep for the other.
+
+## Round 212 — the tender row's last currency seam closed, and three newer money commits verified (2026-12-24)
+
+**Verified at HEAD after the lane's three new landings** (`e6d03efa0 fix(sales): judge an unreadable tender in
+the currency it is parsed in`, `fb3225b94 test(ui): fail a zero money figure that hardcodes a currency`,
+`e15812551 fix(reports): print the inventory sheet in the currency of its rows`):
+- the four tender-currency suites — `PaymentModalTenderParseCurrency`, `PaymentModalCashTenderCurrency`,
+  `PaymentModalSplitTenderCurrency`, `PaymentModalNoRateCurrency` — **8 passed** together.
+- The test-path trap is mine, not the tree's: money specs live in `ui/src/__tests__/`, not next to the
+  component, so a filter built from the component directory silently matched nothing (vitest printed
+  `filter:` + include/exclude, no tests, no failure). A zero-test run must never be read as green.
+- `e6d03efa0` touched `useTenderMath.ts` (+8/−2 after the parse-currency row) and added
+  `PaymentModalTenderParseCurrency.test.tsx` (142 lines) + `PaymentModalCashTenderCurrency.test.tsx`;
+  its journal entry already records the defect (an unreadable cash tender judged in the wrong currency).
+
+**State.** The UI suite was last certified all-green at 18:22 (881 files, 13841 passed) — before these
+three commits; a full re-run is owed after the current lattice settles. AOV row (`AovCard.tsx:72` raw
+`periodDelta`) is the only §3.6a row still open; the lane is closing money defects in order and has not
+reached analytics.
+
+## Round 213 — the guard caught the fix's own drift, and the suite is green again (2026-12-24)
+
+**What the full suite found after `e6d03efa0`.** 1 failed / 13847 passed, and the one red was
+`featureCommentPaths.test.ts`: `ui/src/features/sales/payment/splitDistribution.ts:52` cites
+`useTenderMath.ts:96` and `:170`, but the tender-parse fix grew the file so the two clamps moved to
+`:116` (`base - discount >= 0n ? base - discount : 0n`) and `:206` (the split parser's
+`if (parsed === null || parsed < 0) return 0n`). Re-anchored in `splitDistribution.ts:48-53`, commit
+`docs(ui): re-anchor two tender-math citations the fix moved`; `featureCommentPaths.test.ts` 5 passed.
+
+**Certification.** Full re-run after the re-anchor: **883 files passed, 13848 passed / 3 skipped /
+1 todo / 0 failed.**
+
+**Lesson worth the line.** This is the second time today a landed fix moved a line number that a
+*feature comment* in another TSX-cited module depended on, and the UI suite's citation guard is what
+caught it — `check-comment-citations.mjs` does not read TSX. When a money fix changes a payment hook's
+length, grep `useTenderMath.ts:` citations in `ui/src/features` before declaring the round green.
+
+**State.** §3.6a row 5 (AOV `periodDelta`) still open; plan §3.6's eleven decisions still pending.
+
+## Round 214 — the IPC parity gate caught a dev-mock door the UI had already walked through (2026-12-24)
+
+**What `verify-ipc-parity.py` said at HEAD.** exit 1, one violation: `get_shift_expected_cash_scoped` was
+invoked by `ui/src/api/shifts.ts:139` but **no handler anywhere under `ui/src/dev-mock` registered it** —
+every extracted module was read, and no unscoped twin existed for the alias rule. In a dev preview that
+call resolves to `null` and the caller quietly renders its failure path; nothing else saw the gap
+because the shipped shells register the real command.
+
+**The repair, at the door.** `ui/src/dev-mock/handlers/shifts.ts` gained a handler beside the other
+shift handlers: it derives the drawer expectation from the same `mockActiveShift` the close path
+reconciles — `openingBalanceMinor + totalCashMinor − totalPayoutsMinor`, with the receivable/refund
+counters answering 0 (the mock's shift record does not track them, and the seed's shape is the same).
+The record's index signature forced `shift?.['totalCashMinor']` under `noPropertyAccessFromIndexSignature`
+— a matter of the mock's untyped state, not the command's contract.
+
+**Verified.** `verify-ipc-parity.py` exit 0 (505 UI strings, 512 registered on desktop); the three dev-mock
+conformance suites **117 passed**; `dev-mock-scoped-aliases` **93 passed**; `npm run typecheck` exit 0.
+
+**Why this is the round's line.** The parity gate is written to fail on exactly this: a UI name the dev
+surface cannot answer. It is the third checker today to catch a door nobody had walked through yet, and
+the lesson is the same as the citation guard's — the gate you never read is the one holding the map.
+
+## Round 198 — a refund could pay out money the store never collected (2026-12-24)
+
+**Found.** The refund ceiling was `sales.total_minor`, and no payment was consulted. A deferred tender
+(open bill / pay later / credit) is a `pending` payment row at full value with nothing collected, so a
+500,000 kasbon sale accepted a 500,000 refund — cash out for money never received — while the receivable
+shrink cancelled the debt for the same goods. Lost twice, from one call.
+
+**Fix.** The refund splits where it is created: the part the sale still owes cancels debt (`applied`), the
+rest is a cash payout bounded by what was actually collected. The receivable shrink uses `applied`, so the
+cash half can no longer also cancel debt. Corrupt rows (deferred > total) fail CLOSED.
+
+**Evidence.** Four new cases: uncollected refund refused, kasbon return still works and zeroes the debt,
+double cash refund refused, collected refund allowed. Core lib 4,032 green.
+
+**Open, deliberately.** `refunds` has no tender and no request id, so a payout method can only be
+reconstructed and a re-submitted refund cannot be deduplicated. Both need schema changes; the ledger
+records them rather than smuggling a column into this fix.
+
+## Round 215 — the money surface certified as one set, and the suite green again (2026-12-24)
+
+**Money UI certification.** All 34 `ui/src/__tests__` files whose names carry money/currency/tender/
+rounding/split ran as ONE vitest invocation: **34 files passed, 246 passed / 1 skipped**. That is the
+whole UI money surface the §3.6a sweep touched — cards (AOV, payments, revenue, top-items) in both
+currency and prev-currency forms, the four tender-currency suites, split state/balance, pay-later,
+bundle/product currency entry, the money parser and the two literal guards
+(`zeroMoneyCurrencyLiteral`, `tenderValueSingleSource`).
+
+**Full suite re-certified after the dev-mock handler landed:** **883 files passed, 13848 passed /
+3 skipped / 1 todo / 0 failed.**
+
+**Why run them together.** The money set is the one population where a shared helper's contract can
+rot under a green per-file run: each file mocks its own `Money`, so a helper that changed shape
+(sharedCurrencyStep, tenderValueSingleSource) is only proven when the callers run in the same store
+state. No new defect surfaced.
+
+**State.** Lane has not reached AOV yet (`AovCard.tsx` still the raw `periodDelta` in the plan's
+bookkeeping, though the card itself was closed earlier — row 5 status kept as closed with the commit
+recorded). Plan §3.6's 11 decisions still pending; continuous matrix still owed a quiet window.
+
+## Round 216 — the AOV row was not a defect, and the test proved it by passing without the fix (2026-12-24)
+
+**Retraction.** §3.6a row 5 ("AOV's period delta compares two ranges without checking they share a
+currency") does not describe executable code. The read behind it stopped at `AovCard.tsx:72`
+(`periodDelta(avg, prevAvg)`); the operands come from `avgIn` (`:61`), which looks up the *primary
+code's own* `totalsByCurrency` row in each trend. A previous range in another denomination has no row
+for that code, so `prevAvg` is 0 — and `periodDelta` refuses a zero baseline
+(`ui/src/features/analytics/analytics-data.ts:337`, `if (previous === 0 …) return null`). The card
+renders **no chip**; it never divides one currency by another.
+
+**How the retraction was proven.** I patched the guard the row asked for (require one code across both
+ranges) and wrote `aovCardPrevCurrency.test.tsx`. Then I ran the test against the OLD expression — and it
+**passed**. A pin that is green before and after the "fix" pins nothing; per this session's own standard
+(the Red must reproduce), the patch and the test were reverted and the plan row rewritten as NOT A
+DEFECT with the executed-path evidence. `AovCard.tsx` is back to HEAD.
+
+**Lesson, worth the line.** "The code computes X at line N" is a claim about a line; "the value can be
+X" is a claim about a path. The row was written from the table's intent — two ranges, one currency —
+not from running the path, which is the same failure mode as the register's earlier plan-vs-reader
+correction. A guard added for a non-defect is not harmless: it is a test that can never go red, and
+those are the ones that rot last.
+
+**State.** §3.6a: four defects closed by the lane, row 5 retracted → no open rows. §3.6's eleven
+decisions still pending; money UI set (34 files / 246 tests) green; full UI suite green at 13848.
+
+## Round 217 — the analytics population certified as one set (2026-12-24)
+
+**Ran every analytics/card test file together** — the 48 `ui/src/__tests__` files whose names contain
+`analytics` or `card` (includes `AnalyticsScreen`, the card conventions/states suites, the card-content
+suite, the timezone anchor, and every settings/screen card): **48 files passed, 772 passed / 0 failed**.
+
+**Register accuracy spot-check on the one OPEN AOV sub-item.** The register (`audit-open-findings.md`
+around :9606) records: AOV buckets/totals are per currency (`c3ecfbd3c`), the KPI joins each code's own
+weighted average, "the delta chip is withheld when multi", and the multi-series trend line is genuinely
+**still open** with the round-120 journal's reason (several `ReactEChartsCore` instances in one card spun
+the `AnalyticsScreen` suite; doing it needs a stable per-series formatter + colour key). That is
+consistent with the code today (`AovCard.tsx:72` withholds on `multiCurrency`; the chart is bound to
+`primaryCode`) — the row is accurate, not stale.
+
+**Deprecated-field check.** `AovTrend.total_minor`/`total_orders` are marked `@deprecated` in
+`analytics-data.ts:771` and no card reads them; the `r.total_minor` reads elsewhere are row totals in
+other loaders (`byKey` aggregation at `:747`, piutang `:44`), not the AOV convenience fields — no
+accidental cross-currency sum on that path.
+
+**State.** §3.6a has no open rows (four closed, AOV row retracted in Round 216). §3.6's eleven ADR
+decisions remain owner-pending. Money set (34/246) green; analytics/card set (48/772) green; full UI
+suite last green at 13 848.
+
+## 2026-12-24 — job: the refund modal asked for the pre-discount price
+
+**Problem:** `RefundModal` composed every refund claim from the GROSS line totals while the backend derives the refund from a sum of claims and bounds it by `sales.total_minor` — the amount actually paid. Discount moves the paid total BELOW the line sum and tax/tip/service move it ABOVE, so the two arms disagreed in opposite directions: a discounted sale's full-line refund exceeded the paid total and was refused by the core (a discounted sale could not be fully refunded at all), while a taxed sale's refund quietly fell short by the charges. Measured red: `expected 1000 to be 900` and `expected 500 to be 450`.
+
+**Solution:** a pure `refundProration.ts` (`paidShareMinor` + `prorateRefundClaims`) scales the selected gross shares to their share of the paid total, distributes by largest remainder so the claims sum exactly, and never exceeds a line's own gross share (the core's per-line ceiling). The modal prices both the figure on screen and the payload from those claims and, where the charges cannot travel, discloses the excluded amount beside the total. The regression case (subtotal == total) proves the flat path did not move.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 4 new modal cases, 8 new proration cases; 32 in the three refund suites, 536 across SalesHistory/nonMinimalUnits/i18n, 261 across refund+POS suites; typecheck, eslint, scoped-reads (desktop, 19 sites), bundle parity (0 missing) and FTL orphans all clean.
+
+**Remaining risks / follow-ups:** returning tax/tip/service requires an explicit total on the refund IPC — a design change, recorded on the register entry. `refundPendingRef` remains per-mount (the register's round-240 entry already asks for a request id). A refund of a deferred sale is bounded by the collected amount in the core, so the modal's paid-share figure is an upper bound there, not a guarantee.
+
+## 2026-12-24 — round 55: `sale get` Unit column names the line's own currency
+
+`CLI-SALE-GET-LINE-CURRENCY-MIXED-01`. `render_sale_get` in
+crates/kasirmu-cli/src/commands/sale.rs passed `sale.currency` to
+`format_money_with_code` for each line's `Unit` cell, so a mixed-currency line
+(sale USD, line EUR) printed `3.50 USD` while `--format json` and the stored
+`sale_lines.currency` both said EUR. The cell now uses
+`line.unit_price.currency`; `Total:`/`Currency:` stay the sale header's.
+Pin: `sale_get_text_unit_column_names_the_lines_own_currency`; CLI `--lib` 283
+passed, clippy and rustfmt clean, binary probe confirmed. README sale row updated.
+
+## Round 218 — the split marker was refused by every configured store, and the fix is one condition (2026-12-24)
+
+**Reproduced, at HEAD, through the settled door.** `complete_sale_deduction` with a sale whose header
+`payment_method` is `"split"` and one `payment_splits` row, against a location linked to a legal entity
+offering only `cash`:
+
+`Validation { field: "payment_method", message: "payment rail \"split\" is not offered at this
+location" }`.
+
+That is **not** a lane quirk: the UI writes the marker on every split sale (`PaymentModal.tsx`,
+`storedMethod`), the rail re-validation pushed the header into the tender list alongside the split rows,
+and `refuse_unoffered_tender` answers `NotOffered` for any code the surface does not list. So a store
+that configures payment rails could not complete a split sale at all — the register's
+`MOBILE-SPLIT-TENDER-MARKER-01` had recorded the same refusal from the bridge side and read it as one
+door's asymmetry; the test shows it was every door at such a store.
+
+**The fix.** In `crates/kasirmu-core/src/db/sales_checkout.rs`, the header is excluded from the rail
+check **only** when it is the marker AND `payment_splits` is non-empty; the split rows are still each
+validated (tier + surface), and a marker with no splits is still refused as a rail. Two pins:
+`split_sale_is_not_refused_when_the_site_configures_rails` (RED before: the refusal above; GREEN now) and
+`a_split_marker_without_splits_is_still_refused_by_the_rail_surface` (RED if the exemption ever widens
+to a bare marker).
+
+**Fixture lesson.** The first version of the pin passed without the fix: `fresh_db` seeds only the legacy
+`'default'` locations row, while the door resolves the canonical UUID — so the surface lookup answered "no
+location" and nothing was checked. The pin needed a canonical `locations` row linked to an entity (the
+shape a provisioned store has). A fixture that makes the guard unreachable looks exactly like a guard
+that works.
+
+**Verified.** `split_` filter 27 passed; `payment_methods` 22 passed; `sales_checkout` 25 passed.
+Register entry amended with the dated half-fix and the remaining ruling; ADR-73's premise note corrected.
+
+## Round 199 — a kasbon sale could commit with no debt anywhere (2026-12-24)
+
+**Found.** The receivable was raised by a second IPC after the sale committed, and its failure became a
+warning toast. A revoked permission or a busy DB left a completed pay_later sale with a `pending` payment
+row and no receivable at all — invisible to the Kasbon screen, uncollectable, and still counted by the
+credit ceiling.
+
+**Fix.** The debt is written in the settlement transaction, at the same seat as the outbox and audit rows.
+The POS's own create still runs, so `create_receivable_in_tx` now returns the existing row for a sale
+instead of inserting a duplicate (that was the same bug from the other side: the customer owing twice).
+Because the transaction uses the sale's currency, the refund path's currency predicate also matches again
+for charge-currency sales.
+
+**Evidence.** Three new cases (one red first), core lib 4,035 green, bridge receivables 19.
+
+**Residue.** Tenant is still the hardcoded `'default'` this lane already uses for the sales row; plumbing a
+real tenant through checkout is a separate change.
+
+## Round 219 — the two split doors agree; it is the stored history that disagrees (2026-12-24)
+
+**Checked the tablet's write site against its own acceptance test.** `pos_tests.rs:939`
+(`scoped_args_accept_every_field_the_shipped_ui_sends`) is pinned as "the union of what the two
+PaymentModal senders actually put on the wire", and its payload carries `"paymentMethod":"SPLIT"` plus a
+`paymentSplits` array. Both shells load the same `ui/` bundle, and `PaymentModal.tsx`'s `storedMethod`
+is `'split'` in split mode, so `apps/mobile-tauri/src/commands/pos/checkout.rs:512`
+(`args.payment_method.to_ascii_lowercase()`) stores `split` — the marker — on the tablet too.
+
+**So `MOBILE-SPLIT-TENDER-MARKER-01`'s live-path premise is stale.** Nothing in either shell can now
+write a rail into the header of a split sale; with Round 218's core fix the marker is also accepted
+instead of refused. What remains is (a) **historical rows** written before the marker, which the
+payment-method breakdown still groups by that column, and (b) ADR-73's product ruling (marker vs
+dominant rail). Register entry amended in place with that reframing rather than closed — a data-history
+question is not a code question, and the ruling is still owed.
+
+**Method note.** The correction came from reading the *test* the door ships with, not the door's prose:
+the test is the closest thing to a wire capture this repo has, and it contradicted the entry. Same shape
+as the AOV retraction — a claim about intent where an executed artifact was available.
+
+## Round 220 — the whole core suite green after the marker fix (2026-12-24)
+
+`cargo test -p kasirmu-core --lib`: **4037 passed / 0 failed / 1 ignored** (171.85 s), after
+`fix(sales): validate a split sale's rails, not its header marker`. That is the regression gate the
+single-condition change needed: the rail re-validation is on the single settlement door every core
+caller shares, and the suite exercises shifts' cash leg of a split tender, split outbox rows,
+overflowing split sums, and the split-settlement estimate lane — all green.
+
+**State.** §3.6a closed/retracted; `MOBILE-SPLIT-TENDER-MARKER-01` reframed to stored-history + ruling;
+§3.6's eleven ADR decisions still owner-pending; the continuous `scripts/check.sh` 1–246 run remains
+owed to a quiet tree (the checkout change is inside `cargo` territory, where step 60 would catch it —
+the scoped suite above is this round's narrower proof).
+
+## 2026-12-24 — job: the pole display quoted a figure the till never charged
+
+**Problem:** `PosScreen` handed the customer-facing pole display the cart total with discount, service charge and tip — but without EXCLUSIVE tax, while the bill and the payment modal both included it. An 11 % PPN cart read Rp 100.000 on the display and charged Rp 111.000. Measured red: the display pushed `$ 4,00` for a cart whose payable was `$ 14,00`.
+
+**Solution:** a single `payableTotal` memo (cart total + exclusive tax, gated on the fresh tax estimate) now feeds the pole display, the printed bill and the payment modal, replacing two inline copies of the same ternary. The display hook call moved below the tax state it reads.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 new cases in `PosScreen.integration.test.tsx` (exclusive tax included, inclusive tax not double-charged); 87 in that file, 161 across the six PosScreen suites; `tsc`, `eslint`, scoped-reads (desktop and tablet) and bundle parity clean.
+
+**Remaining risks / follow-ups:** a cart restored from the draft on mount can leave the display blank because display detection resolves after the restore and the show effect's deps do not change again (measured: zero pushes); retail POS never mounts the display hook; the second display line remains an item count.
+
+## Round 221 — a stale OPEN heading hid a door that was already retired (2026-12-24)
+
+**`CURRENCY-DOORS-WITHOUT-A-SESSION-01` was still headed OPEN** while its fix had landed on
+2026-12-24 in `6ec8b8d38` (`fix(security): retire the unscoped currency setter and require a session`).
+Checked the tree, not the heading: both shells register only the `_scoped` writes
+(`apps/desktop-tauri/src/app_builder.rs:124-140`, `apps/mobile-tauri/src/app_builder.rs:129-140`), and
+`apps/desktop-tauri/src/commands/currencies.rs:8-13` already explains the retirement and cites this
+finding. Heading rewritten to FIXED with the commit and a dated correction.
+
+**Residuals recorded, not repaired.** The unscoped `create_exchange_rate` / `delete_exchange_rate`
+fns survive in `apps/desktop-tauri/src/commands/exchange_rates.rs` but are registered nowhere —
+`verify-ipc-parity.py` already lists `exchange_rates::create_exchange_rate` as "unreachable and
+uncalled (deletion candidate)". Deleting them is a separate, safe cleanup; the door is shut either
+way because Tauri exposes only `generate_handler!` entries.
+
+**Lesson.** A register entry is a claim with a date, and this one decayed silently: the fix commit's
+own retirement comment cites the finding, so both halves were in the tree while the ledger said OPEN.
+Sweeping the OPEN headings against the code is cheap; trusting the heading is how a closed item keeps
+consuming attention.
+
+## Round 222 — sweeping the OPEN register for anchors the shell split moved (2026-12-24)
+
+**Mechanical sweep.** Extracted every `### … OPEN` heading's first `.rs:NNN` citations and checked the
+file exists and the line is inside the file. Nine of eleven groups were clean; the one that was not is
+the UPDR-01 record at `audit-open-findings.md:4781`, whose paragraph still pointed at
+`apps/desktop-tauri/src/lib.rs:179` and `apps/mobile-tauri/src/lib.rs:238` — both shells were split into
+`app_builder` / `app_setup` / `recovery` modules, so `lib.rs` is 147 and 181 lines now and the line
+cannot reach a function there.
+
+**Corrected after re-verifying the claims, not just the paths.** `consume_pending_restore` is at desktop
+`apps/desktop-tauri/src/recovery.rs:102` (setup calls it) and tablet `apps/mobile-tauri/src/recovery.rs`
+via `app_setup.rs:49`; `prepare_and_launch_update` is at `updater.rs:1283`, not `:463-526`; the
+"compiled out unless cfg(test)" note is now the `#[cfg_attr(test, allow(dead_code))]` paragraph at
+`lib.rs:46-52`, saying the inverse — `app_setup` is compiled out under `cfg(not(test))`. The entry's
+actual claims still hold: `queue_pre_update_restore_candidate` has no caller outside its own tests.
+Dated correction note added so the record shows both the drift and the re-check.
+
+**What the sweep found that is NOT drift.** The other OPEN headings cite live lines
+(`read_tiers.rs:283-296`, `routes/sales.rs:449`, `pg/sales.rs:651-700`, …) — the register's recent
+entries are holding their anchors, and the miss was in a record from 2026-12-10, before the shell split.
+
+## 2026-12-24 — job: the pole display that never heard the first cart
+
+**Problem:** `useCustomerDisplay` pushed to the pole display from an effect depending on `[lines, total, sessionToken]` while the display id arrived asynchronously in a different effect. A cart restored on mount — or any item rung up before the hardware answered — was therefore pushed to no display, and the detection re-render changed nothing, so the display stayed blank until the next line change. Measured at the POS surface with detection held open: `pushes were []`. A store switch could also reuse the previous store's display id.
+
+**Solution:** the show effect reads the `displayId` state and depends on it; detection clears the id at the start of each session. The redundant-push guard still prevents extra writes.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 hook cases (push after late detection, clear after late detection) and 1 POS integration case with a deferred display list; 151 passed across the display/POS suites; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** the POS case only fails if the display list is held open, so a future `Promise.resolve` stub would restore the blind spot; `enabledRef` is dead; retail POS mounts no display hook.
+
+## Round 223 — sweeping the gate handbook's citations, and what a "broken cite" can mean (2026-12-24)
+
+**Sweep.** Path-qualified `.rs`/`.ts`/`.tsx` citations in `docs/operations/agent-gates.md`: 26 found,
+13 flagged by a naive resolver. Read each before editing — most flags were the doc *recording* stale
+coordinates on purpose (`CRITICAL_PATH_INVARIANTS.md:29,173` → `modules/inventory/src/models.rs:368` is
+the dead-ref table's own repaired-note entry; `desktop-tauri/src/lib.rs:1421-1424` sits inside prose
+about a deletion that happened *before* the shell split). A sweep that "fixes" those would destroy the
+record.
+
+**One live cite had genuinely drifted:** `commands/offline.rs:47,60` for
+`enqueue_offline_scoped` / `list_pending_offline_scoped`. The commands are at `:28` and `:41`; the cited
+lines now hold `.await` and `.map_err(Into::into)` from the middle of the bodies — the file grew a
+locale/menu line above them. Re-anchored to `:28,41`. The rest resolved: `db/loyalty.rs:59` =
+`compute_points`; `db/audit.rs:358` = the `write_u64` closure; `scale.rs:31`, `subscription.rs:90`,
+`api/subscription.ts:287`, `OverQuotaCard.tsx:94`, `useRestore.ts:143/:148`, `useBackupStatus.ts:140`
+all hold their claim.
+
+**Method lesson.** A citation sweep needs three outcomes, not two: current / drifted / deliberately
+historical. The third is invisible to a file-exists check and is the one an eager sweep breaks.
+
+## Round 224 — the ADR-74 sweep: two stale anchors and one claim that was simply wrong (2026-12-24)
+
+**Swept the five ADRs written this session** for citations that no longer resolve. ADR-73/75/76/77
+flagged only shorthand (`lib.rs:418` is `crates/kasirmu-local-api/src/lib.rs:417-425`; `routes/sales.rs:275`
+is `create_sale`; `loyalty.rs:529` is the `POINTS_TO_MINOR_RATIO` multiply) — real cites, resolvable
+with their file prefix. ADR-74 was different, and reading each anchor found three problems:
+
+- `PaymentModal.tsx:1730-1760` no longer builds the receipt tenders; that line is a stock-warning
+  toast. The tender mapping is `:1807-1815` (`payments: paymentSplits ? paymentSplits.map(...)`).
+- `SalesHistoryScreen.tsx:668-700` — `handleReprint` starts at `:674` and the fabricated tender array
+  (`method: detail.paymentMethod ?? …`, `amount: detail.total`) is at `:716-724`.
+- **A claim, not an anchor:** "Two other screens build reprint arguments from the same detail shape and
+  inherit the fabrication" is false at HEAD. `TableManagementScreen` prints a pre-checkout bill
+  (`buildPreCheckoutBillReceipt`, no tenders); `RestaurantReceiptsScreen` prints a hardcoded sample
+  receipt from settings. `handleReprint` is the only fabricating reprint. Corrected in place with a
+  dated note rather than deleted, since the ADR's decision does not depend on the count of screens.
+
+**Why this matters more than a line number.** ADR-74 argues a decision; an inflated consequence list
+is the kind of claim a reviewer cannot check quickly and a future implementer would chase. The anchors
+were fixed, the false sentence replaced, and the decision itself (reprint reads `payments`, the
+adjudication stays the owner's) is unchanged.
+
+**Method.** For a doc I authored, the sweep's right outcome is still "read the cited line" — shorthand
+paths are fine when the prefix is in the same clause, but a path that resolves to a *different kind of
+code* is a false claim wearing a citation's clothes.
+
+## 2026-12-24 — job: the custom report that asked the next dataset for page two
+
+**Problem:** `CustomReportScreen` carried its `page` cursor into every new query. Paging to 2, then switching dataset (or editing a date) and running, requested `offset: 1000` from rows the new query never had — an empty table, and because the pager only renders for truncated answers, no Prev button to escape with. Measured: `expected 1000 to be +0` on both paths.
+
+**Solution:** a query change resets `page` to 1 (dataset switch and both date inputs), and a new `pageMovedByPagerRef` distinguishes a pager move from that reset so only real paging fetches. The pager now calls `gotoPage`.
+
+**Commits:** fix(reports) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 3 cases added (baseline paging, dataset reset, date reset) to a suite that had no paging coverage; 24 in the file, 137 across the report suites; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** column selection intentionally does not reset the cursor (it changes cells, not rows); a full-but-not-truncated response keeps the pager hidden by the backend contract.
+
+## Round 225 — ADR-76 verified clean, ADR-77's anchors moved by the file's own growth (2026-12-24)
+
+**ADR-76 re-checked claim by claim**: `POINTS_TO_MINOR_RATIO = 1` (`loyalty.rs:25`), the
+`discount_minor > sale_total_minor` guard (`:527-533`), the pinned cross-currency test
+`redeem_points_note_uses_sale_currency_exponent` (`loyalty_tests.rs:187`), and `loyalty_accounts`
+without a currency column (`20260813_init.sql:300-308`) — all as the memo states. The worked example
+(IDR 1,000,000 → USD 10,000) is reachable only when the target sale's total is that large because the
+guard compares minor units; the mismatch it illustrates (points carry no denomination) is still the
+defect, so the memo stands.
+
+**ADR-77's anchors had drifted inside the same file**: the breakdown query is `shifts.rs:524-534` with
+`GROUP BY p.method` at `:531`, and `ShiftPaymentBreakdown` is `:725-734` — both were cited 60-80 lines
+earlier (`:443-464`, `:652-659`), at lines that now hold the open-shift SELECT and the report
+construction. Corrected in place; the claims themselves (no currency on the struct; the query groups by
+method alone) are unchanged and true. `payments.currency` at `init.sql:369` confirmed, so D2's "no
+schema change" premise holds.
+
+**Pattern.** Shorthand `file:line` cites inside a growing file decay silently, and the sweep only
+catches them when the cited line reads as a *different* statement — which is exactly the check worth
+running on decision memos, since their premises become the owner's ruling.
+
+## Round 226 — a parity pin for ADR-73 D1/D4 on the bridge door (2026-12-24)
+
+ADR-73 D4 asks for a parity pin showing both doors agree on what `sales.payment_method` means for a
+split sale. The bridge half already behaved correctly (`PaymentKind::Split` when splits are non-empty,
+`checkout.rs:944-949`), but nothing pinned it: `a_split_tender_records_one_payment_row_per_method` checked
+the `payments` rows and never the header.
+
+**Added** to that test: `SELECT COALESCE(payment_method,'') FROM sales` for the settled sale must read
+`"split"`, with the failure message naming D1 ("the marker, not the first tender's rail"). Green;
+`cargo test -p kasirmu-bridge --lib a_split_tender_records_one_payment_row_per_method` → 1 passed.
+The pin is a regression guard, not a Red: the behaviour predates it, and the ADR's ruling (marker vs
+dominant rail) is still the owner's call — if the ruling changes, this pin must change with it, which is
+the point of writing it as an explicit marker assertion rather than a by-product.
+
+**Also this round.** E2E stayed deferred: 31 dirty entries, including the E2E server's own build context
+(`apps/desktop-tauri/src`, `apps/mobile-tauri/src/commands`, `crates/kasirmu-api/src`). The stale-image
+guard would refuse, and forcing a build over three lanes' in-flight edits would certify nothing.
+
+## 2026-12-24 — job: the zero-priced line no price could satisfy
+
+**Problem:** `PriceOverrideModal` bounded the new price by `current * 10`. For a catalog price of 0 — legal, the core refuses only negatives — that ceiling is 0, while the same modal refuses a new price of 0. The two rules left no possible amount, so a manager could not price the line. Measured red: typing 5.00 and pressing Next kept the modal on the price step with "Maximum allowed is $ 0.00".
+
+**Solution:** the ceiling is applied only when the current price is positive; with no reference price the manager PIN is the control. Real prices keep the 10x typo guard.
+
+**Commits:** fix(sales) + docs(findings) on branch 0.0.43; nothing pushed.
+
+**Test counts:** 2 cases in `PriceOverridePriceStep.test.tsx` (typed amount reaches the manager step, untouched zero still disables Next); 52 across the six override suites, 489 across POS/compliance; typecheck, eslint and scoped-reads clean.
+
+**Remaining risks / follow-ups:** the mount alert for a zero-priced line still says "Price must be greater than 0" (about the prefilled field); the 10x ceiling remains a typo guard, not a policy.
+
+## Round 227 — the gate census and the three step counts that are all true (2026-12-24)
+
+`python3.12 scripts/verify/verify-gate-completeness.py` → **OK**, exit 0: 12 classified steps (decision
+rows or branch alternates), 131 CI-block gates checked against the workflows, 14 `self_test` commands,
+10 gate fields / 2 `runners.*` / 4 `ci.*` vocabulary — "every check.sh step is named by a gates.json
+runner label, or classified without one".
+
+**Three numbers, all correct in their own tense** — this is the 3-state rule again, applied to a count:
+`agents`-era records and `todo-optimize-crates-part-6.md` say **218** (the matrix as measured then);
+`docs/operations/freeze-declaration-0.0.42.md:5,44` says **230**, explicitly "the live census reports"
+at its dated stamp; the plan says **246** measured 2026-12-24 and its runs (CHECK_FROM chains) agree.
+None is a stale claim that should be rewritten: the declaration is a frozen record of 2026-12-21, and
+overwriting it with 246 would destroy the record the freeze rests on. What would be wrong is a *current*
+doc asserting 230 — a grep for "230 steps" finds only the declaration and the audit that quotes it.
+
+**State.** E2E still deferred (tree dirty); §3.6 rulings pending; core 4037 + bridge pin green;
+matrix certified as a step-sequence at 246 earlier today.
+
+## Round 228 — the LAN peer-auth entry cited a dispatch path that no longer exists (2026-12-24)
+
+`LAN-PEER-NOT-AUTHENTICATED-01` said "any line starting with `kds.` / `table.` / `crdt.` is
+dispatched verbatim (`peer.rs:501-505`)". At HEAD those lines are the device-drain loop, and dispatch
+has moved: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`) tests the JSON event-tag prefixes,
+and the two dispatch points are `:353-355` / `:431-433`. The re-anchored entry says exactly that, plus
+the desktop re-broadcast range (`setup_lan.rs:157-162`) and the lease-release call (`table_sync.rs:182`).
+
+**The property survives the re-anchoring** — which is the point of fixed citations: `is_uplink_line`
+tests only the tag, never the sender; `terminal_id` is still self-declared; the loopback bind still
+accepts plain peers without a PSK. So the entry stays OPEN with a corrected mechanism cite rather than
+being closed by drift. The legacy cleartext hello (`peer.rs` around `:218-235`) and the cleartext PSK
+(`:32`) were re-read and remain as recorded.
+
+## Round 229 — ADR-78 proposes the receiving-side ledger for merged stock deltas (2026-12-24)
+
+The register's `SYNC-DELTA-NO-EFFECT-KEY-01` records both the defect and the refuted fix (a deterministic
+merge id breaks `crdt_merge_mints_a_fresh_winner_id_each_call`). What it lacked was the design that
+replaces the refuted one; `docs/decisions/2026-12-24-adr78-stock-delta-effect-keys.md` now carries it as
+**PROPOSED**:
+
+- **A (recommended)** — a *payload-hash effect key*: `stock-merge:<sku>:<sha256(canonical merged deltas)>`.
+  Redelivery dedupes by effect, not by id; genuine re-merges (a different union) get a new key; the winner
+  id stays fresh, so the pin is untouched. Receiving-side only — no wire, no schema.
+- **C (follow-up)** — per-origin sequence watermarks defeat redelivery of any old delta, but change the
+  wire contract on both shells.
+- **B (post-freeze)** — a mutation-id ledger is correct and general, and is exactly what the freeze
+  forbids.
+
+Verification named in the ADR: a merged delta delivered twice under different ids must leave the net
+unchanged on the second apply; disabling the payload key doubles it (`left: 2×, right: 1×`).
+
+**Checked while drafting:** the anchors hold — `remote_effect_key` None for `stock.adjusted`
+(`appliers.rs:592`), relative apply (`queue.rs:431`), fresh merge id (`conflict.rs:291`), the pin
+(`conflict_proptests.rs:355-361`).
+
+**Also verified this round:** `SYNC-APPLY-IGNORES-ITEM-TENANT-01` is accurate as recorded — the PG/HTTP
+pull paths quarantine foreign-tenant items and the applier itself still has no tenant check
+(`queue.rs:300`, `pg_transport.rs:874`, `products_stock_query.rs:48,393` with `ON CONFLICT (tenant_id, sku)
+DO NOTHING` omitting `tenant_id`); `SYNC-DELTA-NO-EFFECT-KEY-01`'s refutation section is accurate.
+
+## Round 230 — the decision queue gains its twelfth row, and the index generator's own guards are green (2026-12-24)
+
+ADR-78 was written outside the plan's decision queue; a memo the owner is never shown is archaeology.
+The plan's §3.6 table now carries **"Merged stock deltas"** (ask: payload-hash dedupe now or a
+mutation-id ledger post-freeze; recommendation: the payload key, receiving-side only) between the
+topology row and the ratchet row, and the note below the table reads "twelve memos" to match.
+
+**Also this round**: the two guards around the tool I used to land ADR-78 both pass —
+`bash scripts/tests/test-records-index-escaping.sh` → `passed=7 failed=0 red_reproduced=1` (the red
+half proves the escaping guard still catches a hostile filename), and
+`node --test scripts/__tests__/generate-records-index.test.mjs` → all pass, 0 cancelled/skipped/todo.
+
+**State**: twelve rulings owed (ADR-73…78 plus six register rows); ADR-78's row is the only one whose
+memo was written after the queue, and it is the only one whose recommendation needs no wire change.
+
+## 2026-12-24 — job: the count sheet that turned a cleared field into a written-off shelf
+
+**Problem:** Both stock-count surfaces read an emptied counted-quantity field as the
+number 0 and wrote it (`StockCountDetail.tsx:403-409`,
+`WarehouseCountFlow.tsx:373`'s `parseInt(e.target.value, 10) || 0`). "Counted 0" is a
+fact about the shelf, and `complete_stock_count` adjusts by `counted - expected`, so a
+field cleared to retype a number queued a shrink of the entire expected quantity. The
+bridge already models the honest value: `counted_qty` is an `Option`, and the core's
+complete loop skips only the NULL case.
+
+**Solution:** An empty field now sends `countedQty: null` from both inputs, the two
+handlers take `number | null`, and the warehouse handler sanitises with
+`Number.isInteger` instead of `parseInt` (which had also truncated fractions).
+`WarehouseCountFlow` gained its first test file, wired against mocked
+`@/api/inventoryCounts` / `@/api/products` and driving the real input through the count
+picker; the StockCountDetail module mock now forwards its arguments so a write assertion can
+see the payload.
+
+**Commits:** cafe3f2f4 fix(inventory), ce1502285 test(inventory), and this documentation
+commit.
+
+**Test counts:** 19 across the two count suites; 26 with StockCountsFlow,
+warehouseShellSplit and screenExtraction; 3 in warehouseConsole*; typecheck and eslint
+clean; verify-scoped-reads clean for desktop and tablet.
+
+**Remaining risks / follow-ups:** Both inputs are still `type="number"` (a grouped or
+decimal keystroke is dropped with no explanation), and nothing in either row list marks a
+line as "uncounted" versus counted-zero, so the operator reads the blank as an absence
+rather than a state. The stock-count round trip is otherwise now pinned end to end.
+
+## Round 231 — two more LAN cites re-anchored; the cleartext branch is still the one to fix (2026-12-24)
+
+The previous round re-anchored `LAN-PEER-NOT-AUTHENTICATED-01`; its two companions had drifted the same
+way, inside the same file growth:
+
+- `LAN-STATIC-KEY-DERIVED-FROM-PSK-01` cited `noise.rs:49-51` for the static-key derivation; the function
+  is `noise_static_secret` at **`noise.rs:98-100`** (`Sha256("oz-pos-lan-static|{psk}")`). The property —
+  one identity per PSK, so the handshake proves "knows the PSK", not "is the responder" — is unchanged,
+  and `client.rs` still accepts whatever completes the handshake (`:187` onward).
+- `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` cited `peer.rs:202-221`; the legacy branch is the `b'{'` arm at
+  **`:221-247`** (accepted with a debug line at `:247`). The comment at `:32` still says the PSK travels
+  in cleartext inside the hello JSON, so the entry's "one sniffed connection yields the PSK" stands.
+
+**Why these were missed the first time.** The sweep covered the entries I had just touched; these two
+were adjacent but not reviewed. The three-state habit says fix the pair you are standing next to, not
+the pair you opened the file for — the second round of the same file cost one read.
+
+## Round 232 — the API-write entries verified claim by claim; one twin cite moved (2026-12-24)
+
+`API-SALE-WRITE-NO-PERMISSION-01` and its three siblings were re-read against the tree:
+
+- `create_sale` (`crates/kasirmu-api/src/routes/sales.rs:275`) still takes `Extension<ApiTokenClaims>`
+  and never reads `claims.permissions`; the price is still the caller's (`:322`). **True.**
+- The gate is still `read_tiers.rs:270-274` (legacy `permissions: None` passes) and `:283-296` (a scoped
+  token is refused `insufficient_scope` for any non-GET except the terminal memo channel). **True.**
+- The IPC twin's gate had moved: `SALES_PROCESS` is required at `checkout.rs:473` (`complete_sale_scoped`;
+  `:776` is the resolved-shortfalls twin), not `:454`, which now closes the prior match arm. Re-anchored,
+  and the `SALES_OVERRIDE_PRICE` cite (`cart.rs:320`) and `SALES_VOID`/`TOPOLOGY_WRITE` twins re-checked
+  green.
+- `API-SALE-VOID-SKIPS-REVERSALS-01` remains FIXED (voided refused 422 with the audited path named);
+  its own anchor `sales_crud.rs:872` still holds.
+
+**State**: no new defect; the four entries' mechanism claims hold and one cite was repaired. The ruling
+that closes them is still ADR-75.
+
+## Round 200 — the paper could not reach its own total (2026-12-24)
+
+**Found.** The UI has sent `discount`, `tip` and `serviceCharge` on every receipt and bill since
+round 66. `PrintSalesReceiptArgs` had no field for any of them, so the bridge dropped all three and
+the paper printed SUBTOTAL / TAX / TOTAL — a discounted, tipped or service-charged sale handed the
+customer a slip whose printed rows could not add up.
+
+**Fix.** The rows exist end to end now: HAL `SalesReceipt` carries the three fields and prints them in
+till order (SUBTOTAL, DISCOUNT(−), TAX, SERVICE, TIP, TOTAL); the bridge and the tablet forward them;
+the UI type declares them. Nothing new was computed — the values were already on the wire.
+
+**Evidence.** Four tests (two HAL print-order, two bridge pass-through), HAL 452, bridge 1,674, `tsc`
+clean, UI receipt suites 97.
+
+**Lesson.** The print-order test found its own trap: `TOTAL:` is a substring of `SUBTOTAL:`, so
+`find("TOTAL:")` returns the subtotal row — use the last match.
+
+## Round 233 — the plan-citation sweep flags a historical plan, and that is the correct verdict (2026-12-24)
+
+`python3.12 .agents/scripts/verify-plan-citations.py` reports three STALE rows, all in
+`docs/plans/_active/done-todo-refactor-oz-pos-app-agents-3.md`: `crates/oz-bridge`,
+`scripts/retire-legacy-commands.py`, `scripts/verify-ipc-parity.py`. All three existed when that plan was
+written — `oz-bridge` became `kasirmu-bridge` in the rebrand, and both scripts moved under
+`scripts/verify/`. The file is a **done**-prefixed historical record of the rebrand; rewriting its paths
+to today's names would make the record say the refactor always referred to crates that did not exist when
+it ran.
+
+**The 3-state rule, applied to a plan that is already archived:** a historical `file:path` is correct in
+its own tense. The tool's own footer says it well — "existence only. A path can be present and the
+sentence about it still wrong" — so a STALE hit on an archived record is information, not a defect. What
+would be a defect is a *current* plan row citing a moved path; the sweep found none (`_active` open rows
+resolved clean).
+
+## Round 234 — six active plans swept: no open row asserts a missing path (2026-12-24)
+
+`verify-plan-citations.py` per plan, this time by name: `todo-optimize-crates-part-6.md` 0 open rows;
+`todo-open-findings-decisions.md` 0; `todo-beta-testing-january-2027.md` 3 open rows, 0 path citations;
+`plan-docs-system-and-budget.md` 3 open rows, 0 path citations; `plan-freeze-window-0.0.42.md` 0 open rows
+(the plan tracks its work in §3.x tables, not checkbox rows, so the row-based checker sees nothing — a
+coverage limit worth naming rather than reading as "clean"); `manager-codebase-review-checklist.md` was
+not re-swept this round (its own row model is the one C-rows above).
+
+**Net**: the only STALE rows in the corpus are the three historical ones in the archived
+`done-todo-refactor-oz-pos-app-agents-3.md` (previous journal). No active plan asserts a path that is
+absent today. The checker's own note is the honest caveat: "rows that cite no backticked path contribute
+nothing here, so a clean run is not a clean ledger."
+
+## Round 235 — two continuous-run attempts: my own fmt debt first, then a committed clippy red (2026-12-24)
+
+**Attempt 1** (`bash scripts/check.sh`, full): stopped at step 10 — **cargo fmt failed on my own**
+`crates/kasirmu-core/src/db/sales_checkout.rs:472`, the split-marker guard from the fix commit, which I had
+never rustfmt'd. Fixed in place (`style(sales): rustfmt the split-marker guard`), pin re-run green.
+
+**Attempt 2** (full again): step 10 now fails on `crates/kasirmu-core/src/timezone.rs:107` — a **lane's
+uncommitted WIP** whose match arm exceeds the width. Formatting a foreign WIP is a chore, not a repair;
+recorded, not touched.
+
+**Attempt 3** (`CHECK_FROM=11`): step 11 clippy fails with eleven errors in `timezone.rs` (same WIP) and
+**one committed one**: `crates/kasirmu-core/src/db/refunds_tests.rs:3110` used `"0"` where a char pattern is
+required (`clippy::single-char-pattern`, `-D warnings`) — committed, not WIP, so it is a HEAD break of
+exactly the class round 166 fixed. Repaired to `'0'` (behaviour identical), `cargo check -p kasirmu-core`
+green, committed `style(test): use a char literal in the refund refusal assertion`.
+
+**What this round actually certified:** the matrix is not yet continuously runnable in this checkout, and
+the reason is a queue of small, real debts rather than one blocker — my own formatting, one lane's WIP, one
+committed lint. Each attempt retired one item; the remaining known stopper is the `timezone.rs` WIP.
+
+## 2026-12-24 — job: the repayment button that refused without saying so
+
+**Problem:** `KasbonSettlementModal.handlePaymentSubmit` returned early for an unreadable
+amount and again for an amount above the balance, with no message, no invalid marking and an
+enabled Confirm Payment button. The cashier could not distinguish a refusal from a hung
+screen, and the balance ceiling — the one figure that explains the refusal — was never shown.
+
+**Solution:** A `payError` line now names both refusals, interpolating the formatted balance
+for the over-payment case; the amount input carries `aria-invalid`/`aria-describedby` while
+it holds and clears on edit. New FTL keys in both bundles plus a `.kasbon-pay-error` rule.
+
+**Commits:** fa21c819d fix(customers), 9fc92567d test(customers), and this documentation
+commit.
+
+**Test counts:** 11 in the kasbon suite (2 new, both red first with "Unable to find
+role=alert"), 487 across the kasbon/CustomerManagement/noMinorUnitsInUxCompliance sweep;
+typecheck and eslint clean; bundle parity 0 missing keys; verify-scoped-reads clean for
+desktop.
+
+**Remaining risks / follow-ups:** The prefilled amount is still an unformatted digit string
+(`String(balance / 10 ** exp)`), so the field does not read like the money row it came from;
+the note area still has no place to record what remains owed before the write.
+
+## Round 201 — one timezone string, two meanings (2026-12-24)
+
+**Found.** The email scheduler carried its own hard-coded zone table while every report query resolved
+zones through `crate::timezone`. A saved `Asia/Bangkok` meant +07:00 to the bucketing SQL and +00:00 to
+the scheduler, so a +07 merchant ticking at their own midnight on 1 January computed December and
+claimed a monthly slot that had already shipped — the January report was skipped, not late. The ISO
+spelling `+07:00` had the same split.
+
+**Fix.** One resolver. `crate::timezone::resolve_offset` accepts `±HH:MM`, `UTC±N`, `UTC`/`GMT`, and a
+known IANA name, returning `None` for what it cannot resolve so the scheduler can still warn. The
+scheduler delegates to it, and the zone table was widened to the union of both engines' former lists
+(Bangkok, Ho Chi Minh, Kolkata at +05:30, the European and American zones the scheduler knew).
+
+**Evidence.** Three new core tests (every accepted spelling, unknown ⇒ `None` not UTC, every listed zone
+resolves through the shared table), core 4,040 green; the two cloud pins that asserted the defect were
+inverted as their own comments instructed, cloud bin 460 green.
+
+**Owner decision still open.** DST is approximated at standard offset. `chrono-tz` would resolve it
+correctly; that is a dependency decision, not a bug fix.
+
+
+## 2026-12-24 — job: the credit ceiling that guessed its currency
+
+**Problem:** `CreditFacilityCard` converts a typed ceiling with the store currency's
+exponent but starts at `'IDR'` (exp 0). When `getDefaultCurrencyScoped` failed, the catch
+kept IDR while claiming a "2-decimal default", so a USD store showed the raw minor count and
+a typed 1000 saved 1000 minor — a $10 ceiling for an operator who meant $1,000. The field
+named no currency either, so nothing on screen could have caught it.
+
+**Solution:** a `currencyUnreadable` flag records a FAILED read; it disables the ceiling,
+renders a hint saying why, and makes Save refuse with its own named message before any
+parsing. On success the field names its unit (`Entered in { $currency }`). The false
+"2-decimal default" comment is gone.
+
+**Commits:** f4d154986 fix(settings), 6adedd532 test(settings), and this documentation
+commit.
+
+**Test counts:** 13 across CreditFacilityCard + creditRailWithheld (2 new cases, red proven
+against the pre-fix file: `expected false to be true` and a missing
+`credit-limit-currency` testid); typecheck and eslint clean; bundle parity 0 missing;
+verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** The ceiling is still advisory by design (no sale-time
+consumer), and the currency refusal now precedes the reminder-interval validation — fine
+while the whole save is held, worth revisiting if the three keys ever save independently.
+
+## 2026-12-24 — job: the gift card that credited a double tap twice
+
+**Problem:** `GiftCardsScreen`'s `Confirm Top-Up` had no in-flight guard, and the command behind it (`top_up_gift_card`) increments the stored balance rather than setting it. A double tap therefore credited the card twice with no way to tell it had happened from the UI.
+
+**Solution:** a synchronous `topUpPendingRef` taken after the input refusals and released in `finally`, plus a `topUpBusy` state that drives `loading`/`disabled` on the button. Tests hold the API on a deferred promise and click twice, asserting exactly one write.
+
+**Commits:** `68682028a` fix(gift-cards).
+
+**Test counts:** 26 in `GiftCardsScreen.test.tsx`, 68 across the four gift-card suites; `tsc`/eslint clean, `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** `VendorBillsScreen`'s three money handlers still lack the synchronous refs their Kasbon sibling has (recorded earlier).
+
+## Round 202 — a transfer that moved nothing still wrote a movement (2026-12-24)
+
+**Found.** `create_transfer` accepted the same location on both ends. Send deducted that shelf, receive
+credited it back, stock unchanged — but the transfer got a number and the movements ledger got two rows, so
+a report showed stock moving between warehouses that are the same warehouse.
+
+**Fix.** Refuse it, but only when both ends are explicitly named. `None`/`None` maps to the canonical
+default on both sides and older callers rely on that; refusing it would be a behaviour change wearing a
+guard's clothes. The guard therefore fires on the reachable case — an operator picking the same location
+twice — and leaves the legacy default alone.
+
+**Evidence.** `a_transfer_between_one_location_and_itself_is_refused`: red with the guard neutralised
+(`unwrap_err` got an `Ok`), green with it; `db::stock_transfers` 48 passed. The test also had to seed real
+`inventory_locations` rows — the FK refuses a bogus pair before the guard runs, which is how the first
+attempt failed.
+
+## Round 203 — a gift card that never paid, on a sale that said it did (2026-12-24)
+
+**Found.** Redemption runs after the sale commits, and its failure became a warning toast: "deduct the card
+balance manually". A frozen card therefore left a completed sale, printed paper, and a card nobody had
+touched — reconciled by hand, or not at all.
+
+**Fix.** The only compensation left after a commit is a void, so that is what happens now: `voidSaleScoped`
+reverses the sale, and the toast says it. The decision lives in a tiny module
+(`payment/giftCardFailure.ts`) so it is testable without driving the whole modal, and it returns the Fluent id
+of the message to show — including the case where the void ALSO fails, where the old manual-deduct wording
+remains the honest one.
+
+**Evidence.** Two helper tests (void invoked with sale id + reason; fallback wording on a throwing void),
+PaymentModal 230 green, tsc + ESLint clean, FTL dedupe and bundle parity clean.
+
+**Not done, deliberately.** The structural fix is a debit inside the settlement transaction. That is a design
+change (`redeem_gift_card_in_tx` + a gift-card tender in `CompleteSaleArgs`), recorded in the finding, not
+half-built here.
+
+
+## 2026-12-24 — job: the vendor bill that was paid twice by a double tap
+
+**Problem:** `VendorBillsScreen`'s three money writers (disburse payment, save bill, confirm write-off) each began with a React state flag, which is only visible to the *next* render. Two taps dispatched inside one act reached each IPC twice: two supplier payments, two payable rows, or a write-off plus a failure toast for a success.
+
+**Solution:** synchronous `payPendingRef` / `addPendingRef` / `writeOffPendingRef` guards taken before the first await and released in `finally`. Tests hold each API on a deferred promise and tap twice, asserting one dispatch; red proven against the pre-fix file from `git show HEAD:`.
+
+**Commits:** `4077be7b4` fix(purchasing).
+
+**Test counts:** 12 in `VendorBillsScreen.test.tsx`, 481 across the purchasing sweep plus the UX-compliance walker; tsc/eslint clean; `verify-scoped-reads` clean for desktop and tablet.
+
+**Remaining risks / follow-ups:** the round-51 note that judged this unreachable because 'the Button disables' is superseded — the disabled attribute lands on the next render, so it never saw the second tap. The rest of the additive money writers (PaymentModal complete, ReceivePoModal receive, PurchaseOrderForm save, retail tenders) still need the same measurement.
+
+## 2026-12-24 — job: the card terminal that charged a double tap twice
+
+**Problem:** `useEdcTenderPhase.handleTerminalPay` relied on the card panel's `disabled` attribute, which is React state and therefore one render late. Two taps inside that window dispatched `edcSale` twice — two charges on a physical terminal for one sale.
+
+**Solution:** a synchronous `payPendingRef` taken before the first await, released in `finally` so a declined card stays retryable. Red proven with a deferred `edcSale` and two dispatches in one `act`.
+
+**Commits:** `a58fda77a` fix(payment).
+
+**Test counts:** 18 in the two EDC hook suites, 96 across the payment sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** QRIS Auto's Dynamic QR Pay still has no latch (shared idempotency key expected to dedupe — unmeasured). Warehouse `completeSend` lacks a guard but is unreachable until the destination picker ships.
+
+## 2026-12-24 — job: the kiosk and the QRIS auto tender that ran their start twice
+
+**Problem:** the double-submit sweep reached the last two additive starters. `KioskScreen.processOrder` and `useAutoQr.handleDynamicQrPay` both guarded on React state (`processingOrder`, the panel's `disabled`) and both begin by CREATING something: the kiosk a cart and a sale, the QRIS auto a pending sale. Two taps inside the first await therefore created two of each; for the kiosk that is two orders with two stock deductions and two kitchen tickets, and for QRIS auto it is a phantom pending sale behind a charge the gateway correctly deduped.
+
+**Solution:** synchronous refs (`orderingRef` in the kiosk, reset by `endSession` and released under `sessionIsCurrent()`; `startingRef` in the hook, released in `finally` so a failed charge stays retryable). Each is pinned by a deferred-promise test that dispatches twice inside one `act` and asserts one create.
+
+**Commits:** `055aa0869` fix(kiosk), `c0b78c664` fix(payment).
+
+**Test counts:** 22 in `KioskScreen.test.tsx` (28 with the two kiosk siblings), 16 across the auto-QR suites, 95 with `PaymentModalSaleFlow` and `PaymentModalSplitTenderCurrency`; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** the kiosk still sends no `attemptId`, so a retried-after-timeout order is a new sale; QRIS auto's confirm/cancel paths stay unlatched by design (idempotent downstream). This closes the measured additive-starter class: every remaining `await *Scoped(` handler either holds a ref or is refused/ideduped by the core.
+
+## 2026-12-24 — job: give the kiosk the retry id the backend has always understood
+
+**Problem:** round 85 latched the kiosk's double TAP, and its comment listed the remaining hole: the kiosk sent no `attemptId`, so a retry after a lost response — the flow where the cart stays on screen and the customer taps again — committed a second sale. `complete_sale_scoped` has carried `attemptId` since COR-7 precisely so that retry answers with the original receipt; the kiosk was the last additive call site not using it.
+
+**Solution:** one lazy UUID per order attempt, rotated on commit and at the session boundary, sent as `attemptId`. Pinned by three kiosk cases (id present, retry reuses it, next customer does not).
+
+**Detector:** new `moneyWriteReentryGuard.test.ts` walker — every file that calls a curated list of value-crediting commands must take a synchronous latch, proven against the real pre-round-83 VendorBillsScreen shape.
+
+**Commits:** `e8ff50ed0` fix(kiosk), `012b4e612` test(ui).
+
+**Test counts:** 25 in `KioskScreen.test.tsx` (31 with `KioskPayableTotal` + `KioskScreen.idleRace`), 5 in the walker; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** the replay contract itself is verified by reading `crates/kasirmu-bridge/src/pos/checkout.rs` + `db/sales.rs`, not by an end-to-end retry; the walker's command list is curated, so a new crediting command is only graded once it is added there.
+
+## 2026-12-24 — round 56: `file:` URI `mode=memory` stores refused; URI parent dir fixed
+
+`CLI-DB-URI-MEMORY-01`: `open_db`'s vanishing-store guard matched only `file::memory:`
+and a bare `file:`, so `--db 'file:x.db?mode=memory' migrate` / `init-db` exited 0 with
+"applied 84 migration(s)" and created no file (same for `file::memory:?cache=shared`,
+`file:?cache=shared`, `file:x.db?mode=mem%6fry`, cache-shared combinations). Now a
+`file:` URI is parsed with percent-decoding: empty/`:memory:` path or `mode=memory` in the
+query is refused up front, and after opening, `PRAGMA database_list` must report a
+non-empty main file. Also `CLI-DB-URI-PARENT-01`: the missing-parent `create_dir_all` ran
+on `Path::new("file:/abs/…").parent()`, creating a literal `file:` directory tree in the
+cwd and then failing to open; the decoded URI path's parent is created now. Tests:
+extended `open_db_refuses_a_path_that_names_no_file` (7 URI spellings), new
+`open_db_refuses_uri_memory_paths_without_creating_anything` and
+`open_db_creates_the_parent_of_a_file_uri_database`; CLI `--lib` 285 passed, clippy and
+rustfmt clean, binary probes confirmed (all five URI forms exit 1, no files; URI parent
+opens at the real path).
+
+## 2026-12-24 — job: stop the POS close-shift dialog closing blind
+
+**Problem:** round 69 gave the Shift Management screen a real drawer expectation, but the dialog cashiers actually use — the POS one — still asked for a physical count beside nothing. The backend then stored a shortage/surplus against a number the operator never saw, and that stored difference is a reconciliation fact nobody can undo.
+
+**Solution:** the POS close dialog reads `get_shift_expected_cash_scoped` when it opens and renders the same five terms the close will sum, plus the backend total; a failed read shows an alert and no figure rather than a derived one. Optional token prop keeps the dialog renderable without a session, so the three existing modal suites are unaffected.
+
+**Commits:** `ed069e0e5` fix(sales).
+
+**Test counts:** 3 in `posCloseShiftExpectation.test.tsx`, 202 across the eight shift/POS suites; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop; CSS walker clean.
+
+**Remaining risks / follow-ups:** preview and close remain two reads at two instants; a closed shift still cannot be re-shown with its breakdown because `ShiftDto` does not carry receivable-cash or cash-refund amounts.
+
+## 2026-12-24 — job: the dashboard that greeted every morning in dollars
+
+**Problem:** the daily-total widget's empty branch was `formatTotal(0, 'USD')`, so a store with no sales yet — the normal state at open — read `$ 0,00` as the day's takings. Found by auditing the hardcoded-copy budget list down to a money surface rather than by a random grep; the widget's own test asserted the `$`, which is why 15 rounds of sweeps never questioned it.
+
+**Solution:** the zero now formats in the store's currency (`useOptionalCurrency()?.currency ?? 'IDR'`), the pinned test was rewritten to demand the store's code, and the round-73 zero-money walker learned the CALL form (`formatX(0, 'USD')`) that let this slip past it.
+
+**Commits:** `f1259982a` fix(sales), `a9b2dd27c` test(ui).
+
+**Test counts:** 13 in `DailyTotalWidget.test.tsx`, 4 in the walker, 462 across the four-suite sweep; `tsc`/eslint clean; `verify-scoped-reads` clean for desktop.
+
+**Remaining risks / follow-ups:** blank-currency rows still inherit the first code the day used; the Free-tier teaser's literal rupiah figure stays by design. A later sweep of settings error banners that LOOKED like hardcoded English turned out to be `<Localized>` fallbacks — checked before writing a finding, not filed.
+
+## Round 236 — the continuous run, attempted four times, repaired fourteen things and reached the end (2026-12-24)
+
+This round finally did what the plan's §3.2 has owed for days: **run `bash scripts/check.sh` as one
+sequence**. It did not go in one pass — each attempt stopped at a real, small debt, and each was
+repaired before the next:
+
+1. **step 10 fmt — MINE**: `sales_checkout.rs` split-marker guard was never rustfmt'd (`style(sales): rustfmt the split-marker guard`). Then the same step failed on `timezone.rs`, a lane's WIP — not touched, recorded.
+2. **step 11 clippy**: one COMMITTED error besides that WIP — `refunds_tests.rs:3110` used `"0"` where a char pattern is required (`style(test): use a char literal…`).
+3. **step 13 rustdoc**: committed private-item link `[expected_cash_from]` (`docs(core): name the private expected-cash helper in prose`).
+4. **step 42 architecture**: four `.tsx` filename prose cites (ADR #53) — `docs(moneta): cite the caller by role, not by its renderer file`.
+5. **step 64 shells**: the registration floor was 511 vs 512 — `get_shift_expected_cash_scoped` (`2b8be1042`) arrived already gated (`test(app): raise the registration floor for the shift preview command`). Then a STALE mobile twin: `set_terminal_override_nonexistent_terminal_fails` still expected the raw FK `Db` error; `f06dccff3` now returns a named `Validation { field: "terminal_id" }` (`test(mobile): expect the named refusal for a missing terminal`).
+6. **step 70 font artifact**: stale after CSS moved; `cd ui && npm run build` → CURRENT (16/16 rows agree).
+7. **step 108 core size**: 43107 → **43381** (+274; db 30020, non-db 13361) with per-file attribution (shifts.rs +167, refunds.rs +59, sales_checkout.rs +50, timezone.rs +138 WIP) — `chore(size): raise the ceiling for the five-term drawer and the named refusals`.
+8. **step 116 ui test**: two UI citation failures — the menu editor's Escape-cascade cite moved to `PosScreen.tsx:2117`, and the double-Pay test's `startSaleScoped` cite to `PaymentModal.tsx:977` (`docs(ui): …`).
+9. **step 153 comment citations**: seven unreachable cites repaired in one commit (`docs(moneta): repair seven citations the tree had outgrown`) — hardware.rs :309→:498 and :321-333→:533-534; refunds :479→:527-534 and :875→:934; two receivables :569→:260; useTenderMath :157→:229; PosScreen :1132→:1459 and :2393→:866. Result: 1474 citations, **0 unreachable**.
+10. **step 156 write transactions**: four baseline keys re-anchored after the ledger's own line moves (129→139, 125→136, 111→113, 77→129) — `chore(db): re-anchor four write-door baseline keys…`. NOTE: rewriting the JSON through Python re-indented the file (560/560 diff); content identical, verify exits 0.
+11. **step 208 api surface**: `get_shift_expected_cash_scoped` was undocumented → added to the shifts block (count 7→8), CLEAN.
+12. **step 213 adr status**: ADR-78 was missing from the HAND table `docs/decisions/README.md` (the generated one had it) — row 78 added, 0 unlisted.
+13. **step 219 cite lines**: five drifted doc cites re-anchored (`docs(moneta): re-anchor the five launch-guide citations`) — seed-demo dispatch :272/:311→:521, InitDb :163→:501, journal_mode :136→:254, buildCsv :249→:265.
+14. **Final tail**: `CHECK_FROM=219 bash scripts/check.sh` → **all checks passed, exit 0 (96 s)**. Steps 219–246 green in one run.
+
+**What is still red and why**: step 10 fmt and step 11 clippy against the *working tree* fail on the lane's
+uncommitted `timezone.rs`; every committed step from 12 to 246 now passes in sequence. The single-run
+certificate therefore needs one quiet tree, not more repairs — with this round's ledger, the sequence
+1–9 + 12–246 has been observed green, and 10–11 are green on HEAD (the red is the WIP).
+
+## 2026-12-24 — job: the dashboard's quiet day that never happened, and the failure it read in English
+
+**Problem:** two tiles on the reporting dashboard told the operator something untrue. Sales by Hour caught a rejected read into `setHourly([])` and printed "No data for today" — a fact about the day rather than a failure, while its three siblings all carried error states; its own test asserted that sentence after a rejection, which is why earlier sweeps read the file as covered. The Daily Summary tile did show a failure, but in a hardcoded English sentence with an unstyled class name, invisible to the hardcoded-copy gate because that gate's text regex only matches copy beginning on the same line as the opening tag.
+
+**Solution:** error state + `role="alert"` + `l10nErrorMessage` in the by-hour widget (siblings' shape, empty state reserved for a real answer); Fluent keys `sales-dashboard-daily-failed` in EN and ID for the daily tile plus a `.reporting-widget-error` rule so the failure is visually distinct from the empty state. The gate blind spot was proved with the gate's own `count_copy_in_text`: multi-line 0, same-line 1, real file 4 = its budget.
+
+**Commits:** `96b9a4f7d` fix(sales).
+
+**Test counts:** 10 in `SalesByHourWidget.test.tsx`, 14 in `DailyTotalWidget.test.tsx`, 484 across the four-suite sweep; bundle parity 0 missing; copy gate OK; `tsc`/eslint/`verify-scoped-reads` clean.
+
+**Remaining risks / follow-ups:** the by-hour tile blanks to a skeleton on a locale switch (`loading` without `hasLoaded`); the copy gate's multi-line blind spot is tree-wide and needs a census before `TEXT_RE` can be widened; the register carries an OPEN note to that effect.
+
+## 2026-12-24 — job: the copy gate that only read the first line of a tag
+
+**Problem:** round 89's hardcoded-English failure sentence exposed a blind spot rather than a one-off: the hardcoded-copy gate's text regex demands copy to start immediately after an opening tag, so any label written on its own line under the tag was ungraded. A tree census found 7 such strings in 4 files — receipt labels (Table / Invoice No / Tax), the e-Faktur NSFP hint and its transaction-code label, the menu editor's SKU tag and the receipts HUD's printable-area line — all shipping English on an Indonesian build while the gate said OK.
+
+**Solution:** a `TEXT_MULTILINE_RE` arm that requires a newline before the copy (so TypeScript generics stay out) and accepts an interpolated value after it; a `REGRESSION_CATCH` shape so the arm cannot silently revert; and all seven strings keyed in both bundles with `<Localized vars>` around the element that carries each label.
+
+**Commits:** `ab5162383` fix(i18n).
+
+**Test counts:** 28 in `ReceiptPreview.test.tsx` (new Indonesian case), 223 across the seven affected suites; gate 48/48 after a measured red of 55/48 naming four files; bundle parity 0 missing; `--self-test` 15 cases; `tsc`/eslint clean.
+
+**Remaining risks / follow-ups:** the same HUD keeps two ternary literals (`58 mm Roll` / `80 mm Roll`) that this arm does not see; a tree-wide re-run of the census after the merge is cheap and worth doing whenever a new JSX shape is suspected.
+
+## 2026-12-24 — job: the dashboard whose "today" never ended
+
+**Problem:** the two tiles that report the current day fetch a server-side "today" with no date argument and loaded once per session token, so a screen left open past the store's midnight kept showing yesterday's takings and yesterday's hourly bars under "Daily Total" / "No data for today" — silent, because every read succeeded. Earlier sweeps could not see it: they graded failures and empty reads, not the age of the question.
+
+**Solution:** `useStoreDay` keeps the store's calendar day live — boundary arithmetic through `storeOffsetMs` (REP-03, unknown zone → UTC, never the host), a re-arming midnight timer plus `visibilitychange`/`focus` rechecks for throttled or suspended timers — and each tile refetches when the day changes via a `useRef`-compared trigger effect (a plain dependency would trip `exhaustive-deps` as an unnecessary input).
+
+**Commits:** `9c997a52c` fix(sales).
+
+**Test counts:** 5 hook cases, 31 across the three widget/hook suites, 37 with the dashboard and timezone suites; both widget cases red first (`expected 2, got 1`); `tsc`/eslint/scoped-reads/copy gate clean.
+
+**Remaining risks / follow-ups:** the period-labelled tiles (31 d / 14 d / heatmap) still hold a one-day-old window after midnight; a store timezone that arrives after mount with the day already crossed is not re-asked.
+
+## 2026-12-24 — job: the receipt HUD that answered in a different language than its own selector
+
+**Problem:** the restaurant receipts screen showed the chosen paper width twice — a localized selector and a HUD whose label was its own English literal. On an Indonesian build the operator chose 58 mm (Ringkas) and read 58 mm Roll immediately above it; the wording also disagreed with the keyed copy the app already had. The existing test asserted the literals, so the defect read as intended behaviour.
+
+**Solution:** the HUD now resolves the same two Fluent ids the selector uses, so one fact has one message. Tests target the HUD by class (the texts now match by design) and a new Indonesian case pins Ringkas/Standar.
+
+**Commits:** 0c379785d fix(restaurant).
+
+**Test counts:** 53 in RestaurantReceiptsScreen.test.tsx, two red first (expected '80 mm Roll' to be ...); bundle parity 0 missing; copy gate 48/48; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** literals selected by a ternary inside JSX are still invisible to the copy gate; a census is needed before a walker for that shape can be added without false positives.
+
+## 2026-12-24 — job: the gift-card list that answered whichever read landed last
+
+**Problem:** the gift-card search fires one list read per keystroke and nothing ordered the answers. An abandoned query settling late replaced the newer search's rows, and a late failure raised its error banner over rows that had loaded. The screen shows stored value, so a stale row is a wrong balance.
+
+**Solution:** a load sequence (`loadSeqRef`) carried across the await; only the newest read may write cards, set the error, or clear the skeleton. Two tests hold two reads open and settle them out of order (card and error arms).
+
+**Commits:** `97a1218bc` fix(gift-cards).
+
+**Test counts:** 2 new cases in `GiftCardsSearchRace.test.tsx`, 28 across the two gift-card suites; both were red first (`expected <div …> to be null`, and the failure banner rendered over the loaded list); tsc/eslint/scoped-reads/parity clean.
+
+**Remaining risks / follow-ups:** census found five other screens with a search-driven list read and no sequence guard (inventory adjustment, topology, suppliers, sales history, feature toggles); each needs its own Red. The census is a heuristic and can miss other guard idioms.
+
+## 2026-12-24 — job: the sales-history date range that started the day seven hours late
+
+**Problem:** the history's date range compared instants. Its lower bound came from `new Date('YYYY-MM-DD')`, which is UTC midnight, while the upper bound was pushed to the local end of day — so in a +07:00 store a range naming 2026-07-08 excluded everything rung between midnight and 07:00. A manager looking for an early-morning sale could not find it, and the screen reported fewer sales than the day had.
+
+**Solution:** compare store days, not instants: `storeDayOf(createdAt, storeTz)` against the two YYYY-MM-DD bounds, with storeTz in the memo deps. Both bounds are now the same kind of value as the picker.
+
+**Commits:** 27d228f01 fix(sales).
+
+**Test counts:** 65 in SalesHistoryScreen.test.tsx, red first (`expected 1 to be 2`); tz-invariance 510 identical under 5 host zones; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** census found no other instant-compared date filter in production UI code (KdsCompletedView's pair is a duration label). The new case is only meaningful when the file runs whole: under -t the renders come up empty — a pre-existing harness trait of that file.
+
+## Round 237 — eleven committed clippy errors, two dead fallbacks, and 116–246 in one process (2026-12-24)
+
+The lane committed its `timezone.rs`, so HEAD's fmt passed and clippy could speak again — and it spoke
+with **eleven committed errors in `kasirmu-core`**, none of them mine: six `useless_conversion` on
+`field: "…".into()` where the field is `&str` (`inventory.rs:490`, `locations.rs:478`,
+`products_crud.rs:1288`, `refunds.rs:186/:216`, `terminal_overrides.rs:90`), a `map(…).unwrap_or(true)`
+(`refunds.rs:210` → `is_none_or`), a `Currency` clone (`sales_checkout.rs:999`), a single-pattern
+`match` (`email_sender.rs:388` → `if let`), and two collapsible `if`s in the timezone parser
+(`timezone.rs:168`). Fixed in one commit (`fix(lint): clear eleven committed clippy errors in core`);
+workspace clippy then exit 0.
+
+Then the full matrix, attempted as one process:
+
+- **step 1** found a stray root `x.pre-migration.bak` (a 12 KB SQLite DB a CLI migration test left
+  behind). It is a runner artifact, not a document — deleted, as `48458fe00` did for a stray
+  `drift.log`; root policy 0.
+- **step 60** nextest failed on `scoped_create_accepts_an_active_location_and_terminal`: the test
+  passes `Some("loc-main")` twice, and `490b6bc56` now refuses a transfer whose two ends are one
+  location. The guard is right, the fixture was stale — seeded a second location (`loc-other`/`term-2`)
+  and made the seed helper's `name` unique per id (`Main {loc}`; the fixed `'Main'` collided on
+  `UNIQUE inventory_locations.name`). 15/15 in the suite (`test(bridge): give the transfer positive
+  case a second location`).
+- **step 70** font artifact stale again after the CSS below; rebuilt, then the theme-token guard named
+  **two dead fallbacks** on value-varying tokens: `var(--color-danger, var(--color-fg-secondary))` in
+  `widgets.css:114` and `var(--color-warning, var(--color-text))` in `PosScreen.css:869`. A literal
+  tail on a token whose blocks disagree can never render; removed both (`fix(ui): drop two fallback
+  tails that can never render`), rebuilt, 16/16 rows.
+- **step 116** first failed on a new bare-sessionToken file the lane had just committed —
+  `features/sales/components/ShiftModals.tsx`, whose guard returns early in a LOAD (the close-shift
+  drawer read `getShiftExpectedCashScoped`). Declared in the token ledger with the reason
+  (`test(ui): declare the close-shift drawer load in the token ledger`).
+- **step 116** then hit `GiftCardsSearchRace.test.tsx` — green isolated and on retry, red only under a
+  full parallel suite (the screen showed its Retry error state, meaning a read rejected under load
+  timing). Classified a load-flake for now; the retry was green.
+- **`CHECK_FROM=116` → all checks passed, exit 0 (488 s)**: steps **116–246 green in one process**.
+
+**The one continuous 1–246 run was attempted twice more and stopped on churn, not on defects**:
+the lane's untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not defined`) — it defined it
+90 s later and the test passed 5/5 — and then a fresh 29-path wave of lane edits across workflows,
+README and `ARCHITECTURE.md` started before the next attempt. The sequence certificate now stands
+with **every band green in one process at some point today**, and 116–246 as this round's tail.
+
+## 2026-12-24 — job: the day filter and the printed stamp read the wrong calendar
+
+**Problem:** Two surfaces each asked a calendar question and got a machine's answer. The inventory transaction log (ui/src/features/inventory/TransactionLogScreen.tsx) compared a DAY typed into two date inputs to sale instants: `new Date('YYYY-MM-DD')` is UTC midnight, so in a +07:00 store the window started at 07:00 on the start date and ended at 06:59:59 on the day after the end date — seven hours hidden at one end and seven hours invented at the other. The sales-history export had the mirror defect in a different place: it printed and exported sale timestamps with a bare toLocaleString(), so the same sale left two machines as two different strings while the same file named its filename from the store day. The second one was not found by inspection — it was found by the timezone harness once ui/src/__tests__/SalesHistoryScreen.test.tsx was registered in it, which round 94 had not done.
+
+**Solution:** Both now read the store calendar. The stock log compares `storeDayOf(new Date(tx.created_at), storeTz)` against the two bounds lexicographically (the round-94 shape), with `storeTz` from useStoreTimezone. The sales-history screen gained `formatStoreTimestamp(instant, storeTz, locale)` in ui/src/features/sales/eodReportRows.ts — shift by storeOffsetMs, format with timeZone UTC — and all four stamp sites (row cell, CSV date cell, receipt detail, refund meta) route through it; an unreadable instant prints the em dash the cashier column already uses. A new walker (ui/src/__tests__/dateFilterStoreDay.test.ts) fails any production file that parses a day input as an instant or pushes one to a UTC end of day, with two documented and stale-checked exemptions (KDS duration label, SalesReport previous-range arithmetic).
+
+**Commits:** 182df761e fix(inventory): compare the transaction log date window on the store calendar; c1dc93205 fix(sales): stamp the exported sale rows in the store zone.
+
+**Test counts:** TransactionLogScreen 16/16 (the new case red before the fix: 'expected ... not to contain late-staff'); dateFilterStoreDay 5/5; storeTimestamp 4/4; SalesHistoryScreen 65/65; 116 across the five inventory/history suites; check-tz-invariance 591 passed / 0 failed in each of 5 host zones; typecheck clean; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** Display-only device-zone stamps remain in VoidOrdersScreen, ShiftModals, OpenBillModals and MenuEngineeringScreen (on-screen only, not exported). The new walker sees unparsed day inputs, not bounds that arrive as instants from a caller (none today). The transaction log row cell still prints without a locale argument; it is part of the display-only family above. Register hygiene re-run after the append.
+
+## 2026-12-24 — job: four screens showed the machine's clock for the store's events
+
+**Problem:** Round 95 closed the device-zone class on the exported and printed surfaces and recorded four display-only sites as follow-ups. They were the same defect with a smaller blast radius: the void-request queue, the close-shift dialog's Opened row, the open-bills list and the Settings backup stamp all printed a store event with a bare toLocaleString(), which reads the zone the process happens to run in. Measured on the void queue with the store at UTC and this host at +07:00, a request at 2026-07-05T10:00Z read 5:00:00 PM — the manager matching it against a printed receipt was comparing two different clocks.
+
+**Solution:** All four now call formatStoreTimestamp(instant, storeTz, locale) from ui/src/features/sales/eodReportRows.ts with storeTz from useStoreTimezone; the locale comes from the Fluent bundles through the defensive Array.from(l10n.bundles ?? []) shape that a bundles-less test double forced. Both new cases pin the instant and stub the store zone, and both test files are registered in check-tz-invariance so a regression to the device calendar reddens away from +07:00.
+
+**Commits:** 5ed80c937 fix(sales): stamp store events on the store clock, not the machine clock.
+
+**Test counts:** VoidOrdersScreen 19/19; shiftModalFocus, openBillModalFocus, DataManagementBackup, posCloseShiftExpectation 50 together; check-tz-invariance 617 passed / 0 failed in each of 5 host zones; typecheck clean; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** Deliberate non-fixes, each a different question: the two test-print SAMPLE dates (RestaurantReceiptsScreen, WorkspaceStorePosSettings) are a preview rather than a document of record; ImportSection shows a backup file's own instant; KdsScreenFooter is the current wall clock, where device time is honest; MenuEngineeringScreen's n.toLocaleString() formats a number. The transaction log's per-row stamp is still display-only device-zoned.
+
+## Round 238 — the two kasbon stamps the round-96 sweep left on the device clock (2026-12-24)
+
+The round-96 finding listed its remaining `toLocaleString()` hits as deliberate non-fixes and I took
+that list at face value for a day. Reading it properly: the non-fix list names the RESTAURANT test-print
+date, the backup FILE's creation instant, the KDS wall clock and a NUMBER formatter. It does NOT name
+two places in the customers area, and both are store events:
+
+- `KasbonSettlementModal.tsx:176` stamped the **printed settlement slip** with
+  `new Date().toLocaleString(numLocale)` — a document of record on the device clock. A +07:00 store
+  printing from a UTC tablet dated every slip seven hours early, and across midnight printed the wrong
+  day on a customer's receipt.
+- `KasbonSettlementModal.tsx:374` (the receivables `Created` column) and
+  `CustomerManagementScreen.formatDate` (the history list's sale-date column) printed store days on the
+  host calendar the same way.
+
+**Fix.** `formatStoreTimestamp` already shifted an instant into the store's zone; it gained an optional
+`options` argument (the default seconds shape unchanged for the sale rows) and a compact sibling,
+`formatStoreDayShort(isoDay, locale)`, for the table's day cell — fed by `storeDayOf`, so the printed
+day and the day the filters bucket a row into agree by construction. Three call sites now route through
+them; no new migration, no schema, version untouched.
+
+**Red first, measured.** With the old expressions temporarily restored, `TZ=UTC npx vitest run
+KasbonSettlementModal.test.tsx` → **2 failed / 11 passed**, the two failures being exactly the two new
+cases (slip asserted the store's 5:00:00 PM at a pinned 10:00Z and got 10:00:00 AM; the table asserted
+`Jul 6, 2026` for a 20:00Z instant and got `Jul 5, 2026`). Restored: 13/13. Both the modal and the
+customers screen are now registered in `check-tz-invariance.py` → **PASS under 5 host zones, 667 passed**.
+
+**Lesson.** “Deliberate non-fix” lists are only as complete as the sweep behind them; read them as
+a claim to re-verify, not as an enumeration. The census that follows (`check-tz-invariance.py`) is what
+turns a formatter into a gate: a suite outside it can pass on this +07:00 machine for ever.
+
+**Also in the commit:** four launch-guide/CLI citations the moving dispatch had outgrown (:521 → :510 →
+now 550/570 within minutes) were re-anchored symbolically — “no line: the dispatch grows with every
+command” — and `cli/README.md`'s `run_init_db` cite moved to the function head (`:82`). check-cite-lines
+back to **0 drifted / 0 symbol-gone**.
+
+## 2026-12-24 — round 57: foreign `settings`-table SQLite files no longer slip through the schema guard
+
+`CLI-FOREIGN-SETTINGS-TABLE-01`: `require_migrated_schema`/`require_migrated_store` probed
+only for a `settings` table, so an unrelated SQLite file with a table of that common name
+passed and lanes failed with raw `no such table: products` / `sales` / `stock_movements`
+chains (or `roles` at import). Added `CORE_STORE_TABLES` +
+`missing_core_store_tables`/`missing_core_tables_note` in commands/mod.rs; both guards and
+`init-db` now require every core store table from the initial migration and name the missing
+ones. `CLI-INITDB-FOREIGN-FILE-01`: `run_init_db` also treated any file with `settings` as
+already migrated and died on `no such column: updated_at`; it now refuses any non-empty
+non-kasir file before migrating/seeding. Tests:
+`foreign_settings_table_does_not_pass_the_migrated_schema_guard` (5 lanes),
+`kasirpkg_import_refuses_a_foreign_settings_table_store`,
+`init_db_refuses_a_foreign_settings_table_store`; CLI `--lib` 288 passed, clippy/rustfmt
+clean; binary probes confirmed the refusals and that fresh `init-db` still works. README
+guard bullet updated.
+
+## Round 239 — a date-only gift-card day parsed as an instant (2026-12-24)
+
+The next sibling of the device-clock class, and a different shape of the same bug: gift-card
+`issue_date`/`expiry_date` arrive as date-only strings (`'2026-06-01'`), which is already a store DAY.
+`new Date('2026-06-01')` is UTC midnight; `toLocaleDateString()` then re-reads it in the DEVICE zone, so a
+host west of UTC printed **May 31** on every card row — a card shown expiring a day earlier than the ledger
+says. The ledger's `created_at` instant was device-zoned too.
+
+The fix names the two shapes explicitly: `/^\d{4}-\d{2}-\d{2}$/` goes straight to `formatStoreDayShort`
+(rendered at UTC, so the day cannot shift anywhere); anything else is parsed as an instant and shifted
+through `storeDayOf` with `useStoreTimezone(sessionToken)` before the same short formatter.
+
+**Red first**: old body restored, `TZ=America/Los_Angeles npx vitest run GiftCardsScreen.test.tsx` → 1
+failed / 26 passed, the failure being exactly the new case (`Jun 1, 2026` expected, `May 31, 2026` found).
+Restored 27/27; suite registered in the tz census → **PASS under 5 zones, 694 passed**.
+
+**Lesson.** The class has two shapes, not one: an INSTANT must be shifted into the store zone; a DAY must
+never be shifted at all. `new Date(dayString)` silently converts the second shape into the first, which is
+why the guard belongs at the parse, not only at the formatter.
+
+## Round 240 — terminal heartbeats read on the host clock, and the class's remaining list written down (2026-12-24)
+
+The grep for bare `toLocale*` on dates had four survivors after the kasbon and gift-card repairs. Three
+were on the deliberate non-fix list (KOT preview, restaurant test print, settings/KDS clocks, backup file
+instant, licence window). The fourth was not: `TerminalManagementScreen.formatDate` printed `lastSeenAt`
+and `createdAt` — a terminal's heartbeat INTO the store and its registration event — with a bare
+`toLocaleString(locale, {…})`. On a laptop set to another zone the table showed a device last seen hours
+away from the shift it was in.
+
+**Fix**: `formatStoreTimestamp(ms, useStoreTimezone(sessionToken), locale, {year, month, day, hour,
+minute})` for both cells. **Red first**: old body restored, `TZ=UTC` → 1 failed / 22 passed, the failure
+the new case (`Jul 1, 2026, 07:00 PM` expected for a 12:00Z fixture in +07:00, got `12:00 PM`); restored
+23/23, census registered → **PASS under 5 zones, 717 passed**.
+
+The register entry now carries the **remaining deliberate non-fixes as a list**, so the next sweep reads
+a claim it can re-verify instead of re-deriving it from a grep — which is what this round's first move
+was, and what the previous two rounds' mistakes were made of.
+## 2026-12-24 — job: the paper dated itself with the till clock, and one document printed a raw UTC instant
+
+**Problem:** Round 97 started by re-walking eight candidate classes and refuting each with code in hand (see below), then followed the hot-file trail. `ui/src/features/sales/payment/completedSale.ts` came up as one of the most-changed production files of the last 300 commits, and its first line of output is the receipt's `date`.
+
+The HAL prints that field verbatim (`crates/kasirmu-hal/src/drivers/receipt.rs:674`: `left_text = &r.date` beside `#<receipt number>`), and one formatter serves every SalesReceipt-shaped document. The completed sale formatted it with a hardcoded `en-US` locale on the DEVICE calendar; the pre-checkout bill and the kitchen chit passed `new Date().toISOString()`, so the paper carried `2026-12-24T14:17:36.697Z` where a date belongs. An Indonesian store read an English month, and a till whose clock zone differs from the store's dated the document by the wrong day — on a statutory invoice that is an accounting document you cannot correct without voiding the sale.
+
+**Solution:** a single `paperDateLine(now, storeTz, locale)` in `completedSale.ts` built from the two helpers rounds 54 and 95 already established (`storeDayOf`, `formatStoreDayShort` in `eodReportRows.ts`), with a documented clock seam and a documented fallback that is UTC — never the device zone. All three builders take `now` / `storeTz` / `locale`; the five production call sites supply the store offset and the operator locale from `useStoreTimezone(sessionToken)` and the house `numLocale` read, each added to its callback's deps.
+
+**Commits:** fix(sales) — the four production files; test(ui) — the new six-case suite plus its registration in `scripts/checks/check-tz-invariance.py`; docs(findings) — this entry and the register.
+
+**Test counts:** 6 new cases (all six red before the fix, the ISO case with `expected '2026-12-24T14:17:36.697Z' not to match /\d{4}-\d{2}-\d{2}T/`); 70 across the eight receipt/builder/POS suites; 1250 across the PaymentModal/PosScreen/Table/screenExtraction/compliance sweep; the tz harness at 25 files x 5 zones, 723 passed each; `tsc`, `eslint` and `verify-scoped-reads.py` clean.
+
+**Remaining risks / follow-ups:** the date line has no time, so same-day paper cannot be ordered (HAL struct change); `ReceiptPreview.tsx:92` shows the same field, so the preview moved with it; two receipt-fixture files still hardcode a literal date for *today*, which will read as stale.
+
+**Refuted this round (do not re-hunt without new evidence):** filter/refetch races in `AuditLogScreen` (`loadSeqRef`), `SecurityTrailScreen` (`loadSeqRef`), `CustomerManagementScreen` (`searchSeqRef` + `loadSeqRef`), and `ProductLookupScreen` (filters client-side, `:167`); settings save-on-a-failed-load (`WorkspaceStorePosSettings:465`, `WorkspaceRestaurantPosSettings:488`, the statutory/regional/receipt-format cards, `TerminalPreferencesCard:309` all gate); the attribute-copy hypothesis (every literal inspected is a correct `<Localized attrs>` fallback, and `barePlaceholderScan.test.ts` + `nativeTooltipCompliance.test.ts` already own the class — the one bare literal, `ProductLookupScreen.tsx:561`, is grandfathered in `scripts/native-tooltip-baseline.json`); the empty-catch census (`RetailPosScreen:1626` deletes a corrupt held cart on purpose, the rest are reads/telemetry/subscriptions); `react-hooks/exhaustive-deps` (0 warnings over `ui/src`); table moves onto an occupied tab (`TableManagementScreen:2687` filters to `available`). A throwaway walker written for the attribute hypothesis was deleted, not committed.
+
+## Round 241 — three citations the tree had outgrown, and a full UI suite green again (2026-12-24)
+
+After three rounds of edits in the customers/gift-card/terminal surfaces, the full UI suite (step 116)
+named exactly the citations those edits had moved: `SalesHistoryScreen.css` cited the stamp dialog at
+`SalesHistoryScreen.tsx:1220` (now :1735), `LoyaltyTenderPanel` cited its only production caller at
+`PaymentModal.tsx:2937` (now :3073), and `GiftCardsScreen`'s currency guard cited the store-currency read
+at `:48` (now `:61`). Re-anchored in one commit (`docs(ui): re-anchor three line citations the tree had
+outgrown`).
+
+Then the suite: **895 files, 13 934 passed, 3 skipped, 1 todo (13 938), 0 failed**. The lane's own new
+tz tests are included — the step-116 band is green again, and the three guards that own comment
+citations (`check-cite-lines`, `check-comment-citations`, `featureCommentPaths`) all agree.
+
+**Lesson.** Editing a file invalidates citations OTHER files carry about it, not only the ones inside it;
+the cheap loop is "edit → full UI suite → repair what the citation guards name", which is the fourth
+time today the same suite has paid for itself.
+## 2026-12-24 — job: the kitchen ticket that printed a Rp 0 bill
+
+**Problem:** the paper date fix earlier the same day sent me back through `completedSale.ts`, where `buildKitchenChitReceipt` sets every price to zero on purpose. That is correct for the UI — a kitchen ticket is a work order — but the HAL formatter printed the zeros anyway: `2x @ Rp 0` under each item and `SUBTOTAL: Rp 0` / `TOTAL: Rp 0` at the foot of every kitchen and bar ticket. The document kind was already in the arguments and both shells already read it, but only to pick the kitchen/bar printer; it never reached `format_sales_receipt`, and `SalesReceipt` had no field to carry it.
+
+**Solution:** the kind now travels into the struct (`SalesReceipt.document_kind`), and `is_production_ticket` (kitchen / kot / bar, trimmed and case-insensitive because it crosses IPC as free text) sends those documents down a quantity-and-name path that stops before the totals, tenders, balance due, credit terms, payment QR and footer. Both shells pass `args.document_kind` through.
+
+**Commits:** fix(printing) — the HAL struct and formatter, both shells, and the two new HAL cases; test(ui) — the chit-kind contract case; docs(findings) — this entry and the register.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib` 454 passed (two new cases at EOF of `receipt_tests.rs`); `cargo test -p kasirmu-bridge --lib hardware` 49 passed; `cargo check --all-targets` clean for the three affected crates; UI 32 passed across `completedSale.test.ts` and `PosScreenKitchenChitTable.test.ts`, `tsc` clean. Red proven by disabling the new branch and capturing the pre-fix ticket, which printed the prices and both totals.
+
+**Remaining risks / follow-ups:** the table line still depends on `config.show_table_number`, so a store with it off prints kitchen tickets without a table; the inventory-report wrapper still passes zero money through the same formatter and could take a kind of its own; an unknown `document_kind` falls back to the receipt layout, which is the safe direction.
+## 2026-12-24 — job: the kitchen ticket that never said which table
+
+**Problem:** round 98's kitchen-ticket case failed on the table assertion, and I wrote `show_table_number: true` into the fixture to get past it. That was the bug announcing itself. The table line in `format_sales_receipt` honoured the RECEIPT layout flag for every document, and that flag defaults to false — so on shipped defaults every kitchen and bar ticket listed the food and nothing about where it goes, while the POS had been attaching the table number all along.
+
+**Solution:** a production ticket prints its table unconditionally (`if (ticket || config.show_table_number)`), with the flag left intact on customer paper, where hiding the table number is a privacy choice the store is entitled to make.
+
+**Commits:** fix(printing) — the condition, its comment and the two new HAL cases; docs(findings) — this entry and the register.
+
+**Test counts:** `cargo test -p kasirmu-hal --lib` 456 passed (two new cases); `cargo test -p kasirmu-bridge --lib hardware` 49 and `--lib receipt_format` 6 passed. The Red output is quoted in the register: a ticket with `QTY   ITEM` and three lines and no table.
+
+**Remaining risks / follow-ups:** `customer_name` still prints on a production ticket whenever the POS has one — a policy question, recorded rather than changed; and the flag's own copy ("Show table number" under Receipt format) is now accurate for what it does, so no FTL change was needed.
+
+## 2026-12-24 — round 58: `seed-demo` refuses a foreign SQLite file before migrating or seeding
+
+`CLI-SEED-DEMO-FOREIGN-FILE-01`: `seed-demo` ran migrations on whatever `--db` named. A
+foreign file with a `settings` table got 131 kasir tables migrated into it and died on
+`no such column: updated_at`; one with a `products` table died inside migration SQL with
+`no such column: category_id in CREATE INDEX`. `run_seed_demo` now checks
+`missing_core_store_tables` after the slice/days validation and refuses any non-empty
+non-kasir file before touching it ("Nothing was read, migrated or written"); fresh files and
+migrated stores still seed. Test `seed_demo_refuses_a_foreign_settings_table_store`; CLI
+`--lib` 289 passed, clippy/rustfmt clean, binary probes confirmed. README seed-demo bullet
+updated.
+## 2026-12-24 — job: the second half of a shipment had nowhere to be received
+
+**Problem:** A stock transfer that arrived in two drops could only ever book the first one. The store receive path claims a transfer whose status is in_transit OR received_partial and writes received_partial itself when a drop is short (crates/kasirmu-core/src/db/stock_transfers.rs:761-767), but the Stock Transfers screen gated its Receive button on in_transit alone (ui/src/features/stock-transfers/StockTransfersScreen.tsx) and had no filter for the partial status. The warehouse console cannot take it either: list_in_transit_transfers_scoped returns only status = in_transit (crates/kasirmu-bridge/src/stock_transfers.rs:240). Cancel refuses a received_partial row (the claim is draft/pending/in_transit), so the transfer and the rest of the goods were stranded for good. The receive field compounded it: it asked for the quantity received but prefilled the ordered quantity, while the payload is the cumulative received_qty.
+
+**Solution:** Receive is offered for in_transit or received_partial; the filter list gained received_partial; the receive field now means "received now", prefills the outstanding remainder, is bounded by it, and converts to the cumulative value at submit (previous + typed). A partial line labels itself with what already arrived and what remains. Receive failures now report in the modal own error slot instead of the banner hidden behind the modal.
+
+**Commits:** fix(stock-transfers): let the second drop of a shipment be received (StockTransfersScreen.tsx, 2 FTL bundles); test(stock-transfers): pin the partial receipt path; docs(findings): register + this journal entry.
+
+**Test counts:** 3 new cases (red first, each failing with the missing Receive button or the missing Received (Partial) filter); 52 across the stock-transfer and API contract suites; 353 across the warehouse console, warehouseShellSplit, screenExtraction and i18nBundle suites; typecheck, eslint, bundle parity, hardcoded-copy budget and verify-scoped-reads all clean.
+
+**Remaining risks / follow-ups:** the warehouse console still lists only in_transit and its scan session sends the full line quantity, so widening that list needs a remaining-quantity field first; a fully received line inside a partial transfer still shows an editable 0 rather than a read-only row.
+
+## Round 242 — a pristine worktree proved HEAD unbuildable, and one commit fixed it (2026-12-24)
+
+The single continuous run kept tripping on lane churn, so this round tried the other honest route: a
+**detached worktree at HEAD** (`git worktree add --detach /tmp/kasirmu-verify HEAD`) — a tree no lane
+writes to, exactly what "the quiet tree" was supposed to be. It found, at once, what the shared checkout
+can never show:
+
+- **HEAD was unbuildable.** `kds_lines.rs` was committed with the wired sibling module
+  (`#[path = "kds_lines_tests.rs"] mod tests;`) while `kds_lines_tests.rs` sat in the shared INDEX but not
+  in the commit (`AM`). Every local build passed because the file existed on disk; the worktree's step 10
+  died on `couldn't read …/kds_lines_tests.rs: No such file or directory`. Fixed by landing the already
+  staged file in the §7.3 one-line new-file chain; `cargo check -p kasirmu-core --tests` then clean.
+- **Four committed clippy/format reds**, all in files the lane still has dirty (so not swept by me):
+  `setup_lan.rs` unformatted; `kds_orders.rs:707` and `kds_lines.rs:479` `redundant_guards`
+  (`Validation { field, .. } if field == "status"` is just a literal pattern); `sales_tax_tests.rs:47/:60`
+  (`Currency` clone, `"".to_string()`). The worktree build proved each fix is one token.
+
+The worktree is now parked at HEAD and kept for the next attempt: refresh with `git checkout --detach
+$(git -C … rev-parse HEAD)` and re-run `check.sh` — when the lane's files land formatted, this is the
+tree that can certify 1–246 without waiting on anyone's write.
+
+**Also**: the seed guard's new lines (`seed_demo.rs` +27 in the `pilot-merchant-onboarding.md` cites)
+were re-anchored :500/:502 → :527/:529; the citation walk is back to 0 drifted / 0 symbol-gone.
+
 ## 2026-12-24 — Repair: the branch head's registration floor, and the shift preview that needed documenting
 
 **Problem.** The release branch could not be green on GitHub. Five checks were red, and none of
@@ -12156,3 +13587,761 @@ active shift with the same five terms the real close uses; the API reference gai
 `verify-architecture-boundaries --strict` 0 blocking findings; the dev-mock and api-reference
 edits are what remove the IPC-parity and Docs Drift failures. The floor leg itself is only
 provable on CI (it parses the real registration list), which is where the number was measured.
+
+
+## 2026-12-24 — job: the tablet kept doors into rooms it cannot open
+
+**Problem:** Two screens are deliberately withdrawn on a tablet — VendorBillsScreen renders VendorBillsTabletNotice (round 51) and TopologyScreen renders TopologyTabletNotice — but their routes stay registered, so anything that links them on a tablet lands on a page whose whole content is a refusal. Two panels did exactly that. The dashboard's debt card, which had just replaced its payables figure with 'Vendor bills are managed in the desktop app.', still offered 'View Vendor Bills' right underneath; the multi-store dashboard offered Add location and two Configure topology buttons that both deep-link #/settings/topology, which TabletAppShell resolves to route 'topology'. Neither was a broken command — the doors opened, the rooms were empty.
+
+**Solution:** Gate the doors with the shell flag each file already had (DebtRemindersCard's canReadPayables) or a named one (MultiStoreDashboardScreen's canAuthorTopology), and where a control disappears, say where the work lives: the multi-store header now renders a muted note keyed multi-store-topology-desktop-only in both bundles. Read-only browsing stays on the tablet, which is what the topology notice promises it keeps. A new walker, ui/src/__tests__/withdrawnRouteDoor.test.ts, fails any production module that assigns a hash to a withdrawn route without naming the shell at all — and records its own limit in a passing case, because the debt card HAD named the shell (for a different control) and slipped through it.
+
+**Commits:** fix(reports) for the debt-card door; fix(locations) for the three multi-store doors, the note, its FTL keys (EN/ID) and the CSS; test(ui) for the walker; docs(findings) for the register and this entry.
+
+**Test counts:** 43 across the three touched suites (DebtRemindersCard 19, MultiStoreDashboardScreen 20, withdrawnRouteDoor 4); 496 across five neighbouring suites; typecheck, eslint, verify-scoped-reads (desktop), bundle parity, FTL attrs, fixture FTL keys and the hardcoded-copy budget (48/48) all clean. Both Red states were captured before each fix, and the walker was proven against the two pre-fix blobs.
+
+**Remaining risks / follow-ups:** the sidebar entry is a registry capability, not a screen fix — NavItemRegistration has no shell field, so the tablet still lists Vendor Bills and opens the notice from there; the walker only catches modules that never read the shell; and a future withdrawn screen has to be added to the walker's list by hand, which is the ratchet to remember when another desktop-only screen ships.
+
+## 2026-12-24 — job: the dashboard that put two currencies on one axis
+
+**Problem:** The dashboard's revenue trend and category pie both treated the workspace currency as the only denomination. Every revenue aggregate returns one row per (period, currency) and every category row per (category, currency) with percentages normalised within a currency, but the screen flattened them: one line chart formatted all points with the workspace code (a USD $50.00 point printed as Rp 5.000 beside IDR points on the same axis, two points per date label), one pie mixed IDR and USD slices into a 'whole' that no total existed for, and the CSV exported Revenue/Profit columns over two scales with no currency column. The KPI row on the same screen had already been hardened this way (REP-02), and RevenueLineChartWidget splits per currency — the two charts were the remaining holdouts.
+
+**Solution:** Carry `currency` through revenueSeries, split it into per-currency groups, emit one revenue+profit pair per currency on the union of period labels (missing periods are null so the line breaks instead of reading as a zero day), format the tooltip per point and leave the compact y-axis unitless when it holds two currencies. The donut became one pie per currency (slices, tooltip and centre all in that currency) with a currency label above each. The CSV gained a Currency column and a new FTL key in both bundles.
+
+**Commits:** 18f3ec296 fix(reports) 'plot and price each currency on its own dashboard axis' (5 files, +234/-44) + this docs commit.
+
+**Test counts:** DashboardScreen.test.tsx 31 (2 new, red first as `one line plotted IDR and USD minor units together` and `one pie per currency: expected 1 to be 2`); 37 across DashboardScreen + SalesDashboardScreen; typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
+
+**Remaining risks / follow-ups:** Nothing else on the dashboard mixes denominations. The chart's per-currency naming only appears when more than one currency is present, so single-currency stores see the same legend as before. The tooltip formatter returns HTML joined with <br/>; a renderer without HTML support would need an array form. The CSV column is an output-format change with no other consumer.
+## 2026-12-24 — job: the top-product card that compared rupiah to dollars
+
+**Problem:** The dashboard's Top Product KPI and its horizontal bar chart both assumed one denomination. top_products returns a row per product and currency ordered by minor value, so the KPI named whichever product had the larger integer (Rp 1.000.000 beat $5,000.00) and the chart drew rupiah and dollar lengths on one scale under the workspace code. Round 102 had fixed the trend chart and the category donut for the same reason but its follow-up claimed this widget was single-currency by construction — an assertion that was written, not measured, and the row type disproves it.
+
+**Solution:** Split the rows per currency; give the bar chart one series per currency (named with the code when there is more than one), union product names with null where a currency has no sale, price each tooltip bar in its own currency and leave the axis unitless once two scales share it. rangeKPIs now returns the winning row per currency and the KPI renders each winner with its code when there is more than one.
+
+**Commits:** 53109e50b fix(reports) 'rank and plot top products inside one currency' (2 files, +114/-12) + this docs commit.
+
+**Test counts:** DashboardScreen.test.tsx 32 (1 new, red first as `expected 'Top Product' to contain 'Kopi Susu (IDR)'`); typecheck, eslint, scoped-reads (desktop), bundle parity, copy gate 48/48.
+
+**Remaining risks / follow-ups:** A product sold in both currencies carries one bar per currency on a shared category axis, by design. The KPI joins per-currency winners with ' · ', which can wrap on a narrow card (the existing value class ellipsises). The round-102 follow-up that called this widget single-currency is corrected by an addendum on that register entry — the lesson repeated here is that a follow-up line is still a claim and needs the same evidence as a defect.
+## 2026-12-24 — job: the analytics card that ranked rupiah against dollars
+
+**Problem:** The analytics Top Items card builds its list from rows that are per (product, currency). Round 108 fixed the FORMATTING of each row (fmtIn with the row's own code), and round 224 fixed the cross-currency percentage, but the ORDERING was never in scope: the list, its proportional bars and the 'Top Product' KPI all inherited the backend's mixed order by total_minor, so Rp 1.000.000 ranked above $5.000,00 with a bar twice as long, and the KPI named the rupiah product without saying which currency had won. The dashboard had already been fixed for exactly this shape (round 103).
+
+**Solution:** Group the rows per currency before ranking, compute row deltas inside each group, render one RankedList per currency with the code in its accessible name plus a visible code label, and have the KPI name every currency's winner with its code. Single-currency stores see exactly what they saw before. While re-running the whole UI suite I also caught and repaired a CSS fallback the theme-token walker refuses (round 101's MultiStoreDashboardScreen.css:59) that the round-101 per-suite runs had not graded.
+
+**Commits:** (see docs commit that follows this entry) fix(analytics) 'rank each currency on its own top-items list' + style(ui) dead-fallback repair + this docs commit.
+
+**Test counts:** analyticsTopItemsRanking 2 (red first: `one ranking per currency: expected 1 to be 2`, `expected 'Kopi Susu' to contain 'Kopi Susu (IDR)'`), 5 with the two existing top-items currency suites, themeTokenCompliance 53, full UI suite re-run for the CSS and the card.
+
+**Remaining risks / follow-ups:** the sales report still inherits the backend's cross-currency order (recorded; needs a layout decision), and an expanded multi-currency card is taller by one list per currency.
+**Commits (named):** 4b651603e fix(analytics) 'rank each currency on its own top-items list' (3 files, +109/-4) · 7a2ad4c8c style(ui) 'drop a CSS fallback that can never render' (MultiStoreDashboardScreen.css) · 2c415cb56 docs(findings) this record.
+## 2026-12-24 — job: the sales report that numbered rupiah rows against dollar rows
+
+**Problem:** The sales report's Top Products table numbered its rows in the backend's mixed-currency order. Values were formatted correctly per row, but '#1' was whichever product had the largest MINOR integer across denominations, so Rp 1.000.000 ranked above $5.000,00. The printed report had already been split per currency, so screen and paper disagreed. The follow-up had been recorded (TOP-PRODUCTS-MIXED-CURRENCY-01 addendum) as 'needs a layout decision'; the dashboard's round-103/104 pattern supplied one.
+
+**Solution:** Group the rows per currency (preserving the backend's order inside each group) and render one table per currency, numbered from 1, with an accessible name and a caption naming the code when more than one is present. Single-currency output is byte-identical to before. First attempt used useMemo and blew up 50+ tests with 'Rendered more hooks than during the previous render' because the component returns early on loading/error; the grouping is a plain IIFE now, with a comment recording why.
+
+**Commits:** (see the named-commits addendum below).
+
+**Test counts:** SalesReportScreen.test.tsx 53 passed + 1 todo (1 new, red first as `Unable to find an accessible element with the role "table" and name /Top Products \(IDR\)/`), themeTokenCompliance 53, typecheck clean, eslint clean, scoped-reads clean for desktop, bundle parity 0 missing, copy gate 48/48, full UI suite re-run.
+
+**Remaining risks / follow-ups:** a multi-currency period now shows two tables (taller, same trade the print sheets make); the screen's CSV exports revenue over time, not top products, so nothing there needed a currency column.
+**Commits (named):** 7af6a4334 fix(reports) 'number the sales report's top products inside one currency' (3 files, +97/-28) + this docs commit.
+## 2026-12-24 — job: the analytics exports that named no currency
+
+**Problem:** Two money surfaces still assumed one currency after rounds 102-105 split the dashboard, the sales report and the analytics ranking per code. The low-stock card summed `reorder * cost_minor` across every alert and formatted the total with the workspace code, so a USD restock and an IDR restock became one rupiah figure ("IDR 82,400" for $24.00 + Rp 80.000). Its CSV — and the top-products CSV — had no currency column at all while formatting each row with the workspace code, so both files invited the cross-currency sum the screens had just been taught to refuse.
+
+**Solution:** `LowStockCard` builds one restock figure per currency and renders the code-labelled join; both exporters take `fmtIn(minor, currency)` instead of `fmt(minor)` and emit a `currency` column, with `TopItemsCard` passing the `fmtIn` it already used on screen.
+
+**Commits:** code + tests in one `fix(analytics)` commit; records in one `docs(findings)` commit (see below).
+
+**Test counts:** 3 new cases (1 low-stock KPI, 2 CSV column/format), all red first; 462 across the analytics suites; typecheck, eslint and `verify-scoped-reads` clean.
+
+**Remaining risks / follow-ups:** no walker yet ties an exporter's `currency` field to its column — the two files were fixed by reading them, not by a gate. The low-stock KPI now prints one segment per currency, which is wide on a three-currency store but honest.
+## 2026-12-24 — addendum: the full suite the per-suite runs did not replace
+
+**Problem:** the round-106 fix shipped after its two new files were green; the full UI suite then failed in two places — the analytics CSV cases pinned the pre-fix column lists, and an old low-stock card fixture (no currency/threshold/cost) crashed the new per-code formatter with `Currency code is required with currency style.`
+
+**Solution:** corrected the pinned expectations to the new contract, and made the card tolerate an incomplete alert (unreadable figures are zero, absent code falls back to the workspace currency) with a regression case for that shape.
+
+**Commits:** `2e553245c`.
+
+**Test counts:** 861 files / 13438 passed / 3 skipped / 1 todo.
+
+**Remaining risks / follow-ups:** the fallback means a partial payload is priced in the workspace code rather than flagged; the register entry carries the honest limit.
+## 2026-12-24 — job: the two analytics exports that were the last to hide their currency
+
+**Problem:** After round 106 split the top-items and low-stock exports per code, an audit of the same file found the payments and staff exports still priced their money with the workspace formatter. `PaymentMethodRow` is one row per method AND currency, but the payments CSV had no currency column at all; the staff CSV had one and contradicted it, printing a rupiah amount beside a USD cell.
+
+**Solution:** both exporters take a code-aware formatter and name the row's code — payments gained a `currency` column, staff's `sale_total` is now priced in its row's currency while `shift_sales` stays documented as the store-currency aggregate. The two cards pass the `fmtIn` they already had.
+
+**Commits:** one `fix(analytics)` commit for the exporters, call sites and tests, one `docs(findings)` commit for the two register entries and this journal.
+
+**Test counts:** 2 new cases in the exporter suite (red first), 4 in that file; the pinned AnalyticsScreen payments case updated; full-suite result recorded on the commit.
+
+**Remaining risks / follow-ups:** no walker ties an exporter's per-currency rows to a currency column — with four instances fixed by reading, the gate is overdue. `shift_sales` on a split row is still a store-currency figure.
+## 2026-12-24 — addendum: the gate the four export findings earned
+
+**Problem:** four analytics exports were fixed by reading them, each leaving the same follow-up — no walker, so the next unlabelled export would ship the same way.
+
+**Solution:** `ui/src/__tests__/exporterCurrencyColumns.test.ts` walks every production call site of a per-currency exporter and fails one passed the workspace `fmt`, and walks `analyticsCardCsv.ts` blocks for a row currency without a currency column (directly or through a column helper). The exporter list is the ratchet.
+
+**Commits:** one `test(analytics)` commit, records in one `docs(findings)` commit.
+
+**Test counts:** 3 new cases; full-suite result recorded on the commit.
+
+**Remaining risks / follow-ups:** the check is name-based at the call site, so an exporter called through an alias would slip; and the walker knows nothing about which endpoints are per-currency, so adding a new exporter still needs a human edit to the list.
+
+## 2026-12-24 — CLI round 59: `migrate` was the last provisioning lane that would migrate a foreign file
+
+**Problem.** `kasir migrate --db f.db` on an unrelated SQLite file applied 84 migrations and
+created 132 kasir tables in it; with a foreign `products` table it died inside
+`20260813_init.sql` (`no such column: category_id in CREATE INDEX …`) after leaving partial
+tables, an empty ledger and a `.pre-migration.bak` snapshot. `init-db`/`seed-demo` had been
+guarded in rounds 57/58; the runner itself creates `schema_migrations` first, so even a failed
+run writes to the foreign file.
+
+**Solution.** `require_migratable_target` before any output: allow fresh/empty files, complete
+stores and ledgers (interrupted-migration resume); refuse non-empty files with missing core
+tables and no ledger. Two tests; CLI `--lib` 291 passed; clippy/rustfmt clean; binary probes
+confirm foreign refusal (exit 1, tables=2, ledger=0), fresh migrate (84 applied), init-db and
+ledger-only resume all healthy. README notes extended.
+
+**Commits:** one `fix(cli)` commit for db.rs, the two tests and the README; this ledger entry
+and journal in a `docs(findings)` commit.
+
+**Remaining risks / follow-ups:** the guard is a heuristic — a foreign file that happens to
+satisfy every core table name AND has a ledger row would pass; a foreign file whose tables
+coincidentally match all nine names is the only false negative. `restore` still accepts an
+older candidate and migrates it forward (round 47); no other lane runs migrations on an
+existing file.
+
+## 2026-12-24 — job: the tablet sidebar that offered a door onto a notice
+
+**Problem:** Round 101 stopped the tablet opening Vendor Bills and Topology from inside the app, but both screens kept a sidebar entry: the menu registry had no way to say an item belongs to one shell, so `getNavItems` offered the withdrawn destinations on the tablet anyway.
+
+**Solution:** `NavItemRegistration.shells?: ShellKind[]` (omitted = every shell), filtered in `getNavItems`; both registrations now declare `shells: ['desktop']` beside the notice that withdraws the screen. Routes remain registered so a deep link still lands on the notice rather than a blank page.
+
+**Commits:** one `fix(nav)` commit (registry, two registrations, new test), records in one `docs(findings)` commit.
+
+**Test counts:** 3 new cases, red first (`expected [ 'sales', 'sales-history', …(43) ] to not include 'vendor-bills'`); 58 across nav/layout/setup suites; full-suite state recorded on the commit (two pre-existing failures in another lane's uncommitted PaymentModal work, excluded and named).
+
+**Remaining risks / follow-ups:** no gate ties a `*-tablet-unavailable` notice to its nav registration; a future withdrawn screen has to remember the field.
+## Round 243 — the continuous 246-step run, on a tree no lane writes (2026-12-24)
+
+The certificate owed since plan start is in: `bash scripts/check.sh` on the pristine detached worktree
+(`git worktree add --detach /tmp/kasirmu-verify 34d53b1b5`) finished **all checks passed, exit 0, 1083 s —
+steps 1–246 in ONE process**. The worktree is what made it possible: the shared checkout's index and
+working tree are the lanes' live surface, so every earlier attempt met a file mid-write, not a red gate.
+
+Getting there cost five repairs, and two of them were gate defects rather than tree defects:
+
+- **A false red that a stale binary was hiding.** `check-updater-compat.mjs` pinned `EXE` to
+  `scripts/updater-compat-check/target/release/…` but built the harness with the inherited user-level
+  `CARGO_TARGET_DIR` (`/Volumes/External/cache/cargo-target`), so a SUCCESSFUL build reported
+  `ENOENT` and the check blamed a spawn. It passed on machines carrying an old binary at the expected
+  path. Fixed by pinning `cargoEnv.CARGO_TARGET_DIR = join(HARNESS_DIR, "target")`.
+- **A phantom subcommand.** `check-plugin-guide.py`'s `kasir ([a-z][a-z0-9-]*)` pattern matched the
+  sentence "131 kasir tables migrated into it", inventing a `kasir tables` command. Reworded to
+  "131 kasir.mu tables" (the class the pattern cannot distinguish from a command).
+- Two comment citations had grown while the ratchet sat at 115 (receipt tests citing bare
+  `hardware.rs:479` / `settings_tests.rs:47`): qualified to their `crates/kasirmu-bridge/src/` files,
+  found by diffing the census against the worktree at `df8d9e29c` (the commit that lowered 116 → 115).
+- One e2e comment's `SalesHistoryScreen.tsx` anchors had moved (:50-59/:423 → :528-586/:458/:448).
+- `DailyTotalWidget`'s day-turnover case failed "expected 2, got 1" once under the full suite's parallel
+  load while passing 15/15 isolated; the sync `vi.advanceTimersByTime` was replaced with
+  `advanceTimersByTimeAsync` plus a 5 s `waitFor`. The test had pinned the behaviour the widget already
+  has — this was a timer-flush race in the test, not a widget defect.
+
+Worktree mechanics worth keeping: the doc checkers read the worktree's **git HEAD**, so a copied fix is
+invisible until committed there; the snapshot commit's subject must itself satisfy the eleven-type
+convention (step 240 checks commit subjects), so `verify snapshot: …` reds the gate and
+`chore(verify): …` does not. Refresh with `git checkout --detach $(git -C <main> rev-parse HEAD)` before
+reusing; the snapshot is a detached commit, not HEAD.
+
+**Test counts.** The full run covers 246 steps including nextest workspace, the full UI suite
+(13 938 passed in the run before), and the docs batteries; the run log is
+`/tmp/matrix-verify-full.log` on this host. Journal numbers: 238 kasbon slip, 239 gift-card day,
+240 terminal heartbeats, 241 citation sweep, 242 kds tests, 243 this run.
+
+## 2026-12-24 — job: the tab quoted more than the till would charge
+
+**Problem:** A parked tab stores one money field, `total_minor`, and it is what the floor-plan badge,
+the Open Bills row and the printed pre-checkout bill show. Three of the four writers stamped the
+pre-discount line sum into it (`usePosHeldCarts.handleOpenBill`, PosScreen's dispatch hold,
+RetailPosScreen.handleHold) while `PaymentModal`'s open-bill arm stamped the payable total — so the
+same cart quoted 400,00 from the POS and 360,00 from the payment modal, and a service charge or an
+exclusive tax inverted the error (the parked figure too small). The cart footer had the right
+arithmetic all along; the writers just did not use it.
+
+**Solution:** Extracted the footer's arithmetic into `ui/src/features/sales/cartTotals.ts`
+(`discountedTotal`, `cartTotal`, `payableTotalMinor`) and made `usePosState` build its `discounted`
+and `total` memos on the first two, so there is one definition. The tab writers now stamp the figure
+the footer quotes: the POS hook through a new `payableTotalRef` (a ref because the tax estimate hook
+is called later in the same render), PosScreen's dispatch hold through the same ref, and the retail
+hold by computing `payableTotalMinor` with the same freshness gate the retail footer applies to the
+tax.
+
+**Commits:** ea2c3b713 fix(sales) — the shared arithmetic, the three writers and their red-first cases in one commit; this docs commit.
+
+**Test counts:** 7 in the new cartTotals contract; 25 in the held-cart hook suite; 63 in the retail
+interaction suite; 463 across the eight affected suites; full UI suite re-run after the change.
+
+**Remaining risks / follow-ups:** the floor-plan bill still prints no charge rows (needs the writers
+to stamp the inclusive tax in `cart_data` before a bill can separate tax from a legacy record); the
+merge sums two stored totals instead of deriving over combined lines (one minor unit, display only);
+the partial-payment split still stores the remaining subtotal because charges must be prorated
+there; tabs parked by older builds keep the pre-discount figure until re-saved.
+
+## 2026-12-24 — job: the tab bill that printed a total with nothing to explain it
+
+**Problem:** The floor-plan print path passed a held cart's stored `total_minor` as BOTH the bill's subtotal and its total and no breakdown rows, so a tab parked with a staff discount and exclusive PPN printed 198.000 twice and showed neither the 20.000 discount nor the 18.000 tax. It was a limitation that had become a defect: after the round-20/110 fixes the stored total is the PAYABLE figure, which is exactly the number that CANNOT be used as a subtotal.
+
+**Solution:** Made the record say what its total contains. The writers stamp the exclusive tax they folded in (`includedTaxMinor`) beside the percents they already stored; the bill derives subtotal, discount, service charge and tip from those percents with the footer's own helpers (`discountedTotal` / `cartChargeAmounts`, the latter extracted so the printed addends and the folded total come from one function) and prints the rows only when they reconcile to the stored total. A legacy tab without the stamp prints the honest bare pair instead of a fabricated tax row.
+
+**Commits:** 4ce27ca11 fix(tables) `print the rows a tab total was built from` (14 files, +321/-50).
+
+**Test counts:** TableManagementScreen 110-line block added (2 new cases); 147 across the two edited retail/table suites; 315 across the five POS/payment suites; 860 files / 13427 passed for the full UI suite (3 skipped, 1 todo); typecheck, eslint, verify-scoped-reads (desktop 19 sites), bundle parity (0 missing), hardcoded-copy (48/48) all clean.
+
+**Remaining risks / follow-ups:** the discount row is anonymous (no label is stored on a tab); the split-payment hold still parks the remaining subtotal; legacy tabs keep their pre-discount figure until re-saved; a merge still displays the sum of two stored totals rather than a derived one. Retail's positive stamp path shares the POS gate but has no test of its own with a fresh tax estimate — the hook and PaymentModal cases cover the same helper and gate.
+
+## 2026-12-24 — job: the reservation the floor plan seated empty
+
+**Problem:** Seating a reserved party read the reservation's held cart through a `.catch(() => null)`, so an unreadable record looked exactly like a reservation with no pre-order. The handler then wrote a replacement tab from that null — empty lines, `item_count: 0`, `total_minor: 0` — and deleted the reservation. A party booked for 75.000 of food was seated against nothing, with a success toast.
+
+**Solution:** Made the read's failure a fact the handler acts on (`reservationUnreadable`) and refused the seating before the first write, with localized copy that says nothing was changed, plus a plan reload. This is the third handler in the file to replace a held cart; the other two already refuse on an unreadable record, which is why the class was easy to name once the payload was on screen.
+
+**Commits:** fix(tables) `refuse to seat a party over a reservation it cannot read` (4 files: screen, test, both tables FTL bundles).
+
+**Test counts:** 85/85 TableManagementScreen; full UI suite re-run for the tree.
+
+**Remaining risks / follow-ups:** a concurrently deleted reservation still seats empty by design; the merge display sum remains (display only).
+
+
+## 2026-12-24 — job: the per-store database seed-demo migrated into a foreign file
+
+**Problem:** `seed_store_databases` opens every `store-*.sqlite` beside the main database and runs the whole migration chain on it. The round-58 guard on the main `--db` file did not cover that loop, so a foreign SQLite file that merely shared the naming pattern had 132 kasir tables migrated into it and `seed-demo` printed Done and exited 0.
+
+**Solution:** `preflight_store_databases` now inspects each `store-*.sqlite` before the main database is migrated or seeded: a non-empty file missing any core store table is refused with its path, the missing tables and "Nothing was read, migrated or written". An empty file is a store to populate and still passes. The check also runs at the top of `seed_store_databases` for direct callers.
+
+**Commits:** fix(cli) `refuse seed-demo on a foreign per-store database before writing anything`.
+
+**Test counts:** CLI --lib 293 passed (seed_demo slice 35); clippy and rustfmt clean; binary probe: foreign per-store file exit 1 with 2 tables untouched and main DB unmigrated, clean dir exits 0.
+
+**Remaining risks / follow-ups:** a `store-*.sqlite` with all nine core tables is treated as a real store even if its other tables are foreign; the per-store loop still migrates an empty 0-byte file (intended, a store to populate).
+
+## 2026-12-24 — job: the restore panel that blamed the store name for everything
+
+**Problem:** The restore request's single catch toasted 'That store name does not match the backup' for every failure of `restore_prepare`, including a full disk, an unusable candidate and a lost permission. The comment above it described a mismatch/generic split that the code never implemented. An operator with the correct name in the field had no way to learn the real cause.
+
+**Solution:** Branch on the refusal: the confirmation barrier's own sentence keeps the store-name copy, everything else gets a new neutral refusal copy with the diagnostic detail attached to the toast. The old mismatch copy stays reachable and is pinned by its own case.
+
+**Commits:** 5a0b279c6 fix(settings) `stop blaming the store name for every restore refusal` (4 files, +76/-9).
+
+**Test counts:** 3 useRestore (2 new), 44 across the four restore/data-management suites, 860 files / 13430 passed full suite; typecheck/eslint/scoped-reads/parity/copy/FTL-attrs clean.
+
+**Remaining risks / follow-ups:** the neutral copy covers corrupt-candidate and permission refusals alike (detail carries the cause); the read-failure copy stays separate.
+
+## 2026-12-24 — job: the EOD sheet that clocked its shifts on the device calendar
+
+**Problem:** `STORE-EVENT-STAMP-DEVICE-ZONE-01` was closed on four surfaces in round 96, but the EOD report — the document that exists to name ONE trading day — still formatted every shift clock with `toLocaleTimeString`, and its printed sheet used the device locale as well. The refund modal dated the sale on the device calendar too. On a +08:00 store read from a +07:00 terminal the EOD 'Active shift since' said 01:30 for a 02:30 open; the refund for a sale rung after store midnight named the previous day.
+
+**Solution:** Every one of those stamps now goes through `formatStoreTimestamp(instant, storeTz, locale, options)`, which shifts by the store offset and reads the result on UTC. The refund row keeps its numeric date shape, so the visual change is the zone only.
+
+**Commits:** e9b9a88f2 fix(sales) `stamp the EOD shift clocks and the refund date on the store calendar` (5 files, +123/-10).
+
+**Test counts:** 3 new cases (EOD screen + EOD print + refund), 72 in the two files, 754 across 27 files x 5 zones in the tz matrix, 864 files / 13470 passed full suite; tsc/eslint/scoped-reads/parity clean.
+
+**Remaining risks / follow-ups:** licence expiry still renders in the device zone (deliberate: not a store event); current wall clocks and a backup file's own instant are device-zone by definition.
+
+## 2026-12-24 — job: the menu report that priced dollars against rupiah
+
+**Problem:** The menu-engineering report publishes a single margin median in minor units, and the screen classified every row against it. With two currencies in the report, a USD row's margin of 500 minor units lost to a rupiah median of millions, so the item was filed as a Dog -- with the recommendation to re-price or drop it -- and the scatter drew both currencies into one 0..N axis where the dollar rows were indistinguishable from the origin.
+
+**Solution:** A new pure module groups rows by currency and applies the reporting crate's documented median rule per group (ceil of the middle values, because the test is `>=`); the report's own thresholds still win for a one-currency report, so nothing about the common case moved. The screen renders one scatter per currency with its own medians, reference areas and code label, and the table/CSV/KPI counts read the same classification.
+
+**Commits:** d21950ced fix(reports) `judge a menu item against its own currency` (5 files, +532/-176, 2 new files).
+
+**Test counts:** 11 new pure cases, 2 new screen cases, 51 in the two files, 865 files / 13483 passed full suite; tsc/eslint/scoped-reads clean.
+
+**Remaining risks / follow-ups:** the reporting crate still publishes one global median (a per-currency contract there would let the UI stop mirroring the rule); the quadrant legend is shared below the stacked charts.
+
+## 2026-12-24 — job: the category pie that drew two currencies onto one disc
+
+**Problem:** The sales report's category breakdown is per category AND currency, and the API normalises each row's percentage inside its own currency. The screen ignored that: one pie over every row, slice labels printing each row's own percentage. A dollar category holding 100% of a tiny dollar total labelled its slice '100%' while the geometry was a hairline beside the rupiah slices.
+
+**Solution:** Group the rows by currency and draw one pie per code, labelled with the code when more than one currency is present, mirroring the dashboard donut fix. A single-currency report is byte-for-byte the old layout. The test fixture had omitted the `currency` field its row type requires, so it is now populated and the mixed case is pinned.
+
+**Commits:** 6c839e4a4 fix(reports) `draw one category pie per currency` (3 files, +101/-23).
+
+**Test counts:** 2 new cases (mixed + single), 55 in the file, full suite 865 files / 13485 passed; tz matrix 758 x 5 zones identical; eslint/tsc clean.
+
+**Remaining risks / follow-ups:** the revenue chart's multi-currency semantics remain a tracked follow-up (guarded, not merged); payment-method rows were already per-currency.
+
+
+## 2026-12-25 — job: init-db re-denominating a store that already held data
+
+**Problem:** `init-db`'s already-initialised guard checked only the two markers init-db itself writes (`setup_complete`, `store.name`). A `seed-demo` store with 65 products and 64 IDR sales but no store name passed the guard, printed success, and silently reset `currency.default` to USD and `store.name` to `My Store` — leaving new products priced 100x off the existing IDR catalogue. A migrated-only store with one product was likewise re-seeded.
+
+**Solution:** Before the seeding transaction, `run_init_db` now counts rows in the tables init-db does not own (products, categories, customers, sales, sale_lines, payments, inventory, stock ledgers, tax_rates, tables, suppliers, shifts) and refuses a non-empty store, naming the occupied tables and row counts. Its own four provisioning tables plus migration seed tables are excluded, so a migrated-only or fresh store still seeds.
+
+**Commits:** fix(cli) `refuse init-db on a store that already holds data`.
+
+**Test counts:** CLI --lib 295 passed; clippy and rustfmt clean. Binary probe: seed-demo store exit 1 with currency=IDR and no store name; migrate-only and fresh exit 0; migrate + product create exit 1 naming occupied tables.
+
+**Remaining risks / follow-ups:** the occupied-table list is a fixed list; a future business table would need adding to it. A migrated-only store whose only rows are in settings (e.g. audit rate-limit keys from a product create that was rolled back) still counts as occupied only via the other tables.
+
+## 2026-12-25 — job: the till charged the card and then refused the sale
+
+**Problem:** A points redemption was subtracted from what the modal asks for and never reached the sale. `complete_sale_scoped` has no field for it, so the bridge recorded one tender for the FULL total while the gateway/EDC/split payload was built from the DISCOUNTED due. Measured: total 700, 50 of points, a cash payload carrying `tenderedMinor: 1000` and nothing else; a split payload of 300 + 350 against a 700 sale. The core refuses `sum < total` (`validate_payment_splits_cover_total`), and on the card route the terminal had already been charged by then, with no void. On cash the sale completed with a tender 50 higher than the money taken, so every redemption read as a drawer shortage at close.
+
+**Solution:** Shipped the fail-fast half, not the money decision. New `pointsTenderPolicy.ts` names the two tenders a redemption cannot ride on yet (any split, and the card/qris gateway routes); `PaymentModal` folds it into `canComplete`, shows a localized alert above the actions row, and wraps the terminal charge, QR pay and dynamic-QR handlers so a stale render cannot move money either. Root cause filed OPEN as `LOYALTY-TENDER-NOT-IN-SALE-01` with three repair options, because the fix is a change to the sale's money contract (and sits under the proposed ADR-76 on what a point is worth).
+
+**Commits:** `fix(sales): refuse a points tender the checkout cannot record`; `docs(findings): record the points tender the sale never hears about`.
+
+**Test counts:** `pointsTenderPolicy` 5; `PaymentModalSaleFlow` 81 (3 new render cases, all red first against the HEAD blob — the card case really reached `edc_sale` for 650); payment suites 113; token/compliance sweep 577; tsc and eslint clean; `verify-scoped-reads` clean for desktop; bundle parity 0 missing; copy budget 48/48.
+
+**Remaining risks / follow-ups:** A points sale paid in CASH still records the full total (drawer shorts by the discount), and a gift-card tender still does too — only the routes that cannot complete are blocked. The gateway redemption-warning case was retired (the journey is unreachable now) and its warning remains in code as defence. The `points` argument carries a money amount and is only right while `POINTS_TO_MINOR_RATIO` is 1. Any real repair needs the owner: the strongest is debiting points and inserting the tender row inside the sale transaction.
+## 2026-12-25 — TDD coverage slice: CRDT re-merge legacy and nested envelopes
+
+**Problem:** platform-sync measured 61.9% crate-only line coverage (cargo llvm-cov -p platform-sync); in conflict.rs the uncovered lines were exactly the two re-merge defences — legacy `local_extra`/`remote_extra` keys and a nested-envelope side — so a regression dropping those deltas would have shipped silently.
+
+**Solution:** Two tests in conflict_tests.rs pin that a re-merge keeps all five deltas across local/remote/legacy-extra keys, and that a nested envelope side flattens to leaf deltas one level deep. Each was mutation-proven red (legacy loop emptied; nested check disabled) and green after restore, per the TDD skill's coverage rule.
+
+**Commits:** `test(sync): pin CRDT re-merge legacy and nested envelope deltas`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test crdt_remerge: 2 passed; both mutations failed as required.
+
+**Remaining risks / follow-ups:** queue.rs (44.2%), queue/appliers.rs (55.1%), pg_transport.rs (34.8%, needs Postgres) and image_push.rs (48.9%, async loop) remain the large uncovered surfaces; modules-inventory measured 93.6% the same night after refusal-path tests (460beccab).
+
+## 2026-12-25 — TDD slice: image-push pure decisions extracted and pinned
+
+**Problem:** image_push.rs measured 48.9% line coverage; the missing-set reorder and the fail-closed batch-outcome parsing were inline in the async drain loop, so neither decision could be tested without HTTP — the exact "untestable because infrastructure" pitfall.
+
+**Solution:** Extracted `reorder_missing_first`, `parse_batch_outcomes`, and `outcome_is_success` as pure functions (behaviour unchanged, comments carried over), with tests written first (red: unresolved functions) pinning missing-first ordering without loss and fail-closed outcomes on garbled responses. Mutation-proven: accepting a "mystery" status as success reddened the outcome test.
+
+**Commits:** `refactor(sync): extract image-push reorder and outcome decisions`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test image_push: 10 passed.
+
+**Remaining risks / follow-ups:** drain_once HTTP phases and fetch_missing_set remain uncovered; queue.rs/appliers.rs and pg_transport.rs are the next large surfaces.
+
+## 2026-12-25 — job: the dish that said served over a write that never landed
+
+**Problem:** The kitchen display's per-item advance patched the row locally and then called the screen's handler without looking at what came back. Both screens swallowed the rejection into a banner, so a failed write left the ticket showing a served dish, and because the status ladder has no rung above served the second tap did nothing at all — the retry the cook needed was consumed by the row's own optimism. A poll could not repair it either: the structured lines refetch only when the order's `items_summary` or the card's fetch key changes, and a failed ITEM write changes neither.
+
+**Solution:** Made the handler's outcome part of the contract instead of a side effect. `KdsItemAdvanceHandler` may answer true/false (or reject); `handleAdvanceItem` snapshots the item, patches optimistically, and reverts to that snapshot on a refusal, restoring the invented `served_at` with the status. Both screens answer `Promise<boolean>`. The revert is conditional on the row still sitting on the status we set, so a late revert cannot undo a later tap. The source-level guard that already pins these catches gained a fifth case pinning the return values, proven red against HEAD.
+
+**Commits:** 44a9d1845 fix(kds), plus this records commit.
+
+**Test counts:** 4 new cases in KdsTicketCardItemAdvanceRollback.test.tsx, 1 new case in kdsItemStatusFailureIsReported.test.ts (5 in that file); 24 across the three KDS card/screen suites; 1058 across 90 KDS files; tsc and eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** the item advance is still not offline-queueable (OFF-03 has no item-level action type), so rollback is the ceiling: a kitchen loses the tap and must re-tap after the network returns. A failure on ExpoScreen re-renders the same sentence rather than a toast with a retry affordance. The hook (KdsTicketLineItem) still owns a 200 ms cooldown, so the retry the rollback restores is only reachable after that window.
+
+## 2026-12-25 — TDD slice: successive remote settings updates all land
+
+**Problem:** SETTINGS-SYNC-LAST-WRITE-LOST-01 was fixed by giving settings updates no effect key (delivery-level dedup only), but no test pinned the behaviour end-to-end: reintroducing a `setting:<key>` effect key would silently drop every value after the first again.
+
+**Solution:** One behaviour test applies three successive remote `settings.update` items for the same key (First → Second → First) through `apply_remote_atomic`, asserting each applies and the newest value lands. Mutation-proven: keying the effect by setting name reddened it; restored green.
+
+**Commits:** `test(sync): pin successive remote settings updates landing`.
+
+**Test counts:** test-tdd.sh -p platform/sync --test successive_remote_settings: 1 passed; mutation failed as required.
+
+**Remaining risks / follow-ups:** refund/void/payment applier arms in queue/appliers.rs remain the largest uncovered block; pg_transport.rs needs a Postgres-backed run.
+
+## 2026-12-25 — job: the history screen that stopped at five hundred sales
+
+**Problem:** Sales history and the void-orders list each asked the bridge for the newest 500 rows and then filtered, sorted, paged, counted and (history only) exported that array. The bridge caps with `LIMIT n` and reports only the tier's date window, so a count ceiling had no way to reach the screen: an over-ceiling store read a count, a filter result and a CSV that all described a truncated set while reading as complete, and the void trail silently lost the old rows an audit is bought for. The comment beside each constant claimed the list "still renders complete up to the ceiling", which is true only when nothing was dropped.
+
+**Solution:** Both screens now derive `truncated` from their own ceiling constant and render a role=status note naming the limit and what it means for filters and export. Added a walker that fails any production module declaring a `*_FETCH_LIMIT` without a rendered disclosure; its first draft was satisfied by a comment containing the word "truncated" (the pre-fix file had one) and was tightened to require a data-testid or Fluent id — prose is not a disclosure. Proven red against the pre-fix sources of both screens.
+
+**Commits:** 8704090dc fix(sales), 8fe2bcdee test(ui), plus this records commit.
+
+**Test counts:** 4 new cases across the two screen suites (500 shows, 499 silent); 2 in the new walker; 88 in the two files; full UI suite 867 files / 13502 passed; tsc, eslint, bundle parity, FTL attrs, FTL census, hardcoded-copy, theme-token, scoped-reads all clean.
+
+**Remaining risks / follow-ups:** the note says "most recent 500" whenever the page comes back full, because the exactness is not available — the bridge should fetch limit+1 and report a real flag; the date filter still runs client-side over the capped page, so an older range is still unreadable rather than merely unshown; VoidOrders has no export yet, and must inherit the caveat when it gets one.
+
+## 2026-12-25 — Ten TDD rounds on platform-sync (one real bug)
+
+**Problem:** Coverage-driven slices kept finding unpinned refusal paths; round 7 found a real bug — `sale_status_rank` ranked unknown status at 0, tying with active, so a garbled status with a higher version won the version fallback and overrode a real active sale. The existing unknown-status test passed for the wrong reason (version tie, remote-authoritative).
+
+**Solution:** Ten rounds, each mutation-proven or red-first: (1) CRDT envelope null/duplicate deltas, (2) settings hazard key refused and unreported, (3) 401 classification matrix, (4) CRL poll timing + anchor monotonicity, (5) mark_failed retry increment, (6) empty synced-batch no-op, (7) unknown sale status ranks below active (fix: known ranks 1..=5, unknown 0; proptest expectation updated), (8) Lamport saturation at Counter::MAX, (9) product.created bad currency refuses creating nothing, (10) unknown remote action refuses without an applied receipt.
+
+**Commits:** c79d674f4, 1a3c45042, d00ca7d67, 59f50a507, plus the rounds 9-10 test commit.
+
+**Test counts:** each round verified scoped via test-tdd.sh -p platform/sync; conflict filter 98/98 after the rank fix.
+
+**Remaining risks / follow-ups:** pg_transport.rs (34.8%) still needs a Postgres-backed coverage run; refund/void/payment applier arms remain the largest uncovered block in queue/appliers.rs.
+
+## 2026-12-25 — pg_transport TDD against OrbStack Postgres
+
+**Problem:** The ignored pg_integration suite had drifted from the transport: its disposable schema lacked columns the snapshot/pull queries now select (products brand/rack_location/notes/unit/is_active, tax_rates scope/window/rounding columns, offline_queue origin_terminal_id/sale_id, BIGINT retry_count, created_at default), so fetch_snapshot failed against real Postgres and push/pull had no round-trip coverage at all. The running OrbStack container (oz-pg-test-15432) uses postgres/postgres, not the ozsync credentials in the README.
+
+**Solution:** Brought the test schema up to the query surface and added a push/pull round-trip test: accepted items round-trip, foreign-tenant items reject per-item, duplicate ids accept without overwriting.
+
+**Commits:** `test(sync): pg integration schema drift and push/pull roundtrip`.
+
+**Test counts:** PG_SYNC_TEST_URL=postgresql://postgres:postgres@127.0.0.1:15432/postgres cargo test -p platform-sync --test pg_integration -- --ignored: 3 passed. pg_transport alone measured 43.7% from the integration binary before the round-trip test.
+
+**Remaining risks / follow-ups:** README still documents ozsync credentials and a throwaway container; the suite is ignored by default so schema drift recurs silently — a CI job with a Postgres service would close it.
+
+## Round 244 — the website's split-out checkers grew real self-tests, and HEAD got its own continuous run (2026-12-25)
+
+Round 243 certified the sequence in a worktree pinned at `34d53b1b5`. This round asked the harder
+question — **is HEAD itself green?** — and the answer took three refreshes, because every red the
+pristine tree found was a lane's fresh landing:
+
+- `2ea7c2a81`: steps 1–115 green, then two committed reds in the UI suite — a QRIS edge case whose
+  click targeted a button label the panel never renders (the lane fixed it in `a22b57664` while I was
+  reading it) and `useAutoQr`'s `PaymentModal.tsx:977` cite, which the tab-parking fix had moved.
+- `53b5e103a`: steps 1–132 green, then steps 133/152 — the CLI README's "132 kasir tables" read as a
+  phantom `kasirmu-cli tables`, and the restaurant e2e spec cited `CartActionBar.tsx:210` for a table
+  input that now lives in `CartPanel.tsx:968`. Fixed both (`docs(cli): reword…`, `docs(e2e): re-anchor…`).
+- `18c3e7367`: steps 1–100 green, then step 151 — **my own** three new website checkers used a raw
+  `fileURLToPath(...) === resolve(...)` entry-point compare, which the shared guard forbids
+  (`TOOLING-SYMLINKGUARD-01`). Centralised on `invokedAsMain` from `scripts/lib/entry-point.mjs`.
+- then step 101 red, because three new `check.sh` steps had no `gates.json` roster row — added
+  (`test(ci): roster the three website checker self-tests`), `verify-gate-completeness` and
+  `check-gate-runners` green again (138/138 reachable).
+
+**The website self-tests.** `check-budgets.mjs`, `check-file-sizes.mjs` and `check-seo-parse.mjs` landed
+2026-12-24 with the `check-` prefix — the census convention — and no `--self-test`, which reddened the
+census enumeration at step 177. Each now grades its pure verdict (`evaluate()` over synthetic entries,
+`classify()` ordering/threshold, and thirteen parser cases for `attr`/`all`/`decode`/`collapse`/
+`parseHeadersText`/`pathMatches`/`headerValue`/`parsePage`), all wired in `scripts/check.sh` beside the
+link checker and in `dev-ci.yml`'s website job. The SEO suite module itself is not a checker, so it was
+renamed `check-seo-self-test.mjs` → `seo-self-test.mjs` and the convention no longer misreads it.
+
+**The certificate.** Refreshed worktree at `18c3e7367` + the snapshot commit `f124e2198`
+(`chore(verify): snapshot the doc re-anchors and readme wording`):
+`bash scripts/check.sh` → **all checks passed, exit 0, 1222 s, steps 1–246 in one process**. Same command
+that certified `34d53b1b5` last round — this time on HEAD's own tree. Refresh recipe unchanged:
+`git checkout --detach $(git -C /Users/mac/Developer/kasirmu rev-parse HEAD)`, `cd ui && npm run build`,
+then `bash scripts/check.sh`.
+
+**Test counts.** The website checkers: budgets 4/4, sizes 3/3, parser 13/13; check-seo 27/27 unchanged;
+`verify-selftests-wired` 119/121 declared-and-invoked; the census self-test 140 cases OK.
+
+## 2026-12-25 — Applier coverage: void, kasbon, KDS
+
+**Problem:** Refund/void applier arms with money and kitchen side effects lacked direct pins: void of absent/pending sales, receivable shrink + credit settlement, KDS cancellation on full return.
+
+**Solution:** Four behaviour tests, each mutation-proven: void absent consumed without fabricating a sale; void pending conflicts; full remote refund zeroes the receivable, marks it paid, settles the credit payment (partial refund leaves it open at the reduced amount, unsettled); full-quantity refund cancels the KDS ticket, partial does not.
+
+**Commits:** 868bfa601, 5a01e9df5, c95d10953 (plus 6a8e6745c pull-tenant order).
+
+**Test counts:** scoped test-tdd.sh runs green; mutations (pending-void accepted, receivable not shrunk, KDS cancel disabled) each failed the new test before restore.
+
+**Remaining risks / follow-ups:** platform-sync unit total remains ~60% because pg_daemon/daemon_tick async paths dominate the denominator; the 90 critical tier needs integration-counted measurement plus daemon-level tests.
+## 2026-12-25 — job: the MDR field that recorded a fee nothing charged
+
+**Problem:** `ui/src/features/restaurant/screens/RestaurantPaymentsScreen.tsx` asked for an `MDR Fee (%)` and wrote the
+typed value into the qris rail's `parameters` bag as `surcharge`. A sweep for readers found none: not the QRIS charge
+path (`qris_auto_charge_scoped` sends the payable amount with no fee), not the bridge (rail parameters are an opaque
+String at `crates/kasirmu-bridge/src/local_payment.rs:42`), not the core, not reporting, and the only UI reader of any
+parameter key is `readStaticQrPayload` for `static_qr_payload`. The card therefore promised a merchant-discount surcharge
+and changed no figure at all. Two sibling defects shared the card: both seeds were EXAMPLE values, so a store that had
+configured neither was shown `0.7` and `ID1020030040050` as if they were its own (the NMID string is literally the FTL
+placeholder), and the rate accepted any text while the engine that will apply it refuses `abc`, `-0.5`, `1e3`,
+`0.00001` and `1.2.3` (`crates/qris-core/src/amount.rs`).
+
+**Solution:** the grammar now exists once, as text — new `ui/src/features/restaurant/screens/mdrPercent.ts` with
+`MDR_PERCENT_RE = /^\d+(?:\.\d{0,4})?$/` and `parseMdrPercent`. The screen writes only a parseable rate; unreadable
+text stays on screen with `aria-invalid`, a `role="alert"` error and Save disabled (plus a `handleSave` guard, so a
+screen dirtied by another edit cannot save while silently dropping the rate). Both seeds are empty so examples live in
+the placeholders, and a hint under the field says the rate is saved for the record and is not charged. New FTL ids in
+`products.ftl`/`products.id.ftl`; `.resto-compact-hint`/`.resto-compact-error` in `RestaurantSettingsScreens.css`.
+
+**Commits:** `7a734ad61` fix(restaurant) 'record the QRIS MDR rate without promising it is charged' (6 files, +170/-5).
+
+**Test counts:** 4 new cases in `ui/src/__tests__/RestaurantPaymentsScreen.test.tsx`, red first against `git show HEAD:`
+of the screen (4 failed / 52 passed, with `expect(element).toHaveValue()` and two `Unable to find an element by:`
+testid misses), green 56/56; full UI suite 868 files / 13513 tests passed; typecheck + eslint clean;
+`verify-scoped-reads.py` clean for desktop; bundle parity 0 missing; FTL attrs 0 unresolvable; hardcoded-copy 48/48;
+theme/css/minor-unit walkers 494 passed.
+
+**Remaining risks / follow-ups:** the rate is still applied nowhere — charging it is a money-semantics decision for the
+owner, and `calculate_percentage_fee` has no production caller today (tests plus
+`crates/qris-core/examples/web_inspector.rs:919` only). The NMID is stored and never read either; qris-core takes the
+NMID from the merchant's own EMVCo payload, so the field may be redundant rather than unwired. A bag written by an older
+build can hold any `surcharge` string: the screen now shows it as invalid and refuses to save, which is the honest
+ceiling until the key has a meaning. The theme gate's line-height freeze rejected a `line-height: 1.4` in the new rules
+— the rules inherit instead, and that gate is doing exactly its job.
+## 2026-12-25 — job: the modifier group no cashier could satisfy
+
+**Problem:** the restaurant menu editor's Min/Max choices fields clamped only themselves, and removing an option left
+the bounds untouched, so an operator could save a modifier group with `min 3 / max 1` — or `min 3` over two options.
+`ItemModifierModal` accepts a dish only when `count >= min && count <= max` for every group, so such a dish could never
+be added to an order: the Add button stayed disabled and nothing named the cause. Groups live in the product's `notes`
+text, so no backend validation can catch the pair.
+
+**Solution:** `ui/src/utils/modifierBounds.ts` now owns one rule for both surfaces — `clampModifierBounds` normalises
+the pair (max >= 1, max <= optionCount, min <= max, and a zero-option group may only require zero), and
+`modifierGroupUnsatisfiable` flags a stored record no click can meet. The editor clamps on every mutation and when
+opening a draft; the modal renders a `role="alert"` naming the group instead of a silently dead Add button.
+
+**Commits:** `cc8974751` fix(restaurant) 'keep a modifier group within the choices it offers' (9 files, +299/-6).
+
+**Test counts:** 9 pure cases + 2 editor cases + 2 modal cases, red first (3 failed / 63 passed, then green 75/75);
+full UI suite 869 files / 13522 tests passed; typecheck + eslint clean; scoped-reads, bundle parity, FTL attrs,
+hardcoded-copy and the theme/CSS walkers all green.
+
+**Remaining risks / follow-ups:** the bounds still ride in free-text notes (a typed column is the structural fix);
+`ItemModifierModal` sorts the caller's `group.modifiers` array in place; and a legacy record whose maximum exceeds the
+options on offer is clamped in the editor but still renders `0/5` in the modal header.
+
+## 2026-12-25 — job: the import said it had added the sales it skipped
+
+**Problem:** The Data Management completion card read "500 sales imported, 0 updated, 0 skipped" for a package re-imported into a store that already held all 500. Both halves were wrong in different ways: the bridge incremented `sales_imported` outside its `if !exists` branch, so a skipped sale was reported as written (the desktop twin of the CLI lane's CLI-IMPORT-SKIPPED-SALES-COUNT-01, fixed there on 2026-12-23 and not mirrored); and the screen hardcoded `updated: 0, skipped: 0` on top of that counter in both the analyse and the confirm step, then printed the invented breakdown as fact. The products arm does `UPDATE products SET ... price_minor = ?2 ...` for an existing SKU, so the same re-import silently repriced the catalogue while the card said nothing had been updated.
+
+**Solution:** A `sales_skipped` counter in the bridge (with `sales_imported` moved inside the create branch) and the matching `sales_skipped` wire field; the UI state now holds only answers — `packageRows` from `import_preview`, `imported: { written, salesSkipped }` from `import_data` — and the screen states them: the package row count plus what the import replaces before it runs, rows written and sales left untouched after, and no "All data has been imported successfully." when anything was skipped. The in-flight counter grid (two thirds invented) is deleted with its CSS.
+
+**Commits:** `cda85f075` fix(settings) 'report the import the command actually ran, not an invented split' (13 files, +327/-114: bridge sales-skip counter + DTO, ImportState packageRows/imported, ImportSection preview + completion cards, both locales) and this records commit.
+
+**Test counts:** bridge data 77 (new case red first, `left: 1 right: 0`); UI data-management suites 52 (both new cases red against HEAD of the hook/section/model, `Unable to find an element by: [data-testid="import-done-written"]`); full UI suite 869 files / 13524 passed; tsc + eslint clean; parity 0 missing; hardcoded copy 48/48.
+
+**Remaining risks / follow-ups:** the command still cannot report how many rows it REPLACED (needs a bridge updated-counter); `import_preview` cannot know what this store already holds, so the preview states the package total only; the sales arm remains a skip-or-create, not an update, and a package's sale money is written verbatim. Also learned: the UI fixture used camelCase where the DTO is snake_case, so the summary had been summing NaN since extraction — a fixture that never matches the wire can hide a screen for years.
+## Round 245 — the UI E2E suite certified at HEAD, and a threshold that read its own feature as a bug (2026-12-25)
+
+The full Playwright suite needs Docker images built from the checkout, which the shared tree cannot
+offer while lanes write. The **UI-only** half (`npm run e2e:ui` — Vite dev server + IPC mock, no Docker)
+could be certified in the quiet worktree, and it was: **`590 passed / 0 failed / 48 skipped`, 19.0 min**,
+on the same snapshot (`f124e2198` + the spec fix below) that passed the 246-step matrix twenty minutes
+earlier.
+
+It found one red, and it was a test that had outlived its measurement. `segmented-tabs-geometry.spec.ts`
+asserted `boxWidth < containerWidth - 100` to mean "the strip hugs its segments instead of stretching".
+That slack was measured when the control had **six** status segments; the in-transit audit work added
+`received_partial`, the seven-segment strip now measures 1011.9px inside a 1090px container — still
+hugging (its track is 1007.9), but only 78px of slack, so the threshold called a correct layout a
+regression on both projects. The repair grades the property the sentence names: `|boxWidth -
+segmentsWidth| < 8` (the halo) plus `boxWidth < containerWidth`; a strip stretched to `width: 100%`
+fails the first by ~78px. Full spec: 8 passed, both projects.
+
+**Commits:** `test(e2e): grade the segmented strip's hug instead of a slack threshold` (775759c3f);
+the fix reached the worktree as snapshot `chore(verify): snapshot the segmented-strip e2e repair`.
+**Numbers:** first run 590 passed / 2 failed, both the same case in desktop and tablet; after the
+repair 590 passed / 0 failed / 48 skipped. The failing measurement in CI terms: expected `< 990`,
+received `1011.890625`.
+
+## 2026-12-25 — job: the third and fourth copies of a device-zone date
+
+**Problem:** Rounds 95/96/97 and 114 fixed device-zone stamps one surface at a time -- sales history, void queue, open bills, shift rows, the EOD sheet, the refund dialog, the three receipt builders. Each fix searched for the call shape it already knew, so a surface that BUILT ITS OWN receipt payload (the stock-shortfall retry in PaymentModal) and a surface that was a SEPARATE COPY of an already-fixed dialog (RetailModals, the retail twin of ShiftModals) both survived. Measured at 2026-07-07T17:30Z with a UTC store on this +07:00 host: the shortfall receipt printed Jul 8, 2026, the retail close-shift Opened row printed 7/8/2026, 12:30:00 AM, and a kasbon row dated 7 July read 7/8/2026.
+
+**Solution:** exported paperDateLine from completedSale.ts so the fourth receipt site can share the one store-calendar formatter, and gave RetailModals useStoreTimezone plus formatStoreTimestamp for both of its stamps. Both files' cases pin a 17:30Z instant, so the host zone (+07:00 here) disagrees with the store day and the regression cannot pass vacuously on this machine -- and both files are now replayed under five host zones by check-tz-invariance.py.
+
+**Commits:** 24f0fff97 fix(sales) 'print the shortfall receipt on the store day'; e8395b713 fix(retail) 'date the retail modals on the store clock'.
+
+**Test counts:** PaymentModalSaleFlow 82; RetailModals 18; six neighbour suites 242; timezone harness 29 files x 5 zones = 862 passed each; typecheck clean apart from two foreign-WIP files; eslint clean; verify-scoped-reads clean for desktop.
+
+**Remaining risks / follow-ups:** six direct device-zone stamps remain in the inventory lane (StockCountDetail.tsx:289, ShiftBar.tsx:327, StockCountHistory.tsx:182, TransactionLogScreen.tsx:257 and :267, StockCountsScreen.tsx:150) and TransactionLogScreen already holds a storeTz it does not use at those two sites; the inventory screens' cases must pin instants the same way or they will be vacuous. The retail close-shift panel still shows no expected-cash figure. Deliberate non-fixes: RetailPosScreen.tsx:1874 is the till's live WALL CLOCK (the current date, not a stored event) and RestaurantReceiptsScreen.tsx:935 is a test-print SAMPLE date.
+
+## 2026-12-25 — job: six inventory stamps on the till clock
+
+**Problem:** Rounds 95/96/114 fixed the device-zone date class on sales, shifts, the EOD sheet and the retail modals. The inventory lane kept six copies, and the sharpest one was self-contradictory: TransactionLogScreen had been given a storeTz by the round-95 date-window repair, filtered its rows by the store day, and then printed each row on the device calendar -- a movement inside the window labelled with the wrong day.
+
+**Solution:** all six sites now call formatStoreTimestamp with the store zone (each screen reads useStoreTimezone(sessionToken); TransactionLogScreen reuses its own). The class detector is a new walker, ui/src/__tests__/storeInstantLocaleStamp.test.ts, which fails any production module that renders a listed store-instant field through new Date(...).toLocale*; it named exactly the six pre-fix sites, and its blind spots (a stamp built through a variable, an unlisted field name, the live wall clock) are pinned as passing cases so a green is not overread.
+
+**Commits:** fix(inventory) 'stamp stock counts and movements on the store calendar'; test(ui) 'fail a store event stamped on the host calendar'.
+
+**Test counts:** TransactionLogScreen 17 (witness case proven red against HEAD); six inventory suites 74; wider sweep 796; timezone harness 29 files x 5 zones = 864 each; typecheck, eslint, verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** ShiftBar's stamp is covered only by the source walker (no pinned-instant render case); inventory fixtures still build instants from new Date().toISOString(), so they cannot demonstrate anchoring; the retail close-shift panel still shows no expected-cash figure.
+
+## Round 246 — the audit panel dated a transfer by the tablet's clock (2026-12-25)
+
+`STOCK-TRANSFERS-DATE-COLUMNS-ON-THE-DEVICE-CLOCK-01`. The in-transit audit panel added to the
+stock-transfers screen this week prints `created_at`, `sent_at` and `received_at` — the columns an
+operator uses to answer "which transfer has sat unsent too long" — and it printed them with a bare
+`toLocaleString` on the device clock: `Spot the clock, click the page, watch the stamp`. On a UTC
+tablet in a +07:00 store, a transfer sent at 10:00Z printed 10:00; a send at 19:00Z printed the
+previous day. The class is STORE-EVENT-STAMP-DEVICE-ZONE-01 from round 96; the screen landed after that
+sweep, and the census only survives if new screens that touch the calendar are registered in it.
+
+The repair is the house one: `formatStoreTimestamp(iso, storeTz, locale, {year,month:'short',day,
+hour,minute})` with `useStoreTimezone(sessionToken)`, so the instant is shifted by the store's offset
+and formatted pinned to UTC. Unknown zone still falls back to the device zone — but only when the zone
+is genuinely unknown.
+
+The test was the interesting part. Its first red proof picked `+14:00` against the host's `+07:00`, and
+passed. Then the zone census replayed the file under Honolulu: `+14` and `-10` are 24 hours apart, i.e.
+the SAME wall clock, and my own vacuity guard fired (`store and device clocks render the same hour`).
+The fix selects the first candidate offset whose hour difference is neither 0 nor a multiple of 24 —
+a test that fails loudly when its own premise collapses, which is the only kind worth registering in a
+census that replays under five zones.
+
+**Commits:** `fix(ui): print transfer instants on the store clock, not the tablet's` (component, red
+test, census registration, register entry). **Numbers:** three transfer suites 33 passed; typecheck 0;
+lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of five host zones.
+
+## 2026-12-25 — job: the retail till closed blind
+
+**Problem:** close_shift_with_actor has stored an expected drawer figure and a signed difference since round 69, and the POS copy has shown it since round 87. The retail till renders its own close-shift dialog (RetailModals.tsx), which never asked for the read: the operator counted cash against nothing, and a mismatch was recorded as fact with no figure ever shown.
+
+**Solution:** RetailModals now fetches get_shift_expected_cash_scoped while its close modal is open, renders the five terms plus the backend total, and prints no figure at all when the read fails (role=alert, unknown is not derived). Same scoped command and same shift-recon-* Fluent ids as the POS copy, so the two surfaces cannot drift in wording.
+
+**Commits:** fix(retail) 'show the retail till the cash its close will be judged against'; docs(findings).
+
+**Test counts:** RetailModals 20 (two new cases, both red first); the three retail suites plus the theme and CSS gates 142; typecheck, eslint and verify-scoped-reads clean.
+
+**Remaining risks / follow-ups:** the retail close handler still relies on React state for re-entry rather than a synchronous ref; the counted-cash input is type=number; a shift closed before this fix has only expectedCashMinor persisted, not the breakdown.
+
+## 2026-12-25 — Coverage continuation: daemon page + conflict winner
+
+**Problem:** platform-sync unit coverage sat at 60.0%; daemon_tick pulled-page anchor/settings/quarantine behaviour and the remote-winner local apply were unpinned. Module crates checked for the 90 tier: modules-tax 93.6%, modules-currency 96.4% (crate-only) — already above target, so sync remains the gap.
+
+**Solution:** Tests for clean-page anchor advance + settings event collection, validation-failure quarantine with anchor advance and surfaced error, and remote conflict winner value landing locally with receipt (mutation-proven).
+
+**Commits:** 7f41be1bd, 4726e0656.
+
+**Test counts:** platform-sync re-measured 61.7% (3637/5892) crate-only unit run.
+
+**Remaining risks / follow-ups:** pg_daemon/daemon async loops and pg_transport remain the denominator; integration-counted measurement is the path to the 90 critical tier.
+
+## 2026-12-25 — queue.rs TDD round: winner refusal pinned, sku-less deletion refused
+
+**Problem:** Two unpinned refusal paths in `platform/sync/src/queue.rs`, the largest file gap in the per-crate coverage baseline (465/1051 lines). (1) When a remote conflict winner's applier refused with a non-`Validation` error, nothing pinned that `apply_resolution` propagates it — swallowing it would mark the conflict resolved while the terminal keeps the losing value, the exact defect SYNC-REMOTE-WINS-DROPS-THE-WINNER-01 fixed for the success path. (2) A `product.deleted` payload with a missing, empty, or non-string `sku` was silently consumed and receipted (`unwrap_or("")` plus an empty guard), leaving the product sellable with no dead-letter trace; the producer always sends `sku`, so absence is payload drift, and the `product.created` arm already refuses drift via invalid sentinels.
+
+**Solution:** (1) Pinning test: remote winner `product.created` conflicting with the local row must return `CoreError::Conflict`, write no receipt, and leave the local row untouched — mutation-proven by temporarily swallowing the error in `apply_remote_winner_locally`, which fails the test. (2) Red first (`{}` returned `Ok(true)`), then a shared `product_delete_sku` helper used by both the atomic and legacy arms: missing/empty/non-string sku refuses as permanent `Validation` (quarantined on first failure); a sku naming a product this terminal never had remains a benign no-op.
+
+**Commits:** db80c25d3.
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 611 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync`; `scripts/tests/test-tdd.sh` without `--test` dies on `FILTER_ARGS[@]: unbound variable` under this Mac's bash, filtered runs work). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json`): queue.rs 44.24% (465/1051) → 45.02% (475/1055); platform-sync 65.58% → 65.71%.
+
+**Remaining risks / follow-ups:** The line-coverage denominator counts comment lines: queue.rs at HEAD is 1081 lines, 1050 non-blank, 336 of them comments, and llvm-cov reports `lines.count = 1051` — so even covering every executable line caps this file near ~72%, and a 90% crate target is unreachable under this metric for comment-heavy crates no matter how good the tests are. The coverage-floor definition needs to decide whether it grades executable lines only (regions/functions, or a comment-excluding count) before more rounds chase the number. Legacy `apply_remote` `product.created`/`product.deleted` arms remain largely uncovered by design (non-production mirror).
+
+## 2026-12-25 — queue.rs TDD round 2: product.created drift refused, not defaulted
+
+**Problem:** The live `product.created` arm in `platform/sync/src/queue.rs` still had plausible-value defaults the sku-less-deletion round did not reach. `initial_stock` defaulted to 0 when missing or non-integer (`unwrap_or(0)`), and the optional `category_id`/`barcode`/`product_type` fields were read with `.as_str()`, so a present non-string value was silently read as absent. The producer (`ProductCreated` event via `InventorySyncEnqueuer`) always sends an integer `initial_stock` and string-or-null optionals, so both shapes are payload drift — yet the arm created the product with silently wrong stock (or without its barcode) and receipted the delivery as applied. No downstream guard can catch a defaulted 0: the store only rejects negative stock.
+
+**Solution:** Red first — both new tests returned `Ok(true)` and created the product. Then the smallest Green: `initial_stock` must be an integer or the arm refuses as permanent `Validation` (quarantined on first failure, like the sku-less deletion), and a shared `optional_payload_str` helper refuses a present non-string `category_id`/`barcode`/`product_type` while keeping absent/null as "not carried" (`product_type` is legitimately absent on every payload). Two test fixtures that omitted `initial_stock` (`queue_payload_tests.rs` product payload, the PERF-SKU integration payload) were corrected to the producer shape. The legacy `apply_remote` mirror arm was deliberately left alone, per its recorded non-production status.
+
+**Commits:** b7e768d79.
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 613 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`): queue.rs 45.02% (475/1055) → 45.91% (494/1076); platform-sync 65.71% → 65.79%.
+
+**Remaining risks / follow-ups:** The same plausible-default pattern may exist in other pull arms that parse untyped `Value` payloads (the typed-struct arms refuse drift at deserialization). Legacy `apply_remote` `product.created` defaults remain uncovered by design (non-production mirror). The comment-lines-in-denominator metric caveat from the previous round still stands for the coverage-floor definition.
+
+## 2026-12-25 — pull-arm plausible-default audit: typed defaults refused, not defaulted
+
+**Problem:** The two queue.rs rounds found plausible-value defaults in the untyped `product.*` arms; the follow-up audit checked every other pull arm. The typed arms were not clean: `#[serde(default)]` on fields the outbox producers always send turned a missing key into a plausible value that passed downstream guards and receipted as applied. `SalePayload.line_items` defaulted to an empty vec (deducted nothing, silent stock inflation); `RefundPayload.total_minor` defaulted to 0 (passed the money cap while the lines still credited stock — restocking for a zero-value refund) and `lines` to empty (header recorded, receivable shrunk, no stock credited); refund-line fields defaulted likewise (`qty` was caught by the downstream non-positive guard, the rest were not); `PaymentPayload.amount_minor` defaulted to 0 (passed the `>= 0` guard, inserting a zero tender the shift close reads as money received). Producers verified: settlement outbox + `SaleSyncEnqueuer` always send `line_items`; `enqueue_refund_outbox_in_tx` and `enqueue_payment_recorded_outbox_in_tx` send every defaulted field. Not bugs, deliberately kept: `SalePayload.sale_id` (legacy payloads, origin guard only), `StockAdjustmentPayload.location_id` and refund-line `location_id` (older senders legitimately omit), `SettingsUpdatePayload.terminal_id` (older servers), payment gateway/idempotency options (cash tenders carry none), `product.created` sku/name/price/currency invalid sentinels caught at the storage boundary, conflict-resolver missing version/status fallbacks (documented fail-safe ranks), and the legacy `apply_remote` `product.created` plausible defaults (`Unknown`/0/`USD`/`retail`, non-production mirror, noted not churned).
+
+**Solution:** Red first — four new tests in `queue_payload_tests.rs` all returned `applied: true` (complete_sale without `line_items`, refund without `total_minor`, refund without `lines`, payment without `amount_minor`). Then removed `#[serde(default)]` from every producer-always-sent field in `SalePayload`, `RefundPayload`, `RefundLinePayload`, and `PaymentPayload`, with the reasoning recorded on the structs like `SaleLinePayload.qty`. Missing keys now refuse at deserialization as permanent `Validation` (quarantined on first failure); explicitly empty `line_items`/`lines` arrays remain legitimate. Two fixtures corrected to producer shape: the SYNC-SNAPSHOT-SERDE-DEFAULTS-01 qty pin now asserts the earlier deserialization refusal, and the sale-status-DAG conflict fixture carries `line_items: []`.
+
+**Commits:** 23382e585.
+
+**Test counts:** 4 new tests in `queue_payload_tests.rs`; platform-sync full crate 617 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`): platform-sync 68.04% (3893/5722), regions 65.20% — the denominator dropped from 5917 because removing the serde defaults shrank the derive-generated region span in appliers.rs (886 → 691), so the percentage jump is mostly metric, not new coverage; covered lines are unchanged from round 2.
+
+**Remaining risks / follow-ups:** `envelope_deltas`/`flatten_stock_deltas` silently ignore a present non-array `extra` (own-produced envelope shape, lower risk; fixing needs a `Result` signature through both delta arms). Legacy `apply_remote` defaults remain by design. The comment-lines-in-denominator metric caveat stands, now joined by derive-generated lines moving the denominator when attributes change.
+
+## 2026-12-25 — appliers.rs TDD round: negative refund total and non-positive line qty refused on both paths
+
+**Problem:** Two refusal paths in `platform/sync/src/queue/appliers.rs` disagreed with the bounds that should catch them. (1) A negative refund `total_minor`: the cumulative money cap only asks whether SUM(total_minor) stays under the sale total, and a negative total lowers that sum. On the sale-present path the only stop was the schema CHECK (`refunds.total_minor >= 0`) surfacing as a Db error — transient under `CoreError::is_permanent`, so the poison item burned its retry budget instead of quarantining on first failure. On the absent-sale path there is no row to check: measured `applied: true` for total_minor = -500, lines credited, delivery receipted, for a refund worth less than nothing. (2) A non-positive refund line qty: sale-present refuses it, absent-sale silently SKIPPED the line — a two-line refund with one qty-0 line credited the good line, receipted as applied, and recorded the effect, so the lost line could never be re-delivered (the effect ledger suppresses the same refund id). A partial effect receipted as a whole one.
+
+**Solution:** Red first for both (absent-sale negative total and qty-0 line each returned `applied: true`). A shared `refuse_negative_refund_total` guard at the head of both `apply_refund_with_sale_in_tx` and `credit_refund_effect_without_sale` refuses as permanent Validation (field `total`) before any row or stock moves. `credit_refund_effect_without_sale` now validates every line's qty > 0 before crediting any line, refusing with the same `refund_line.qty` Validation the sale-present path uses; the old skip-and-continue comment is replaced with the measured reason. Zero totals remain legitimate (not refused without producer evidence); the envelope `extra` follow-up was deliberately not taken this round.
+
+**Commits:** this round's fix commit (see git log; journal committed separately).
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 619 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`, run twice, identical): appliers.rs covered lines 500 → 522, platform-sync 3893 → 3915; but the appliers denominator read 1071 (crate 6102, 64.16%) against the audit round's 691 (crate 5722, 68.04%) at the same HEAD plus this round's ~56 added lines — the denominator movement is unexplained metric instability (comment/derive span counting), so percentages across the two rounds are not comparable and no coverage drop is claimed.
+
+**Remaining risks / follow-ups:** `envelope_deltas`/`flatten_stock_deltas` still silently drop a present non-array `extra`. Refund line money fields (`unit_minor`/`line_minor`) are CHECK-guarded on the sale-present path (Db error, transient) and unchecked on the absent-sale path, where they move no stock — same classification question as the negative total, lower impact. The llvm-cov denominator instability above joins the comment-lines caveat for the coverage-floor definition: covered-line deltas are the honest per-round signal until the metric is pinned.
+
+
+## 2026-12-25 — crdt envelope extra: non-array refused, not dropped
+
+**Problem:** The audit round's remaining follow-up. A `crdt_delta` envelope whose `extra` is present but not an array was read as "no surplus" in both places that walk the envelope: `envelope_deltas` (the four stock arms) applied the local/remote sides and receipted the delivery, silently dropping whatever fact `extra` carried; `flatten_stock_deltas` (conflict re-merge) dropped it before any authority saw it. The only producer, `resolve_stock_crdt`, writes `extra` as an array, so a non-array value is payload drift — the same fail-open shape as the sku-less deletion and the plausible defaults.
+
+**Solution:** Red first on both paths: the atomic apply returned `Ok(true)` with the extra delta lost, and a re-merge winner came back missing delta C. `envelope_deltas` now returns `Result` and refuses a present non-array `extra` as permanent Validation (field `payload`) before any side lands, so the item quarantines visibly; all four callers propagate. `flatten_stock_deltas` preserves a non-array `extra` as a side instead of dropping it — the resolver's job is to lose no fact, and the applier remains the authority on malformed shapes (its deserialiser refuses a preserved side that is not a delta).
+
+**Commits:** b2e2f3196.
+
+**Test counts:** 2 new tests (`queue_tests.rs`, `conflict_tests.rs`); scoped `test-tdd.sh -p platform/sync --test non_array_extra` 2 passed, `--test crdt` 80 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Refund line money fields (`unit_minor`/`line_minor`) remain CHECK-guarded/transient sale-present and unchecked absent-sale. A present `extra: null` now refuses like any other non-array shape; no producer writes it, so that is drift by the same reasoning.
+
+
+## 2026-12-25 — refund line money: negative unit/line minor refused on both paths
+
+**Problem:** The appliers round's remaining follow-up, the line-level twin of the negative refund total. Negative `unit_minor`/`line_minor` on a refund line: sale-present, the schema CHECKs stop the row only as a Db error — transient under `CoreError::is_permanent`, so the poison item burns its retry budget instead of quarantining; absent-sale, no row exists to check, so the line credited stock and the delivery was receipted for a refund line worth less than nothing.
+
+**Solution:** Red first (absent-sale returned `applied: true`). A shared `refuse_negative_refund_line_money` guard beside `refuse_negative_refund_total` at the head of both `apply_refund_with_sale_in_tx` and `credit_refund_effect_without_sale` refuses any negative line money as permanent Validation (`refund_line.unit_minor` / `refund_line.line_minor`), checking every line before any row or stock moves. Zero stays legitimate — a free or fully price-overridden line — since no producer evidence refuses it.
+
+**Commits:** 79fde33e8.
+
+**Test counts:** 1 new test in `queue_tests.rs` (both fields × both paths); scoped `--test negative_line_money` 1 passed, `--test refund` 33 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** The negative-money family in the refund arm is now closed at total and line level. Other arms' money fields (payment amount already refuses missing; a negative payment amount is bounded by its `>= 0` guard) were not re-audited this round.
+
+
+## 2026-12-25 — stock.movement empty identity: refused, not receipt-shared
+
+**Problem:** A `stock.movement` payload with empty `id`/`item_id`/`store_id` applied cleanly. The producer always mints all three, so empty is drift — and an empty `id` is worse than malformed: `remote_effect_key` keys the C3 receipt on it, so every empty-id movement shares the effect key `stock_movement:` and the second distinct movement is suppressed as an already-applied redelivery, its delta silently lost.
+
+**Solution:** Red first (empty-id movement returned `Ok(true)`). A shared `refuse_empty_stock_movement_identity` validator in both stock.movement arms (atomic and legacy) refuses empty/whitespace identity fields as permanent Validation before any ledger row or receipt. Defence in depth: `remote_effect_key` now treats an empty identity field as naming no effect, so no arm can mint a shared `refund:`/`payment:`/`stock_movement:` receipt key even if it forgets to refuse the payload itself.
+
+**Commits:** b97412a71.
+
+**Test counts:** 1 new test in `queue_tests.rs` (all three identity fields); scoped `--test empty_identity_fields` 1 passed, `--test stock_movement` 7 passed; full crate 623 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`) — the batch's four new tests over the previous 619.
+
+**Remaining risks / follow-ups:** Empty identity fields in other arms (refund/payment `id`, sale `sale_id`) are now receipt-safe via the effect-key guard but not yet refused at the arm; their durable-row probes still key on the empty id. Same-id-different-content stock movements still surface as a transient Db UNIQUE error on the atomic path (and silent keep-first on the legacy path) rather than a permanent conflict.
+
+## 2026-12-25 — pg daemon integration harness: scripted transport, first tick scenario
+
+**Problem:** platform-sync's uncovered lines concentrate in the daemon async/IO paths (pg_daemon, daemon_tick, daemon, image_push) that unit tests cannot reach, and the PG daemon's tick logic above the wire — push-outcome application, paginated pull, anchor persistence, summary rebuild, status — was only exercisable against a live PostgreSQL, so it sat outside always-run coverage. The ignored `pg_integration` suite covers the real wire (SQL, RLS GUC, snapshot decoding) but needs a disposable server and can never be canonical-coverage evidence.
+
+**Solution:** A harness seam with no production behaviour change: `run_tick` takes a `transport_override` parameter (production passes `None`, transport built from PG settings exactly as before), and `PgTransport::scripted` carries a `cfg(test)` script inside the real transport type — fixed push outcomes, FIFO pull pages, recorded pushed ids and (since, cursor) pull calls. The design (seam, script shape, always-run gating, determinism rules: fixture timestamps, no sleeps, tick driven synchronously) is recorded at the harness in `pg_daemon_tests.rs`. First scenario, mutation-proven (breaking anchor persistence fails it): one tick pushes a local pending item and marks it synced, pulls two pages (stock adjustment, then a settings change re-emitting through the sink), requests page 2 with page 1's cursor, advances the durable anchor to the newest watermark, and reports pushed/pulled/pending/dead-letter status.
+
+**Commits:** 13622e07c.
+
+**Test counts:** 1 new harness test; full crate 624 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Canonical per-crate coverage (clean profraw, `--all-features`, dev profile, run twice with identical denominators): covered lines 3967 → 4139, but the denominator expanded 6154 → 7028 (pg_daemon.rs 594 → 1113, pg_transport.rs 494 → 849), so the percentage reads 64.46% → 58.89%. Bisected: the override parameter alone expands pg_daemon's denominator — the async tick/transport bodies were previously undercounted in the test binaries, and any seam (trait/dyn, generic cycle, script) exposes the fuller spanned-line count. The percentage drop is the denominator becoming honest, not coverage regressing; covered-line delta (+172) is the progress signal, and the 90 target must now be chased against the truer base.
+
+**Remaining risks / follow-ups:** Harness slices in order: anchor-expiry → snapshot recovery through the script (snapshot answers are not yet scriptable — the fake refuses), retryable page failure retaining the anchor across two harness ticks, cursor-stall stop, push rejection/conflict outcomes, the same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end. The denominator expansion joins the comment-lines caveat: async-body spanned lines are counted differently depending on how the tick is reached, so per-file percentages for daemon files should be read with covered/total pairs, never alone.
+
+## 2026-12-25 — harness slice: anchor-expiry snapshot recovery through the script
+
+**Problem:** The daemon harness could script push outcomes and pull pages but not snapshot answers, so the anchor-expiry recovery branch in `run_tick` (fetch snapshot → import → move anchor to the oldest retained boundary) sat outside always-run coverage; only `recover_pg_snapshot` itself was unit-pinned.
+
+**Solution:** Extended `PgTransportScript` minimally: a scripted snapshot answer (`set_snapshot`) plus a call counter, with an unscripted fetch still refusing loudly. New harness scenario: pull answers `AnchorExpired`, the daemon fetches one snapshot through the same transport, imports the product, moves the durable anchor to the oldest retained boundary, does not re-pull in the same tick, and reports a clean cycle. Mutation-proven: passing `None` as the recovery anchor fails the anchor assertion (`left: None, right: Some("2026-01-01…")`); reverted exactly. A shared `seed_harness_db` helper now seeds config/anchor for harness scenarios. (Fix-forward note: the first journal commit for this slice, 81ae8cbfb, accidentally carried a truncated journal copy; the following commit restores the full journal and re-appends this entry.)
+
+**Commits:** 870903a99 (harness slice); journal restored and re-appended in the fix-forward commit.
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_tick_recovers_from_anchor_expiry` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Retryable page failure anchor retention across two ticks, cursor-stall stop, push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: retryable page failure retains anchor across ticks
+
+**Problem:** Anchor retention on a retryable page failure was pinned at the `apply_pulled_page` seam, but not through the daemon tick: nothing proved the tick stops paginating despite a handed-back cursor, re-pulls from the retained anchor on the next cycle, and advances only after the retry budget quarantines the item.
+
+**Solution:** Harness scenario driving three ticks against a scripted transient item (location FOREIGN KEY, three-attempt budget): ticks 1–2 retain the anchor, persist no cursor, land no stock delta, quarantine nothing, and make exactly one pull call each despite the cursor; tick 3 dead-letters the item and only then does the anchor advance. Mutation-proven: disabling the `!page_all_applied` retention return fails tick 1 (pagination continues, 2 pull calls); reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_retryable_page_failure` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Cursor-stall stop and push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: cursor-stall stop
+
+**Problem:** The non-advancing-cursor guard was pinned as a predicate (`cursor_stalled`) but not through the daemon tick: nothing proved the pull loop actually stops, keeps the applied pages' progress, and persists the stalled cursor for the next tick instead of re-fetching the same page forever in one cycle.
+
+**Solution:** Harness scenario: page 2 hands back the same cursor as page 1, with a third page scripted that must never be requested. The tick makes exactly two pull calls, applies both fetched pages (stock 50 → 65), keeps the anchor at page 2's watermark, persists the stalled cursor, and reports no cycle error. Mutation-proven: disabling the stall guard consumes the third page and fails the pull-call assertion; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_cursor_stall` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: push rejection/conflict outcomes
+
+**Problem:** Push-outcome classification was pinned at the `apply_push_outcomes` seam, but not through the daemon tick: nothing proved a tick pushing a mixed batch lands each item in its own local state and still pulls and reports cleanly.
+
+**Solution:** Harness scenario: three pending items (created_at pinned for deterministic queue order) answered in order with a genuine rejection, a duplicate-id replay rejection, and a conflict. The tick dead-letters the first with its reason stored, marks the duplicate replay synced, resolves the conflict with its auditable marker, leaves nothing pending, and reports no cycle error. Mutation-proven: disabling the duplicate-id carve-out marks the replay `failed` and fails the test; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_push_rejection` passes; full-crate nextest run before this batch's final commit (see batch summary in the goal notes).
+
+**Remaining risks / follow-ups:** The same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end.

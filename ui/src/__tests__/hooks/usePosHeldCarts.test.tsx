@@ -1162,3 +1162,101 @@ describe('usePosHeldCarts — open-bills workspace gate', () => {
     expect(onRestoreDeductionLocation).toHaveBeenCalledWith('loc-kitchen-storage');
   });
 });
+
+describe('usePosHeldCarts — the parked tab carries the quoted total', () => {
+  const addToast = vi.fn();
+  const noop = vi.fn();
+  const l10nRef = {
+    current: { getString: (id: string) => `«${id}»` },
+  } as unknown as UsePosHeldCartsParams['l10nRef'];
+
+  function params(overrides: Partial<UsePosHeldCartsParams> = {}): UsePosHeldCartsParams {
+    return {
+      sessionToken: 'tok',
+      addToast: addToast as unknown as UsePosHeldCartsParams['addToast'],
+      l10nRef,
+      activeShift: null,
+      lines: [],
+      subtotal: null,
+      discountPercent: 0,
+      discountLabel: '',
+      resetCart: noop,
+      setAppliedPromotions: noop,
+      setLines: noop,
+      setDiscount: noop,
+      setTableNumber: noop,
+      setCustomerName: noop,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useWorkspaceScope).mockReturnValue({ storeId: 's', instanceId: 'i', typeKey: 'restaurant-pos' });
+  });
+
+  // ── The tab must be parked at the figure the cart quotes ─────────────
+  //
+  // OPEN-BILL-TOTAL-PRE-DISCOUNT-01: `handleOpenBill` stamped `subtotal.minor_units`
+  // — the PRE-discount line sum — into the tab's `total_minor`, while the cart footer
+  // quotes the discounted total plus an exclusive tax. A 10% discount on 400.00 with
+  // 10.00 of tax therefore parked a tab whose badge, Open Bills row and floor-plan bill
+  // all read 400.00 for a cart the till would charge 370.00.
+  //
+  // `payableTotalRef` is the screen's own figure (PosScreen computes it once, for the
+  // footer, the printed bill and the payment modal), so the hook stamps what was
+  // QUOTED instead of re-deriving a number that could disagree with it.
+  it('parks the payable total the footer quotes, not the pre-discount line sum', async () => {
+    const { holdCartScoped } = await import('@/api/sales');
+
+    const { result } = renderHook(() =>
+      usePosHeldCarts(
+        params({
+          activeShift: { id: 'sh-1' } as never,
+          subtotal: { minor_units: 400, currency: 'USD' },
+          discountPercent: 10,
+          discountLabel: 'Staff',
+          lines: [{ id: 'line-1' as never, sku: 'ITEM-001' as never, name: 'Test Item', qty: 1, unit_price: { minor_units: 400, currency: 'USD' } }],
+          payableTotalRef: { current: { total: { minor_units: 370, currency: 'USD' }, includedTaxMinor: 10 } },
+        } as Partial<UsePosHeldCartsParams>),
+      ),
+    );
+
+    await act(async () => {
+      await result.current.handleOpenBill();
+    });
+
+    const args = vi.mocked(holdCartScoped).mock.calls.at(-1)![1] as {
+      total_minor: number;
+      currency: string;
+      cart_data: string;
+    };
+    expect(args.total_minor, 'the tab recorded the pre-discount subtotal').toBe(370);
+    expect(args.currency).toBe('USD');
+    // The tax is INSIDE that figure, and it cannot be re-derived from the lines (the
+    // store's rate is not in cart_data), so it has to travel with the record or the
+    // floor-plan bill has no tax row to print.
+    expect(JSON.parse(args.cart_data).includedTaxMinor).toBe(10);
+  });
+
+  it('falls back to the subtotal when the screen has no payable figure yet', async () => {
+    const { holdCartScoped } = await import('@/api/sales');
+
+    const { result } = renderHook(() =>
+      usePosHeldCarts(
+        params({
+          activeShift: { id: 'sh-1' } as never,
+          subtotal: { minor_units: 400, currency: 'USD' },
+          lines: [{ id: 'line-1' as never, sku: 'ITEM-001' as never, name: 'Test Item', qty: 1, unit_price: { minor_units: 400, currency: 'USD' } }],
+        }),
+      ),
+    );
+
+    await act(async () => {
+      await result.current.handleOpenBill();
+    });
+
+    const args = vi.mocked(holdCartScoped).mock.calls.at(-1)![1] as { total_minor: number };
+    expect(args.total_minor).toBe(400);
+  });
+});

@@ -18,7 +18,7 @@ use crate::workspace_type::{ADMIN, INVENTORY, RESTAURANT_POS, STORE_POS, WAREHOU
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubscriptionTier {
-    /// Free forever — 3-month sales history, 1 store, 1 register, no warehouse workspace, offline-only.
+    /// Free forever — 3-month sales history, 1 store, 1 register, dynamic QRIS, no warehouse workspace, offline-only.
     Free,
     /// 1-Time Perpetual License — 1 store, 1 register, no warehouse workspace, offline-first.
     ///
@@ -28,9 +28,9 @@ pub enum SubscriptionTier {
         note = "legacy perpetual license — kept only for database back-compat; do not use for new code"
     )]
     OneTime,
-    /// Plus SaaS — 1 store, 2 registers, QRIS, cloud sync, Daily Sales Dashboard.
+    /// Plus SaaS — 1 store, 2 registers, cloud sync, Daily Sales Dashboard.
     Plus,
-    /// Pro SaaS — 2 stores, 5 registers/store, analytics + KDS, Stripe + QRIS.
+    /// Pro SaaS — 2 stores, 5 registers/store, analytics + KDS, Stripe.
     Pro,
     /// Premium — 5 stores, unlimited registers/warehouses, loyalty program, Lua engine, priority support.
     Premium,
@@ -214,11 +214,15 @@ impl SubscriptionTier {
     }
 
     /// Whether this tier supports dynamic QRIS payment processing (Midtrans).
+    ///
+    /// Every tier does, including Free and the legacy OneTime tier: the owner
+    /// ruled dynamic QRIS available on Free on 2026-09-29, matching the
+    /// published pricing matrix. This is the tier answer only — lifecycle and
+    /// fail-closed handling live in
+    /// [`Entitlements::supports_qris`](crate::entitlements::Entitlements::supports_qris),
+    /// so an unreadable or expired subscription still does not grant it.
     pub fn supports_qris(&self) -> bool {
-        match self {
-            Self::Free | Self::OneTime => false,
-            Self::Plus | Self::Pro | Self::Premium | Self::Enterprise => true,
-        }
+        true
     }
 
     /// Whether this tier supports Stripe credit/debit card processing.

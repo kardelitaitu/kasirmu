@@ -4,6 +4,7 @@ import { formatMoney } from '@/types/domain';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { requiredLocalized } from '@/components';
 import { animDuration } from '@/utils/animation';
+import { modifierGroupUnsatisfiable } from '@/utils/modifierBounds';
 import './ItemModifierModal.css';
 
 // ── Types ─────────────────────────────────────────────────────────────
@@ -308,6 +309,15 @@ export default function ItemModifierModal({
               const selectionCount = selectedIds.size;
               const isValid = isGroupValid(group, selections);
               const isMaxMet = selectionCount >= group.maxSelections;
+              // A group saved by an older build can demand more choices than it offers
+              // (the menu editor now prevents that). No click can satisfy it, so the
+              // Add button stays off — and the cashier is owed the reason rather than
+              // a control that silently never enables.
+              const impossible = modifierGroupUnsatisfiable({
+                minSelections: group.minSelections,
+                maxSelections: group.maxSelections,
+                optionCount: group.modifiers.length,
+              });
 
               return (
                 <fieldset key={group.id} className="modifier-group">
@@ -323,6 +333,24 @@ export default function ItemModifierModal({
                         : `${selectionCount}/${group.maxSelections}`}
                     </span>
                   </legend>
+                  {impossible && (
+                    <p
+                      className="modifier-group-impossible"
+                      role="alert"
+                      data-testid={`modifier-group-impossible-${group.id}`}
+                    >
+                      <Localized
+                        id="modifier-group-impossible"
+                        vars={{
+                          group: group.name,
+                          min: group.minSelections,
+                          available: group.modifiers.length,
+                        }}
+                      >
+                        <span>{`${group.name} needs ${group.minSelections} choices but only ${group.modifiers.length} are available.`}</span>
+                      </Localized>
+                    </p>
+                  )}
                   <div
                     className="modifier-options"
                     role="group"

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { requiredLocalized } from '@/components';
 import { Localized, useLocalization } from '@fluent/react';
 import { exportDailySummaryScoped, type DailySummaryRow } from '@/api/sales';
@@ -8,6 +8,9 @@ import { Skeleton } from '@/components/Skeleton';
 import TierLockedFeature from '@/components/TierLockedFeature';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { useStoreDay } from '@/hooks/useStoreDay';
 /**
  * Daily Total Widget — shows revenue, sales count, and item count
  * for the current day. Registered with the WidgetRegistry so it
@@ -27,10 +30,20 @@ export default function DailyTotalWidget() {
   const { caps } = useSubscription();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // DASHBOARD-ZERO-DAY-USD-01: the zero-day branch below used to stamp a hardcoded
+  // 'USD' on an empty day, so every IDR store opened each morning to
+  // 'Daily Total: $ 0,00'. A zero is still this store's money — read the store's own
+  // currency (optional context, so a preview outside the provider still renders).
+  const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
   // `null` = the read never answered; `[]` = the ANSWER that nothing was sold. They used
   // to be the same value, and this widget renders a money KPI — so a failed export
   // printed "… 0" as the day's revenue, the single most load-bearing number on the
   // dashboard. `failed` carries the third state to the render below.
+  // This read has NO date argument: the backend answers for ITS current store day.
+  // So the only way the tile can stop showing yesterday is to ask again when the
+  // store's day turns over — see useStoreDay.
+  const storeTz = useStoreTimezone();
+  const storeDay = useStoreDay(storeTz);
   const [summary, setSummary] = useState<DailySummaryRow[]>([]);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -50,6 +63,15 @@ export default function DailyTotalWidget() {
   }, [sessionToken]);
 
   useEffect(() => { load(); }, [load]);
+
+  // A NEW STORE DAY IS A REFETCH TRIGGER, not an input: the read above names no date,
+  // so the day cannot be passed to it — it can only invalidate the answer.
+  const lastDayRef = useRef(storeDay);
+  useEffect(() => {
+    if (lastDayRef.current === storeDay) return;
+    lastDayRef.current = storeDay;
+    void load();
+  }, [storeDay, load]);
 
   // One total per currency. `summary` holds one row per sale, each with its OWN
   // currency, so `reduce` into a single number and stamping it with the first
@@ -127,9 +149,14 @@ export default function DailyTotalWidget() {
             <h3 className="reporting-widget-title">Daily Summary</h3>
           </Localized>
         </div>
-        <p className="reporting-widget-error" role="alert">
-          Could not load today&apos;s figures.
-        </p>
+        {/* Keyed, like every other failure sentence in the app: this one shipped as
+            hardcoded English and check-hardcoded-copy.py could not see it, since its
+            TEXT_RE only matches copy that starts on the same line as the opening tag. */}
+        <Localized id="sales-dashboard-daily-failed">
+          <p className="reporting-widget-error" role="alert">
+            Could not load today&apos;s figures.
+          </p>
+        </Localized>
       </div>
     );
   }
@@ -147,7 +174,7 @@ export default function DailyTotalWidget() {
             <span className="reporting-widget-kpi-label">Daily Total</span>
           </Localized>
           <span className="reporting-widget-kpi-value reporting-widget-kpi-value--primary">
-            {dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, 'USD')}
+            {dailyTotals.length > 0 ? joinPerCurrency(dailyTotals, formatTotal) : formatTotal(0, storeCurrency)}
           </span>
         </div>
         <div className="reporting-widget-kpi">

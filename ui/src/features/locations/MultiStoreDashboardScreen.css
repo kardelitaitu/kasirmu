@@ -49,6 +49,20 @@
   margin-bottom: var(--space-6);
 }
 
+/* The tablet keeps this dashboard's read-only view but not topology authoring, so
+   it states where location setup runs instead of offering a button that opens a
+   notice. Muted, one line, above the store cards. */
+.multi-store-topology-notice {
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  /* No fallback: --color-bg-subtle is defined in every theme block, so a tail
+     here can never render (themeTokenCompliance's frozen-tail rule). */
+  background: var(--color-bg-subtle);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-sm);
+}
+
 .multi-store-dashboard-title {
   font-size: var(--text-2xl);
   font-weight: var(--font-weight-bold);

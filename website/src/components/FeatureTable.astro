@@ -64,7 +64,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
 ---
 
 <section aria-labelledby="plan-comparison">
-  <h2 id="plan-comparison" class="text-center text-2xl font-bold">{comparisonLabel}</h2>
+  <h2 id="plan-comparison" class="text-center text-2xl font-bold tracking-tight sm:text-3xl">{comparisonLabel}</h2>
 
   <div
     class="mt-6 overflow-x-auto rounded-2xl border border-ink/10 bg-surface"
@@ -110,7 +110,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
       <tbody>
         {
           rows.map((row) => (
-            <tr>
+            <tr class="transition-colors hover:bg-ink/[0.02]">
               <th
                 scope="row"
                 class="sticky left-0 z-10 border-b border-ink/5 bg-surface px-5 py-4 text-left align-top text-sm font-normal text-muted"
@@ -141,7 +141,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
                       </>
                     )
                   ) : (
-                    <span class="font-medium text-ink">{row.values[c.tierKey]}</span>
+                    <span class="font-medium tabular-nums text-ink">{typeof row.values[c.tierKey] === 'number' ? new Intl.NumberFormat(locale === 'id' ? 'id-ID' : 'en-US').format(row.values[c.tierKey] as number) : row.values[c.tierKey]}</span>
                   )}
                 </td>
               ))}
@@ -174,7 +174,8 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
                 </span>
                 <span class="mt-1 block text-xs text-muted">
                   {c.currency}
-                  {BILLED_TIERS.has(c.tierKey) && ` · ${t(locale, 'pricingPage.twoMonthsFree')}`}
+                  {BILLED_TIERS.has(c.tierKey) &&
+                    ` · ${c.prices.yearly.price}${c.prices.yearly.period} · ${t(locale, 'pricingPage.twoMonthsFree')}`}
                 </span>
               </td>
             ))

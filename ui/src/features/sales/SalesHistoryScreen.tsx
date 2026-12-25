@@ -25,6 +25,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
 import { buildCsv } from '@/features/reports/csv';
 import { readBackDiscountMinor } from './payment/completedSale';
+import { storeDayOf } from './eodReportRows';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Badge } from '@/components/Badge';
@@ -41,6 +42,7 @@ import Tooltip from '@/app/Tooltip';
 import { NoSalesIcon, NotFoundIcon } from '@/components/EmptyStateIllustrations';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from './eodReportRows';
 import { isoToday } from '@/features/analytics/analytics-data';
 import RefundModal from './RefundModal';
 import './SalesHistoryScreen.css';
@@ -120,9 +122,19 @@ interface SwipeableOrderRowProps {
   onView: (id: string) => void;
   onVoid: (sale: SaleListItem) => void;
   cashierName: string;
+  storeTz: string | null;
+  numLocale: string;
 }
 
-function SwipeableOrderRow({ sale, canVoid, onView, onVoid, cashierName }: SwipeableOrderRowProps) {
+function SwipeableOrderRow({
+  sale,
+  canVoid,
+  onView,
+  onVoid,
+  cashierName,
+  storeTz,
+  numLocale,
+}: SwipeableOrderRowProps) {
   const { l10n } = useLocalization();
   const [revealed, setRevealed] = useState(false);
   const swipe = useSwipe({
@@ -180,7 +192,7 @@ function SwipeableOrderRow({ sale, canVoid, onView, onVoid, cashierName }: Swipe
           </Tooltip>
         )}
       </td>
-      <td>{new Date(sale.createdAt).toLocaleString()}</td>
+      <td>{formatStoreTimestamp(sale.createdAt, storeTz, numLocale)}</td>
       <td className="sales-history-cell-total">{formatMoney(sale.total)}</td>
       <td>{sale.lineCount}</td>
       <td>
@@ -264,6 +276,21 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [sales, setSales] = useState<SaleListItem[]>([]);
   /** C1.2: the backend capped this list to the tier's history window. */
   const [salesHistoryCapped, setSalesHistoryCapped] = useState(false);
+  /**
+   * TRUE when the read may have been cut off at `SALES_FETCH_LIMIT`.
+   *
+   * The bridge answers the NEWEST `limit` rows inside the tier window
+   * (crates/kasirmu-core/src/db/sales_crud.rs:466-488 — `ORDER BY created_at DESC, id DESC
+   * LIMIT n`), and this screen filters, sorts, paginates and EXPORTS that one array, so an
+   * over-ceiling store gets a count, a filter result and a CSV that all describe a truncated
+   * set while reading as complete. `salesHistoryCapped` cannot stand in for it: that flag
+   * reports the tier's DATE window, which is why the teaser above stays silent here.
+   *
+   * `>=` rather than `>` because a full page cannot be told apart from a truncated one
+   * without one extra row, and the honest direction is to say so when the ceiling was
+   * reached at all.
+   */
+  const salesTruncated = sales.length >= SALES_FETCH_LIMIT;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [staff, setStaff] = useState<StaffMemberDto[]>([]);
@@ -321,6 +348,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const { sessionToken } = useWorkspace();
   // The store's REP-03 calendar for the export's filename — see the day it names below.
   const storeTz = useStoreTimezone(sessionToken);
+  // Instant formatting follows the active Fluent locale AND the store's zone: a bare
+  // toLocaleString() read the DEVICE zone, so the same sale printed a different wall
+  // clock on every machine that exported it (r95).
+  const numLocale = [...l10n.bundles][0]?.locales?.[0] ?? 'en-US';
   // ── Per-line cost / margin (HPP) for the open sale detail ──
   const [lineMargins, setLineMargins] = useState<SaleLineMarginDto[]>([]);
   // The same three-way split `refundsUnknown` makes above, and the same reason it
@@ -532,18 +563,18 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       // Cashier filter.
       if (cashierFilter && s.userId !== cashierFilter) return false;
 
-      // Date range filter.
+      // Date range filter, on the STORE's calendar. Both bounds are YYYY-MM-DD days
+      // picked in the filter, so the comparison belongs on the store's day rather
+      // than on an instant: 'new Date('2026-07-08')' is UTC midnight, which in a
+      // +07:00 store is 07:00 local, so every sale rung between the store's midnight
+      // and 07:00 fell outside a range that named its own day (and the upper bound,
+      // pushed to the LOCAL end of day, was already store-anchored: the two halves
+      // disagreed about which calendar they were on). 'storeDayOf' is the helper the
+      // printed report and the export filename were pinned to in rounds 54/55.
       if (dateFrom || dateTo) {
-        const saleDate = new Date(s.createdAt);
-        if (dateFrom) {
-          const from = new Date(dateFrom);
-          if (saleDate < from) return false;
-        }
-        if (dateTo) {
-          const to = new Date(dateTo);
-          to.setHours(23, 59, 59, 999);
-          if (saleDate > to) return false;
-        }
+        const saleDay = storeDayOf(new Date(s.createdAt), storeTz);
+        if (dateFrom && saleDay < dateFrom) return false;
+        if (dateTo && saleDay > dateTo) return false;
       }
 
       return true;
@@ -564,7 +595,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
     });
 
     return filtered;
-  }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc]);
+  }, [sales, searchQuery, statusFilter, cashierFilter, dateFrom, dateTo, sortKey, sortAsc, storeTz]);
 
   // ── Pagination slice ────────────────────────────────────────────
   const totalPages = Math.max(1, Math.ceil(filteredSales.length / pageSize));
@@ -1044,7 +1075,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         const margins = marginData.ok ? marginData.value : [];
         const context = [
           s.id,
-          new Date(s.createdAt).toLocaleString(),
+          formatStoreTimestamp(s.createdAt, storeTz, numLocale),
           formatMoney(s.total),
           String(s.lineCount),
           s.status,
@@ -1093,7 +1124,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
       csvExportExportingRef.current = false;
       setCsvExporting(false);
     }
-  }, [filteredSales, cashierName, l10n, sessionToken, addToast, storeTz]);
+  }, [filteredSales, cashierName, l10n, sessionToken, addToast, storeTz, numLocale]);
 
   // ── Focus trap refs ───────────────────────────────
   const voidPanelRef = useRef<HTMLDivElement>(null);
@@ -1185,6 +1216,20 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           </Button>
         </div>
       </div>
+
+      {/* The FETCH ceiling — deliberately not folded into the tier teaser, which
+          reports the date window instead. Both can be true at once, and only this one
+          means "the list on screen is short". */}
+      {!loading && salesTruncated && (
+        <p className="sales-history-truncated" data-testid="sales-history-truncated" role="status">
+          <Localized id="sales-history-truncated-note" vars={{ limit: SALES_FETCH_LIMIT }}>
+            <span>
+              Only the most recent {SALES_FETCH_LIMIT} sales are loaded. Older sales are not
+              shown, so the filters and the CSV export cover these rows only.
+            </span>
+          </Localized>
+        </p>
+      )}
 
       {/* ── Filter bar ──────────────────────────────────────────── */}
       <Localized id="sales-history-filter-aria" attrs={{ 'aria-label': true }}>
@@ -1553,6 +1598,8 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                   onView={openDetail}
                   onVoid={handleOpenVoid}
                   cashierName={cashierName(s.userId)}
+                  storeTz={storeTz}
+                  numLocale={numLocale}
                 />
               ))}
 </tbody>
@@ -1731,14 +1778,18 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
               </button>
             </div>
             <div className="sales-history-modal-body">
-              <p className="sales-history-stamp-desc">
-                Masukkan 13-digit Nomor Seri Faktur Pajak (NSFP) yang diterbitkan oleh DJP Coretax untuk transaksi ini.
-              </p>
+              <Localized id="sales-history-stamp-nsfp-desc">
+                <p className="sales-history-stamp-desc">
+                  Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
+                </p>
+              </Localized>
 
               <div className="sales-history-stamp-field">
-                <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
-                  Kode Transaksi (PER-11/PJ/2025)
-                </label>
+                <Localized id="sales-history-stamp-kode-label">
+                  <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
+                    Transaction Code (PER-11/PJ/2025)
+                  </label>
+                </Localized>
                 <select
                   id="stamp-kode-transaksi"
                   className="sales-history-stamp-select"
@@ -1882,7 +1933,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     <Localized id="sales-history-detail-date">
                       <strong><span>Date:</span></strong>
                     </Localized>
-                    {' '}{new Date(detail.createdAt).toLocaleString()}
+                    {' '}{formatStoreTimestamp(detail.createdAt, storeTz, numLocale)}
                   </div>
                   <div>
                     <Localized id="sales-history-detail-status">
@@ -2237,7 +2288,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                     {refunds.map((rf) => (
                       <div key={rf.id} className="sales-history-refund-item">
                         <div className="sales-history-refund-meta">
-                          <span>{new Date(rf.createdAt).toLocaleString()}</span>
+                          <span>{formatStoreTimestamp(rf.createdAt, storeTz, numLocale)}</span>
                           <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
                         </div>
                         <div className="sales-history-refund-reason">{rf.reason}</div>

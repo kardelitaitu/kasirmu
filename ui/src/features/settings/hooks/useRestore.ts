@@ -36,6 +36,7 @@ import {
   type RestoreStatus,
 } from '@/api/data';
 import { isTabletShell } from '@/utils/shellKind';
+import { errorDetail, parseAppError } from '@/utils/app-error';
 
 /** Everything the restore tab renders. */
 export interface RestoreState {
@@ -224,16 +225,39 @@ export function useRestore({ sessionToken, open }: {
       }));
       addToast({ message: l10n.getString('data-mgmt-toast-restore-success'), type: 'success' });
       refresh();
-    } catch {
-      // One generic failure message. The bridge refuses a mismatch, an
-      // unusable candidate and a candidate with no store name with DIFFERENT
-      // errors, but its mismatch text deliberately names no expected value;
-      // surface the field-level copy for the mismatch and the generic toast
-      // otherwise. Keeping the typed input on screen lets the operator correct
-      // it without reopening the dialog.
+    } catch (err) {
+      // ONLY THE CONFIRMATION BARRIER IS ABOUT THE NAME (RESTORE-REFUSAL-BLAMES-THE-NAME-01).
+      // restore.rs refuses a mismatch, a corrupt candidate, a candidate with no store
+      // name, a path outside the store, insufficient disk space and a lost permission
+      // with DIFFERENT errors — but this catch used to toast the store-name copy for
+      // every one of them. An operator who copied the name from the candidate was then
+      // told to fix the one field that was right, and retried it forever while the real
+      // cause (a full disk, a dead candidate) went unread.
+      //
+      // The barrier's refusal is the only message that names it, and it deliberately
+      // names no EXPECTED value, so matching it neither leaks the answer nor depends on
+      // the candidate. Everything else gets the neutral copy, with the diagnostic detail
+      // attached so the true cause is still one tap away.
       submitPendingRef.current = false;
       setRestore((prev) => ({ ...prev, submitting: false }));
-      addToast({ message: l10n.getString('data-mgmt-toast-restore-store-mismatch'), type: 'error' });
+      const typed = parseAppError(err);
+      const raw =
+        typed && 'message' in typed && typeof typed.message === 'string'
+          ? typed.message
+          : err instanceof Error
+            ? err.message
+            : '';
+      const isNameMismatch = raw.includes('does not match the name the candidate carries');
+      const detail = errorDetail(err);
+      addToast({
+        message: l10n.getString(
+          isNameMismatch ? 'data-mgmt-toast-restore-store-mismatch' : 'data-mgmt-toast-restore-refused',
+        ),
+        type: 'error',
+        ...(detail ? { detail } : {}),
+      });
+      // The typed name stays on screen either way, so a real mismatch can be corrected
+      // without reopening the dialog.
     }
   }, [addToast, l10n, refresh, restore.confirmName, restore.confirming, sessionToken]);
 

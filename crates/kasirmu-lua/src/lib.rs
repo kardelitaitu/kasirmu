@@ -21,6 +21,13 @@ next: none — crate stable | perf: N/A
 //!   (read-only); `os.execute`, `os.remove`, `os.rename`, `os.exit` are nil
 //! - **Allowed**: safe `math`, `string`, `table`, `pairs`, `ipairs`,
 //!   `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`
+//! - **Read-only shared libraries**: `string`, `table`, `math`, `utf8`,
+//!   and the restricted `os` are read-only proxies. Every plugin
+//!   resolves the same library tables through its `_ENV` chain
+//!   (PLG-04), so a writable table would let one plugin rewrite
+//!   another plugin's standard library. `getmetatable`/`setmetatable`
+//!   stay available for plugin-local tables; the string metatable
+//!   and each plugin env's metatable are protected.
 //! - **Instruction limit**: scripts are aborted after 100 000 Lua
 //!   instructions to prevent infinite loops.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
@@ -54,6 +61,14 @@ const INSTRUCTION_LIMIT: u64 = 100_000;
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
+
+/// Maximum `calc_line_tax` rate in basis points (1_000_000 bps = 10,000%).
+///
+/// Mirrors `kasirmu-core`'s TAX-04 `MAX_TAX_RATE_BPS` bound on authored
+/// tax rates. Duplicated here rather than imported because this crate
+/// must not depend on the core store; the parse site is the only door a
+/// plugin rate passes through, so the bound is enforced there.
+const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -179,6 +194,62 @@ impl LuaRuntime {
             globals
                 .set("os", safe_os)
                 .map_err(|e| LuaError::Init(e.to_string()))?;
+
+            // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
+            // `__index` to these globals, so every plugin resolves
+            // `string`/`table`/`math`/`utf8`/`os` to the SAME tables:
+            // measured, plugin A assigning `string.format = evil`
+            // (or reaching the table via
+            // `getmetatable("").__index`) rewrote plugin B's standard
+            // library. A `__newindex` guard on the real tables would
+            // not stop that — it only fires for ABSENT keys, and
+            // `format` already exists — so each library is replaced
+            // by an empty read-only proxy whose `__index` is the real
+            // table. The proxy metatable is protected
+            // (`__metatable`), so `getmetatable` cannot hand back the
+            // real table, and `__pairs` iterates through a closure
+            // because the stock iterator state IS the real table.
+            // The string metatable's `__index` is repointed at the
+            // proxy (so `("x"):upper()` still resolves) and protected
+            // the same way. `getmetatable`/`setmetatable` themselves
+            // stay available: plugin-local tables are a legitimate
+            // pattern, and every shared table a plugin can reach is
+            // now either a proxy or protected.
+            lua.load(
+                r#"
+                local next, error = next, error
+                local setmetatable, getmetatable = setmetatable, getmetatable
+                local function readonly(real)
+                    local proxy = {}
+                    setmetatable(proxy, {
+                        __index = real,
+                        __newindex = function()
+                            error("attempt to modify a read-only sandbox library table")
+                        end,
+                        __metatable = "protected",
+                        __pairs = function()
+                            local key
+                            return function()
+                                local value
+                                key, value = next(real, key)
+                                return key, value
+                            end
+                        end,
+                    })
+                    return proxy
+                end
+                string = readonly(string)
+                table = readonly(table)
+                math = readonly(math)
+                utf8 = readonly(utf8)
+                os = readonly(os)
+                local string_mt = getmetatable("")
+                string_mt.__index = string
+                string_mt.__metatable = "protected"
+                "#,
+            )
+            .exec()
+            .map_err(|e| LuaError::Init(e.to_string()))?;
         }
 
         // Instruction limit hook: interrupts scripts after INSTRUCTION_LIMIT operations
@@ -217,7 +288,24 @@ impl LuaRuntime {
     /// own `_ENV` table so plugins cannot overwrite one another's globals. The
     /// environment should chain `__index` to the sandboxed globals so standard
     /// libraries still resolve.
+    ///
+    /// The isolation contract is enforced here, at the crate boundary,
+    /// not left to the caller: `_G` is pointed at the plugin's own env
+    /// (otherwise `_G` resolves through the `__index` chain to the
+    /// shared globals, and `_G.validate_order = ...` hijacks the
+    /// global hook), and the env metatable is protected (otherwise
+    /// `getmetatable(_ENV).__index` hands the plugin the shared
+    /// globals table itself, and `setmetatable(_ENV, ...)` can break
+    /// the chain later loads in the same env rely on). Both were
+    /// measured escapes before this hardening.
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
+        env.set("_G", env.clone())
+            .map_err(|e| LuaError::Script(e.to_string()))?;
+        if let Some(env_mt) = env.get_metatable() {
+            env_mt
+                .set("__metatable", "protected")
+                .map_err(|e| LuaError::Script(e.to_string()))?;
+        }
         let sandbox_code = wrap_sandbox(code);
         self.lua
             .load(&sandbox_code)
@@ -368,26 +456,15 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook: mlua::Function = {
-            let globals = self.lua.globals();
-            match globals.get("validate_order") {
-                Ok(f) => f,
-                Err(_) => return Ok(Vec::new()),
-            }
+        let hook = match validation_hook(self.lua.globals().get("validate_order"))? {
+            Some(f) => f,
+            None => return Ok(Vec::new()),
         };
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 
     /// Call the `validate_order` hook defined in a specific environment.
@@ -400,32 +477,106 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook: mlua::Function = match env.get("validate_order") {
-            Ok(f) => f,
-            Err(_) => return Ok(Vec::new()),
+        let hook = match validation_hook(env.get("validate_order"))? {
+            Some(f) => f,
+            None => return Ok(Vec::new()),
         };
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 }
 
 // ── Parsers ──────────────────────────────────────────────────────────────
 
+/// Resolve the `validate_order` hook value to a callable, failing closed.
+///
+/// Absent or nil is legitimately "no hook" (`Ok(None)`). A DEFINED
+/// non-function is a plugin bug and must refuse (`Err`), exactly as a
+/// non-table return does in [`parse_validation_errors`]: the old
+/// `get::<Function>` shape mapped both to "no hook", so
+/// `validate_order = true` silently skipped validation. A lookup error
+/// (e.g. a hostile `__index` metamethod on a plugin environment) is
+/// likewise a refusal, not an absence. The pricing hooks deliberately
+/// keep the opposite default — a non-function there is fail-safe
+/// `None`, falling back to DB pricing.
+fn validation_hook(value: mlua::Result<mlua::Value>) -> Result<Option<mlua::Function>, LuaError> {
+    match value {
+        Ok(mlua::Value::Nil) => Ok(None),
+        Ok(mlua::Value::Function(f)) => Ok(Some(f)),
+        Ok(other) => Err(LuaError::Script(format!(
+            "validate_order must be a function, got {}",
+            other.type_name()
+        ))),
+        Err(e) => Err(LuaError::Script(e.to_string())),
+    }
+}
+
+/// Parse a `validate_order` hook return into its error list.
+///
+/// The documented contract is `string[]` — unlike `apply_discount` and
+/// `calc_line_tax`, nil is not a documented "nothing" return; an empty
+/// table is how a hook says the order is valid. A non-table return is
+/// therefore a plugin bug, and it must fail CLOSED: treating it as an
+/// empty list (the old shape) read garbage — a stray string, a boolean,
+/// a forgotten return — as "order is valid" and let checkout proceed,
+/// which is a validation bypass for exactly the hooks (age gates, house
+/// rules) merchants rely on to refuse a sale.
+///
+/// `Err(LuaError::Script)` is the shape callers already honour: the
+/// plugin manager propagates it with `?` and the bridge refuses the
+/// sale, as for a hook that raises. A synthetic validation entry would
+/// present a plugin bug to the cashier as a merchant rule instead.
+/// Non-string entries inside a table already error the same way via the
+/// typed `pairs()` read below.
+fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
+    match val {
+        mlua::Value::Table(tbl) => {
+            let mut errors = Vec::new();
+            for pair in tbl.pairs() {
+                let (_, val): (mlua::Value, String) =
+                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
+                errors.push(val);
+            }
+            Ok(errors)
+        }
+        other => Err(LuaError::Script(format!(
+            "validate_order must return a table of error strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// Read a required integer field with NO mlua coercion.
+///
+/// `tbl.get::<i64>(key)` coerces: `"100"` reads as 100 and `99.9`
+/// truncates to 99 (both measured), so a plugin bug silently became a
+/// money value at the parse site. Only a Lua integer, or a float with
+/// an integral value (Lua division yields floats — `100 / 10` is
+/// `10.0` — and plugins compute percents/rates that way), counts;
+/// strings, booleans, non-integral floats, and absence are `None`,
+/// dropping the whole pricing result fail-safe.
+fn strict_i64_field(tbl: &mlua::Table, key: &str) -> Option<i64> {
+    match tbl.get::<_, mlua::Value>(key).ok()? {
+        mlua::Value::Integer(i) => Some(i),
+        mlua::Value::Number(f)
+            if f.is_finite()
+                && f.fract() == 0.0
+                && f >= i64::MIN as f64
+                && f < 9.223_372_036_854_776e18 =>
+        {
+            Some(f as i64)
+        }
+        _ => None,
+    }
+}
+
 fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
     match val {
         mlua::Value::Table(tbl) => {
-            let percent: i64 = tbl.get("percent").ok()?;
+            let percent: i64 = strict_i64_field(&tbl, "percent")?;
             // LUA-2 fix: validate the 0–100 range at the parse site so
             // every caller (legacy global hook, per-env hook) shares the
             // contract the kasirmu-plugin manager already enforced (P0-5).
@@ -455,7 +606,17 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
 fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
     match val {
         mlua::Value::Table(tbl) => {
-            let rate_bps: i64 = tbl.get("rate_bps").ok()?;
+            let rate_bps: i64 = strict_i64_field(&tbl, "rate_bps")?;
+            // TAX-04 bound at the parse site, mirroring the discount
+            // percent range above: a rate outside `0..=MAX_TAX_RATE_BPS`
+            // is "no override" (None), so the line falls back to the
+            // DB-resolved rate. A negative rate would otherwise price
+            // negative tax (`-10_000` inclusive zeroes the
+            // `10_000 + rate_bps` divisor), and neither the plugin
+            // manager nor the bridge re-checks the range.
+            if !(0..=MAX_TAX_RATE_BPS).contains(&rate_bps) {
+                return None;
+            }
             // `is_inclusive` is REQUIRED. The key's PRESENCE is tested explicitly,
             // which is the only test that works here -- and the reason a first
             // attempt at this fix was a silent no-op.
@@ -481,10 +642,16 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
             // DB-resolved rate rather than being priced by a flag never stated.
-            if !tbl.contains_key("is_inclusive").ok()? {
-                return None;
-            }
-            let is_inclusive: bool = tbl.get("is_inclusive").ok()?;
+            // Strictly a boolean, for the same coercion reason as
+            // `strict_i64_field`: `get::<bool>` reads `"false"` and `0`
+            // as `true` (Lua truthiness, measured), flipping the tax
+            // divisor to the opposite of what the plugin stated. The
+            // explicit Value match also subsumes the presence test
+            // above: absent reads as nil, which is not a boolean.
+            let is_inclusive: bool = match tbl.get::<_, mlua::Value>("is_inclusive").ok()? {
+                mlua::Value::Boolean(b) => b,
+                _ => return None,
+            };
             Some(TaxOverride {
                 rate_bps,
                 is_inclusive,

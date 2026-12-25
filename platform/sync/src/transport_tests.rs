@@ -990,3 +990,26 @@ fn an_unversioned_snapshot_is_treated_as_v1_not_as_the_current_schema() {
         "the serde default must follow the legacy constant, not the current one"
     );
 }
+
+/// 401 classification decides the recovery path: expired invites a
+/// refresh, invalid means the credential itself is wrong. An unknown
+/// 401 body defaults to expired (the recoverable reading).
+#[test]
+fn classify_auth_401_matrix() {
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"token_expired"}"#),
+        crate::SyncError::AuthExpired
+    ));
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"invalid_token"}"#),
+        crate::SyncError::AuthInvalid
+    ));
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"missing_token"}"#),
+        crate::SyncError::AuthInvalid
+    ));
+    assert!(matches!(
+        super::classify_auth_401(""),
+        crate::SyncError::AuthExpired
+    ));
+}

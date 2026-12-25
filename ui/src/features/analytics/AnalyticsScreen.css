@@ -1191,6 +1191,17 @@
   background: var(--color-primary);
 }
 
+/* Two denominations cannot share a ranked list, so each group says which code
+   its bars are measured in. */
+.analytics-rank-currency {
+  display: block;
+  margin: var(--space-1) 0 var(--space-1);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+}
+
 .analytics-rank-value {
   color: var(--analytics-fg-secondary);
   font-weight: 600;

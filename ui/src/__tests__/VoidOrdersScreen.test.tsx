@@ -409,3 +409,58 @@ describe('VoidOrdersScreen', () => {
     });
   });
 });
+
+// ── Store-zone stamps ───────────────────────────────────────────────
+//
+// Round 96: this screen printed each request's createdAt with a bare
+// toLocaleString(), which reads the DEVICE's zone. A void request is matched
+// against a printed receipt and a shift, so the clock the manager reads here has
+// to be the store's own -- the same rule REP-03 pins for every report bucket.
+// The store is UTC and the host running this suite is +07:00 on purpose: a stamp
+// that goes back to the device calendar shows 5:00:00 PM here.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => 'UTC' }));
+
+describe('VoidOrdersScreen — the stamp is the store clock', () => {
+  it('prints a request time in the store zone, not the device zone', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
+    await waitFor(() => {
+      expect(screen.getByText(/ORD-001/)).toBeInTheDocument();
+    });
+    // sampleSales[0].createdAt is 2026-07-05T10:00:00Z.
+    expect(screen.getByText('7/5/2026, 10:00:00 AM')).toBeInTheDocument();
+    expect(screen.queryByText('7/5/2026, 5:00:00 PM')).toBeNull();
+  });
+});
+
+// ── The ceiling the screen asks the bridge for ────────────────────────
+//
+// `VOID_ORDERS_FETCH_LIMIT` is 500, and the list, the status chips and the search all
+// run over that array. The 'voided' chip is this screen's whole purpose, so with more
+// than 500 sales in the tier window a supervisor's void trail silently loses every
+// void older than the 500th sale — and 'No orders recorded yet' reads as an empty
+// database rather than an unloaded one.
+describe('VoidOrdersScreen — the fetch ceiling is disclosed', () => {
+  const atCeiling = (n: number) => Array.from({ length: n }, (_, i) => ({
+    id: 'ORD-' + String(i).padStart(3, '0'),
+    createdAt: '2026-07-05T10:00:00Z',
+    status: 'active',
+    total: { minor_units: 35000, currency: 'IDR' },
+    lineCount: 3,
+    paymentMethod: 'CASH',
+    userId: 'user-1',
+  }));
+
+  it('says so when the order list may be cut off at the ceiling', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(500), salesHistoryCapped: false });
+    await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
+    expect(await screen.findByTestId('void-orders-truncated')).toBeInTheDocument();
+  });
+
+  it('stays quiet below the ceiling, where the list IS the whole window', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(499), salesHistoryCapped: false });
+    await renderWithFluent(<VoidOrdersScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText(/ORD-000/)).toBeInTheDocument());
+    expect(screen.queryByTestId('void-orders-truncated')).toBeNull();
+  });
+});

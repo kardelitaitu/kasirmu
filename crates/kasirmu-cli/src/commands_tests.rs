@@ -160,6 +160,46 @@ fn sale_get_text_unit_column_names_its_currency() {
     );
 }
 
+/// CLI-SALE-GET-LINE-CURRENCY-MIXED-01: the `Unit` column names the
+/// currency of the LINE's own `unit_price`, not the sale's. A legacy or
+/// imported row whose line was priced in a different currency (sale USD,
+/// line EUR) printed `3.50 USD` — a converted amount that was never
+/// computed — while the stored line reads EUR. The `Total:` line stays the
+/// sale's currency.
+#[test]
+fn sale_get_text_unit_column_names_the_lines_own_currency() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES ('sale-mixed','u1','active',350,'cash','USD',1,350,0,
+                     '2026-12-22T11:00:00.000Z','2026-12-22T11:00:00.000Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+             VALUES ('l-mixed','sale-mixed','COFFEE',1,350,350,'EUR',0);",
+    )
+    .unwrap();
+    let store = make_store(&conn);
+    let sale = store.get_sale("sale-mixed").unwrap().unwrap();
+
+    let text = render_sale_get(&sale, "text").unwrap();
+    assert!(
+        text.contains("Total:        3.50 USD"),
+        "the sale total stays in the sale's currency: {text}"
+    );
+    let unit_line = text
+        .lines()
+        .find(|l| l.contains("COFFEE"))
+        .unwrap_or_else(|| panic!("line row missing from:\n{text}"));
+    assert!(
+        unit_line.contains("3.50 EUR"),
+        "the Unit column must name the line's own currency, got: {unit_line:?}"
+    );
+    assert!(
+        !unit_line.contains("USD"),
+        "the Unit column must not label a EUR line with the sale's USD: {unit_line:?}"
+    );
+}
+
 /// The JSON half of `sale get` keeps the serialized `Sale` shape; the text
 /// refinement changed nothing about it.
 #[test]
@@ -1201,6 +1241,98 @@ fn applied_migration_count_tracks_the_registry_from_zero() {
     );
 }
 
+/// CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
+/// that ran the whole migration chain into whatever SQLite file `--db`
+/// named. A foreign file with a `settings` table got 84 migrations applied
+/// (safe only by luck), and one with a `products(id, name)` table failed
+/// half-way with `no such column: category_id in CREATE INDEX …` after
+/// leaving partial kasir tables behind. A non-empty file with no ledger and
+/// missing core tables is now refused before anything is applied.
+#[test]
+fn migrate_refuses_a_foreign_sqlite_file_and_writes_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-foreign");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products(id TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO products VALUES ('x', 'Foreign');
+             CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');",
+        )
+        .unwrap();
+    }
+
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    let err = run_migrate(conn).expect_err("migrate must refuse a foreign SQLite file");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+    assert!(
+        !rendered.contains("category_id") && !rendered.contains("no such column"),
+        "the raw SQL chain must not be what the operator sees: {rendered}"
+    );
+
+    // No migration ran: no schema_migrations ledger was created, the foreign
+    // tables and rows are intact, and no pre-migration snapshot was written.
+    let check = Connection::open(&path).unwrap();
+    let ledger: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ledger, 0, "the refused migrate must create no ledger");
+    let tables: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused migrate must create no table");
+    let name: String = check
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
+    let product: String = check
+        .query_row("SELECT name FROM products WHERE id = 'x'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(product, "Foreign");
+    assert!(
+        !path.with_file_name("foreign.pre-migration.bak").exists(),
+        "the refused migrate must take no pre-migration snapshot"
+    );
+}
+
+/// A real store mid-upgrade (the ledger has rows, even though core tables may
+/// be incomplete after an interrupted run) must still be resumable by
+/// `migrate`; the foreign-file refusal is only for files with no ledger.
+#[test]
+fn migrate_still_runs_on_a_store_with_a_ledger() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-resume");
+    let path = dir.path().join("store.db");
+    let conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut Connection::open(&path).unwrap()).unwrap();
+    drop(conn);
+    let before = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    run_migrate(conn).expect("a migrated store must still run migrate (no-op)");
+    let after = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    assert_eq!(after, before, "a rerun applies nothing new");
+}
+
 // ── CLI-3: PHC pin-hash validation ────────────────────────────────
 
 #[test]
@@ -1838,6 +1970,91 @@ fn import_dry_run_still_opens_an_existing_unmigrated_file() {
         .expect("import --dry-run must still open an existing file; the schema guard is for non-dry-run import");
 }
 
+/// CLI-FOREIGN-SETTINGS-TABLE-01: a foreign SQLite file that happens to carry
+/// a table named `settings` (a common name in other apps) passed the old
+/// `settings`-only schema probe, and every read lane then died with a raw
+/// `no such table: products` / `no such table: sales` /
+/// `no such table: stock_movements` chain — the exact CLI-READ-UNMIGRATED-LANE-
+/// SCHEMA-01 symptom, narrowed to files that happen to have that one table.
+/// The guard now requires every core store table from the initial migration.
+#[test]
+fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-foreign-settings");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App', '2020-01-01');
+             CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+    }
+
+    let commands: Vec<Command> = vec![
+        Command::Product(ProductArgs {
+            action: ProductAction::List,
+        }),
+        Command::Sale(SaleArgs {
+            action: SaleAction::List {
+                format: "text".to_string(),
+            },
+        }),
+        Command::Customer(CustomerArgs {
+            action: CustomerAction::List,
+        }),
+        Command::ExportCsv {
+            kind: "daily-summary".to_string(),
+        },
+        Command::StockVariance(StockVarianceArgs {
+            min_difference: 1,
+            limit: 100,
+        }),
+    ];
+
+    for command in &commands {
+        let err = match super::open_for_command(command, path.to_str().unwrap()) {
+            Ok(_) => panic!(
+                "{} must refuse a foreign SQLite file with a settings table",
+                command_label(command)
+            ),
+            Err(e) => e,
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("not a migrated kasir.mu store")
+                && msg.contains("missing core table(s)")
+                && msg.contains("products"),
+            "{}: refusal must name the missing core schema: {msg}",
+            command_label(command)
+        );
+        assert!(
+            !msg.contains("database error: no such table") && !msg.contains("Error code 1"),
+            "{}: the raw SQL chain must not be what the operator sees: {msg}",
+            command_label(command)
+        );
+    }
+
+    // The foreign database is untouched apart from the WAL pragma.
+    let conn = Connection::open(&path).unwrap();
+    let value: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, "Other App");
+    let kasir_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('products','sales','stock_movements')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kasir_tables, 0, "the refusal must create no kasir table");
+}
+
 /// CLI-READ-UNMIGRATED-LANE-SCHEMA-01 (second half): a file that is not a
 /// SQLite database at all used to die at `enabling WAL` with the raw rusqlite
 /// chain "file is not a database / Error code 26". Name the file and the real
@@ -2294,6 +2511,155 @@ fn init_db_refuses_to_reseed_an_already_initialised_store() {
     );
 }
 
+/// CLI-INITDB-RESEEDS-DATA-STORE-01: the "already initialised" guard only
+/// looked at `setup_complete` and `store.name` — the two markers init-db
+/// itself sets. A store carrying business data but neither marker (measured:
+/// a `seed-demo` store with 65 products, 64 IDR sales, currency.default IDR,
+/// no store name, setup_complete unset) passed the guard and `init-db`
+/// printed "database initialised successfully" after silently re-denominating
+/// it: currency.default IDR -> USD, store.name -> "My Store". Later product
+/// and customer creates read currency.default, pricing new stock 100x off.
+#[test]
+fn init_db_refuses_a_seed_demo_store_and_keeps_its_currency() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-initdb-data-store");
+    let path = dir.path().join("demo.db");
+    let mut conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let seed_args = crate::cli::SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 1,
+    };
+    crate::seed_demo::run_seed_demo(&conn, &seed_args).expect("seed-demo must seed the store");
+    let before_currency = kasirmu_core::Settings::get_default_currency(&conn).unwrap();
+    assert_eq!(
+        before_currency.as_deref(),
+        Some("IDR"),
+        "precondition: the demo store is in IDR"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+        None,
+        "precondition: no store name set (the marker guard alone does not catch it)"
+    );
+
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let err = run_init_db(&mut conn, &args).expect_err("init-db must refuse a store holding data");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("already holds data") && rendered.contains("products:"),
+        "the refusal must say the store holds data and name a table: {rendered}"
+    );
+    assert!(
+        rendered.contains("currency.default") && rendered.contains("My Store"),
+        "the refusal must say what would have been overwritten: {rendered}"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_default_currency(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused init-db must leave the live currency untouched"
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn).unwrap(),
+        None,
+        "a refused init-db must not rename the store"
+    );
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert!(sales > 0, "the demo data must still be there");
+}
+
+/// A migrated-only store (every business table empty) is exactly what
+/// `init-db` is for; the data guard must let it through and seed it.
+#[test]
+fn init_db_still_seeds_a_migrated_only_store() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let before = init_db_occupied_tables(&conn).unwrap();
+    assert!(
+        before.is_empty(),
+        "precondition: a migrated-only store holds no data"
+    );
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    run_init_db(&mut conn, &args).expect("a migrated-only store must still be seedable");
+    assert_eq!(
+        kasirmu_core::Settings::get_store_name(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("My Store")
+    );
+    let roles: i64 = conn
+        .query_row("SELECT COUNT(*) FROM roles", [], |r| r.get(0))
+        .unwrap();
+    assert!(roles > 0, "the roles must be seeded");
+}
+
+/// CLI-INITDB-FOREIGN-FILE-01: `init-db` treated any file with a `settings`
+/// table as already migrated, so an unrelated application's SQLite file with
+/// a table of that name was skipped past migration and died on a raw
+/// `no such column: updated_at` (or `no such column: value`) chain. It now
+/// refuses a non-empty file that is not a kasir.mu store before touching it.
+#[test]
+fn init_db_refuses_a_foreign_settings_table_store() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-initdb-foreign");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');
+             CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+    }
+
+    let mut conn = Connection::open(&path).unwrap();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let err = run_init_db(&mut conn, &args)
+        .expect_err("init-db must refuse a foreign SQLite file with a settings table");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such column"),
+        "the raw settings-column chain must not be what the operator sees: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+
+    // The file is untouched: only the two foreign tables exist, no migrations
+    // were applied, and the foreign row is intact.
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused init-db must create no table");
+    let name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
+}
+
 /// CLI-RESTORE-GHOST-DB-01: restore provisions the destination database, so
 /// `open_db` used to create it before the candidate was validated. An invalid
 /// `--input` (missing, corrupt or newer schema) must therefore refuse BEFORE
@@ -2682,6 +3048,17 @@ fn open_db_refuses_a_path_that_names_no_file() {
         (":memory:", ":memory:"),
         ("file::memory:", "file::memory:"),
         ("file:", "file:"),
+        // CLI-DB-URI-MEMORY-01: SQLite's URI syntax spells the same vanishing
+        // store several ways — `mode=memory`, an empty URI path, a cache-shared
+        // in-memory URI, percent-encoded values. Each used to pass the guard
+        // and exit 0 with "applied 84 migration(s)" and no file on disk.
+        ("file:x.db?mode=memory", "mode=memory"),
+        ("file:?cache=shared", "file:"),
+        ("file::memory:?cache=shared", "file::memory:"),
+        ("file:x.db?mode=mem%6fry", "mode=memory"),
+        ("file:x.db?cache=shared&mode=memory", "mode=memory"),
+        ("file:x.db?mode=memory&cache=shared", "mode=memory"),
+        ("file:%3Amemory%3A", "file:"),
     ] {
         let err = match open_db(path) {
             Ok(_) => panic!("open_db({path:?}) must refuse a non-file path"),
@@ -2696,6 +3073,63 @@ fn open_db_refuses_a_path_that_names_no_file() {
             "message for {path:?} should name a real default: {err}"
         );
     }
+}
+
+/// CLI-DB-URI-MEMORY-01: none of the refused URI spellings may create a file,
+/// directory or sidecar — the guard runs before `create_dir_all` and before
+/// the connection is opened.
+#[test]
+fn open_db_refuses_uri_memory_paths_without_creating_anything() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-uri-memory");
+    let absolute_target = dir.path().join("x.db");
+    let cases = [
+        format!("file:{}?mode=memory", absolute_target.display()),
+        format!("file:{}?mode=mem%6fry", absolute_target.display()),
+        "file:?cache=shared".to_string(),
+        "file::memory:?cache=shared".to_string(),
+    ];
+    for uri in &cases {
+        let err = open_db(uri);
+        assert!(err.is_err(), "{uri} must be refused");
+        assert!(
+            !absolute_target.exists(),
+            "{uri} must not create the database file"
+        );
+    }
+    let entries: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        entries.is_empty(),
+        "a refused --db must leave the directory untouched, found: {entries:?}"
+    );
+}
+
+/// CLI-DB-URI-PARENT-01: for a `file:` URI, the parent directory created must
+/// be the database's real parent, not a literal `file:` directory under the
+/// working directory. Before the fix `file:/tmp/…/newdir/app.db` failed to
+/// open ("unable to open database file") while `create_dir_all` had already
+/// built a spurious `file:/tmp/…/newdir` tree in the cwd.
+#[test]
+fn open_db_creates_the_parent_of_a_file_uri_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-uri-parent");
+    let target = dir.path().join("nested").join("var").join("app.db");
+    let uri = format!("file:{}", target.display());
+    let conn = open_db(&uri).unwrap_or_else(|e| panic!("{uri} should open: {e:#}"));
+    let main: String = conn
+        .query_row("PRAGMA database_list", [], |r| r.get::<_, String>(2))
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&main).unwrap(),
+        std::fs::canonicalize(&target).unwrap(),
+        "the URI must open the file at its real path"
+    );
+    assert!(target.exists(), "the database file must exist on disk");
+    assert!(
+        !std::path::Path::new("file:").exists(),
+        "the parent creation must not leave a literal `file:` directory in the cwd"
+    );
 }
 
 /// Every provisioning lane goes through `open_db`, so the same refusal reaches

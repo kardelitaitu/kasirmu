@@ -8,6 +8,7 @@ import { getLowStockAlerts, type LowStockAlert } from '@/api/reports';
 import { formatMoney } from '@/types/domain';
 import { buildCsv, downloadCsv } from './csv';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import { isoToday } from '@/features/analytics/analytics-data';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
@@ -42,6 +43,13 @@ const { sessionToken: rawToken } = useWorkspace();
   // filed under yesterday's date while the dashboard and EOD exports beside it
   // were already store-anchored.
   const storeTz = useStoreTimezone(sessionToken);
+  const currencyCtx = useOptionalCurrency();
+  // The printed sheet is a SALES-RECEIPT wrapper (the printer only speaks receipts),
+  // so it must still name a currency for the zero placeholders it carries -- and the
+  // HAL formatter prints SUBTOTAL:/TOTAL: straight from those values
+  // (crates/kasirmu-hal/src/drivers/receipt.rs:773-783). It used to hardcode 'USD',
+  // so an IDR store printed a dollar footer under rupiah rows. Name the currency of
+  // the rows being printed, falling back to the store's own.
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<LowStockAlert[]>([]);
@@ -119,18 +127,19 @@ const { sessionToken: rawToken } = useWorkspace();
   };
 
   const printReport = async () => {
+    const sheetCurrency = items[0]?.currency ?? currencyCtx?.currency ?? 'IDR';
     await printSalesReceipt(sessionToken, {
       date: isoToday(storeTz),
       receiptNumber: `INV-${Date.now()}`,
       items: items.map((i) => ({
         name: i.name,
         quantity: i.current_qty,
-        unitPrice: { minorUnits: 0, currency: 'USD' },
-        totalPrice: { minorUnits: 0, currency: 'USD' },
+        unitPrice: { minorUnits: 0, currency: i.currency ?? sheetCurrency },
+        totalPrice: { minorUnits: 0, currency: i.currency ?? sheetCurrency },
       })),
-      subtotal: { minorUnits: 0, currency: 'USD' },
-      total: { minorUnits: 0, currency: 'USD' },
-      payments: [{ method: 'Report', amount: { minorUnits: 0, currency: 'USD' }, change: null }],
+      subtotal: { minorUnits: 0, currency: sheetCurrency },
+      total: { minorUnits: 0, currency: sheetCurrency },
+      payments: [{ method: 'Report', amount: { minorUnits: 0, currency: sheetCurrency }, change: null }],
     }).catch((printErr) => {
       // This call had no catch at all, so the rejection escaped to the global
       // handler and surfaced to the cashier as "Unexpected error" -- on the Android

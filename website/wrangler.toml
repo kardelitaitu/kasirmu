@@ -4,11 +4,12 @@
 # https://kasir.mu. Workers static assets honors public/_headers (CSP)
 # and public/_redirects (301s) exactly like Pages does.
 #
-# Deploy (from website/):   npm run build && npx wrangler deploy
+# Deploy (from website/):   npm run build && npm run deploy
 # Or via CI:                .github/workflows/website.yml ("Website Deploy") — runs
-#                           on push to main when website/**, prototypes/** or
-#                           scripts/release/wrangler-deploy.sh change, and on manual
-#                           dispatch. Reads the CLOUDFLARE_API_TOKEN and
+#                           on push to main when website/**, prototypes/**,
+#                           scripts/release/wrangler-deploy.sh or the workflow
+#                           itself change, and on manual dispatch. Reads the
+#                           CLOUDFLARE_API_TOKEN and
 #                           CLOUDFLARE_ACCOUNT_ID repo secrets, gates the build,
 #                           then calls scripts/release/wrangler-deploy.sh with SKIP_BUILD=1.
 #
@@ -23,11 +24,17 @@ name = "oz-pos"
 # binding, so the backend URL can change at runtime without rebuilding the
 # bundle (the build-time PUBLIC_LICENSE_API_URL stays as the fallback).
 main = "worker.ts"
+# run_worker_first is deliberate, not a default left on: the Worker must see
+# every request to route the www/admin/dashboard hosts, serve
+# /__oz/runtime-config.js and /api/contact, and apply its redirects/headers
+# before static assets answer. Turning it off would let asset hits bypass
+# host routing. The cost is a Worker invocation per asset request; revisit
+# only with host routing moved elsewhere.
 assets = { directory = "./dist", binding = "ASSETS", run_worker_first = true, not_found_handling = "404-page" }
 
 # The runtime compatibility date. Bump deliberately (never forward-date):
 # `npx wrangler deploy` warns if this is more than a few days old.
-compatibility_date = "2026-08-16"
+compatibility_date = "2026-12-24"
 
 # ── Routes (ADR #42) ─────────────────────────────────────────────
 # dashboard.kasir.mu and admin.kasir.mu route to this Worker. `routes` MUST be

@@ -33,11 +33,11 @@ Kami dapat menambah, mengubah, atau menghapus fitur dari waktu ke waktu. Kami ak
 
 ## 4. Langganan, penagihan, dan pembayaran
 
-1. **Penyedia pembayaran.** Seluruh pembayaran diproses oleh Paddle (paddle.com), penyedia pembayaran kami. Saat Anda membayar, Anda membuat perjanjian terpisah dengan Paddle untuk pembayaran itu sendiri (termasuk ketentuan dan kebijakan privasi Paddle). Kami tidak pernah menerima atau menyimpan rincian kartu pembayaran Anda.
+1. **Penyedia pembayaran.** Pembayaran dalam rupiah diproses oleh Midtrans (midtrans.com); pembayaran kartu internasional, bila diaktifkan, diproses oleh Paddle (paddle.com). Saat Anda membayar, Anda membuat perjanjian terpisah dengan penyedia pembayaran yang berlaku untuk pembayaran itu sendiri (termasuk ketentuan dan kebijakan privasi penyedia tersebut). Kami tidak pernah menerima atau menyimpan rincian kartu pembayaran Anda.
 2. **Mata uang dan harga.** Harga ditampilkan pada halaman harga dan saat checkout. Pelanggan internasional ditagih dalam Dolar AS (USD); pelanggan di Indonesia dapat ditagih dalam Rupiah Indonesia (IDR). Harga dapat berubah dari waktu ke waktu; perubahan berlaku untuk periode penagihan berikutnya, dan kami akan memberikan pemberitahuan apabila diwajibkan.
-3. **Perpanjangan otomatis.** Langganan berbayar diperpanjang secara otomatis pada akhir setiap periode penagihan hingga dibatalkan. Anda dapat membatalkan kapan saja melalui checkout/akun Paddle Anda atau dengan menghubungi support@kasir.mu; akses berlanjut hingga akhir periode yang telah Anda bayar.
-4. **Pajak.** Pajak yang berlaku (misalnya PPN) ditambahkan saat checkout apabila diwajibkan oleh hukum, dan dipungut serta disetorkan oleh Paddle atau oleh kami sebagaimana berlaku.
-5. **Pengembalian dana.** Jika Anda tidak puas, Anda dapat meminta pengembalian dana dalam 14 hari sejak pembayaran pertama untuk suatu paket. Pengembalian dana diproses melalui mekanisme Paddle dan tunduk pada proses Paddle. Di luar jendela 14 hari awal, pengembalian dana sepenuhnya merupakan kebijaksanaan kami, kecuali hukum setempat mengharuskan lain.
+3. **Perpanjangan otomatis.** Langganan berbayar diperpanjang secara otomatis pada akhir setiap periode penagihan hingga dibatalkan. Anda dapat membatalkan kapan saja melalui akun Anda atau dengan menghubungi support@kasir.mu; akses berlanjut hingga akhir periode yang telah Anda bayar.
+4. **Pajak.** Pajak yang berlaku (misalnya PPN) ditambahkan saat checkout apabila diwajibkan oleh hukum, dan dipungut serta disetorkan oleh penyedia pembayaran atau oleh kami sebagaimana berlaku.
+5. **Pengembalian dana.** Jika Anda tidak puas, Anda dapat meminta pengembalian dana dalam 14 hari sejak pembayaran pertama untuk suatu paket. Pengembalian dana diproses melalui mekanisme penyedia pembayaran asal dan tunduk pada proses penyedia tersebut. Di luar jendela 14 hari awal, pengembalian dana sepenuhnya merupakan kebijaksanaan kami, kecuali hukum setempat mengharuskan lain.
 6. **Pembayaran gagal atau disengketakan.** Jika pembayaran gagal, dibatalkan, atau disengketakan, kami dapat menangguhkan atau menurunkan akses ke fitur berbayar hingga masalah diselesaikan, dan jumlah yang belum dibayar tetap terutang.
 
 ## 5. Sinkronisasi cloud dan data Anda
@@ -65,7 +65,7 @@ Kami dapat menangguhkan atau menghentikan akses atas pelanggaran bagian ini, seb
 
 ## 7. Layanan pihak ketiga
 
-Layanan bergantung pada penyedia pihak ketiga, termasuk pemrosesan pembayaran (Paddle), surel transaksional (Brevo), hosting (Northflank), dan pengiriman konten (Cloudflare). Penyedia ini beroperasi berdasarkan ketentuan dan kebijakan mereka sendiri. Kami tidak bertanggung jawab atas tindakan atau kelalaian penyedia ini, dan penggunaan Anda atas layanan mereka (misalnya checkout Paddle) tunduk pada ketentuan mereka. QRIS dan metode pembayaran lain yang Anda terima dari pelanggan Anda sendiri merupakan hubungan antara Anda dan jaringan pembayaran tersebut.
+Layanan bergantung pada penyedia pihak ketiga, termasuk pemrosesan pembayaran (Midtrans untuk pembayaran rupiah; Paddle untuk pembayaran kartu internasional bila diaktifkan), surel transaksional (Brevo), hosting (Northflank), dan pengiriman konten (Cloudflare). Penyedia ini beroperasi berdasarkan ketentuan dan kebijakan mereka sendiri. Kami tidak bertanggung jawab atas tindakan atau kelalaian penyedia ini, dan penggunaan Anda atas layanan mereka (misalnya checkout penyedia pembayaran) tunduk pada ketentuan mereka. QRIS dan metode pembayaran lain yang Anda terima dari pelanggan Anda sendiri merupakan hubungan antara Anda dan jaringan pembayaran tersebut.
 
 ## 8. Kekayaan intelektual
 

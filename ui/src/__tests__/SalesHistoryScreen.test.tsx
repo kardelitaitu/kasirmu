@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 // renderWithProviders* (not renderWithFluentSync): the reprint button now reports a
 // failed print through the toast context, so the screen needs a ToastProvider.
 import { renderWithProvidersSync } from '@/__tests__/test-utils/render';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import salesFtl from '@/locales/sales.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 
@@ -393,11 +394,12 @@ describe('SalesHistoryScreen', () => {
     // these contain a comma or a quote, so none of them is quoted either — the only
     // quoted cell is the locale-formatted date.
     expect(text).toContain(',Alice,SKU-001,Widget,2,Rp 25.000,Rp 15.000,Rp 20.000,40.0%');
-    // The date cell is `new Date(createdAt).toLocaleString()` — the machine's locale and
-    // zone, not a fixed one. A hardcoded literal here read 5:00:00 PM on a +07:00 dev box
-    // and 10:00:00 AM on the UTC CI runner, so the expectation is derived the same way the
-    // screen derives the cell, and the test stays about the quoting, not the zone.
-    const expectedDate = new Date(sampleSales[0]!.createdAt).toLocaleString();
+    // The date cell is `formatStoreTimestamp(createdAt, storeTz, numLocale)` — the STORE's
+    // wall clock at the active Fluent locale, never the device's. Deriving it with a bare
+    // toLocaleString() still read the DEVICE zone: 5:00:00 PM on a +07:00 dev box, 10:00:00 AM
+    // on the UTC CI runner, while the cell stayed 5:00:00 PM in both. So the expectation runs
+    // the helper with the zone this file mocks ('+07:00').
+    const expectedDate = formatStoreTimestamp(sampleSales[0]!.createdAt, '+07:00', 'en-US');
     expect(text).toContain(`"${expectedDate}"`);
     createUrl.mockRestore();
     revokeUrl.mockRestore();
@@ -1956,3 +1958,89 @@ describe('sales history export filename names the store day', () => {
   });
 });
 
+
+// Rounds 53/63/75 pinned the store calendar on the due-soon window, the export
+// filename and the pole display. The date RANGE filter was left on instants: the
+// `from` bound was `new Date('YYYY-MM-DD')`, which JS parses as UTC midnight, while
+// the `to` bound was that same instant pushed to the LOCAL end of day. In a +07:00
+// store the lower bound therefore sat at 07:00 local, and every sale rung between
+// the store's midnight and 07:00 fell outside a range that named its own day.
+describe('sales history date range follows the store calendar', () => {
+  it('includes a sale rung before the UTC day started but on the store day', async () => {
+    mockStoreTz.tz = '+07:00';
+    const earlyMorning = {
+      ...sampleSales[0]!,
+      id: 'sale-early-0000-bbbb-cccc-ddddeeee',
+      // 2026-07-07T19:00Z is 2026-07-08 02:00 in a +07:00 store.
+      createdAt: '2026-07-07T19:00:00.000Z',
+    };
+    const afternoon = {
+      ...sampleSales[0]!,
+      id: 'sale-afternoon-000-bbbb-cccc-ddddeeee',
+      createdAt: '2026-07-08T10:00:00.000Z',
+    };
+    const nextMorning = {
+      ...sampleSales[0]!,
+      id: 'sale-nextmorning-00-bbbb-cccc-ddddeeee',
+      // 2026-07-08T23:30Z is 2026-07-09 06:30 in the store: a DIFFERENT day.
+      createdAt: '2026-07-08T23:30:00.000Z',
+    };
+    mockListSalesScoped.mockResolvedValue({
+      sales: [earlyMorning, afternoon, nextMorning],
+      salesHistoryCapped: false,
+    });
+
+    const { container } = renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(container.querySelectorAll('tbody tr').length).toBe(3));
+
+    const dates = Array.from(
+      container.querySelectorAll('input.sales-history-filter-date'),
+    ) as HTMLInputElement[];
+    const from = dates[0];
+    const to = dates[1];
+    if (!from || !to) throw new Error('the date range inputs were not rendered');
+    fireEvent.change(from, { target: { value: '2026-07-08' } });
+    fireEvent.change(to, { target: { value: '2026-07-08' } });
+
+    // Both of the store's 2026-07-08 rows stay; the 07-09 one leaves.
+    await waitFor(() => expect(container.querySelectorAll('tbody tr').length).toBe(2));
+    // The rows are identified by the receipt cell: displayCode, else the first 8 id chars.
+    expect(screen.getByText(/sale-ear/)).toBeInTheDocument();
+    expect(screen.getByText(/sale-aft/)).toBeInTheDocument();
+    expect(screen.queryByText(/sale-nex/)).toBeNull();
+  });
+});
+
+
+// ── The ceiling the screen asks the bridge for ────────────────────────
+//
+// `SALES_FETCH_LIMIT` is 500 and the bridge returns the NEWEST 500 rows inside the
+// tier's window (ORDER BY created_at DESC, id DESC LIMIT). The screen filters, sorts,
+// paginates AND exports that array, so with more than 500 sales in the window the count
+// line, the filters and the CSV all describe a truncated set while reading as complete.
+// A merchant looking for last quarter's receipt finds nothing, and an accountant's
+// "all sales in range" export is short — with no hint on screen or in the file.
+describe('SalesHistoryScreen — the fetch ceiling is disclosed', () => {
+  const atCeiling = (n: number) => Array.from({ length: n }, (_, i) => ({
+    id: 'sale-' + String(i).padStart(3, '0') + '-aaaa-bbbb-cccc-ddddeeee',
+    status: 'completed',
+    createdAt: '2026-07-07T10:00:00.000Z',
+    total: { minor_units: 50000, currency: 'IDR' },
+    lineCount: 2,
+    paymentMethod: 'cash',
+    userId: 'user-1',
+  }));
+
+  it('says so when the list may be cut off at the ceiling', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(500), salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    expect(await screen.findByTestId('sales-history-truncated')).toBeInTheDocument();
+  });
+
+  it('stays quiet below the ceiling, where the list IS the whole window', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: atCeiling(499), salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('Sales History')).toBeInTheDocument());
+    expect(screen.queryByTestId('sales-history-truncated')).toBeNull();
+  });
+});

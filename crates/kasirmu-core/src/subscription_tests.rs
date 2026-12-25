@@ -955,8 +955,8 @@ fn supports_cloud_sync_per_tier() {
 
 #[test]
 fn supports_qris_per_tier() {
-    assert!(!SubscriptionTier::Free.supports_qris());
-    assert!(!SubscriptionTier::OneTime.supports_qris());
+    assert!(SubscriptionTier::Free.supports_qris());
+    assert!(SubscriptionTier::OneTime.supports_qris());
     assert!(SubscriptionTier::Plus.supports_qris());
     assert!(SubscriptionTier::Pro.supports_qris());
     assert!(SubscriptionTier::Premium.supports_qris());

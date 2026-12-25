@@ -9,6 +9,7 @@ import { useContext } from 'react';
 import { openUpgradePricing } from '@/utils/upgrade';
 import { asArray } from '@/utils/ipc-payload';
 import { l10nErrorMessage } from '@/utils/app-error';
+import { isTabletShell } from '@/utils/shellKind';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Modal } from '@/components/Modal';
@@ -200,21 +201,46 @@ export default function MultiStoreDashboardScreen() {
     [terminals],
   );
 
+  // Authoring is desktop-only, and this screen OWNS two doors into it (Add location,
+  // Configure topology). On a tablet TopologyScreen renders TopologyTabletNotice
+  // instead of the editor -- it promises "read-only Locations and every checkout
+  // surface" -- so these doors walked a manager from a working dashboard into a
+  // page that only said so. The dashboard itself stays: read-only browsing of the
+  // stores, their terminals and their prefixes is exactly what the tablet keeps.
+  // Derived as a named boolean (C47 idiom) rather than tested inline at the JSX, so
+  // the shell gate stays greppable -- the same shape `canReadPayables` uses in
+  // DebtRemindersCard.
+  const canAuthorTopology = !isTabletShell();
+
   return (
     <div className="multi-store-dashboard">
       <div className="multi-store-dashboard-header">
         <Localized id="multi-store-dashboard-title">
           <h1 className="multi-store-dashboard-title">Multi-Store Dashboard</h1>
         </Localized>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={handleAddLocation}
-          aria-label={l10n.getString('multi-store-btn-add-location-aria')}
-        >
-          <Localized id="multi-store-btn-add-location">Add location</Localized>
-        </Button>
+        {canAuthorTopology && (
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={handleAddLocation}
+            aria-label={l10n.getString('multi-store-btn-add-location-aria')}
+          >
+            <Localized id="multi-store-btn-add-location">Add location</Localized>
+          </Button>
+        )}
       </div>
+
+      {!canAuthorTopology && (
+        <p
+          className="multi-store-topology-notice"
+          data-testid="multi-store-topology-desktop-only"
+          role="note"
+        >
+          <Localized id="multi-store-topology-desktop-only">
+            Location setup needs the desktop app.
+          </Localized>
+        </p>
+      )}
 
       {/* C2.2: Pro tier at its 2-store cap — "Buka toko ke-3? Upgrade ke Premium". */}
       {atProLocationCap && (
@@ -330,14 +356,16 @@ export default function MultiStoreDashboardScreen() {
                         >
                           <Localized id="multi-store-btn-details">View details</Localized>
                         </Button>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => handleConfigureTopology(store.id)}
-                          aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: store.name })}
-                        >
-                          <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
-                        </Button>
+                        {canAuthorTopology && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleConfigureTopology(store.id)}
+                            aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: store.name })}
+                          >
+                            <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
+                          </Button>
+                        )}
                         {actionError && (
                           <span className="multi-store-prefix-error" role="alert" data-testid="multi-store-action-error">
                             {actionError}
@@ -419,17 +447,19 @@ export default function MultiStoreDashboardScreen() {
         footer={
           detailsStore && (
             <div className="multi-store-details-actions">
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  const id = detailsStore.id;
-                  setDetailsStore(null);
-                  handleConfigureTopology(id);
-                }}
-                aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: detailsStore.name })}
-              >
-                <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
-              </Button>
+              {canAuthorTopology && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const id = detailsStore.id;
+                    setDetailsStore(null);
+                    handleConfigureTopology(id);
+                  }}
+                  aria-label={l10n.getString('multi-store-btn-configure-topology-label', { name: detailsStore.name })}
+                >
+                  <Localized id="multi-store-btn-configure-topology">Configure topology</Localized>
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 onClick={() => setDetailsStore(null)}

@@ -16,6 +16,8 @@ import {
 import { type ProductDto, listProductsScoped } from '@/api/products';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
 import { Skeleton } from '@/components/Skeleton';
@@ -58,9 +60,14 @@ export default function StockCountDetail({ countId, onBack }: Props) {
   l10nRef.current = l10n;
   // Date formatting follows the active Fluent locale.
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // INVENTORY-STAMPS-DEVICE-ZONE-01: a stock count and an inventory cash movement
+  // are STORE events, so their stamps follow the store calendar (the same rule
+  // rounds 95/96/114 applied to sales, shifts and the EOD sheet). Unknown zone is
+  // UTC, never this machine's.
   const { addToast } = useToast();
   const { sessionToken: rawSessionToken } = useWorkspace();
   const sessionToken = rawSessionToken ?? '';
+  const storeTz = useStoreTimezone(sessionToken);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -147,7 +154,7 @@ export default function StockCountDetail({ countId, onBack }: Props) {
     }
   }, [countId, selectedSku, selectedName, expectedQty, load, sessionToken]);
 
-  const handleRecordCount = useCallback(async (lineId: string, countedQty: number) => {
+  const handleRecordCount = useCallback(async (lineId: string, countedQty: number | null) => {
     try {
       if (!sessionToken) throw new Error('session unavailable');
       await updateCountLine(sessionToken, { lineId, countedQty, notes: '' });
@@ -286,7 +293,9 @@ export default function StockCountDetail({ countId, onBack }: Props) {
           <Localized id={`sc-status-${count.status}`}>{count.status}</Localized>
         </span>
         <span><Localized id={`sc-type-${count.count_type}`}>{count.count_type}</Localized></span>
-        <span>{new Date(count.created_at).toLocaleDateString(numLocale)}</span>
+        <span>{formatStoreTimestamp(count.created_at, storeTz, numLocale, {
+ year: 'numeric', month: 'numeric', day: 'numeric',
+ })}</span>
       </div>
 
       {count.notes && <p className="sc-detail-notes">{count.notes}</p>}
@@ -402,7 +411,17 @@ export default function StockCountDetail({ countId, onBack }: Props) {
                     className="sc-counted-input"
                     value={line.counted_qty ?? ''}
                     onChange={(e) => {
-                      const v = e.target.value === '' ? 0 : Number(e.target.value);
+                      const raw = e.target.value.trim();
+                      // COUNT-CLEAR-RECORDS-ZERO-01: an emptied field means
+                      // "not counted yet", never a physical zero. Complete
+                      // skips a NULL count (stock_counts.rs skips only
+                      // counted_qty = NULL) but posts a shrink of the whole
+                      // expected quantity for a recorded 0.
+                      if (raw === '') {
+                        handleRecordCount(line.id, null);
+                        return;
+                      }
+                      const v = Number(raw);
                       // Counted quantities are whole units; ignore fractional
                       // in-progress input instead of silently truncating it.
                       if (Number.isInteger(v) && v >= 0) handleRecordCount(line.id, v);

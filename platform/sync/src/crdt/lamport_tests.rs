@@ -105,3 +105,14 @@ fn serde_round_trip_preserves_identity_and_order() {
     assert_eq!(clock, back);
     assert_eq!(clock.cmp(&back), Ordering::Equal);
 }
+
+/// Saturation, never wrap: a clock at Counter::MAX that wrapped to 0
+/// would order every later event before everything it had observed.
+#[test]
+fn tick_and_observe_saturate_at_max() {
+    let mut clock = LamportClock::with_counter(Counter::MAX, "term-a");
+    assert_eq!(clock.tick(), Counter::MAX);
+    assert_eq!(clock.observe_counter(Counter::MAX), Counter::MAX);
+    let other = LamportClock::with_counter(Counter::MAX, "term-b");
+    assert_eq!(clock.observe(&other), Counter::MAX);
+}

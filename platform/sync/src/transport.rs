@@ -315,6 +315,41 @@ pub struct SyncTransport {
     /// treats every item as coming from a peer that predates vector support
     /// and skips detection for it.
     stamp: Option<VectorStamp>,
+    /// Daemon-harness script (tests only): when present, push/pull/snapshot
+    /// answer from the script instead of the wire, so an HTTP daemon tick
+    /// runs deterministically with no server. Production builds never
+    /// carry one — the field itself is `cfg(test)`. Mirror of the
+    /// `PgTransport` harness seam.
+    #[cfg(test)]
+    script: Option<std::sync::Arc<SyncTransportScript>>,
+}
+
+/// Scripted answers for the HTTP daemon integration harness (tests only).
+///
+/// Push results and pull pages are FIFO queues of results, so transport
+/// errors, auth rejections, anchor expiry, and short outcome vectors are
+/// all scripted entries. Pushed ids and every `(since, cursor)` pull
+/// call are recorded for assertion. A script inside the transport (not
+/// a transport trait) changes no production behaviour: the field and
+/// branches are `cfg(test)` and the daemon tick keeps calling the same
+/// inherent methods.
+#[cfg(test)]
+pub(crate) struct SyncTransportScript {
+    push_results: std::sync::Mutex<std::collections::VecDeque<crate::SyncResult<Vec<PushOutcome>>>>,
+    pull_pages: std::sync::Mutex<std::collections::VecDeque<crate::SyncResult<PullResponse>>>,
+    pushed_ids: std::sync::Mutex<Vec<String>>,
+    pull_calls: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+}
+
+#[cfg(test)]
+impl SyncTransportScript {
+    pub(crate) fn pushed_ids(&self) -> Vec<String> {
+        self.pushed_ids.lock().unwrap().clone()
+    }
+
+    pub(crate) fn pull_calls(&self) -> Vec<(Option<String>, Option<String>)> {
+        self.pull_calls.lock().unwrap().clone()
+    }
 }
 
 /// State needed to stamp outgoing payloads with causality metadata.
@@ -357,6 +392,8 @@ impl SyncTransport {
             client,
             base_url: server_url.trim().trim_end_matches('/').to_owned(),
             stamp: None,
+            #[cfg(test)]
+            script: None,
         })
     }
 
@@ -414,6 +451,33 @@ impl SyncTransport {
         )
     }
 
+    /// A transport that answers from a script instead of the wire
+    /// (daemon harness, tests only). The client is built but never
+    /// used: every method checks the script before touching it.
+    /// Returns the script handle so the test can assert what the
+    /// daemon pushed and asked for.
+    #[cfg(test)]
+    pub(crate) fn scripted(
+        push_results: Vec<crate::SyncResult<Vec<PushOutcome>>>,
+        pull_pages: Vec<crate::SyncResult<PullResponse>>,
+    ) -> (Self, std::sync::Arc<SyncTransportScript>) {
+        let script = std::sync::Arc::new(SyncTransportScript {
+            push_results: std::sync::Mutex::new(push_results.into()),
+            pull_pages: std::sync::Mutex::new(pull_pages.into()),
+            pushed_ids: std::sync::Mutex::new(Vec::new()),
+            pull_calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let transport = Self::try_new("http://scripted.invalid", None)
+            .expect("scripted transport client builds without connecting");
+        (
+            Self {
+                script: Some(std::sync::Arc::clone(&script)),
+                ..transport
+            },
+            script,
+        )
+    }
+
     /// Push pending items to the server.
     ///
     /// Returns a vector of outcomes, one per item in the same order.
@@ -421,6 +485,24 @@ impl SyncTransport {
         &self,
         items: &[OfflineQueueItem],
     ) -> Result<Vec<PushOutcome>, SyncError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script
+                .pushed_ids
+                .lock()
+                .unwrap()
+                .extend(items.iter().map(|item| item.id.clone()));
+            return script
+                .push_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(SyncError::Transport(
+                        "scripted transport: no push result scripted".into(),
+                    ))
+                });
+        }
         let url = format!("{}/api/sync/push", self.base_url);
 
         // Stamp only when enabled, and once per item: the counter advances per
@@ -497,6 +579,24 @@ impl SyncTransport {
         since: Option<&str>,
         cursor: Option<&str>,
     ) -> Result<PullResponse, SyncError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script
+                .pull_calls
+                .lock()
+                .unwrap()
+                .push((since.map(str::to_owned), cursor.map(str::to_owned)));
+            return script
+                .pull_pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(SyncError::Transport(
+                        "scripted transport: no pull page scripted".into(),
+                    ))
+                });
+        }
         let url = format!("{}/api/sync/pull", self.base_url);
         let request = PullRequest {
             since: since.map(|s| s.to_owned()),
@@ -598,6 +698,15 @@ impl SyncTransport {
     /// delta log has been pruned beyond the client's last sync point.
     /// The snapshot provides a fresh baseline from which delta pulls resume.
     pub async fn fetch_snapshot(&self) -> Result<SyncSnapshotResponse, SyncError> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            // No snapshot scripting yet: refuse loudly rather than
+            // hitting the wire or importing an empty snapshot. Add a
+            // scripted answer here when a scenario needs recovery.
+            return Err(SyncError::Transport(
+                "scripted transport: no snapshot scripted".into(),
+            ));
+        }
         let url = format!("{}/api/sync/snapshot", self.base_url);
         let resp = self
             .client

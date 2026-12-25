@@ -69,6 +69,15 @@ pub struct PrintSalesReceiptArgs {
     pub items: Vec<LineItemDto>,
     /// Subtotal.
     pub subtotal: MoneyDto,
+    #[serde(default)]
+    /// Discount granted on the sale (None => no DISCOUNT line on paper).
+    pub discount: Option<MoneyDto>,
+    #[serde(default)]
+    /// Service charge added on top of the discounted, taxed amount.
+    pub service_charge: Option<MoneyDto>,
+    #[serde(default)]
+    /// Tip added on top of the discounted, taxed amount.
+    pub tip: Option<MoneyDto>,
     /// Tax.
     pub tax: Option<MoneyDto>,
     /// Total amount in minor currency units.
@@ -274,8 +283,8 @@ pub async fn print_receipt_scoped(
 /// Print sales receipt resolved from a session token. ADR #7.
 ///
 /// ADR #49 — NOT delegated, on the same ground as `print_receipt_scoped`: the bridge's
-/// `run_print_receipt_inner` (`crates/kasirmu-bridge/src/hardware.rs:309`) is this body plus
-/// the `get_status()` / `has_fault()` rejection at `:321-333`. Everything after that
+/// `run_print_receipt_inner` (`crates/kasirmu-bridge/src/hardware.rs:498`) is this body plus
+/// the `get_status()` / `has_fault()` rejection at `:533-534`. Everything after that
 /// block matches — same `format_sales_receipt`, same `line_count = receipt.items.len()
 /// + 6`, same `print_raw` — so the added refusal is the only obstacle.
 ///
@@ -493,6 +502,9 @@ pub async fn print_sales_receipt_scoped(
             })
             .collect::<Result<Vec<_>, _>>()?,
         subtotal: args.subtotal.to_money()?,
+        discount: args.discount.map(|d| d.to_money()).transpose()?,
+        service_charge: args.service_charge.map(|d| d.to_money()).transpose()?,
+        tip: args.tip.map(|t| t.to_money()).transpose()?,
         tax: args.tax.map(|t| t.to_money()).transpose()?,
         total: args.total.to_money()?,
         balance_due: args.balance_due.map(|b| b.to_money()).transpose()?,
@@ -511,6 +523,9 @@ pub async fn print_sales_receipt_scoped(
             .collect::<Result<Vec<_>, _>>()?,
         credit_terms,
         faktur_pajak: args.faktur_pajak,
+        // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: same as the desktop bridge - the kind
+        // chose the printer above and must also reach the formatter.
+        document_kind: args.document_kind,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

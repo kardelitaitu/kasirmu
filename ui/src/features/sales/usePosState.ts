@@ -1,6 +1,7 @@
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import type { CartLine, CourseId, CoursingStatus, LineId, ModifierSelection, Money, Product } from '@/types/domain';
 import { triggerInteraction } from '@/utils/interaction';
+import { cartTotal, discountedTotal } from './cartTotals';
 
 let nextLineId = 0;
 const genLineId = (): LineId =>
@@ -285,28 +286,19 @@ export function usePosState() {
     return { minor_units: sum, currency };
   }, [lines]);
 
-  /** Subtotal after discount — base for service charge and tip math. */
+  /** Subtotal after discount — base for service charge and tip math.
+   *
+   * The arithmetic lives in `cartTotals.ts` so the tab writers stamp the same figure
+   * this hook quotes (OPEN-BILL-TOTAL-PRE-DISCOUNT-01). */
   const discounted: Money | null = useMemo(() => {
     if (!subtotal) return null;
-    if (discountPercent <= 0) return subtotal;
-    const multiplier = 100 - discountPercent;
-    return {
-      minor_units: Math.floor((subtotal.minor_units * multiplier) / 100),
-      currency: subtotal.currency,
-    };
+    return discountedTotal(subtotal, discountPercent);
   }, [subtotal, discountPercent]);
 
-  /** Computed grand total after discount + service charge + tip. */
+  /** Computed grand total after discount + service charge + tip (same shared math). */
   const total: Money | null = useMemo(() => {
     if (!discounted) return null;
-    let sum = discounted.minor_units;
-    if (serviceChargeEnabled && serviceChargePercent > 0) {
-      sum += Math.floor((discounted.minor_units * serviceChargePercent) / 100);
-    }
-    if (tipPercent > 0) {
-      sum += Math.floor((discounted.minor_units * tipPercent) / 100);
-    }
-    return { minor_units: sum, currency: discounted.currency };
+    return cartTotal(discounted, { serviceChargeEnabled, serviceChargePercent, tipPercent });
   }, [discounted, serviceChargeEnabled, serviceChargePercent, tipPercent]);
 
   /** Discount amount in minor units.

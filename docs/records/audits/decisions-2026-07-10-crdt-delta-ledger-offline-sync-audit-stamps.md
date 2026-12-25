@@ -1,0 +1,22 @@
+# Audit stamps relocated from `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md`
+
+Relocated 2026-12-25 (todo-docs-agent-retrieval Phase 2): the claim file
+carries a one-line pointer; the full stamp evidence lives here verbatim.
+
+---
+
+---
+num: 6
+area: sync
+title: ADR #6: CRDT Delta Ledger & Offline Sync
+status: Implemented (2026-07-15)
+---
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 3 minor) · Full audit on branch 0.0.41. **Repaired:** (1) a checklist correction note recording that the ledger helper functions were SPLIT — they are now \`crates/kasirmu-core/src/db/products_stock_adjust/{batch,ledger,movements}.rs\` (\`adjust_stock_with_reason\` batch.rs:133, \`get_stock_from_ledger\`/\`rebuild_stock_summary\`/\`rebuild_stock_summary_for\` ledger.rs:22/73/132, \`list_stock_movements\`/\`archive_stock_movements\` movements.rs:19/65) rather than \`products.rs\`; (2) a note that the numeric migration labels (063/065/066/067/072) are HISTORICAL — the directory now holds 75 timestamp-named .sql files with no 06x/07x names, the schema consolidated into \`20260813_init.sql\` where \`stock_movements\` (:712), \`stock_movements_archive\` (:725) and \`stock_summary\` (:739) live; (3) the Related-section paths corrected to current (\`products_stock_adjust/\`, \`kasirmu-security/src/lib.rs\` Keyring + \`foundation/src/terminal.rs\`). **Verified and left alone:** the core design — deltas never overwrite quantity, \`SUM(delta)\` reconstruction, \`VersionVector\`/\`push_stamp\` CONSUMED at apps/cloud-server/src/conflict_resolution.rs + sync_store/conflicts.rs, \`LamportClock\`/\`delta_mutation\` LATENT per the appended 2026-10-04 section; both prune daemons (platform/sync/src/daemon.rs, apps/cloud-server/src/prune.rs); FastPINOverlay at ui/src/components/FastPINOverlay.tsx; Uuid::now_v7() (255 sites in core); platform/sync/tests/integration_test.rs with its 19 tests. **NOT re-measured:** the 158 call-site count and the COR-36 validator fix, both already pinned by their own tests. **Footer repair:** the footer read 04-10-26 under a 2026-09-29 stamp — a legitimate \"re-checked without a new stamp\" state, now unified. · Prior stamps merged below. -->
+
+[[ STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim as original evidence.
+     Rendered as blockquote text (not nested HTML comments) so the outer comment cannot be closed by their delimiters. ]]
+
+>
+> Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · ACCURATE, with the implementation surface reorganised under it. Every claim the 2026-07-22 stamp verified still verifies in substance, though several have moved: the stock-ledger helpers that stamp located in `products.rs` at lines 1165/1250/1290/1359/1405 are now split out by concern — `adjust_stock_with_reason` in `crates/kasirmu-core/src/db/products_stock_adjust/batch.rs`, and both `get_stock_from_ledger` and `rebuild_stock_summary` in `crates/kasirmu-core/src/db/products_stock_adjust/ledger.rs`. The same reorganisation is why three separate archived documents in this campaign have cited a path that no longer resolves: `products.rs` was split, not deleted. The `stock_movements` migration, the archive table and the `stock_summary` cache are all still in the schema, and both prune tasks it names (`platform/sync/src/daemon.rs`, `apps/cloud-server/src/prune.rs`) are real. · A CROSS-DOCUMENT NOTE that came out of reading this alongside others in the same pass: this ADR is the origin of the delta-ledger work that the ADR-7 conditional-scoping record and the workspace-settings phase 0d record both build on. Phase 0d names a `write_setting_delta` API that resolves under no spelling, while this document is where the ledger was actually specified. The two records agree on the table (`setting_updated`) and its purpose, so a reader chasing that missing function should start here rather than at the phase spec. · The UUIDv7 adoption and the `new_id()` helper the stamp confirmed are still in place, and the FastPINOverlay and terminal-secret anchors resolve at their current crate paths. · Body left as written with its `crates/oz-core` and `apps/desktop-client` references intact — this is an implemented decision record, and the paths are how the decision was written down. Current equivalents: `crates/kasirmu-core/` and `apps/desktop-tauri/`. The status checker reports no drift for this row; the prior stamp is retained and the stacked footer collapsed.
+
+> last audited 11-10-26 by docs-auditor

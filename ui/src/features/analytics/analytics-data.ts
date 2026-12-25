@@ -1184,3 +1184,42 @@ export function monthCalendarGrid(from: string): { leading: number; days: number
   return { leading, days, trailing };
 }
 export type { StaffAnalyticsRow };
+
+/** One currency's total for a metric, as the revenue aggregates shape it. */
+export interface CurrencyTotal {
+  currency: string;
+  total_minor: number;
+}
+
+/**
+ * The figures a period-over-period delta MAY compare, or `null`.
+ *
+ * A delta is a subtraction, so both operands must be one denomination. The
+ * dashboard used to sum the previous period across currencies while gating only
+ * the current one: USD 100 today against USD 50 + IDR 500,000 yesterday printed
+ * "▼ 98.0%" where the truth was "+100% vs $50.00".
+ *
+ * An EMPTY previous period stays comparable (previous 0) so a genuinely new
+ * metric can say "New" instead of losing its badge; that is the one case with no
+ * currency to disagree about.
+ */
+export function comparableSingleCurrency<T extends { currency: string }>(
+  current: readonly T[],
+  previous: readonly T[],
+  pick: (row: T) => number,
+): { currency: string; current: number; previous: number } | null {
+  if (current.length > 1 || previous.length > 1) return null;
+  const currentCurrency = current[0]?.currency;
+  const previousCurrency = previous[0]?.currency;
+  if (currentCurrency !== undefined && previousCurrency !== undefined && currentCurrency !== previousCurrency) {
+    return null;
+  }
+  const currency = currentCurrency ?? previousCurrency;
+  if (currency === undefined) return null;
+  return {
+    currency,
+    current: current.reduce((sum, row) => sum + pick(row), 0),
+    previous: previous.reduce((sum, row) => sum + pick(row), 0),
+  };
+}
+

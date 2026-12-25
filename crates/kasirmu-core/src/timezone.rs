@@ -23,8 +23,36 @@ const KNOWN_ZONES: &[&str] = &[
     "gmt",
     "asia/jakarta",
     "asia/pontianak",
+    "asia/bangkok",
+    "asia/ho_chi_minh",
     "asia/makassar",
+    "asia/singapore",
+    "asia/kuala_lumpur",
+    "asia/manila",
+    "asia/brunei",
+    "asia/shanghai",
+    "asia/taipei",
+    "asia/hong_kong",
+    "asia/tokyo",
+    "asia/seoul",
     "asia/jayapura",
+    "asia/kolkata",
+    "australia/sydney",
+    "australia/auckland",
+    "europe/london",
+    "europe/lisbon",
+    "europe/berlin",
+    "europe/paris",
+    "europe/rome",
+    "europe/madrid",
+    "europe/amsterdam",
+    "europe/moscow",
+    "america/new_york",
+    "america/toronto",
+    "america/chicago",
+    "america/denver",
+    "america/los_angeles",
+    "america/vancouver",
 ];
 
 /// Whether `tz_name` is a value [`offset_for_zone`] resolves rather than
@@ -45,17 +73,63 @@ pub(crate) fn offset_for_zone(tz_name: &str) -> FixedOffset {
             // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(0).unwrap()
         }
-        "asia/jakarta" | "asia/pontianak" => {
+        "asia/jakarta" | "asia/pontianak" | "asia/bangkok" | "asia/ho_chi_minh" => {
             // SAFETY: +07:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(7 * 3600).unwrap()
         }
-        "asia/makassar" => {
+        "asia/makassar" | "asia/singapore" | "asia/kuala_lumpur" | "asia/manila"
+        | "asia/brunei" | "asia/shanghai" | "asia/taipei" | "asia/hong_kong" => {
             // SAFETY: +08:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(8 * 3600).unwrap()
         }
-        "asia/jayapura" => {
+        "asia/jayapura" | "asia/tokyo" | "asia/seoul" => {
             // SAFETY: +09:00 is a compile-time constant inside chrono's +/-23:59:59 range.
             FixedOffset::east_opt(9 * 3600).unwrap()
+        }
+        "asia/kolkata" => {
+            // SAFETY: +05:30 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap()
+        }
+        // DST zones below are resolved at their STANDARD offset (or their
+        // permanent summer offset where the zone is DST-permanent), the same
+        // approximation the scheduler used before it shared this table. A
+        // DST-correct resolution needs `chrono-tz` (an owner decision, see
+        // `REPORT-SCHEDULE-ZONE-FALLBACK-01`).
+        "australia/sydney" => {
+            // SAFETY: +10:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(10 * 3600).unwrap()
+        }
+        "australia/auckland" => {
+            // SAFETY: +12:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(12 * 3600).unwrap()
+        }
+        "europe/london" | "europe/lisbon" => {
+            // SAFETY: 00:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(0).unwrap()
+        }
+        "europe/berlin" | "europe/paris" | "europe/rome" | "europe/madrid" | "europe/amsterdam" => {
+            // SAFETY: +01:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(3600).unwrap()
+        }
+        "europe/moscow" => {
+            // SAFETY: +03:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(3 * 3600).unwrap()
+        }
+        "america/new_york" | "america/toronto" => {
+            // SAFETY: -05:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(-5 * 3600).unwrap()
+        }
+        "america/chicago" => {
+            // SAFETY: -06:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(-6 * 3600).unwrap()
+        }
+        "america/denver" => {
+            // SAFETY: -07:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(-7 * 3600).unwrap()
+        }
+        "america/los_angeles" | "america/vancouver" => {
+            // SAFETY: -08:00 is a compile-time constant inside chrono's +/-23:59:59 range.
+            FixedOffset::east_opt(-8 * 3600).unwrap()
         }
         _ => {
             // Unknown zone: fall back to UTC rather than inventing an offset. A
@@ -66,6 +140,68 @@ pub(crate) fn offset_for_zone(tz_name: &str) -> FixedOffset {
             FixedOffset::east_opt(0).unwrap()
         }
     }
+}
+
+/// Resolve a saved timezone STRING to an offset, accepting every spelling
+/// either engine has ever written into `ReportScheduleConfig.timezone` or
+/// `locations.timezone`.
+///
+/// `REPORT-SCHEDULE-ZONE-FALLBACK-01`: the scheduler carried its own hard-coded
+/// table while the report parser used [`offset_for_zone`], so one saved value
+/// could mean +07:00 to the bucketing query and +00:00 to the scheduler — the
+/// same string producing two different days, and a monthly claim slot computed
+/// against the wrong month. This is now the single resolver both call.
+///
+/// Accepted, in order: `±HH:MM` (the REP-03 shape), `UTC±N`/`GMT±N`, the
+/// literal `UTC`/`GMT`/empty, and a known IANA name. Returns `None` for an
+/// unrecognised name so the caller can warn instead of silently reading it as
+/// UTC — the distinction `offset_for_zone`'s fallback arm cannot make.
+pub(crate) fn resolve_offset(raw: &str) -> Option<FixedOffset> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Some(offset_for_zone(name));
+    }
+    if let Some(fixed) = parse_hhmm(name) {
+        return Some(fixed);
+    }
+    let lowered = name.to_ascii_lowercase();
+    if let Some(hours) = lowered
+        .strip_prefix("utc+")
+        .or_else(|| lowered.strip_prefix("gmt+"))
+        && let Ok(n) = hours.parse::<i32>()
+    {
+        return FixedOffset::east_opt(n * 3600);
+    }
+    if let Some(hours) = lowered
+        .strip_prefix("utc-")
+        .or_else(|| lowered.strip_prefix("gmt-"))
+        && let Ok(n) = hours.parse::<i32>()
+    {
+        return FixedOffset::east_opt(-n * 3600);
+    }
+    is_known_zone(name).then(|| offset_for_zone(name))
+}
+
+/// Parse a `±HH:MM` offset spelling to a [`FixedOffset`], or `None`.
+fn parse_hhmm(raw: &str) -> Option<FixedOffset> {
+    let b = raw.as_bytes();
+    if b.len() != 6 || !matches!(b[0], b'+' | b'-') || b[3] != b':' {
+        return None;
+    }
+    if !(b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit())
+    {
+        return None;
+    }
+    let hh = i32::from(b[1] - b'0') * 10 + i32::from(b[2] - b'0');
+    let mm = i32::from(b[4] - b'0') * 10 + i32::from(b[5] - b'0');
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let seconds = hh * 3600 + mm * 60;
+    FixedOffset::east_opt(if b[0] == b'-' { -seconds } else { seconds })
 }
 
 /// The business date (YYYY-MM-DD) at `instant` in the given IANA zone.

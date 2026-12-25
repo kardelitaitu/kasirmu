@@ -141,6 +141,42 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     // refused with nothing read, migrated or written.
     validate_seed_days(args.days)?;
 
+    // CLI-SEED-DEMO-FOREIGN-FILE-01: `seed-demo` ran migrations on whatever
+    // SQLite file `--db` named. A foreign database that happened to have a
+    // `settings` table migrated 131 kasir tables into it and then died with
+    // `recording the demo store's currency default / no such column:
+    // updated_at`; one with a `products` table died inside migration SQL with
+    // `no such column: category_id in CREATE INDEX …`. Either way another
+    // application's file was modified and the error never named the file or
+    // the real problem. Mirror `init-db` (CLI-INITDB-FOREIGN-FILE-01): a file
+    // that already holds tables but is not a kasir.mu store is refused before
+    // anything is migrated or seeded. A brand-new/empty file (and a migrated
+    // store) still proceeds.
+    let db_label = conn.path().unwrap_or("kasir.db");
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("inspecting the schema of the database at {db_label}"))?;
+    let missing = crate::commands::missing_core_store_tables(conn, db_label)?;
+    if table_count > 0 && !missing.is_empty() {
+        anyhow::bail!(
+            "seed-demo refuses to seed the database at {db_label}: it already contains tables but is not a kasir.mu store ({}); migrating and seeding it would modify another application's database. Nothing was read, migrated or written. Point --db at a new path for a fresh demo store, or at a real kasir.mu store.",
+            crate::commands::missing_core_tables_note(&missing)
+        );
+    }
+
+    // CLI-SEED-DEMO-FOREIGN-PER-STORE-01: the main-file guard above does not
+    // cover the per-store loop `seed_store_databases`, which opens every
+    // `store-*.sqlite` in the directory and runs the whole migration chain on
+    // it. A foreign file that merely shares the naming pattern was migrated
+    // into (measured: 132 kasir tables created, exit 0). Preflight every
+    // per-store file here, BEFORE the main database is migrated or seeded, so
+    // a refused run writes nothing anywhere.
+    preflight_store_databases(&store_db_directory(db_label))?;
+
     // Disable FK checks during bulk seeding for performance and to avoid
     // ordering issues. Demo data is self-consistent; FKs will be checked
     // when re-enabled at the end.
@@ -286,6 +322,63 @@ fn store_db_directory(db_path: &str) -> std::path::PathBuf {
     }
 }
 
+/// Refuse a per-store `store-*.sqlite` that already holds tables but is not a
+/// kasir.mu store, before `run_seed_demo` migrates or seeds anything.
+///
+/// CLI-SEED-DEMO-FOREIGN-PER-STORE-01: `seed_store_databases` opens every
+/// `store-*.sqlite` in the main database's directory and runs the whole
+/// migration chain on it. The main-file guard in `run_seed_demo` never looked
+/// at those files: a foreign SQLite file that merely shared the naming pattern
+/// had 132 kasir tables migrated into it and `seed-demo` exited 0. A brand-new
+/// or empty file (zero tables) is a store to populate and passes; a file with
+/// tables and all core store tables is a real store and passes; a file with
+/// tables missing any core table is refused.
+fn preflight_store_databases(db_dir: &std::path::Path) -> Result<()> {
+    let dir = std::fs::read_dir(db_dir)
+        .with_context(|| format!("reading per-store database directory {}", db_dir.display()))?;
+    for entry in dir {
+        let entry = entry.with_context(|| {
+            format!(
+                "reading a directory entry under per-store database directory {}",
+                db_dir.display()
+            )
+        })?;
+        let path = entry.path();
+        let fname = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !is_store_db_filename(&fname) {
+            continue;
+        }
+        // A zero-byte file has no schema; opening it read-only is enough to
+        // tell it apart from a foreign file without creating anything.
+        let conn = rusqlite::Connection::open(&path)
+            .with_context(|| format!("inspecting per-store database {fname}"))?;
+        let table_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("inspecting the schema of per-store database {fname}"))?;
+        if table_count == 0 {
+            continue;
+        }
+        let path_display = path.display().to_string();
+        let missing = crate::commands::missing_core_store_tables(&conn, &path_display)?;
+        if missing.is_empty() {
+            continue;
+        }
+        let label = path_display;
+        anyhow::bail!(
+            "seed-demo refuses to seed the per-store database at {label}: it already contains tables but is not a kasir.mu store ({}); migrating and seeding it would modify another application's database. Nothing was read, migrated or written. Point --db at a directory without that file, or at a real kasir.mu store.",
+            crate::commands::missing_core_tables_note(&missing)
+        );
+    }
+    Ok(())
+}
+
 /// Find and seed all `store-*.sqlite` databases in `db_dir` with
 /// reference data (products, categories, inventory, customers) from
 /// the main database file at `main_db_path`.
@@ -294,6 +387,11 @@ fn seed_store_databases(
     args: &SeedDemoArgs,
     main_db_path: &str,
 ) -> Result<()> {
+    // Guard direct callers too (run_seed_demo preflights before any main-DB
+    // write so a refused run leaves the whole directory untouched; this inner
+    // pass keeps a direct call from migrating a foreign file).
+    preflight_store_databases(db_dir)?;
+
     let mut found = false;
 
     let dir = std::fs::read_dir(db_dir)

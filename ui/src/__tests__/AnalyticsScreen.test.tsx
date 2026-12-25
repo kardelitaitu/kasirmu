@@ -1171,10 +1171,12 @@ describe('AnalyticsScreen layout shell', () => {
     expect(downloadCsv).toHaveBeenCalledTimes(1);
     const [filename, columns, rows] = vi.mocked(downloadCsv).mock.calls[0]!;
     expect(filename).toContain('top-items-');
-    expect(columns.map((c) => c.key)).toEqual(['name', 'sku', 'units', 'revenue']);
-    expect(columns.map((c) => c.label)).toEqual(['Name', 'SKU', 'Units sold', 'Revenue']);
-    expect(rows[0]).toMatchObject({ name: 'Espresso', sku: 'SKU-001', units: '45', revenue: '$900.00' });
-    expect(rows[1]).toMatchObject({ name: 'Latte', sku: 'SKU-002', units: '38', revenue: '$950.00' });
+    // REP-06: rows are per (product, currency), so the file names the code
+    // rather than pricing a USD row in whatever the workspace uses.
+    expect(columns.map((c) => c.key)).toEqual(['name', 'sku', 'currency', 'units', 'revenue']);
+    expect(columns.map((c) => c.label)).toEqual(['Name', 'SKU', 'Currency', 'Units sold', 'Revenue']);
+    expect(rows[0]).toMatchObject({ name: 'Espresso', sku: 'SKU-001', currency: 'USD', units: '45', revenue: '$900.00' });
+    expect(rows[1]).toMatchObject({ name: 'Latte', sku: 'SKU-002', currency: 'USD', units: '38', revenue: '$950.00' });
   });
 
   it('exports the payment breakdown CSV from the payments card', async () => {
@@ -1188,10 +1190,11 @@ describe('AnalyticsScreen layout shell', () => {
     expect(downloadCsv).toHaveBeenCalledTimes(1);
     const [filename, columns, rows] = vi.mocked(downloadCsv).mock.calls[0]!;
     expect(filename).toContain('payments-');
-    expect(columns.map((c) => c.key)).toEqual(['method', 'sales', 'orders']);
-    expect(columns.map((c) => c.label)).toEqual(['Payment method', 'Total sales', 'Orders']);
-    expect(rows[0]).toMatchObject({ method: 'Cash', sales: '$6,000.00', orders: '30' });
-    expect(rows[1]).toMatchObject({ method: 'Card', sales: '$9,000.00', orders: '45' });
+    // REP-06: one row per method AND currency, so the file names the code.
+    expect(columns.map((c) => c.key)).toEqual(['method', 'currency', 'sales', 'orders']);
+    expect(columns.map((c) => c.label)).toEqual(['Payment method', 'Currency', 'Total sales', 'Orders']);
+    expect(rows[0]).toMatchObject({ method: 'Cash', currency: 'USD', sales: '$6,000.00', orders: '30' });
+    expect(rows[1]).toMatchObject({ method: 'Card', currency: 'USD', sales: '$9,000.00', orders: '45' });
   });
 
   it('rounds payment shares so the stacked segments sum to 100', async () => {
@@ -1348,10 +1351,11 @@ describe('AnalyticsScreen layout shell', () => {
     expect(downloadCsv).toHaveBeenCalledTimes(1);
     const [filename, columns, rows] = vi.mocked(downloadCsv).mock.calls[0]!;
     expect(filename).toContain('low-stock-');
-    expect(columns.map((c) => c.key)).toEqual(['name', 'sku', 'stock', 'reorder', 'cost']);
-    expect(columns.map((c) => c.label)).toEqual(['Name', 'SKU', 'Current stock', 'Reorder', 'Restock cost']);
-    // Milk: current 3 vs threshold 10 → reorder 7 × $9.00 cost = $63.00.
-    expect(rows[0]).toMatchObject({ name: 'Milk', sku: 'SKU-LO1', stock: '3', reorder: '7', cost: '$63.00' });
+    expect(columns.map((c) => c.key)).toEqual(['name', 'sku', 'currency', 'stock', 'reorder', 'cost']);
+    expect(columns.map((c) => c.label)).toEqual(['Name', 'SKU', 'Currency', 'Current stock', 'Reorder', 'Restock cost']);
+    // Milk: current 3 vs threshold 10 → reorder 7 × $9.00 cost = $63.00, priced
+    // in the alert's own currency rather than the workspace default.
+    expect(rows[0]).toMatchObject({ name: 'Milk', sku: 'SKU-LO1', currency: 'USD', stock: '3', reorder: '7', cost: '$63.00' });
   });
 
   it('exports the inventory trend CSV from the inventory card', async () => {

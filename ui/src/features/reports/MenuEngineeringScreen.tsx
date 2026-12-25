@@ -30,6 +30,12 @@ import { Spinner } from '@/components/Spinner';
 import { minorUnitExponent } from '@/types/domain';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { buildCsv, downloadCsv } from './csv';
+import {
+  annotateRows,
+  classifyQuadrant,
+  groupMenuRows,
+  type MenuPublishedMedians,
+} from './menuEngineeringGroups';
 import './MenuEngineeringScreen.css';
 
 const QUADRANT_META: Record<
@@ -62,19 +68,9 @@ const QUADRANT_META: Record<
   },
 };
 
-function classifyQuadrant(
-  volume: number,
-  margin: number,
-  medianVolume: number,
-  medianMargin: number,
-): MenuQuadrant {
-  const volumeHigh = volume >= medianVolume;
-  const marginHigh = margin >= medianMargin;
-  if (volumeHigh && marginHigh) return 'Star';
-  if (volumeHigh && !marginHigh) return 'Plowhorse';
-  if (!volumeHigh && marginHigh) return 'Puzzle';
-  return 'Dog';
-}
+// classifyQuadrant / medianThreshold live in menuEngineeringGroups: the same
+// arithmetic the reporting crate documents, applied once per currency (see that
+// module for MENU-ENGINEERING-QUADRANTS-MIX-CURRENCIES-01).
 
 function fmtCurrency(minor: number, currency: string): string {
   // Exponent-driven via the shared minorUnitExponent map (IDR/JPY = 0,
@@ -185,39 +181,51 @@ const { sessionToken: rawToken } = useWorkspace();
     fetchData();
   }, [fetchData]);
 
+  // The report's published medians are ONE number each, so they only mean anything
+  // inside a single currency; annotateRows keeps them for a one-currency report and
+  // computes per-currency thresholds the moment a second code appears.
+  const published = useMemo<MenuPublishedMedians | undefined>(
+    () => (result ? { medianVolume: result.median_volume, medianMargin: result.median_margin } : undefined),
+    [result],
+  );
+
   // Annotate rows with quadrant classification and metadata.
   const rowsWithMeta = useMemo(() => {
     if (!result) return [];
-    return result.rows.map((row) => {
-      const quadrant = classifyQuadrant(
-        row.total_volume,
-        row.total_margin_minor,
-        result.median_volume,
-        result.median_margin,
-      );
-      return { ...row, quadrant, quadrantMeta: QUADRANT_META[quadrant] };
-    });
-  }, [result]);
+    return annotateRows(result.rows, published).map((row) => ({
+      ...row,
+      quadrantMeta: QUADRANT_META[row.quadrant],
+    }));
+  }, [result, published]);
 
-  // Group data into quadrants for scatter chart.
-  const scatterData = useMemo(() => {
-    const groups: Record<MenuQuadrant, MenuEngineeringRow[]> = {
-      Star: [],
-      Plowhorse: [],
-      Puzzle: [],
-      Dog: [],
-    };
-    for (const row of result?.rows ?? []) {
-      const q = classifyQuadrant(
-        row.total_volume,
-        row.total_margin_minor,
-        result?.median_volume ?? 0,
-        result?.median_margin ?? 0,
-      );
-      groups[q].push(row);
-    }
-    return groups;
-  }, [result]);
+  // One scatter per currency: a minor-unit margin axis is only meaningful inside a
+  // single code (a USD row's 500 beside a rupiah row's 5,000,000 flattens one of
+  // them onto the axis), and each group carries its OWN median reference lines.
+  const scatterGroups = useMemo(() => {
+    const groups = groupMenuRows(result?.rows ?? [], published);
+    return groups.map((group) => {
+      const buckets: Record<MenuQuadrant, MenuEngineeringRow[]> = {
+        Star: [],
+        Plowhorse: [],
+        Puzzle: [],
+        Dog: [],
+      };
+      for (const row of group.rows) {
+        const q = classifyQuadrant(
+          row.total_volume,
+          row.total_margin_minor,
+          group.medianVolume,
+          group.medianMargin,
+        );
+        buckets[q].push(row);
+      }
+      const maxVolume =
+        Math.max(...group.rows.map((r) => r.total_volume), group.medianVolume) * 1.15;
+      const maxMargin =
+        Math.max(...group.rows.map((r) => r.total_margin_minor), group.medianMargin) * 1.15;
+      return { ...group, scatterData: buckets, maxVolume, maxMargin };
+    });
+  }, [result, published]);
 
   // Count of each quadrant.
   const quadrantCounts = useMemo(() => {
@@ -273,22 +281,14 @@ const { sessionToken: rawToken } = useWorkspace();
     [l10n],
   );
 
-  // Compute max axis values for scatter plot (avoids Infinity issues).
-  const maxVolume = useMemo(() => {
-    if (!result?.rows?.length) return 100;
-    return Math.max(...result.rows.map((r) => r.total_volume), result.median_volume) * 1.15;
-  }, [result]);
-
-  const maxMargin = useMemo(() => {
-    if (!result?.rows?.length) return 10000;
-    return Math.max(...result.rows.map((r) => r.total_margin_minor), result.median_margin) * 1.15;
-  }, [result]);
-
   // ── CSV Export ──────────────────────────────────────────────────────
   const exportCsv = () => {
     if (!result) return;
     // C22: 'Currency' is a column, and each amount is formatted with the
     // row's own code, so a mixed-currency export cannot be read as one total.
+    // 'Quadrant' follows the same rule: each row is classified inside its own
+    // currency group (menuEngineeringGroups), so the column agrees with the badge
+    // the table prints rather than with the report's single mixed-currency median.
     const headers = [
       'Name', 'SKU', 'Currency', 'Qty', 'Revenue', 'Margin', 'Margin/Unit',
       'Food Cost %', 'Unit Price', 'Unit Cost', 'Quadrant', 'Recommendation',
@@ -478,129 +478,140 @@ const { sessionToken: rawToken } = useWorkspace();
         <Localized id="menu-eng-scatter-title">
           <h2 className="menu-eng-section-title">Volume vs. Margin Matrix</h2>
         </Localized>
-        {result && (
-          <ResponsiveContainer width="100%" height={400}>
-            <ScatterChart
-              margin={{ top: 20, right: 20, bottom: 20, left: 60 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
+        {scatterGroups.map((group) => (
+          <div
+            key={group.code}
+            className="menu-eng-scatter-group"
+            data-testid={'menu-eng-chart-' + group.code}
+          >
+            {scatterGroups.length > 1 && (
+              <span className="menu-eng-scatter-currency">{group.code}</span>
+            )}
+            <ResponsiveContainer width="100%" height={400}>
+              <ScatterChart
+                margin={{ top: 20, right: 20, bottom: 20, left: 60 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" opacity={0.3} />
 
-              {/* Quadrant background areas */}
-              <ReferenceArea
-                x1={result.median_volume}
-                x2={maxVolume}
-                y1={result.median_margin}
-                y2={maxMargin}
-                fill={QUADRANT_META.Star.color}
-                fillOpacity={0.04}
-              />
-              <ReferenceArea
-                x1={0}
-                x2={result.median_volume}
-                y1={result.median_margin}
-                y2={maxMargin}
-                fill={QUADRANT_META.Puzzle.color}
-                fillOpacity={0.04}
-              />
-              <ReferenceArea
-                x1={result.median_volume}
-                x2={maxVolume}
-                y1={0}
-                y2={result.median_margin}
-                fill={QUADRANT_META.Plowhorse.color}
-                fillOpacity={0.04}
-              />
-              <ReferenceArea
-                x1={0}
-                x2={result.median_volume}
-                y1={0}
-                y2={result.median_margin}
-                fill={QUADRANT_META.Dog.color}
-                fillOpacity={0.04}
-              />
+                {/* Quadrant background areas, bounded by THIS currency's medians. */}
+                <ReferenceArea
+                  x1={group.medianVolume}
+                  x2={group.maxVolume}
+                  y1={group.medianMargin}
+                  y2={group.maxMargin}
+                  fill={QUADRANT_META.Star.color}
+                  fillOpacity={0.04}
+                />
+                <ReferenceArea
+                  x1={0}
+                  x2={group.medianVolume}
+                  y1={group.medianMargin}
+                  y2={group.maxMargin}
+                  fill={QUADRANT_META.Puzzle.color}
+                  fillOpacity={0.04}
+                />
+                <ReferenceArea
+                  x1={group.medianVolume}
+                  x2={group.maxVolume}
+                  y1={0}
+                  y2={group.medianMargin}
+                  fill={QUADRANT_META.Plowhorse.color}
+                  fillOpacity={0.04}
+                />
+                <ReferenceArea
+                  x1={0}
+                  x2={group.medianVolume}
+                  y1={0}
+                  y2={group.medianMargin}
+                  fill={QUADRANT_META.Dog.color}
+                  fillOpacity={0.04}
+                />
 
-              {/* Median reference lines */}
-              <ReferenceLine
-                x={result.median_volume}
-                stroke="#94a3b8"
-                strokeDasharray="6 3"
-                strokeWidth={1.5}
-                label={
-                  <Localized id="menu-eng-median-volume">
-                    <text fill="#94a3b8" fontSize={11}>
-                      Median Volume
-                    </text>
-                  </Localized>
-                }
-              />
-              <ReferenceLine
-                y={result.median_margin}
-                stroke="#94a3b8"
-                strokeDasharray="6 3"
-                strokeWidth={1.5}
-                label={
-                  <Localized id="menu-eng-median-margin">
-                    <text fill="#94a3b8" fontSize={11}>
-                      Median Margin
-                    </text>
-                  </Localized>
-                }
-              />
+                {/* Median reference lines for this currency. */}
+                <ReferenceLine
+                  x={group.medianVolume}
+                  stroke="#94a3b8"
+                  strokeDasharray="6 3"
+                  strokeWidth={1.5}
+                  label={
+                    <Localized id="menu-eng-median-volume">
+                      <text fill="#94a3b8" fontSize={11}>
+                        Median Volume
+                      </text>
+                    </Localized>
+                  }
+                />
+                <ReferenceLine
+                  y={group.medianMargin}
+                  stroke="#94a3b8"
+                  strokeDasharray="6 3"
+                  strokeWidth={1.5}
+                  label={
+                    <Localized id="menu-eng-median-margin">
+                      <text fill="#94a3b8" fontSize={11}>
+                        Median Margin
+                      </text>
+                    </Localized>
+                  }
+                />
 
-              <XAxis
-                dataKey="total_volume"
-                type="number"
-                tick={{ fontSize: 11 }}
-                label={{
-                  value: requiredLocalized(l10n, 'menu-eng-axis-volume'),
-                  position: 'bottom',
-                  offset: -5,
-                  style: { fontSize: 12, fill: '#64748b' },
-                }}
-              />
-              <YAxis
-                type="number"
-                tick={{ fontSize: 11 }}
-                tickFormatter={(v: number) => fmtCompact(v)}
-                label={{
-                  value: requiredLocalized(l10n, 'menu-eng-axis-margin'),
-                  angle: -90,
-                  position: 'insideLeft',
-                  offset: -45,
-                  style: { fontSize: 12, fill: '#64748b' },
-                }}
-              />
-              <Tooltip content={renderScatterTooltip} cursor={{ strokeDasharray: '3 3' }} />
-              <Legend
-                formatter={(value: string) => (
-                  <span style={{ color: QUADRANT_META[value as MenuQuadrant]?.color }}>
-                    {value}
-                  </span>
-                )}
-              />
+                <XAxis
+                  dataKey="total_volume"
+                  type="number"
+                  tick={{ fontSize: 11 }}
+                  label={{
+                    value: requiredLocalized(l10n, 'menu-eng-axis-volume'),
+                    position: 'bottom',
+                    offset: -5,
+                    style: { fontSize: 12, fill: '#64748b' },
+                  }}
+                />
+                <YAxis
+                  type="number"
+                  tick={{ fontSize: 11 }}
+                  // Minor units of THIS group's currency; the group label above
+                  // says which one, so the axis can stay compact.
+                  tickFormatter={(v: number) => fmtCompact(v)}
+                  label={{
+                    value: requiredLocalized(l10n, 'menu-eng-axis-margin'),
+                    angle: -90,
+                    position: 'insideLeft',
+                    offset: -45,
+                    style: { fontSize: 12, fill: '#64748b' },
+                  }}
+                />
+                <Tooltip content={renderScatterTooltip} cursor={{ strokeDasharray: '3 3' }} />
+                <Legend
+                  formatter={(value: string) => (
+                    <span style={{ color: QUADRANT_META[value as MenuQuadrant]?.color }}>
+                      {value}
+                    </span>
+                  )}
+                />
 
-              {(Object.keys(scatterData) as MenuQuadrant[]).map((q) => {
-                const data =
-                  scatterData[q]?.map((row) => ({
-                    ...row,
-                    x: row.total_volume,
-                    y: row.total_margin_minor,
-                  })) ?? [];
-                if (data.length === 0) return null;
+                {(Object.keys(group.scatterData) as MenuQuadrant[]).map((q) => {
+                  const data =
+                    group.scatterData[q]?.map((row) => ({
+                      ...row,
+                      x: row.total_volume,
+                      y: row.total_margin_minor,
+                    })) ?? [];
+                  if (data.length === 0) return null;
 
-                return (
-                  <Scatter
-                    key={q}
-                    name={q}
-                    data={data}
-                    fill={QUADRANT_META[q].color}
-                    shape={<ScatterDot />}
-                  />
-                );
-              })}
-            </ScatterChart>
-          </ResponsiveContainer>
-        )}
+                  return (
+                    <Scatter
+                      key={q}
+                      name={q}
+                      data={data}
+                      fill={QUADRANT_META[q].color}
+                      shape={<ScatterDot />}
+                    />
+                  );
+                })}
+              </ScatterChart>
+            </ResponsiveContainer>
+          </div>
+        ))}
 
         <div className="menu-eng-chart-legend">
           <span style={{ color: QUADRANT_META.Star.color }}>

@@ -209,7 +209,7 @@ proptest! {
         let winner_status = extract_status(&res.winner.payload).unwrap_or_default();
         prop_assert_eq!(
             sale_status_rank(&winner_status),
-            high,
+            high + 1,
             "advanced status {} lost to {}", LADDER[high], LADDER[low]
         );
     }

@@ -717,3 +717,43 @@ fn write_off_records_the_forgiveness_in_the_audit_chain() {
         .unwrap();
     assert!(!hash.is_empty(), "the audit row must be chained");
 }
+
+#[test]
+fn a_sale_raises_exactly_one_receivable_however_often_it_is_asked() {
+    // The settlement transaction writes the debt; the POS still posts its own
+    // create afterwards. Before the sale-scoped probe the second call inserted a
+    // duplicate, so the Kasbon screen showed the same sale twice.
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-dup', 'Dup Customer', '2025-01-01', '2025-01-01');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+           VALUES ('sale-dup', 1000, 'IDR', 1, 'completed', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let input = NewReceivable {
+        tenant_id: "default".into(),
+        customer_id: "cust-dup".into(),
+        sale_id: Some("sale-dup".into()),
+        source: "pos".into(),
+        reference: "SALE-DUP".into(),
+        amount: Money {
+            minor_units: 1000,
+            currency: "IDR".parse().unwrap(),
+        },
+        due_date: None,
+        note: String::new(),
+    };
+    let first = s.create_receivable(&input).unwrap();
+    let second = s.create_receivable(&input).unwrap();
+    assert_eq!(first.id, second.id, "the same sale cannot owe twice");
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM receivables WHERE sale_id = 'sale-dup'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+}

@@ -162,7 +162,7 @@ export default function ExpoScreen() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Guarded against a store switch, and this one has a CONSEQUENCE the other pollers do
-  // not: `orders` supplies the RECALL candidates (:328) and restoreOrder passes one to
+  // not: `orders` supplies the RECALL candidates (:256) and restoreOrder (:334) passes one to
   // updateKdsStatusScoped with the CURRENT token, so a stale list offers a foreign order
   // for restoration. It is the id-discriminator hazard reached through the poll.
   //
@@ -304,14 +304,18 @@ export default function ExpoScreen() {
     }
   }, [sessionToken, speak, l10n]);
 
-  const advanceItemStatus = useCallback(async (item: KdsLineItem) => {
+  // Returns the OUTCOME (see KdsScreen.advanceItemStatus): the ticket card reverts its
+  // optimistic patch on `false`, and a banner alone left the row claiming a status the
+  // backend never took.
+  const advanceItemStatus = useCallback(async (item: KdsLineItem): Promise<boolean> => {
     const nextStatus = nextKdsStatus(item.item_status);
-    if (!nextStatus) return;
+    if (!nextStatus) return false;
     try {
       await updateKdsLineItemStatusScoped(sessionToken, item.id, nextStatus);
       if (nextStatus === 'ready') {
         speak(`${requiredLocalized(l10n, 'kds-order-up-tts')} ${item.display_name} ${requiredLocalized(l10n, 'kds-ready-tts')}!`);
       }
+      return true;
     } catch (e) {
       // The ticket-level tap directly above reports through `setActionError` (:302); this
       // item-level path swallowed the failure with "the next poll refresh replaces the
@@ -320,6 +324,7 @@ export default function ExpoScreen() {
       // same fix as KdsScreen.advanceItemStatus.
       console.error('ExpoScreen advance item failed', e);
       setActionError(l10nErrorMessage(e, l10n, 'kds-error-update-failed'));
+      return false;
     }
   }, [sessionToken, speak, l10n]);
 

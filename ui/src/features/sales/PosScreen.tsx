@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { useToast } from '@/components/Toast';
 import { useInvalidSession } from '@/hooks/useInvalidSession';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { useWorkspaceNav } from '@/hooks/useWorkspaceNav';
 import { useSound } from '@/components/useSound';
 import { requiredLocalized } from '@/components';
@@ -29,7 +30,7 @@ import { RestaurantCartSheet } from '@/features/restaurant/components/Restaurant
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useOrientation } from '@/hooks/useOrientation';
 
-import { defaultTenderPresets, formatMoney, getProductModifierGroups, inferCourseForProduct, type CartLine, type CourseId, type LineId, type ModifierSelection, type Product, type Sku } from '@/types/domain';
+import { defaultTenderPresets, formatMoney, getProductModifierGroups, inferCourseForProduct, type CartLine, type CourseId, type LineId, type ModifierSelection, type Money, type Product, type Sku } from '@/types/domain';
 import { useSwipe } from '@/hooks/useSwipe';
 import {
   deleteHeldCartScoped,
@@ -155,6 +156,11 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const { activeWorkspace, setActiveWorkspace, sessionToken: rawToken, resolvedStoreId } =
     useWorkspace();
   const sessionToken = rawToken || '';
+  // PAPER-DATE-NOT-STORE-DAY-01: the printed bill and kitchen chits date themselves by
+  // the STORE's trading day, so both the offset and the operator locale are threaded
+  // into their builders (completedSale.ts paperDateLine).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const { products, reload: reloadPosProducts } = useProducts(sessionToken || undefined);
   const [menuRevision, setMenuRevision] = useState(0);
   const { isEnabled } = useFeatures();
@@ -838,6 +844,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const [dispatchOnTabSave, setDispatchOnTabSave] = useState<boolean | null>(null);
   const [autoPrintKitchen, setAutoPrintKitchen] = useState<boolean | null>(null);
   const dispatchKitchenDeltaRef = useRef<((deltaLines: CartLine[]) => Promise<void>) | null>(null);
+  // The figure the footer quotes, handed to the tab writers below.
+  //
+  // A ref, not a value: `payableTotal` is derived further down this render (the tax
+  // estimate is its own hook) while `usePosHeldCarts` is called here, and neither can
+  // move without reordering every hook between them. The writers only read it inside
+  // event callbacks, which run long after the render, so the effect that fills it has
+  // always run by then. (OPEN-BILL-TOTAL-PRE-DISCOUNT-01)
+  const payableTotalRef = useRef<{ total: Money; includedTaxMinor: number } | null>(null);
 
   const {
     activeOpenBillId,
@@ -876,6 +890,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     tipPercent,
     setTipPercent,
     serviceChargeEnabled,
+    payableTotalRef,
     serviceChargePercent,
     setServiceCharge,
     orderType,
@@ -925,12 +940,6 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // window where a tab exists but the ref still says false.
   hasOpenTabRef.current = Boolean(activeOpenBillId);
 
-  const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
-    sessionToken,
-    lines,
-    total,
-  });
-
   // ── Live tax preview ─────────────────────────────────────────
   // F2-3: R36-19 fix — the failed-compute path no longer renders a
   // silent zero. The hook classifies the last known answer (caution /
@@ -956,6 +965,34 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // freshly computed (warn estimate, or unknown after a failed compute).
   // F2-6 threads this flag into sales.tax_estimate_note.
   const taxEstimated = lines.length > 0 && !cartTaxFresh;
+  /**
+   * The figure the customer is being asked to pay: the cart total plus EXCLUSIVE tax,
+   * and only while that estimate is fresh. One definition, because three customer-facing
+   * surfaces read it — the printed bill below, the payment modal, and the pole display.
+   *
+   * The pole display used to receive bare `total`, which for an exclusive-tax store is
+   * the pre-tax cart figure: an 11% PPN cart read 100 000 on the display while checkout
+   * charged 111 000. Same class as KIOSK-PRE-TAX-TOTAL-01, on the hardware display.
+   */
+  // The exclusive tax inside `payableTotal`, taken once: the tab stamp
+  // (`includedTaxMinor`) and the total must be built from the SAME gate, or a bill
+  // would print a tax row that its total does not contain.
+  const includedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
+  const payableTotal: Money | null = useMemo(
+    () => (total ? { minor_units: total.minor_units + includedTaxMinor, currency: total.currency } : null),
+    [total, includedTaxMinor],
+  );
+  useEffect(() => {
+    payableTotalRef.current = payableTotal
+      ? { total: payableTotal, includedTaxMinor }
+      : null;
+  }, [payableTotal, includedTaxMinor]);
+
+  const { handlePaymentComplete: customerDisplayPaymentComplete } = useCustomerDisplay({
+    sessionToken,
+    lines,
+    total: payableTotal,
+  });
 
   const handlePaymentComplete = useCallback(() => {
     setShowPayment(false);
@@ -1089,9 +1126,9 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         cartLines: lines,
         cartCurrency: subtotal?.currency || activeCurrency,
         subtotal: subtotal ?? { minor_units: 0, currency: activeCurrency },
-        total: total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-          ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-          : total,
+        // Narrowed by the guard above: with a non-null total this is that total, or
+        // that total plus exclusive tax.
+        total: payableTotal ?? total,
         taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
         // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
         // discount and the service charge, so the bill has to print them or it
@@ -1103,6 +1140,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         tip: tipAmount ?? undefined,
         tableNumber: billTable || undefined,
         customerName: customerName || undefined,
+        storeTz,
+        locale: numLocale,
       });
       await printSalesReceipt(sessionToken, receipt);
       addToast({
@@ -1116,7 +1155,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       });
     }
       // orderType gates the table this prints, so it must be listed.
-  }, [lines, total, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTaxExclusive, cartTax, cartTaxFresh, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount]);
+    // The printed date line reads the store offset and the operator locale.
+  }, [lines, total, payableTotal, sessionToken, tableNumber, orderType, customerName, subtotal, activeCurrency, cartTax, addToast, l10n, discountAmount, serviceChargeAmount, tipAmount, storeTz, numLocale]);
 
   const handleConfirmSplitBill = useCallback(
     async (selectedLines: CartLine[], remainingLines: CartLine[]) => {
@@ -1320,6 +1360,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
             customerName: customerName || undefined,
             printerTarget: 'kitchen',
             documentKind: 'kitchen',
+            storeTz,
+            locale: numLocale,
           });
           try {
             await printSalesReceipt(sessionToken, foodChit);
@@ -1343,6 +1385,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
             customerName: customerName || undefined,
             printerTarget: 'bar',
             documentKind: 'bar',
+            storeTz,
+            locale: numLocale,
           });
           try {
             await printSalesReceipt(sessionToken, barChit);
@@ -1358,7 +1402,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     // orderType gates the table the chit carries, so it must be listed: without it
     // the chit closes over the mount-time order type and a mid-sale switch to
     // Takeaway still prints a table.
-    [sessionToken, autoPrintKitchen, subtotal, activeCurrency, tableNumber, orderType, customerName, addToast, l10n],
+    // The chits' date line reads the store offset and the operator locale.
+    [sessionToken, autoPrintKitchen, subtotal, activeCurrency, tableNumber, orderType, customerName, addToast, l10n, storeTz, numLocale],
   );
   dispatchKitchenDeltaRef.current = handleDispatchKitchenDelta;
 
@@ -1527,6 +1572,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
           ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
           ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+          ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
           ...(orderType ? { orderType } : {}),
         });
 
@@ -1536,12 +1582,17 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         // matters more here: this branch runs AFTER the kitchen has been told to cook,
         // so a failed hold that had already deleted the tab would leave food being
         // prepared for a table whose order record no longer exists.
+        // Same rule as the hook's hold (OPEN-BILL-TOTAL-PRE-DISCOUNT-01): the tab is
+        // parked at the figure the footer quotes, not at the pre-discount line sum.
+        // `payableTotalRef` carries the discount, service charge, tip and any fresh
+        // exclusive tax the footer already added.
+        const parkedTotal = payableTotalRef.current?.total ?? subtotal;
         const held = await holdCartScoped(sessionToken, {
           label,
           cart_data: cartData,
           item_count: lines.length,
-          total_minor: subtotal?.minor_units ?? 0,
-          currency: subtotal?.currency ?? activeCurrency,
+          total_minor: parkedTotal?.minor_units ?? 0,
+          currency: parkedTotal?.currency ?? activeCurrency,
           bill_type: 'open_bill',
           customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
           ...(deductionLocationIdRef.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),
@@ -1581,7 +1632,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       sendingToKitchenRef.current = false;
       setSendingToKitchen(false);
     }
-  }, [lines, sessionToken, handleDispatchKitchenDelta, setLines, tableNumber, customerName, guestCount, activeOpenBillId, discountPercent, discountLabel, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, subtotal, activeCurrency, setActiveOpenBillId, loadOpenBills, addToast, l10n, deductionLocationIdRef, autoPrintKitchen]);
+  }, [lines, sessionToken, handleDispatchKitchenDelta, setLines, tableNumber, customerName, guestCount, activeOpenBillId, discountPercent, discountLabel, tipPercent, serviceChargeEnabled, serviceChargePercent, orderType, subtotal, activeCurrency, includedTaxMinor, setActiveOpenBillId, loadOpenBills, addToast, l10n, deductionLocationIdRef, autoPrintKitchen]);
 
   // ── Lock: save cart state to localStorage, then logout ───────────
 
@@ -2598,9 +2649,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           cartTaxExclusive={cartTaxExclusive}
           open={showPayment}
           lineItems={lines}
-          total={total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-            ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-            : total}
+          total={payableTotal ?? total}
           discountPercent={discountPercent}
           discountLabel={discountLabel}
           userId={userId}
@@ -2614,6 +2663,10 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           serviceChargeEnabled={serviceChargeEnabled}
           serviceChargePercent={serviceChargePercent}
           promotionIds={appliedPromotions.map((p) => p.id)}
+          // The exclusive tax INSIDE `total` above, so a tab parked from the payment
+          // modal's Open Bill tender can stamp it into cart_data and the floor-plan bill
+          // can print the row (instead of a total it cannot decompose).
+          cartTaxMinor={includedTaxMinor}
           taxEstimated={taxEstimated}
           {...(sessionToken ? { sessionToken } : {})}
           tableNumber={tableNumber}
@@ -2693,6 +2746,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         setShowCloseShift={setShowCloseShift}
         handleConfirmCloseShift={handleConfirmCloseShift}
         currency={activeCurrency}
+        sessionToken={sessionToken}
       />
       </LocalizedErrorBoundary>
 

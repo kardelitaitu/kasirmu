@@ -220,7 +220,7 @@ impl PgSyncDaemon {
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {
-                        Self::run_tick(&db, &daemon_status, &settings_sink).await;
+                        Self::run_tick(&db, &daemon_status, &settings_sink, None).await;
                     }
                     result = rx.changed() => {
                         if result.is_err() || *rx.borrow() {
@@ -235,7 +235,7 @@ impl PgSyncDaemon {
                             "pg sync daemon woken by nudge — debouncing"
                         );
                         tokio::time::sleep(PG_WAKEUP_DEBOUNCE).await;
-                        Self::run_tick(&db, &daemon_status, &settings_sink).await;
+                        Self::run_tick(&db, &daemon_status, &settings_sink, None).await;
                     }
                 }
             }
@@ -250,10 +250,19 @@ impl PgSyncDaemon {
     }
 
     /// Run a single PG sync tick: read -> send -> apply.
+    ///
+    /// `transport_override` is the harness seam: production passes
+    /// `None` and the transport is built from PG settings exactly as
+    /// before; tests pass a scripted [`PgTransport`] (see
+    /// `PgTransport::scripted`) and the settings-built transport is
+    /// never used. The config/read phase
+    /// runs either way, so a harness tick still exercises pending/anchor
+    /// reads against its seeded DB.
     async fn run_tick(
         db: &DbConnection,
         daemon_status: &Arc<RwLock<PgDaemonStatus>>,
         settings_sink: &SettingsChangedSink,
+        transport_override: Option<&PgTransport>,
     ) {
         // Phase 1: Read PG settings + pending items from local DB (blocking)
         let db_clone = db.clone();
@@ -482,7 +491,9 @@ impl PgSyncDaemon {
             }
         };
 
-        if let Some(ref transport) = pg_transport {
+        let transport: Option<&PgTransport> = transport_override.or(pg_transport.as_ref());
+
+        if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
             if !pending.is_empty() {
                 match transport.push_items(&pending).await {
@@ -517,6 +528,14 @@ impl PgSyncDaemon {
             // remote returns a next cursor (P-3 pagination). The pull runs on
             // every enabled cycle, independent of whether anything was
             // pending to push.
+            // The anchor this tick CAPTURED, kept apart from the loop's
+            // advancing copy: if the tick-end summary rebuild fails, the
+            // durable anchor must go back to THIS pair so the next tick
+            // re-pulls the movement pages and retries the rebuild.
+            // Restoring the loop's advanced copy would be a no-op write
+            // that strands the stale summary (harness-pinned).
+            let tick_start_since = pull_since.clone();
+            let tick_start_cursor = pull_cursor.clone();
             let mut pull_since = pull_since;
             let mut pull_cursor = pull_cursor;
             // O-H18: tick-scoped, not page-scoped. The ADR #6 summary rebuild
@@ -757,8 +776,8 @@ impl PgSyncDaemon {
             // had ("a rebuild failure retains the anchor").
             let (restore_since, restore_cursor) = rebuild_failure_restore(
                 rewound_mid_pull,
-                pull_since.as_deref(),
-                pull_cursor.as_deref(),
+                tick_start_since.as_deref(),
+                tick_start_cursor.as_deref(),
             );
             if tick_carried_movements
                 && let Some(failure) =
@@ -773,8 +792,8 @@ impl PgSyncDaemon {
                 let msg = failure.message();
                 match failure {
                     TickRebuild::Restored => tracing::warn!(
-                        since = ?pull_since,
-                        cursor = ?pull_cursor,
+                        since = ?restore_since,
+                        cursor = ?restore_cursor,
                         "pg sync daemon: stock summary rebuild failed — pull anchor restored so the next tick retries the rebuild"
                     ),
                     TickRebuild::RestoreFailed(_) => tracing::error!(

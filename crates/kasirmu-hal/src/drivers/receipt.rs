@@ -325,6 +325,18 @@ pub struct SalesReceipt {
     pub items: Vec<LineItem>,
     /// Subtotal before tax.
     pub subtotal: Money,
+    /// Discount granted on the sale (None => no discount line).
+    ///
+    /// `RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`: the on-screen receipt and the
+    /// bill carried this row from round 66, the paper did not — so a discounted
+    /// sale handed the customer a slip whose SUBTOTAL was larger than its TOTAL
+    /// with the difference unprinted. Recovered by subtraction on the caller's
+    /// side, never by re-rounding the percentage.
+    pub discount: Option<Money>,
+    /// Service charge added on top of the discounted, taxed amount.
+    pub service_charge: Option<Money>,
+    /// Tip added on top of the discounted, taxed amount.
+    pub tip: Option<Money>,
     /// Tax amount (None => no tax line).
     pub tax: Option<Money>,
     /// Grand total (subtotal + tax).
@@ -342,9 +354,32 @@ pub struct SalesReceipt {
     pub credit_terms: Option<CreditTermsInfo>,
     /// Optional 17-digit DJP Faktur Pajak string (e-Faktur Coretax PER-11/PJ/2025).
     pub faktur_pajak: Option<String>,
+    /// What kind of document this is: "receipt", "invoice", "kitchen", "kot", "bar".
+    ///
+    /// KITCHEN-CHIT-PRINTS-ZERO-PRICES-01 (round 98): the shells already read this
+    /// to choose the kitchen/bar printer, but it never reached the formatter, so a
+    /// chit - which the UI deliberately prices at zero because a kitchen ticket is
+    /// not a bill - printed `2x @ Rp 0` under every line and closed with
+    /// `SUBTOTAL: Rp 0` / `TOTAL: Rp 0`. A kitchen/bar document now prints
+    /// quantities and notes only, with no money column and no totals.
+    pub document_kind: Option<String>,
 }
 
 // ── Helpers ──────────────────────────────────────────────
+
+/// Whether this document is a production ticket (kitchen / bar / KOT) rather than a
+/// customer-facing bill.
+///
+/// KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: the UI builds these with every price at zero
+/// on purpose, so printing the money columns states a falsehood rather than an
+/// omission. Matched case-insensitively because the kind crosses an IPC boundary as
+/// free text.
+fn is_production_ticket(kind: Option<&str>) -> bool {
+    matches!(
+        kind.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("kitchen" | "kot" | "bar")
+    )
+}
 
 /// Format a `Money` value according to display config.
 ///
@@ -635,6 +670,10 @@ impl TableCols {
 pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8> {
     let w = config.paper_width.chars();
     let mut b = ReceiptBuilder::new(w);
+    // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: a production ticket is a work order for a
+    // station, not a bill, so it takes the quantity/name path below and stops before
+    // the money blocks.
+    let ticket = is_production_ticket(r.document_kind.as_deref());
 
     b.init();
     b.blank();
@@ -663,8 +702,16 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     let gap = " ".repeat(w.saturating_sub(cell_width(left_text) + cell_width(&right_text) + 1));
     b.text(&format!("{left_text}{gap}{right_text}"));
 
-    // ── Table number (optional) ────────────────────────
-    if config.show_table_number
+    // ── Table number ───────────────────────────────────
+    //
+    // KITCHEN-CHIT-TABLE-SETTING-01 (round 99): a production ticket prints its table
+    // UNCONDITIONALLY. `show_table_number` is a receipt layout option ("Show table
+    // number", shared-ui/locales/settings.ftl:1108) that DEFAULTS TO FALSE, so on
+    // shipped defaults every kitchen and bar ticket named its items and no table and
+    // the pass had nothing to route by. The flag keeps its meaning on customer paper,
+    // where the table number is a privacy choice; a station ticket has no customer to
+    // protect and only one reason to exist.
+    if (ticket || config.show_table_number)
         && let Some(ref tn) = r.table_number
     {
         let table_line = format!("Table: {tn}");
@@ -681,8 +728,13 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     b.separator();
 
     // ── Column headers ────────────────────────────────
+    //
+    // A production ticket has no price column, so the "Item / Total" header would
+    // introduce a column that is not there.
     let cols = TableCols::for_width(w);
-    if w <= 32 {
+    if ticket {
+        b.bold("QTY   ITEM");
+    } else if w <= 32 {
         let header = right_line("Item", "Total", w);
         b.bold(&header);
     } else {
@@ -700,6 +752,18 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
 
     // ── Line items ────────────────────────────────────
     for item in &r.items {
+        if ticket {
+            // Quantity and name only: the ticket's job is to tell a station what to
+            // make. Notes still print, because "pedas" is an instruction, not money.
+            b.text(&truncate(&format!("{}x  {}", item.quantity, item.name), w));
+            if let Some(ref note) = item.note {
+                let trimmed = note.trim();
+                if !trimmed.is_empty() {
+                    b.text(&format!("  {trimmed}"));
+                }
+            }
+            continue;
+        }
         let qty_s = format!("{}", item.quantity);
         let price_s = format_money(&item.unit_price, config);
         let total_s = format_money(&item.total_price, config);
@@ -766,6 +830,16 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
             }
         }
     }
+    if ticket {
+        // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: the ticket ends here. Everything below
+        // describes a BILL - subtotal, discount, tax, service, tip, total, tenders,
+        // balance due, credit terms, a payment-link QR - and none of it belongs on a
+        // document whose prices the caller deliberately left at zero.
+        b.feed(3);
+        b.cut();
+        return b.build();
+    }
+
     b.separator();
 
     // ── Totals (right-aligned) ────────────────────────
@@ -774,10 +848,34 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         &format_money(&r.subtotal, config),
         w,
     ));
+    // Discount reduces the amount the customer owes, so it prints as a negative
+    // line between SUBTOTAL and TAX — the position every till receipt puts it.
+    if let Some(ref discount) = r.discount
+        && discount.minor_units > 0
+    {
+        let negated = Money {
+            minor_units: -discount.minor_units,
+            currency: discount.currency,
+        };
+        b.text(&right_line("DISCOUNT:", &format_money(&negated, config), w));
+    }
     if config.show_tax
         && let Some(ref tax) = r.tax
     {
         b.text(&right_line("TAX:", &format_money(tax, config), w));
+    }
+    // Both are added ON TOP of the taxed amount (`compute_sale_tax_for_location`:
+    // `total + tip + service`), so they belong below the tax line and above TOTAL
+    // or the column cannot reach the printed total.
+    if let Some(ref service) = r.service_charge
+        && service.minor_units > 0
+    {
+        b.text(&right_line("SERVICE:", &format_money(service, config), w));
+    }
+    if let Some(ref tip) = r.tip
+        && tip.minor_units > 0
+    {
+        b.text(&right_line("TIP:", &format_money(tip, config), w));
     }
     b.separator();
     b.bold(&right_line("TOTAL:", &format_money(&r.total, config), w));

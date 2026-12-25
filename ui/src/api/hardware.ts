@@ -55,6 +55,14 @@ export interface PrintSalesReceiptArgs {
     taxAmount?: { minorUnits: number; currency: string } | null;
   }[];
   subtotal: { minorUnits: number; currency: string };
+  /** Discount granted on the sale, recovered by subtraction from the discounted
+   *  subtotal. Printed as a negative line between SUBTOTAL and TAX
+   *  (`RECEIPT-PAPER-DISCOUNT-FIELD-ABSENT-01`). */
+  discount?: { minorUnits: number; currency: string } | null;
+  /** Service charge added on top of the discounted, taxed amount. */
+  serviceCharge?: { minorUnits: number; currency: string } | null;
+  /** Tip added on top of the discounted, taxed amount. */
+  tip?: { minorUnits: number; currency: string } | null;
   tax?: { minorUnits: number; currency: string } | null;
   total: { minorUnits: number; currency: string };
   payments: {

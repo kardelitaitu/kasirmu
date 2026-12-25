@@ -465,3 +465,38 @@ describe('ItemModifierModal', () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe('ItemModifierModal — an unsatisfiable group says why', () => {
+  // A group saved by the menu editor with min 2 over a single option can never be
+  // satisfied (`count >= 2 && count <= max` is unreachable when one option exists),
+  // so the Add button is disabled forever. The modal owes the cashier the reason
+  // instead of a dead control.
+  const impossible: ModifierGroup = {
+    id: 'grp-impossible',
+    name: 'Choose Two Sides',
+    minSelections: 2,
+    maxSelections: 1,
+    sortOrder: 1,
+    modifiers: [
+      { id: 'mod-only', name: 'French Fries', priceMinor: 0, sortOrder: 1, isDefault: false },
+    ],
+  };
+
+  it('names the group whose bounds no selection can meet', () => {
+    renderModal({ groups: [impossible] });
+
+    const alert = screen.getByTestId('modifier-group-impossible-grp-impossible');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('Choose Two Sides');
+    expect(alert).toHaveTextContent(/2/);
+
+    // The rule still holds: an unmet minimum keeps the dish off the order.
+    expect(screen.getByRole('button', { name: 'Add to Order' })).toBeDisabled();
+  });
+
+  it('stays quiet for a satisfiable group', () => {
+    renderModal();
+    expect(screen.queryByTestId('modifier-group-impossible-grp-doneness')).toBeNull();
+    expect(screen.queryByTestId('modifier-group-impossible-grp-sides')).toBeNull();
+  });
+});

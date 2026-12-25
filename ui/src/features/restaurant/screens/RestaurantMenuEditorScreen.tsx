@@ -28,6 +28,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { Localized, useLocalization } from '@fluent/react';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
+import { clampModifierBounds } from '@/utils/modifierBounds';
 import { requiredLocalized } from '@/components';
 import { UnsavedChangesDialog } from '@/components/UnsavedChangesDialog';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -80,6 +81,26 @@ import './RestaurantMenuEditorScreen.css';
 /**
  * A menu item being authored. Price is held in minor units, as the API wants.
  */
+/**
+ * Keep a draft group satisfiable after any edit.
+ *
+ * The POS accepts a dish only when every group satisfies min <= count <= max
+ * (`ItemModifierModal.isGroupValid`), so a group whose minimum exceeds its maximum —
+ * or the number of options on offer — can never be added to an order. The bounds are
+ * typed by hand and options are removed by hand, so both mutations normalise through
+ * `clampModifierBounds`; the rule itself lives in `@/utils/modifierBounds`.
+ */
+function clampDraftGroup(g: DraftModifierGroup): DraftModifierGroup {
+  const bounds = clampModifierBounds({
+    minSelections: g.minSelections,
+    maxSelections: g.maxSelections,
+    optionCount: g.options.length,
+  });
+  return bounds.minSelections === g.minSelections && bounds.maxSelections === g.maxSelections
+    ? g
+    : { ...g, ...bounds };
+}
+
 interface MenuDraft {
   sku: string | null;
   name: string;
@@ -431,7 +452,9 @@ export default function RestaurantMenuEditorScreen({
       priceInput: formatMinorForInput(p.price.minor_units, currency),
       isActive: p.is_active !== false,
       notes: parseDraftNotes(p.notes),
-      modifierGroups: parseDraftModifierGroups(p.notes),
+      // A record written by an older build can already be impossible; clamp as it is
+      // opened so the editor shows a satisfiable pair and the next save heals the record.
+      modifierGroups: parseDraftModifierGroups(p.notes).map(clampDraftGroup),
     });
     setDirty(true);
     setTimeout(() => {
@@ -610,7 +633,7 @@ export default function RestaurantMenuEditorScreen({
         return {
           ...prev,
           modifierGroups: prev.modifierGroups.map((g) =>
-            g.id === groupId ? { ...g, ...patch } : g,
+            g.id === groupId ? clampDraftGroup({ ...g, ...patch }) : g,
           ),
         };
       });
@@ -631,10 +654,10 @@ export default function RestaurantMenuEditorScreen({
             name: '',
             priceMinor: 0,
           };
-          return {
+          return clampDraftGroup({
             ...g,
             options: [...g.options, newOpt],
-          };
+          });
         }),
       };
     });
@@ -648,10 +671,10 @@ export default function RestaurantMenuEditorScreen({
         ...prev,
         modifierGroups: prev.modifierGroups.map((g) => {
           if (g.id !== groupId) return g;
-          return {
+          return clampDraftGroup({
             ...g,
             options: g.options.filter((o) => o.id !== optionId),
-          };
+          });
         }),
       };
     });
@@ -928,7 +951,7 @@ export default function RestaurantMenuEditorScreen({
   //
   // This handler owns Escape for the editor, but for a long time it never got the
   // chance to run. `PosScreen` mounts its OWN Escape cascade for the restaurant
-  // workspace (`PosScreen.tsx:2069`, re-measured 2026-10-19; the note said :1996), which
+  // workspace (`PosScreen.tsx:2134`, re-measured 2026-12-24; earlier notes said :1996 and :2069), which
   // treats the menu editor as a sub-screen
   // and closes the whole thing. Both listeners were on the same bubble phase, so
   // whichever was registered first on `document` won, and that was PosScreen — this
@@ -953,8 +976,8 @@ export default function RestaurantMenuEditorScreen({
       if (categoryModal) {
         // ⚠️ THE CLAIM IS THE STOP, NOT THE `return`. Capture runs first, so this
         // handler sees the key BEFORE PosScreen — but the event then continues to
-        // PosScreen's own Escape cascade (`PosScreen.tsx:2027`, re-measured 2026-10-19;
-        // the note said `:2000`), which closes the
+        // PosScreen's own Escape cascade (`PosScreen.tsx:2117`, re-measured 2026-12-24;
+        // the note previously said `:2027`, and before that `:2000`), which closes the
         // whole editor. Returning without stopping means the layer below acts on a
         // key this layer already used. Measured 2026-10-17: the handler ran with
         // `onBack=true draft=true`, called `cancelDraft()`, and the editor STILL
@@ -1346,9 +1369,11 @@ export default function RestaurantMenuEditorScreen({
                           : l10n.getString('restaurant-menu-editor-new-item')}
                       </h3>
                       {draft.sku && (
-                        <span className="restaurant-menu-editor-sku-tag">
-                          SKU: {draft.sku}
-                        </span>
+                        <Localized id="restaurant-menu-editor-sku-tag" vars={{ sku: draft.sku }}>
+                          <span className="restaurant-menu-editor-sku-tag">
+                            {'SKU: '}{draft.sku}
+                          </span>
+                        </Localized>
                       )}
                     </div>
 

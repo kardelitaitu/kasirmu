@@ -95,23 +95,44 @@ describe('tier shape invariants', () => {
     }
   });
 
-  it('the six main paid prices use real Paddle ids — no placeholders, no legacy sandbox ids', () => {
-    // The catalogued Paddle prices (2026-08-31) replace the pri_placeholder_*
-    // ids on the main Plus/Pro/Premium × monthly/yearly grid. A placeholder
-    // or legacy (pri_01m05…) id here would either degrade checkout to the
-    // mailto fallback or charge the superseded $19/$49 amounts.
+  it('Paddle is not enabled yet: price ids are placeholders, product ids are pro_…', () => {
+    // Design phase: Paddle checkout must not open. The values catalogued
+    // from the dashboard (2026-08-31) are PRODUCT ids (`pro_…`) — Paddle
+    // price ids start `pri_` — so they live in productId and priceId stays
+    // a placeholder. Enabling Paddle means copying each price's real
+    // `pri_…` id in and flipping this test; a `pro_…` or legacy sandbox id
+    // (pri_01m05…, the superseded $19/$49 prices) in priceId is a bug.
     const LEGACY_IDS = ['pri_01m05gdnqp30xze6db73qcracp', 'pri_01m05gdpk4hmnm0k8e6vxm8cec'];
     for (const tierKey of PAID_TIERS) {
       for (const period of PERIODS) {
         const en = enPricing.find((t) => t.tierKey === tierKey)!;
         const id = idPricing.find((t) => t.tierKey === tierKey)!;
         for (const tier of [en, id]) {
-          const pid = tier.prices[period].priceId;
-          expect(pid, `${tierKey} ${period} price id present`).toBeTruthy();
-          expect(pid!.startsWith('pri_placeholder_'), `${tierKey} ${period} not placeholder`).toBe(false);
-          expect(LEGACY_IDS.includes(pid!), `${tierKey} ${period} not a legacy sandbox id`).toBe(false);
-          // Real Paddle ids share the `pro_` prefix in this catalog.
-          expect(pid!.startsWith('pro_'), `${tierKey} ${period} uses the pro_ prefix`).toBe(true);
+          const { priceId, productId } = tier.prices[period];
+          expect(priceId, `${tierKey} ${period} price id present`).toBeTruthy();
+          expect(priceId!.startsWith('pri_placeholder_'), `${tierKey} ${period} placeholder until Paddle live`).toBe(true);
+          expect(LEGACY_IDS.includes(priceId!), `${tierKey} ${period} not a legacy sandbox id`).toBe(false);
+          expect(productId, `${tierKey} ${period} product id catalogued`).toMatch(/^pro_[a-z0-9]{26}$/);
+        }
+        expect(id.prices[period].productId).toBe(en.prices[period].productId);
+      }
+    }
+  });
+
+  it('no checkout id anywhere is a product id or a made-up price id', () => {
+    // Every priceId/variantPriceId/bundle id is either a placeholder or a
+    // real-format Paddle price id — never pro_… (product) or an invented
+    // pri_… string checkout would reject.
+    for (const pricing of [enPricing, idPricing]) {
+      for (const tier of pricing) {
+        const slots = [tier.prices.monthly, tier.prices.yearly,
+          ...(tier.bundle ? [tier.bundle.prices.monthly, tier.bundle.prices.yearly] : [])];
+        for (const slot of slots) {
+          for (const pid of [slot.priceId, slot.variantPriceId]) {
+            if (pid === undefined) continue;
+            const ok = pid.startsWith('pri_placeholder_') || /^pri_[a-z0-9]{26}$/.test(pid);
+            expect(ok, `${tier.tierKey} id ${pid} placeholder or real price format`).toBe(true);
+          }
         }
       }
     }
@@ -175,18 +196,14 @@ describe('tier shape invariants', () => {
     // crates/kasirmu-core/src/subscription/tier.rs (what the app enforces).
     // supports_stripe() is Pro+; the Midtrans wallet/card gateway is Plus+.
     //
-    // Dynamic amount QRIS is the recorded EXCEPTION. The owner ruled it
-    // available on Free on 2026-09-29, which is what the QRIS landing page
-    // ("Both ship on every plan, including Free") and the docs' licensing
-    // matrix ("QRIS: ✓ (static + dynamic)" on the Free column) already said —
-    // the pricing table was the outlier. THE ENTITLEMENT LAYER HAS NOT MOVED:
-    // `supports_qris()` is still false for Free/OneTime and the POS still gates
-    // the QRIS tender behind an upgrade prompt, so this row and the app disagree
-    // until that lands. The change was ordered website-first.
-    //
-    // That is why this asserts a DECISION rather than an enforcement: the two
-    // stop being the same thing here, and a silent revert in either direction is
-    // a product change, not a cleanup.
+    // Dynamic amount QRIS is the recorded EXCEPTION to the usual paid-rail
+    // pattern. The owner ruled it available on Free on 2026-09-29, which is
+    // what the QRIS landing page ("Both ship on every plan, including Free")
+    // and the docs' licensing matrix ("QRIS: ✓ (static + dynamic)" on the
+    // Free column) already said — the pricing table was the outlier. The
+    // entitlement layer now agrees (`supports_qris()` is true on every
+    // tier), and pricing-tier-parity.test.ts pins this row to that accessor.
+    // A silent revert in either direction is a product change, not a cleanup.
     const RAILS: Record<(typeof LOCALES)[number], { label: string; from: TierKey }[]> = {
       en: [
         { label: 'Dynamic amount QRIS*', from: 'free' },
@@ -341,11 +358,34 @@ describe('tier shape invariants', () => {
   });
 });
 
+describe('marketing claim invariants', () => {
+  it('no absolute data-loss or instant-sync claims in either dictionary', () => {
+    // Offline-first sync is eventual: sales record locally and sync when a
+    // connection returns. "Never lose data" / "instant sync" overpromise
+    // what the architecture guarantees, so the copy must not say it.
+    const BANNED = ['tidak pernah hilang', 'never lose a sale', 'sinkronisasi instan', 'instant sync'];
+    for (const locale of LOCALES) {
+      for (const leaf of stringLeaves(DICTS[locale])) {
+        for (const phrase of BANNED) {
+          expect(leaf.toLowerCase(), `${locale} copy must not claim "${phrase}"`).not.toContain(phrase);
+        }
+      }
+    }
+  });
+
+  it('hero and meta do not claim Android is available today', () => {
+    // Windows is the available platform; Android is coming soon (download
+    // and Android pages say so). Hero/meta copy must agree.
+    expect(DICTS.en.hero.subtitle).toContain('Android coming soon');
+    expect(DICTS.id.hero.subtitle).toContain('Android segera hadir');
+  });
+});
+
 describe('locale parity invariants', () => {
-  it('paid tiers carry the same price id suffix shape in both locales (both bill Paddle USD)', () => {
-    // Per types.ts: both locales charge the same Paddle price ids today
-    // (Paddle has no IDR billing currency) — the id locale only differs in
-    // the displayed Rp amount.
+  it('paid tiers carry the same Paddle price ids in both locales', () => {
+    // Per types.ts: Paddle has no IDR billing currency, so when it is
+    // enabled both locales share the USD price ids; Indonesian checkout
+    // bills fixed Rp through Midtrans instead.
     for (const tierKey of PAID_TIERS) {
       const en = enPricing.find((t) => t.tierKey === tierKey)!;
       const id = idPricing.find((t) => t.tierKey === tierKey)!;
@@ -393,6 +433,18 @@ describe('yearly saving copy (subscription-tiers.md §2)', () => {
       expect(page.billing.yearlyNote, `${locale} billing chip`).toBe(FREE_MONTHS[locale]);
       expect(page.billing.billedYearly, `${locale} card sub-line`).toContain(FREE_MONTHS[locale]);
       expect(page.twoMonthsFree, `${locale} comparison-table price row`).toBe(FREE_MONTHS[locale]);
+    }
+  });
+
+  it('prices yearly at exactly 10x monthly, so 2 months free is arithmetic', () => {
+    const amount = (price: string) => Number(price.replace(/[^0-9.]/g, '').replace(/\.(?=\d{3}\b)/g, ''));
+    for (const [locale, tiers] of [['en', enPricing], ['id', idPricing]] as const) {
+      for (const tier of tiers) {
+        const monthly = amount(tier.prices.monthly.price);
+        const yearly = amount(tier.prices.yearly.price);
+        if (!monthly || !yearly) continue; // Free / Custom
+        expect(yearly, `${locale} ${tier.tierKey} yearly`).toBeCloseTo(monthly * 10, 2);
+      }
     }
   });
 

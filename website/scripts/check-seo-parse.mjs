@@ -1,0 +1,175 @@
+/**
+ * Parsing half of the SEO gate: head/body extraction from built HTML and
+ * the Cloudflare `_headers` format. Split out of check-seo.mjs, which keeps
+ * page classification, the checks themselves, and the report. Everything
+ * here is pure text-in/value-out except `createParsePage`, whose file
+ * reading and classification arrive as injected dependencies.
+ */
+
+import { fileURLToPath } from 'node:url';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
+
+// ── Head parsing ────────────────────────────────────────────────────────────
+export const attr = (tag, name) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+export const all = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
+
+export const decode = (text) =>
+  text
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+export const collapse = (text) => text.replace(/\s+/g, ' ').trim();
+
+export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, readFileSync }) {
+  return function parsePage(file) {
+  const html = readFileSync(file, 'utf8');
+  const url = builtUrl(file);
+  const rec = classify(url);
+  // The directory form is what the head checks compare against; carrying it on
+  // the record keeps every check agreeing on "this page's own URL".
+  if (rec) rec.path = dirUrl(url);
+  const links = all(html, /<link\b[^>]*>/g);
+  const metas = all(html, /<meta\b[^>]*>/g);
+  const canonical = links.filter((t) => attr(t, 'rel') === 'canonical').map((t) => attr(t, 'href'));
+  const ogUrl = metas.filter((t) => attr(t, 'property') === 'og:url').map((t) => attr(t, 'content'));
+  const alternates = links
+    .filter((t) => attr(t, 'rel') === 'alternate')
+    .map((t) => ({ lang: attr(t, 'hreflang'), href: attr(t, 'href') }));
+  const robots = attr(metas.find((t) => attr(t, 'name') === 'robots') ?? '', 'content') ?? '';
+  // The body as a crawler's structured-data validator would read it: no scripts,
+  // no tags, whitespace collapsed — used to prove structured data describes
+  // content that is actually on the page.
+  const body = collapse(
+    decode(html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+  );
+  // `<main>` only, for check 11. The body also carries the header nav and the
+  // footer sitemap — about 130 words that are on every page — so measuring
+  // depth on it would let a stub pass on chrome alone.
+  // Every heading the page RENDERS, in document order, for check 12. The rule
+  // and the extractor both live in src/lib/heading-outline.ts, because
+  // src/__tests__/heading-outline.test.ts runs the same two on the hand-written
+  // HTML before this script ever sees a build, and because a heading inside
+  // `<noscript>`, `<template>` or a comment is what the extractor has to strip.
+  const headings = renderedHeadings(html);
+  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/.exec(html)?.[1] ?? html;
+  const main = collapse(
+    decode(mainHtml.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+  );
+  return {
+    file,
+    url,
+    // The rendered document itself, for the rules that need to walk it (13).
+    // Kept raw rather than pre-parsed so the rule stays the only thing that
+    // decides what counts as a landmark, a control or a rendered region.
+    html,
+    main,
+    // The page's own URL as a crawler sees it (`/en/cafe/`, not the file path
+    // `/en/cafe/index.html`) — what canonical and hreflang must agree with.
+    path: dirUrl(url),
+    rec,
+    canonical,
+    ogUrl,
+    alternates,
+    robots,
+    // Every <title> in the document, not just the first. The old form used
+    // `.match(...)` WITHOUT /g, so a second <title> was invisible to this gate --
+    // planted and measured 2026-10-24: a page carrying two titles still reported
+    // "SEO/HEAD OK" at exit 0, while this file's own header claims titles are
+    // "unique site-wide". A non-global match cannot see a duplicate, and a gate whose
+    // header claims an invariant it cannot observe is worse than one that omits it.
+    title: html.match(/<title>([^<]*)<\/title>/)?.[1] ?? '',
+    titles: [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => decode(m[1])),
+    description: attr(metas.find((t) => attr(t, 'name') === 'description') ?? '', 'content') ?? '',
+    ld: [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(
+      (m) => m[1],
+    ),
+    faqItems: (html.match(/class="faq-item/g) ?? []).length,
+    headings,
+    body,
+    // Footer markup only, for check 8. Everything before the first `<footer` is
+    // the page proper, which has no locale-copy invariant of its own here.
+    footer: html.slice(html.indexOf('<footer')),
+    // The docs article proper, for check 9 — the shared docs layout wraps the
+    // rendered markdown in <article>, so this is the reader's body text and not
+    // the sidebar, header or footer that surround it.
+    articleHtml: html.slice(html.indexOf('<article'), html.indexOf('</article>') + 1),
+  };
+  };
+}
+
+// ── _headers (the only noindex mechanism for the static trees) ──────────────
+// Cloudflare's format: a path line, then indented `Name: value` lines. The
+// paths in public/_headers are themselves indented, so indentation alone cannot
+// distinguish them — a `Name:` prefix is what marks a header line.
+export function parseHeadersText(text) {
+  const rules = [];
+  let current = null;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (/^[A-Za-z0-9-]+:\s/.test(trimmed)) {
+      if (current) current.headers.push([trimmed.split(':')[0].toLowerCase(), trimmed.slice(trimmed.indexOf(':') + 1).trim()]);
+      continue;
+    }
+    current = { path: trimmed, headers: [] };
+    rules.push(current);
+  }
+  return rules;
+}
+
+export function parseHeadersFile(path, readFileSync) {
+  return parseHeadersText(readFileSync(path, 'utf8'));
+}
+
+/** Vercel/Pages-style path patterns: `*` matches within the string. */
+export const pathMatches = (pattern, url) =>
+  new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(url);
+
+export function headerValue(rules, url, name) {
+  return rules.filter((rule) => pathMatches(rule.path, url)).flatMap((rule) => rule.headers.filter(([n]) => n === name)).map(([, v]) => v).at(-1);
+}
+
+
+// ── self-test ───────────────────────────────────────────────────────────────
+function selfTest() {
+  const rows = [];
+  const want = (name, got, expected) =>
+    rows.push({ name, ok: JSON.stringify(got) === JSON.stringify(expected), detail: JSON.stringify(got) });
+
+  want('attr reads a quoted value', attr('<meta property="og:title" content="A &amp; B">', 'content'), 'A &amp; B');
+  want('attr on a missing name is undefined', attr('<meta name="x">', 'property'), undefined);
+  want('all keeps whole matches', all('<a id="1"></a><a id="2"></a>', /<a\b[^>]*>/g), ['<a id="1">', '<a id="2">']);
+  want('decode unescapes the four entities', decode('&amp;&lt;&gt;&quot;'), '&<>"');
+  want('collapse flattens runs of whitespace', collapse('  a \n  b\t c '), 'a b c');
+
+  const headers = parseHeadersText(
+    '# a comment\n/\n  X-Frame-Options: DENY\n\n/guide/*\n  Cache-Control: max-age=60',
+  );
+  want('two header rules parsed', headers.map((r) => r.path), ['/', '/guide/*']);
+  want('rule headers lowered', headers[0].headers, [['x-frame-options', 'DENY']]);
+  want('pathMatches honours the star', pathMatches('/guide/*', '/guide/deep/page'), true);
+  want('pathMatches is anchored', pathMatches('/guide/*', '/other/guide/x'), false);
+  want('headerValue takes the last matching rule', headerValue(headers, '/guide/a', 'cache-control'), 'max-age=60');
+  want('headerValue names nothing on a miss', headerValue(headers, '/nope', 'cache-control'), undefined);
+
+  const page = createParsePage({
+    builtUrl: (file) => '/index.html',
+    dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }),
+    renderedHeadings: () => [],
+    readFileSync: () =>
+      '<html><head><link rel="canonical" href="/"><meta name="description" content="d"></head><body><h1>Hi</h1></body></html>',
+  })('/tmp/fake.html');
+  want('parsePage carries the classified kind', page.rec && page.rec.kind, 'home');
+  want('parsePage exposes the body text', page.body, 'Hi');
+
+  for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
+  const failed = rows.filter((r) => !r.ok).length;
+  console.log(`\ncheck-seo-parse self-test: ${rows.length - failed}/${rows.length} passed`);
+  return failed === 0;
+}
+
+const invokedDirectly = invokedAsMain(process.argv[1], import.meta.url);
+if (invokedDirectly && process.argv.includes('--self-test')) process.exitCode = selfTest() ? 0 : 1;

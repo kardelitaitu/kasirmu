@@ -40,7 +40,8 @@ use crate::subscription::{SubscriptionLifecycleState, SubscriptionTier};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AvailabilityFeature {
-    /// QRIS payment processing (`supports_qris`, Plus+).
+    /// QRIS payment processing (`supports_qris`, every tier; lifecycle and
+    /// server-policy denials still apply).
     Qris,
     /// Sales analytics (`supports_analytics`, Pro+, or Plus with the
     /// `advanced_analytics` add-on).

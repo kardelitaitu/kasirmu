@@ -118,6 +118,12 @@ export function useAutoQr({
   // handler's own `finally`, so a press that lands mid-flight is dropped rather
   // than queued.
   const reissuingRef = useRef(false);
+  // AUTOQR-DOUBLE-PENDING-SALE-01. The start of a Dynamic QR checkout is
+  // `buildGatewaySale` -> a NEW cart and pending sale, then one charge. Two
+  // dispatches inside the first await both ran it: the charge is deduped by the
+  // shared idempotency key, so the customer pays once while a SECOND pending sale is
+  // left with no QR and no path to void. Latch the START here, synchronously.
+  const startingRef = useRef(false);
 
   const issueAutoQr = useCallback(
     async (saleResult: CompleteSaleResult) => {
@@ -141,6 +147,8 @@ export function useAutoQr({
   );
 
   const handleDynamicQrPay = useCallback(async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     setProcessing(true);
     let createdSaleId: string | null = null;
     try {
@@ -180,6 +188,8 @@ export function useAutoQr({
         type: 'error',
       });
     } finally {
+      // Released however the start settled: a failed charge must stay retryable.
+      startingRef.current = false;
       setProcessing(false);
     }
   }, [sessionToken, buildGatewaySale, issueAutoQr, addToast, setProcessing, attemptIdRef, l10nRef]);

@@ -19,8 +19,9 @@ status: PROPOSED — awaiting the owner's ruling; the interim is paper-only, no 
 ## 1. Context
 
 The checkout paper and the reprint disagree about a sale's tenders. Checkout prints one row per
-tender from `paymentSplits` (`PaymentModal.tsx:1730-1760`) and, for `pay_later`, a credit block on
-the outstanding balance. `handleReprint` (`SalesHistoryScreen.tsx:668-700`) instead builds
+tender from `paymentSplits` (`ui/src/features/sales/PaymentModal.tsx:1807-1815`) and, for
+`pay_later`, a credit block on the outstanding balance. `handleReprint`
+(`ui/src/features/sales/SalesHistoryScreen.tsx:674-724`, the tender array at `:716-724`) instead builds
 `payments: [{ method: detail.paymentMethod ?? <localized label>, amount: { minorUnits: detail.total.minor_units } }]`
 — one row for the whole total, whatever the tenders actually were. Measured consequences:
 
@@ -31,10 +32,14 @@ the outstanding balance. `handleReprint` (`SalesHistoryScreen.tsx:668-700`) inst
 - Legacy rows with `paymentMethod = null` print the generic localized label as a payment method.
 
 The true data exists — the `payments` table and `Store::list_payments_for_sale`
-(`payments.rs:136-150`) — but no IPC surface exposes it: `SaleDetail` (`sales.ts:583-628`) carries
-`paymentMethod`/`tenderedMinor` only, and `list_payments_for_sale` has no bridge caller. Two other
-screens build reprint arguments from the same detail shape and inherit the fabrication
-(`RestaurantReceiptsScreen.tsx:916`, `TableManagementScreen.tsx:713`).
+(`crates/kasirmu-core/src/db/payments.rs:138-150`) — but no IPC surface exposes it: `SaleDetail`
+(`ui/src/api/sales.ts:594-628`) carries `paymentMethod`/`tenderedMinor` only, and
+`list_payments_for_sale` has no bridge caller. **Corrected 2026-12-24:** an earlier draft named two
+more screens as inheriting the fabrication; re-reading them, neither does — `TableManagementScreen`
+prints a *pre-checkout bill* with no tender rows at all
+(`buildPreCheckoutBillReceipt`, `ui/src/features/tables/TableManagementScreen.tsx:714-720`), and
+`RestaurantReceiptsScreen:933-960` prints a hardcoded **sample** receipt from the settings screen, not
+a sale. `handleReprint` is the only fabricating reprint path.
 
 ## 2. The decision
 

@@ -196,26 +196,7 @@ impl ImagePushScheduler {
         // reorder pending hashes so the cloud's missing set is pushed
         // first (spec 0046b §3.6).  On failure we fall back to queue order.
         let missing_set = self.fetch_missing_set(&config, &token, &pending).await;
-        let mut reordered: Vec<(String, i64, i32)> = Vec::with_capacity(pending.len());
-        if let Some(ref missing) = missing_set {
-            // Missing hashes first (preserving queue order within the set).
-            for item in &pending {
-                if missing.contains(&item.0) {
-                    reordered.push(item.clone());
-                }
-            }
-            // Then the rest.
-            for item in &pending {
-                if !missing.contains(&item.0) {
-                    reordered.push(item.clone());
-                }
-            }
-        }
-        let ordered = if reordered.is_empty() {
-            pending
-        } else {
-            reordered
-        };
+        let ordered = reorder_missing_first(&pending, missing_set.as_ref());
 
         // Phase 2: read files from the app cache (no DB lock held).
         let mut frames: Vec<u8> = Vec::with_capacity(batch_max_bytes().min(8192));
@@ -228,6 +209,18 @@ impl ImagePushScheduler {
             match tokio::fs::read(&path).await {
                 Ok(bytes) => {
                     let frame_len = 4 + bytes.len(); // u32 length prefix + payload
+                    if frame_len > batch_max_bytes() {
+                        // Can never fit any batch: mark failed toward
+                        // dead-letter instead of breaking, which stalled
+                        // the whole queue behind it forever.
+                        tracing::warn!(
+                            hash,
+                            frame_len,
+                            "image push: file exceeds batch cap, marking failed"
+                        );
+                        missing_files.push(hash.clone());
+                        continue;
+                    }
                     if batch_hashes.len() >= batch_max_images()
                         || total_bytes + frame_len > batch_max_bytes()
                     {
@@ -275,25 +268,7 @@ impl ImagePushScheduler {
                     Ok(json) => {
                         // Parse per-hash results from the batch response.
                         // Response shape: { results: [{ hash: "..."|null, status: "stored"|"duplicate"|"rejected" }] }
-                        let mut map = std::collections::HashMap::new();
-                        if let Some(results) = json["results"].as_array() {
-                            for item in results {
-                                // Both defaults fail CLOSED, verified against the
-                                // consumer below rather than assumed from the
-                                // literal: `success` is true only for "stored" or
-                                // "duplicate" (line ~305), so an unrecognised status
-                                // maps to the retry branch, and a missing `hash`
-                                // inserts under "" which no real hash can match, so
-                                // `outcomes.get(hash)` yields None and takes the SAME
-                                // retry branch. A garbled or drifted response
-                                // therefore cannot be mistaken for a successful push --
-                                // the image is retried, never silently marked done.
-                                let status = item["status"].as_str().unwrap_or("rejected");
-                                let hash = item["hash"].as_str().unwrap_or_default().to_owned();
-                                map.insert(hash, status.to_owned());
-                            }
-                        }
-                        map
+                        parse_batch_outcomes(&json)
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "image push: failed to parse batch response");
@@ -317,15 +292,13 @@ impl ImagePushScheduler {
         let db = self.db.lock().await;
         let store = Store::new(&db);
         for hash in &batch_hashes {
-            let success = match outcomes.get(hash).map(|s| s.as_str()) {
-                Some("stored" | "duplicate") => true,
-                _ => {
-                    if let Some(status) = outcomes.get(hash) {
-                        tracing::warn!(hash, status = %status, "image push: rejected");
-                    }
-                    false
-                }
-            };
+            let success = outcome_is_success(&outcomes, hash);
+            // One `if let`, not `if !success { if let … }`: clippy's
+            // `collapsible_if` only offers a let-chain, and this crate is
+            // edition 2021, which does not have them.
+            if let Some(status) = outcomes.get(hash).filter(|_| !success) {
+                tracing::warn!(hash, status = %status, "image push: rejected");
+            }
             if let Err(e) = store.mark_push_attempt(hash, success) {
                 tracing::error!(hash, error = %e, "image push: mark_push_attempt failed");
             }
@@ -388,10 +361,66 @@ impl ImagePushScheduler {
     }
 }
 
+/// Missing hashes first, queue order preserved within each group; no
+/// missing set (fetch failed) keeps queue order. Pure decision extracted
+/// from `drain_once` so the ordering is testable without HTTP.
+fn reorder_missing_first(
+    pending: &[(String, i64, i32)],
+    missing: Option<&std::collections::HashSet<String>>,
+) -> Vec<(String, i64, i32)> {
+    let Some(missing) = missing else {
+        return pending.to_vec();
+    };
+    let mut ordered = Vec::with_capacity(pending.len());
+    ordered.extend(
+        pending
+            .iter()
+            .filter(|item| missing.contains(&item.0))
+            .cloned(),
+    );
+    ordered.extend(
+        pending
+            .iter()
+            .filter(|item| !missing.contains(&item.0))
+            .cloned(),
+    );
+    ordered
+}
+
+/// Parse per-hash results from the batch response
+/// (`{ results: [{ hash, status }] }`). Both defaults fail CLOSED: an
+/// unrecognised status maps to the retry branch via
+/// [`outcome_is_success`], and a missing `hash` inserts under "" which no
+/// real hash can match. A garbled or drifted response therefore cannot be
+/// mistaken for a successful push — the image is retried, never silently
+/// marked done.
+fn parse_batch_outcomes(json: &serde_json::Value) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    if let Some(results) = json["results"].as_array() {
+        for item in results {
+            let status = item["status"].as_str().unwrap_or("rejected");
+            let hash = item["hash"].as_str().unwrap_or_default().to_owned();
+            map.insert(hash, status.to_owned());
+        }
+    }
+    map
+}
+
+/// Success is only an explicit stored/duplicate for that exact hash.
+fn outcome_is_success(outcomes: &std::collections::HashMap<String, String>, hash: &str) -> bool {
+    matches!(
+        outcomes.get(hash).map(|s| s.as_str()),
+        Some("stored" | "duplicate")
+    )
+}
+
 /// Generate a uniform random delay in [min, max] seconds.
 fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
     use rand::Rng;
-    let secs = rand::thread_rng().gen_range(min..=max);
+    // Clamp inverted bounds: gen_range panics on an empty range, and a
+    // misconfigured OZ_IMG_PUSH_JITTER_MIN/MAX pair must not kill the daemon.
+    let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+    let secs = rand::thread_rng().gen_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 

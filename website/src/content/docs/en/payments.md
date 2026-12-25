@@ -20,14 +20,13 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
   total to the connected terminal and let the customer tap or insert on it.
   The terminal button appears only when the site's rail list offers one;
   without it, the manual card entry still works.
-- **QRIS** — two ways to use it, and they are not on the same plans:
+- **QRIS** — two ways to use it, both on every plan:
   - **Static QR (manual)** — available on **every plan, including Free**. Show your
     own store QR sticker (stored NMID payload); the cashier records a
     cashier-asserted reference and the server read-back reconciles it for the receipt.
-  - **Dynamic QR** — **Plus and above**. The checkout shows a QR code with the
-    transaction amount (via Midtrans); the customer scans it, settlement status is
-    polled automatically and matched back to the sale. On Free the checkout shows the
-    upgrade prompt instead of the QR, because the entitlement gates this rail.
+  - **Dynamic QR** — **every plan, including Free**. The checkout shows a QR code
+    with the transaction amount (via Midtrans); the customer scans it, settlement
+    status is polled automatically and matched back to the sale.
 - **Credit** — available today. A **Credit Sale** takes no payment at the
   counter: the sale is recorded against a named customer (required) and
   shows up in the credit list with reminders and an outstanding balance.

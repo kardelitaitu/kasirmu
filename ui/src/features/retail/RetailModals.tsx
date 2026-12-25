@@ -1,13 +1,15 @@
-import { Fragment, useRef } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { useLocalization } from '@fluent/react';
 import { formatMoney, type Money, type LineId } from '@/types/domain';
 import type { CustomerDto } from '@/api/customers';
 import type { HeldCartRow, SaleDetail } from '@/api/sales';
-import type { ShiftDto } from '@/api/shifts';
+import { getShiftExpectedCashScoped, type ShiftDto, type ShiftExpectedCashDto } from '@/api/shifts';
 import type { StoreSettingsDto, CreditSaleDto } from '@/api/settings';
 import type { ProductDto, CategoryDto } from '@/api/products';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { RETAIL_HELP_SHORTCUTS } from './retailShortcuts';
 import PriceOverrideModal from '@/features/sales/PriceOverrideModal';
 import { EditProductModal } from './EditProductModal';
@@ -174,6 +176,11 @@ export default function RetailModals(props: RetailModalsProps) {
   const { l10n } = useLocalization();
   // Dates follow the active Fluent locale (not the browser default).
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // RETAIL-MODAL-STAMPS-DEVICE-ZONE-01: store events are dated on the STORE
+  // calendar, not this machine's. Rounds 95/96 fixed the sales-history, void-queue,
+  // open-bill and shift stamps and round 114 the EOD copies — but the RETAIL modal
+  // file is a separate copy of two of them and kept reading the device zone. Unknown
+  // zone means UTC (never the device), the rule every other stamp follows.
   const {
     shift,
     discount,
@@ -196,6 +203,30 @@ export default function RetailModals(props: RetailModalsProps) {
     scanFlash,
     sessionToken,
   } = props;
+
+  const storeTz = useStoreTimezone(sessionToken);
+
+  // RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01: close_shift_with_actor stores an expected
+  // drawer figure and a SIGNED difference against it, so asking for counted cash with
+  // no expectation is how a retail till came to persist a phantom shortage as fact.
+  // Round 87 wired this read into the POS copy (sales/components/ShiftModals.tsx); this
+  // file is a separate copy and kept asking blind.
+  const closeShiftOpen = shift.closeShiftExit.shouldRender && shift.activeShift !== null;
+  const closeShiftId = shift.activeShift?.id ?? null;
+  const [expectedCash, setExpectedCash] = useState<ShiftExpectedCashDto | null>(null);
+  const [expectedFailed, setExpectedFailed] = useState(false);
+
+  useEffect(() => {
+    setExpectedCash(null);
+    setExpectedFailed(false);
+    if (!closeShiftOpen || !closeShiftId || !sessionToken) return;
+    let alive = true;
+    getShiftExpectedCashScoped(sessionToken, closeShiftId)
+      .then((e) => { if (alive) setExpectedCash(e); })
+      .catch(() => { if (alive) setExpectedFailed(true); });
+    return () => { alive = false; };
+  }, [closeShiftOpen, closeShiftId, sessionToken]);
+
 
   // ── Panel refs for focus trapping ────────────────────────────
   const openShiftPanelRef = useRef<HTMLDivElement>(null);
@@ -281,8 +312,37 @@ export default function RetailModals(props: RetailModalsProps) {
             <h3>{l10n.getString('pos-close-shift-title')}</h3>
             {shift.closeShiftError && <div className="retail-shift-error">{shift.closeShiftError}</div>}
             <div className="retail-shift-opened-info">
-              {l10n.getString('pos-close-shift-opened')}: {shift.activeShift ? new Date(shift.activeShift.openedAt).toLocaleString(numLocale) : ''}
+              {l10n.getString('pos-close-shift-opened')}: {shift.activeShift ? formatStoreTimestamp(shift.activeShift.openedAt, storeTz, numLocale) : ''}
             </div>
+            {expectedCash && (
+              <div className="retail-shift-recon" data-testid="retail-close-shift-recon">
+                <div className="retail-shift-recon-row" data-testid="retail-close-shift-cash-sales">
+                  <span>{l10n.getString('shift-recon-cash-sales')}</span>
+                  <span>{formatMoney({ minor_units: expectedCash.totalCashMinor, currency: shift.storeSettings.currency })}</span>
+                </div>
+                <div className="retail-shift-recon-row" data-testid="retail-close-shift-receivable-cash">
+                  <span>{l10n.getString('shift-recon-receivable-cash')}</span>
+                  <span>{formatMoney({ minor_units: expectedCash.receivableCashMinor, currency: shift.storeSettings.currency })}</span>
+                </div>
+                <div className="retail-shift-recon-row" data-testid="retail-close-shift-cash-refunds">
+                  <span>{l10n.getString('shift-recon-cash-refunds')}</span>
+                  <span>−{formatMoney({ minor_units: expectedCash.cashRefundsMinor, currency: shift.storeSettings.currency })}</span>
+                </div>
+                <div className="retail-shift-recon-row" data-testid="retail-close-shift-payouts">
+                  <span>{l10n.getString('shift-recon-payouts')}</span>
+                  <span>−{formatMoney({ minor_units: expectedCash.totalPayoutsMinor, currency: shift.storeSettings.currency })}</span>
+                </div>
+                <div className="retail-shift-recon-row retail-shift-recon-total" data-testid="retail-close-shift-expected">
+                  <span>{l10n.getString('shift-recon-expected')}</span>
+                  <span>{formatMoney({ minor_units: expectedCash.expectedCashMinor, currency: shift.storeSettings.currency })}</span>
+                </div>
+              </div>
+            )}
+            {expectedFailed && (
+              <p className="retail-shift-recon-unavailable" role="alert" data-testid="retail-close-shift-expected-unavailable">
+                {l10n.getString('shift-recon-expected-unavailable')}
+              </p>
+            )}
             <label htmlFor="retail-closing">{l10n.getString('pos-close-shift-counted-label')}</label>
             <input
               id="retail-closing"
@@ -392,7 +452,9 @@ export default function RetailModals(props: RetailModalsProps) {
                         {formatMoney({ minor_units: c.totalMinor, currency: c.currency })}
                       </td>
                       <td className="retail-credit-td--center">
-                        {new Date(c.createdAt).toLocaleDateString(numLocale)}
+                        {formatStoreTimestamp(c.createdAt, storeTz, numLocale, {
+                          year: 'numeric', month: 'short', day: 'numeric',
+                        })}
                       </td>
                       <td>
                         <button

@@ -16,6 +16,8 @@ import {
 import { listProductsScoped, type ProductDto } from '@/api/products';
 import { listTerminalsScoped, type TerminalDto } from '@/api/terminals';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useExitAnimation } from '@/hooks/useExitAnimation';
 import { Card } from '@/components/Card';
@@ -29,7 +31,7 @@ import { asArray } from '@/utils/ipc-payload';
 import { settleRead } from '@/utils/settle-read';
 import './StockTransfersScreen.css';
 
-const STATUS_FILTERS = ['all', 'draft', 'pending', 'in_transit', 'received', 'cancelled'] as const;
+const STATUS_FILTERS = ['all', 'draft', 'pending', 'in_transit', 'received_partial', 'received', 'cancelled'] as const;
 
 /** How long a sent transfer may stay in transit before the audit view flags it. */
 const TRANSIT_EXPIRY_HOURS = 24;
@@ -59,11 +61,22 @@ function localizedStatusLabel(l10n: RequiredLocalizedL10n, status: string): stri
   return l10n.getString(`stock-transfers-status-${status}`) ?? statusLabel(status);
 }
 
-function formatDate(iso: string | null, locale: string): string {
+/**
+ * A transfer instant on the STORE's wall clock, in the active Fluent locale.
+ *
+ * A transfer's `sent_at`/`received_at` is evidence of when stock left or reached
+ * a location, so it must be read against the store's clock, not the device's:
+ * `toLocaleString` on the bare instant prints the device's offset, which on a
+ * UTC tablet in a +07:00 store is seven hours early and, for a late send, the
+ * previous calendar day. The offset comes from the store profile (the same
+ * `formatStoreTimestamp` the EOD and refund screens use); an unknown zone falls
+ * back to the device zone, which is what this screen rendered before the fix.
+ * Only the shape is local to this screen: the instant is never reformatted
+ * locally.
+ */
+function formatTransferDate(iso: string | null, storeTz: string | null, locale: string): string {
   if (!iso) return '—';
-  // toLocaleString (not toLocaleDateString) so hour/minute options are honored,
-  // formatted in the active Fluent locale rather than the browser default.
-  return new Date(iso).toLocaleString(locale, {
+  return formatStoreTimestamp(iso, storeTz, locale, {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
 }
@@ -80,6 +93,7 @@ export default function StockTransfersScreen() {
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  const storeTz = useStoreTimezone(sessionToken);
   // Optional: the POST is mounted inside ToastProvider, but this screen is also
   // rendered by suites that supply no provider. A required hook would make every
   // one of those a crash rather than a screen without a confirmation toast.
@@ -262,8 +276,14 @@ export default function StockTransfersScreen() {
   const openReceiveModal = useCallback(() => {
     if (!detailId || !detail) return;
     setReceiveTransferId(detailId);
+    setReceiveError(null);
+    // The field means "received NOW", so it prefills what is still outstanding,
+    // not the quantity on the manifest. A line whose first drop already landed
+    // (received_qty > 0) keeps what the backend recorded: a transfer arrives in
+    // parts, and the payload the backend reads is the CUMULATIVE received_qty
+    // (receive_transfer derives `newly_received` from it and refuses a decrease).
     const init: Record<string, string> = {};
-    detail.lines.forEach((l) => { init[l.id] = String(l.qty); });
+    detail.lines.forEach((l) => { init[l.id] = String(Math.max(0, l.qty - l.received_qty)); });
     setReceiveLines(init);
   }, [detailId, detail]);
 
@@ -272,19 +292,39 @@ export default function StockTransfersScreen() {
   }, [receiveExit]);
 
   const handleReceive = useCallback(async () => {
-    if (!receiveTransferId || !sessionToken) return;
+    if (!receiveTransferId || !sessionToken || !detail) return;
     // ST-03: received quantities are whole units — reject fractional input
     // instead of silently truncating it via parseInt.
+    //
+    // The field asks for what arrived THIS time; the payload the backend reads is
+    // the CUMULATIVE received_qty for the line (receive_transfer subtracts the
+    // stored value to derive `newly_received`, and refuses anything below it). The
+    // conversion happens here, at the boundary, so a second drop of 3 after a
+    // first drop of 4 is sent as 7 instead of being read as a decrease.
     //
     // Validate BEFORE latching: the ref is released only in the `finally` of the
     // real write, so an early return taken while it was already true left it set
     // forever and made every later Confirm Receipt a silent no-op.
-    for (const qtyStr of Object.values(receiveLines)) {
-      const qty = Number(qtyStr);
+    const receivedLines: ReceivedLineInput[] = [];
+    for (const [lineId, qtyStr] of Object.entries(receiveLines)) {
+      const line = detail.lines.find((l) => l.id === lineId);
+      if (!line) continue;
+      const qty = qtyStr === '' ? 0 : Number(qtyStr);
       if (!Number.isInteger(qty) || qty < 0) {
         setReceiveError(l10n.getString('stock-transfers-error-qty-integer'));
         return;
       }
+      const outstanding = Math.max(0, line.qty - line.received_qty);
+      if (qty > outstanding) {
+        setReceiveError(
+          l10n.getString('stock-transfers-error-qty-over-remaining', {
+            sku: line.sku,
+            remaining: String(outstanding),
+          }),
+        );
+        return;
+      }
+      receivedLines.push({ line_id: lineId, received_qty: line.received_qty + qty });
     }
     // Re-entry guard. The "Confirm receipt" button is NOT disabled while the save is
     // in flight (it shows a loading spinner but stays clickable), so two taps inside one
@@ -296,23 +336,20 @@ export default function StockTransfersScreen() {
     receiveSavingRef.current = true;
     setReceiveSaving(true);
     try {
-      const receivedLines: ReceivedLineInput[] = Object.entries(receiveLines).map(
-        ([lineId, qtyStr]) => ({
-          line_id: lineId,
-          received_qty: qtyStr === '' ? 0 : Number(qtyStr),
-        }),
-      );
       await receiveStockTransfer(sessionToken, receiveTransferId, receivedLines);
       setReceiveTransferId(null);
       await load();
       if (detailId) openDetail(detailId);
     } catch {
-      setError(l10n.getString('stock-transfers-error-receive'));
+      // The receive dialog is a modal overlay, so the screen-level banner behind it
+      // is not on screen: a failed receipt used to look like nothing happened at
+      // all, while the modal itself rendered no error.
+      setReceiveError(l10n.getString('stock-transfers-error-receive'));
     } finally {
       receiveSavingRef.current = false;
       setReceiveSaving(false);
     }
-  }, [receiveTransferId, receiveLines, sessionToken, detailId, load, openDetail, l10n]);
+  }, [receiveTransferId, receiveLines, sessionToken, detail, detailId, load, openDetail, l10n]);
 
   const handleCancel = useCallback(async (id: string) => {
     setCancelling(id);
@@ -601,7 +638,7 @@ export default function StockTransfersScreen() {
                   </td>
                   <td>{t.source_location ?? t.source_terminal_id ?? '—'}</td>
                   <td>{t.destination_location ?? t.destination_terminal_id ?? '—'}</td>
-                  <td className="stock-transfers-cell-date">{formatDate(t.created_at, numLocale)}</td>
+                  <td className="stock-transfers-cell-date">{formatTransferDate(t.created_at, storeTz, numLocale)}</td>
                   <td className="stock-transfers-cell-actions">
                     <Localized id="stock-transfers-view">
                       <button
@@ -703,7 +740,7 @@ export default function StockTransfersScreen() {
                         <Localized id="inv-transit-col-sent">
                           <span className="stock-transfers-transit-label">Sent At</span>
                         </Localized>
-                        <span>{formatDate(transfer.sent_at, numLocale)}</span>
+                        <span>{formatTransferDate(transfer.sent_at, storeTz, numLocale)}</span>
                       </div>
                       {overdue && (
                         <span className="stock-transfers-transit-overdue">
@@ -833,18 +870,18 @@ export default function StockTransfersScreen() {
                   </div>
                   <div className="stock-transfers-detail-field">
                     <Localized id="stock-transfers-created"><span className="stock-transfers-detail-label">Created</span></Localized>
-                    <span>{formatDate(detail.transfer.created_at, numLocale)}</span>
+                    <span>{formatTransferDate(detail.transfer.created_at, storeTz, numLocale)}</span>
                   </div>
                   {detail.transfer.sent_at && (
                     <div className="stock-transfers-detail-field">
                       <Localized id="stock-transfers-sent-at"><span className="stock-transfers-detail-label">Sent</span></Localized>
-                      <span>{formatDate(detail.transfer.sent_at, numLocale)}</span>
+                      <span>{formatTransferDate(detail.transfer.sent_at, storeTz, numLocale)}</span>
                     </div>
                   )}
                   {detail.transfer.received_at && (
                     <div className="stock-transfers-detail-field">
                       <Localized id="stock-transfers-received-at"><span className="stock-transfers-detail-label">Received</span></Localized>
-                      <span>{formatDate(detail.transfer.received_at, numLocale)}</span>
+                      <span>{formatTransferDate(detail.transfer.received_at, storeTz, numLocale)}</span>
                     </div>
                   )}
                 </div>
@@ -880,7 +917,13 @@ export default function StockTransfersScreen() {
                       </Localized>
                     </>
                   )}
-                  {detail.transfer.status === 'in_transit' && (
+                  {/* A received_partial transfer is mid-shipment, not finished: the
+                      store's receive path claims in_transit OR received_partial and
+                      writes received_partial itself when a drop is short. Gating this
+                      button on in_transit alone left the rest of the shipment with no
+                      way to be booked in — and cancel refuses a received_partial row,
+                      so the transfer could never be closed either. */}
+                  {(detail.transfer.status === 'in_transit' || detail.transfer.status === 'received_partial') && (
                     <Localized id="stock-transfers-receive">
                       <Button variant="primary" onClick={openReceiveModal}>Receive Transfer</Button>
                     </Localized>
@@ -1029,15 +1072,34 @@ export default function StockTransfersScreen() {
               {receiveError && <div className="stock-transfers-error" role="alert">{receiveError}</div>}
               {detail.lines.map((l) => (
                 <label key={l.id} className="stock-transfers-field">
-                  <Localized id="stock-transfers-receive-line" vars={{ sku: l.sku, product: l.product_name, qty: String(l.qty) }}>
-                    <span className="stock-transfers-label">{l.sku} — {l.product_name} (ordered: {l.qty})</span>
-                  </Localized>
+                  {l.received_qty > 0 ? (
+                    <Localized
+                      id="stock-transfers-receive-line-partial"
+                      vars={{
+                        sku: l.sku,
+                        product: l.product_name,
+                        received: String(l.received_qty),
+                        remaining: String(Math.max(0, l.qty - l.received_qty)),
+                        qty: String(l.qty),
+                      }}
+                    >
+                      <span className="stock-transfers-label">
+                        {l.sku} — {l.product_name} (already received: {l.received_qty} of {l.qty}
+                        {", remaining: "}
+                        {Math.max(0, l.qty - l.received_qty)})
+                      </span>
+                    </Localized>
+                  ) : (
+                    <Localized id="stock-transfers-receive-line" vars={{ sku: l.sku, product: l.product_name, qty: String(l.qty) }}>
+                      <span className="stock-transfers-label">{l.sku} — {l.product_name} (ordered: {l.qty})</span>
+                    </Localized>
+                  )}
                   <Localized id="stock-transfers-received-qty-aria" attrs={{ 'aria-label': true }} vars={{ sku: l.sku }}>
                     <input
                       className="stock-transfers-input"
                       type="number"
                       min="0"
-                      max={l.qty}
+                      max={Math.max(0, l.qty - l.received_qty)}
                       value={receiveLines[l.id] ?? String(l.qty)}
                       onChange={(e) => setReceiveLines((prev) => ({ ...prev, [l.id]: e.target.value }))}
                       aria-label={`${l.sku} received quantity`}

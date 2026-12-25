@@ -362,3 +362,23 @@
     min-height: var(--touch-target-min);
   }
 }
+
+/* One scatter per currency. The label names which currency this axis prices, so a
+   compact minor-unit tick ("5.0M") can never be read as another code's amounts. */
+.menu-eng-scatter-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.menu-eng-scatter-currency {
+  align-self: flex-start;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}

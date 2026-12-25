@@ -1249,10 +1249,10 @@ describe('PaymentModal — edge cases', () => {
 
   // ── QRIS upgrade button click ────────────────────────────────────────
 
-  it('shows QRIS upgrade prompt and handles upgrade button click', async () => {
+  it('shows QRIS unavailable prompt and handles view-plans button click', async () => {
     vi.mocked(useSubscription).mockReturnValue({
       caps: makeSubscriptionCaps({ tier: 'free', supportsQris: false }),
-      state: 'active',
+      state: 'unavailable',
       loading: false,
       refresh: vi.fn(),
     });
@@ -1272,19 +1272,16 @@ describe('PaymentModal — edge cases', () => {
     // Select QRIS payment method
     await userEvent.click(screen.getByRole('radio', { name: /qris/i }));
 
-    // Debug: check what's rendered
-    console.log('Document body:', document.body.innerHTML?.slice(0, 5000));
-
-    // Should show upgrade prompt
+    // The prompt names the plan gap and offers the CTA the FTL actually ships:
+    // `payment-qris-upgrade-cta = View plans` (shared-ui/locales/sales.ftl:1140). A query for
+    // /upgrade/i found nothing anywhere in the dialog, and the two console.log()s above it
+    // were left from hunting that — they printed the whole body into the CI log on every run.
     await waitFor(() => {
-      console.log('Looking for upgrade prompt...');
-      expect(screen.getByText(/QRIS payments are a Plus feature/)).toBeInTheDocument();
-      expect(screen.getByText('Upgrade to Plus')).toBeInTheDocument();
+      expect(screen.getByText(/QRIS payments are not available/)).toBeInTheDocument();
+      expect(screen.getByText('View plans')).toBeInTheDocument();
     });
 
-    // Click upgrade button - this exercises line 1450
-    const upgradeBtn = screen.getByRole('button', { name: /upgrade/i });
-    await userEvent.click(upgradeBtn);
+    await userEvent.click(screen.getByRole('button', { name: /view plans/i }));
   });
 
   // ── Customer name input onChange ────────────────────────────────────

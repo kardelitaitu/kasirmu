@@ -73,7 +73,10 @@ export interface ImportPreviewResult {
 export interface ImportDataResult {
   products_imported: number;
   categories_imported: number;
+  /** Sales this import actually WROTE. Existing sales are skipped, not updated. */
   sales_imported: number;
+  /** Sales the package carried that this store already had and the import left alone. */
+  sales_skipped: number;
   customers_imported: number;
   users_imported: number;
   settings_imported: number;

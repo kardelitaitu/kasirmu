@@ -27,8 +27,8 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 
 | Fact | Value | Decided by |
 |---|---|---|
-| Full local matrix | **green as a complete sequence, steps 1–246** (2026-12-24: six `CHECK_FROM` bands, the last 211–246 exiting 0; certified — a single continuous process still trips on lane churn, see the note) | `bash scripts/check.sh` |
-| E2E suite | **612 passed / 0 failed / 48 skipped** | `cd ui && npm run e2e` |
+| Full local matrix | **green as ONE continuous process, steps 1–246** (2026-12-24 23:16: `bash scripts/check.sh` on the pristine detached worktree, exit 0, 1083 s — see the fourth-certification status below) | `bash scripts/check.sh` |
+| E2E suite | **612 passed / 0 failed / 48 skipped** (full stack); **UI-only at HEAD: 590 passed / 0 failed / 48 skipped** (2026-12-25, worktree snapshot) | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
 | IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
 | Checker contract census | **nothing owed** | `python scripts/census-checker-contracts.py` |
@@ -46,14 +46,57 @@ just replaced in the shared `/Volumes/External/cache/cargo-target` (environmenta
 (2) steps 10/153/219 failing on in-flight, unformatted or stale-citation edits from three separate
 lanes within minutes. Each step is individually green; only a single-session run remains.
 
-**Status 2026-12-24 (final for the day):** the matrix is green as a **complete sequence, steps 1–246**,
-re-verified in six bands on 2026-12-24 (17:24): 1–69, 70–86, 87–107, 108–152, 153–210, 211–246 (the
-last band exited 0). Between bands the run's reds were repaired and committed — the stale LAN
-expectation (`274e4ab10`), a borrowed CSS token, eleven citation re-anchors (`ad9992dc3`,
-`3922817b3`), the un-awaited delete event (`ee0b7d192`), two core-size raises, the write-transaction
-baseline re-anchor (`51c3f8ddb`) and the records index (`456906eda`). A single continuous run still
-trips at step 11 on a lane's in-flight clippy within minutes; the sequence certification above is the
-contract. Freeze invariants re-verified the same day: version
+**Status 2026-12-24 (second certification, 20:01):** the matrix is green as a **complete sequence,
+steps 1–246**, walked again from a clean start: bands 1–9, 12–69, 70–108, 108–152, 153–208, 208–218,
+219–246, with **219–246 exiting 0 as one process** (96 s). Between bands fourteen reds were repaired and
+committed — my own unformatted split-marker guard; one committed clippy error (`refunds_tests.rs`); a
+private rustdoc link; four `.tsx` prose cites (ADR #53); the 511→512 registration floor for
+`get_shift_expected_cash_scoped`; a stale mobile terminal test; the font artifact rebuild; the
+core-size raise to **43 381** (db 30 020, non-db 13 361) with per-file attribution; two UI citation
+re-anchors; seven comment citations; four write-door baseline keys; the `get_shift_expected_cash_scoped`
+API-reference entry; ADR-78's hand-table row; five launch-guide citation re-anchors. The only steps not
+green against the working tree were 10 (fmt) and 11 (clippy), both on one lane's uncommitted
+`timezone.rs`; that lane committed, and eleven further **committed** clippy errors in `kasirmu-core`
+were then repaired, so **HEAD is fmt- and clippy-clean**.
+
+**Status 2026-12-24 (third pass, 20:38):** `CHECK_FROM=116` → **all checks passed, exit 0 (488 s)** —
+steps 116–246 green in one process. Two more attempts at the single 1–246 process stopped on lane
+churn only: an untracked `dateFilterStoreDay.test.ts` mid-write (`EXEMPT is not defined`, defined
+90 s later, 5/5 green) and a fresh 29-path edit wave across the GitHub workflows, README and
+ARCHITECTURE.md. The certificate therefore reads: **each band has now passed inside a single
+process** (1–9, 12–69, 70–115, 116–246), and one continuous 1–246 process needs a tree no lane is
+writing to — a scheduling fact, not a gate result.
+
+**Status 2026-12-24 (fourth certification, 23:16) — the single continuous run, on a tree no lane writes.**
+`git worktree add --detach /tmp/kasirmu-verify 34d53b1b5`, the mechanical fixes committed there, then
+**`bash scripts/check.sh` → all checks passed, exit 0, 1083 s (246/246 steps in one process)**. This is the
+request that had been owed since plan start; it needed a worktree because the shared checkout's index and
+working tree are the lanes' live surface, not because any step was red. The snapshot commit
+(`chore(verify): snapshot the mechanical lint fixes and citation re-anchors`) carries, besides the step-reds
+recorded above: `setup_lan.rs` reformatted; the two `redundant_guards` as literal patterns; the test-lint
+reds from `cargo clippy --fix`; the updater harness target-dir pin (a false red — a user-level
+`CARGO_TARGET_DIR` sent the binary somewhere the gate does not read); two comment citations qualified to
+their bridge files and one e2e citation re-anchored (the ratchet had grown 115 → 117 while the baseline sat);
+and the `DailyTotalWidget` day-turnover case hardened (`advanceTimersByTimeAsync` + a 5 s `waitFor`) after it
+failed as "expected 2, got 1" exactly once under the full suite's parallel load and passed 15/15 isolated
+every time. Refresh the worktree with `git checkout --detach $(git -C /Users/mac/Developer/kasirmu rev-parse
+HEAD)` before reusing it — the snapshot is a detached commit, not HEAD.
+
+**Status 2026-12-25 (fifth certification, 01:17) — HEAD's own tree, one process.**
+Refreshed worktree at `18c3e7367` + snapshot `f124e2198`; `bash scripts/check.sh` → **all checks passed,
+exit 0, 1222 s, steps 1–246 in one process**. Four reds repaired en route, each found only because the
+pristine tree could see it: two UI reds a lane fixed concurrently (QRIS edge-case click, `useAutoQr` cite);
+the CLI README's phantom `kasirmu-cli tables`; the restaurant e2e's moved table-input cite; my own three
+website checkers using a raw entry-point compare (now `invokedAsMain`); and the three new `check.sh`
+steps' missing `gates.json` rows (166 gates, 138/138 reachable). The budgets/sizes/SEO-parser checkers
+gained graded `--self-test`s and CI wiring; the SEO suite module was renamed off the checker convention.
+
+**Re-verified 2026-12-24 (21:27, round 236)**: with the crates dirty from three lanes, another full run
+stopped at **step 10 fmt** on their unformatted test files (`receipt_tests.rs` among them), so the
+sequence was measured piecewise instead. The head gates all pass: root policy clean, bundle parity 0
+missing, migration column types ok (85 files, 13 exempt float hits), PG schema matches the generator
+(129 tables / 169 indexes / 7 seed inserts), FTL fixture keys clean (41 files), FTL attrs all defined.
+The UI band (step 116) is green in full — **895 files, 13 934 passed, 3 skipped, 1 todo**. Freeze invariants re-verified the same day: version
 `0.0.43` in `Cargo.toml:37`, `ui/package.json:4`, `apps/desktop-tauri/tauri.conf.json:4`; IPC parity
 **OK**; root policy **clean**; dead-refs **0 unresolved** over 13 live docs. The honest reading: **no gate is red.** The risk in this window is not an unfinished work
 item — it is that a certification artifact (a signed installer, a timed onboarding, a
@@ -181,11 +224,12 @@ the memo beside it was written so the call costs one reading, not an archaeology
 | Tablet two databases | `MOBILE-TWO-DATABASES-01`: 32 modules write `kasir.db`, 21 write `store-<id>.sqlite`. Which is the store of record? | register §11772 | One store-of-record database, post-freeze; interim, a test that enumerates the split so no new module joins either side silently |
 | Corrupt hardware row | A row that exists but does not parse: boot falls back to the JSON file, the screen shows defaults. Which read order wins? | register §10863 | The row is authoritative; a corrupt row is a named repair notice, never a silent fallback to stale file config |
 | Menu-engineering cost | A product sold twice at different costs yields one row with a contradictory margin/unit vs total margin. Per-row costs or a weighted average? | register §12427 | Cost into the GROUP BY plus a volume-weighted merge (REP-B policy), not the arbitrary first-seen cost |
+| Merged stock deltas | `SYNC-DELTA-NO-EFFECT-KEY-01`: a peer re-adds its own deltas when the merge mints a fresh id. Dedupe by payload hash now, or wait for a mutation-id ledger post-freeze? | ADR-78 (PROPOSED) | Payload-hash effect key now (receiving-side only, no wire/schema change); per-origin watermarks as the follow-up; the ledger is what the freeze forbids |
 | Core-size ratchet | The ceiling moved nine times today (lanes' committed fixes). Pause the metric for the window, or keep raising on each landing? | `scripts/core-size-baseline.json` raise history | Pause until 2026-12-31 and re-baseline once, so each CI round stops measuring a moving tree |
 
-> **Why a queue and not eleven memos.** Each row already names its evidence, its options and the cost
+> **Why a queue and not twelve memos.** Each row already names its evidence, its options and the cost
 > of the wrong call; what is missing is a decision, and a decision is cheaper to make against a list
-> than against eleven documents. The three that block nothing else (ratchet pause, cloud day, corrupt
+> than against twelve documents. The three that block nothing else (ratchet pause, cloud day, corrupt
 > row) can be ruled in one sentence each.
 
 ### 3.6a Confirmed UI-money defects handed to the UI lane (verified at HEAD 2026-12-24)
@@ -195,14 +239,17 @@ lane owns the fix. Listed here so the window's ledger does not depend on one jou
 
 | Defect | Evidence at HEAD | Why it matters |
 |---|---|---|
-| Charge currency with no configured rate converts as identity | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged), gate only on `rateUnknown` at `PaymentModal.tsx:1428` | "absent" is not "unknown": a USD charge on an IDR store records the rupiah amount as dollars |
-| Split "Remaining" formats charge minor units with the base currency | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; `PaymentModal.tsx:2685` passes `currency={total.currency}` and `SplitTenderRows.tsx:268-271` formats with it | a $0.01 remainder reads "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
-| Pay-later warning vanishes when the receivables read fails | `PaymentModal.tsx:411-432` leaves the summary null on rejection; `PayLaterTenderPanel.tsx:67-69` reads `?? 0` | fails OPEN: an over-limit customer looks clean and pay-later stays armed |
-| Printed pay-later outstanding is a base sum labelled with the charge currency | `PaymentModal.tsx:1825-1830` adds `outstandingTotal + total` (both base) and stamps `currency: cartCurrency` | the one debt figure a customer keeps can be 100× off per exponent step |
-| AOV's period delta compares two ranges without checking they share a currency | `AovCard.tsx:58-72` computes `multiCurrency` from the CURRENT range only, then `periodDelta(avg, prevAvg)` | a store that changed denomination mid-window gets a percentage of two different currencies; the shared guard `periodDeltaByCurrency` already encodes the rule |
+| Charge currency with no configured rate converts as identity — **CLOSED 2026-12-24** (`22f6da2f8`) | `useMultiCurrency.ts:186-196` (no row → `latestRate=null`, `rateUnknown=false`), `:212-233` (falls back to the in-memory list, then returns the input unchanged); the settle gate now refuses on `chargeRateMissing` (`PaymentModal.tsx:652`, `:1445`) and the absent-rate notice carries `data-rate-missing="absent"` | "absent" is not "unknown": without the gate a USD charge on an IDR store records the rupiah amount as dollars; 2 tests green (`PaymentModalNoRateCurrency.test.tsx`) |
+| Split "Remaining" formats charge minor units with the base currency — **CLOSED 2026-12-24** (`07434f992`) | `useTenderMath.ts:206-223` computes it from `effectiveTotalInCartCurrency`; the call site now passes `currency={cartCurrency}` and `SplitTenderRows.tsx` formats the rows and the Remaining with it (1 test green, `PaymentModalSplitTenderCurrency.test.tsx`) | a $0.01 remainder read "Rp 100"; the cashier's keep-tendering cue is off by the exponent |
+| Pay-later warning vanishes when the receivables read fails — **CLOSED 2026-12-24** (`d7371b2ff`) | the committed tree renders `data-debt-unknown` when `!loadingSummary && !summary` and gates the warning on `projected !== null` (`PayLaterTenderPanel.tsx:72-74`), so unreadable debt is a named refusal to vouch rather than a zero | the old `?? 0` made an over-limit customer look clean; 14 tests green across the three pay-later suites |
+| Printed pay-later outstanding is a base sum labelled with the charge currency — **CLOSED 2026-12-24** (`d7371b2ff`) | `payment/outstanding.ts` returns `null` on no summary or a currency mismatch, and the receipt call site passes that through (`PaymentModal.tsx:1833`): `outstandingBalance` is omitted rather than invented | the one debt figure a customer keeps was 100× off per exponent step; now it is either true or absent |
+| ~~AOV's period delta compares two ranges without checking they share a currency~~ — **NOT A DEFECT (2026-12-24)** | the read that opened this row stopped at `AovCard.tsx:72`; the executed path says otherwise: `avgIn` (`:61`) finds the *primary code\'s own* weighted average in each trend, and a previous range without that code yields `prevAvg = 0`, which `periodDelta` refuses as a baseline (`analytics-data.ts:337`: `previous === 0 → null`). A different-denomination previous range therefore renders **no chip**, not a fabricated percentage. Reverted a hardening patch that added the two-range flag: its test passed on the old code too, i.e. it proved nothing | the row was written from the table\'s intent (two ranges, one code) rather than from running the path — the defect it describes cannot execute |
 
-The first is the highest severity; the pay-later pair shares its `?? 0`, so those two should land
-together. The AOV row is the same currency rule as ADR-77 with a percentage in place of a sum.
+The pay-later pair shares its `?? 0`, so the lane landed the two together — and the fix arrived while
+this table was being written, which moved every line number below it: a table of `file:line` evidence
+for live code decays as the code moves, so re-anchor it when a row closes rather than trusting the
+numbers past that day. The AOV row is the same currency rule as ADR-77 with a percentage in place of
+a sum.
 
 ## 4. Explicitly out of scope
 

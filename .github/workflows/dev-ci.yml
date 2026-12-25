@@ -57,13 +57,15 @@ jobs:
   # third-party dependency is a supply-chain decision that should be explicit.
   # This costs one ~15s job to route the rest.
   #
-  # NOTE ON BRANCH PROTECTION: main is currently unprotected, so a job that
-  # skips simply reports as skipped. If these jobs are ever made *required*
-  # status checks, workflow-level `paths:` would strand PRs (the check never
-  # reports), and job-level skipping as used here is the safe form — but a
-  # required check that reports "skipped" still satisfies the merge gate, so
-  # this design holds either way. What must NOT be done is moving these
-  # conditions up to `on.pull_request.paths`.
+  # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
+  # ruleset requires every Dev CI job below (except the Northflank deploy,
+  # which runs only on main) as a status check before a PR can merge.
+  # Workflow-level `paths:` would strand PRs (the check never reports), and
+  # job-level skipping as used here is the safe form — a required check that
+  # reports "skipped" still satisfies the merge gate, so this design holds.
+  # What must NOT be done is moving these conditions up to
+  # `on.pull_request.paths`, or renaming a job without updating the ruleset:
+  # a renamed required check never reports and blocks every merge.
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
@@ -233,7 +235,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: 'website/package-lock.json'
       - name: Website asset hygiene
@@ -244,12 +246,20 @@ jobs:
         run: cd website && npx playwright install --with-deps chromium
       - name: Typecheck & Lint
         run: cd website && npm run check
-      - name: Unit tests
-        run: cd website && npm test
+      # No separate unit-test step: prebuild runs vitest, so Build below
+      # is the test gate. (Check + test + build used to run the suite 3x.)
       - name: Build
         run: cd website && npm run build
       - name: Internal link check
         run: cd website && npm run check:links
+      # The three self-tests the census requires beside the helpers they grade: the
+      # budgets and sizes checkers are warning-only gates over dist/, and the SEO
+      # parser's cases need no build at all.
+      - name: Website checker self-tests
+        run: |
+          node website/scripts/check-budgets.mjs --self-test
+          node website/scripts/check-file-sizes.mjs --self-test
+          node website/scripts/check-seo-parse.mjs --self-test
       # The rendered <head> is the one thing a crawler actually reads, and the
       # only surface the unit suite cannot check: `npm test` runs BEFORE
       # `npm run build` in this job, so a test that read dist/** would fail on a
@@ -646,7 +656,10 @@ jobs:
 
   # ── 3. Cargo Nextest: Fast test execution ────────────────────────────
   cargo-nextest:
-    name: Cargo Nextest
+    # Named "Shard", not "Cargo Nextest": a matrix job reports one check per
+    # shard, so this job can never satisfy the `Cargo Nextest` context the branch
+    # ruleset requires — that name belongs to `cargo-nextest-gate` below.
+    name: Cargo Nextest Shard
     runs-on: ubuntu-latest
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -717,6 +730,49 @@ jobs:
         run: cargo nextest run --workspace --all-features --partition hash:${{ matrix.shard }}/3
       - name: Check Nextest flake receipt
         run: python3 scripts/verify/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
+
+  # ── 3b. Nextest gate: the check name the ruleset requires ────────────
+  #
+  # Ruleset 18285660 on this branch requires a status check called exactly
+  # `Cargo Nextest`. A job with a matrix reports one check per shard —
+  # `Cargo Nextest (1)`, `(2)`, `(3)` — and never that bare name, so before this
+  # job existed the required context stayed at "Expected — Waiting for status to
+  # be reported" forever while all three shards were green (measured 2026-12-25
+  # on PR #146: 21 successful, 1 expected, 2 skipped, permanently unmergeable).
+  # The matrix job is now `Cargo Nextest Shard`; this job carries the required
+  # name and grades the shards, passing when they pass and when they are skipped
+  # (a PR that touches no Rust takes the `changes` route out of the shards).
+  # `if: always()` keeps that verdict available even when a shard was cancelled.
+  cargo-nextest-gate:
+    name: Cargo Nextest
+    runs-on: ubuntu-latest
+    needs: [changes, cargo-nextest]
+    if: always()
+    steps:
+      - name: Grade the shards
+        run: |
+          result='${{ needs.cargo-nextest.result }}'
+          echo "cargo-nextest shards -> $result"
+          case "$result" in
+            success|skipped)
+              echo "::notice::cargo nextest shards: $result"
+              exit 0
+              ;;
+            *)
+              echo "::error::cargo nextest shards did not pass (${result})"
+              exit 1
+              ;;
+          esac
+      # platform-sync pg_integration is #[ignore]d (needs disposable PG), so
+      # nextest never runs it and its schema drifted silently until measured
+      # 2026-12-25. Run it explicitly against this job's Postgres service,
+      # shard 1 only, after nextest so its DROP TABLEs cannot race other
+      # PG tests. Plan: docs/plans/_active/todo-docs-agent-retrieval.md
+      - name: PG sync integration (ignored suite)
+        if: matrix.shard == 1
+        env:
+          PG_SYNC_TEST_URL: postgresql://oz_test:oz_test_password@localhost:5432/oz_test_db
+        run: cargo test -p platform-sync --test pg_integration -- --ignored
 
   # ── 3c. RLS cutover acceptance ──────────────────────────────────────
   #
@@ -853,7 +909,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: 'ui/package-lock.json'
       - name: Install UI dependencies
@@ -977,7 +1033,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
           cache: 'npm'
           cache-dependency-path: 'ui/package-lock.json'
       - name: Install UI dependencies
@@ -1147,6 +1203,8 @@ jobs:
       # Gate: scripts/gates.json -> "records-index".
       - name: Records index freshness check
         run: node scripts/dev/generate-records-index.mjs --check
+      - name: Docs index freshness
+        run: node scripts/dev/generate-docs-index.mjs --check
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
       # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the
@@ -2298,7 +2356,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '26'
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

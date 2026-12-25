@@ -7,7 +7,7 @@ import {
 } from '@/api/sales';
 import { closeShiftScoped, listShiftsScoped, type ShiftDto } from '@/api/shifts';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
-import { EOD_TAG_KEYS, closedShiftsOnStoreDay, formatPaymentMethodLabel, formatStoreDay, printHourlyGroups, storeDayOf } from './eodReportRows';
+import { EOD_TAG_KEYS, closedShiftsOnStoreDay, formatPaymentMethodLabel, formatStoreDay, formatStoreTimestamp, printHourlyGroups, storeDayOf } from './eodReportRows';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { formatMoney, minorUnitExponent, parseBalanceInput } from '@/types/domain';
 import { buildCsv, downloadCsv } from '../reports/csv';
@@ -74,7 +74,10 @@ function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftS
               <span className="eod-report-active-shift-label">Active shift since</span>
             </Localized>
             <span className="eod-report-active-shift-value">
-              {new Date(activeShift.openedAt).toLocaleTimeString(numLocale, {
+              {/* A drawer is opened in the STORE, so its clock is the store's wall
+                  clock: a bare toLocaleTimeString read the DEVICE's zone, which is
+                  a different hour (or day) the moment the app runs anywhere else. */}
+              {formatStoreTimestamp(activeShift.openedAt, storeTz, numLocale, {
                 hour: '2-digit',
                 minute: '2-digit',
               })}
@@ -144,14 +147,14 @@ function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftS
               return (
                 <div key={s.id} className="eod-report-shift-row">
                   <span className="eod-report-shift-cell">
-                    {new Date(s.openedAt).toLocaleTimeString(numLocale, {
+                    {formatStoreTimestamp(s.openedAt, storeTz, numLocale, {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}
                   </span>
                   <span className="eod-report-shift-cell">
                     {s.closedAt
-                      ? new Date(s.closedAt).toLocaleTimeString(numLocale, {
+                      ? formatStoreTimestamp(s.closedAt, storeTz, numLocale, {
                           hour: '2-digit',
                           minute: '2-digit',
                         })
@@ -350,7 +353,9 @@ export default function EodReportScreen() {
       const activeShift = shiftsRef.current.find((s) => s.status === 'open');
       if (activeShift) {
         body += line('  ACTIVE SHIFT IN PROGRESS');
-        body += line(`  Since: ${new Date(activeShift.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+        // The sheet is the day's record, so its clocks are the store's, in the
+        // operator's locale — the device's zone and default locale are neither.
+        body += line(`  Since: ${formatStoreTimestamp(activeShift.openedAt, storeTz, numLocale, { hour: '2-digit', minute: '2-digit' })}`);
         body += line(`  Opening: ${money(activeShift.openingBalanceMinor)}`);
         body += line(`  Sales: ${money(activeShift.totalSalesMinor)}`);
         body += sep;
@@ -366,7 +371,7 @@ export default function EodReportScreen() {
         for (const s of todayClosed) {
           const diff = s.cashDifferenceMinor;
           const diffStr = diff !== null ? `${diff > 0 ? '+' : ''}${money(diff)}` : '—';
-          body += line(`  ${new Date(s.openedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}  ${money(s.openingBalanceMinor).padStart(10)}  ${diffStr.padStart(12)}`);
+          body += line(`  ${formatStoreTimestamp(s.openedAt, storeTz, numLocale, { hour: '2-digit', minute: '2-digit' })}  ${money(s.openingBalanceMinor).padStart(10)}  ${diffStr.padStart(12)}`);
         }
         body += sep;
       }
@@ -1010,7 +1015,7 @@ export default function EodReportScreen() {
                 <Localized id="pos-close-shift-opened">
                   <span>Opened</span>
                 </Localized>
-                <span>{new Date(closeShiftTarget.openedAt).toLocaleString(numLocale)}</span>
+                <span>{formatStoreTimestamp(closeShiftTarget.openedAt, storeTz, numLocale)}</span>
               </div>
               <div className="eod-close-shift-info-row">
                 <Localized id="pos-close-shift-opening-balance">

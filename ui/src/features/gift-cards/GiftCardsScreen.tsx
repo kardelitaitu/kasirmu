@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import {
   listGiftCards,
@@ -12,6 +12,8 @@ import { useToast } from '@/components/Toast';
 import { requiredLocalized, EmptyState } from '@/components';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalCurrency } from '@/contexts/CurrencyContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreDayShort, storeDayOf } from '@/features/sales/eodReportRows';
 import { NoGiftCardsIcon } from '@/components/EmptyStateIllustrations';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
@@ -30,10 +32,19 @@ const STATUS_CLASS: Record<string, string> = {
 };
 
 /** Short readable date in the active locale (guards invalid ISO strings). */
-function formatDate(iso: string, locale: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString(locale);
+function formatDate(iso: string, locale: string, storeTz: string | null): string {
+  // A gift card's issue/expiry day and every ledger row are STORE events
+  // (STORE-EVENT-STAMP-DEVICE-ZONE-01, GIFT-CARD-... same class): reading them with a
+  // bare toLocaleDateString() put the printed day on the DEVICE calendar.
+  //
+  // A date-only string ('YYYY-MM-DD') is already a store DAY, not an instant -- turning
+  // it into UTC midnight and then re-reading it in a west-of-UTC zone showed the day
+  // BEFORE, which is the off-by-one the store-day helpers exist to prevent. So: a day
+  // stays a day; an instant is shifted into the store's zone first.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return formatStoreDayShort(iso, locale);
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return formatStoreDayShort(storeDayOf(ms, storeTz), locale);
 }
 
 /** Gift card management screen — list, search, filter, freeze/unfreeze, top up, and issue gift cards. */
@@ -41,6 +52,8 @@ export default function GiftCardsScreen() {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken || '';
+  // The card list and ledger print store dates, not the device calendar.
+  const storeTz = useStoreTimezone(sessionToken);
   // The store's currency, used to read the top-up amount. Each CARD carries its own
   // currency from the API for display, but the amount the operator TYPES is in the
   // store's — that is the only currency the till is ringing up in.
@@ -57,13 +70,31 @@ export default function GiftCardsScreen() {
   const [topUpCardId, setTopUpCardId] = useState<string | null>(null);
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpError, setTopUpError] = useState('');
+  // GIFT-CARD-DOUBLE-TOPUP-01. `top_up_gift_card` is ADDITIVE and carries no
+  // idempotency key (a second call increments the balance again and writes a second
+  // ledger row), so two dispatches of this handler are twice the stored value. The
+  // button's disabled state is the NEXT render; a double tap both arrives before it.
+  // Same shape as KasbonSettlementModal's paymentPendingRef, for the same reason.
+  const topUpPendingRef = useRef(false);
+  const [topUpBusy, setTopUpBusy] = useState(false);
   const { addToast } = useToast();
   // A rejected read used to be reported only by an auto-dismissing toast, so the
   // render fell through to the empty state and claimed there are no gift cards,
   // on a screen whose whole purpose is showing balances the store owes customers.
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // GIFT-CARD-SEARCH-ANSWER-RACE-01. The search box starts one read per change, so
+  // several are in flight at once and they settle in whatever order the network
+  // delivers them — the handler had no idea which query it was answering. A late
+  // answer for an abandoned query overwrote the newer list with another search's
+  // cards (wrong stored-value balance on screen), and a late FAILURE for one raised
+  // 'Failed to load gift cards' over rows that had loaded fine. Only the newest read
+  // may speak: the sequence travels with the await and is compared before any state
+  // is written. Same shape as the live-flag guards in usePosShifts/useStoreTimezone.
+  const loadSeqRef = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -71,14 +102,18 @@ export default function GiftCardsScreen() {
       if (search.trim()) filter.search = search.trim();
       if (statusFilter) filter.status = statusFilter;
       const result = await listGiftCards(sessionToken, filter);
+      if (seq !== loadSeqRef.current) return;
       setCards(asArray<typeof result[number]>(result));
     } catch {
+      if (seq !== loadSeqRef.current) return;
       addToast({ message: requiredLocalized(l10n, 'gift-cards-error-load'), type: 'error' });
       // Keep the cards already on screen: a failed refresh must not delete the
       // balances the operator was reading.
       setLoadError(requiredLocalized(l10n, 'gift-cards-error-load'));
     } finally {
-      setLoading(false);
+      // The skeleton is the newest read's to clear; an abandoned read ending must not
+      // hide the spinner a later read is still owed.
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [search, statusFilter, addToast, l10n, sessionToken]);
 
@@ -104,7 +139,7 @@ export default function GiftCardsScreen() {
     // `parseMoneyInput` rejects the over-precision and non-numeric cases the old
     // `Number.isInteger` guard caught, so its result is the whole validation.
     // CURRENCY GUARD, the same one the tender panel got (round 244). `amount_minor` is a
-    // DENOMINATION, not a value: the operator types in the STORE's currency (:48), while
+    // DENOMINATION, not a value: the operator types in the STORE's currency (:61), while
     // `top_up_gift_card` (crates/kasirmu-core/src/db/gift_cards.rs:560) credits the CARD's
     // balance and stamps the ledger note with `parse_currency(&card.currency)` (:642).
     // Typed 50 on an IDR till against a KWD card, that is 50 fils (0.050 KWD) instead of
@@ -131,6 +166,10 @@ export default function GiftCardsScreen() {
       return;
     }
     setTopUpError('');
+    // Taken AFTER the refusals above, which return before the finally that clears it.
+    if (topUpPendingRef.current) return;
+    topUpPendingRef.current = true;
+    setTopUpBusy(true);
     try {
       await topUpGiftCard(sessionToken, cardNumber, amount, currency);
       setTopUpCardId(null);
@@ -138,6 +177,11 @@ export default function GiftCardsScreen() {
       await load();
     } catch (err) {
       setTopUpError(l10nErrorMessage(err, l10n, 'gift-cards-error-topup'));
+    } finally {
+      // Released however the write settled: a failed top-up must not lock the card
+      // out of a retry for the rest of the session.
+      topUpPendingRef.current = false;
+      setTopUpBusy(false);
     }
   }, [topUpAmount, load, l10n, sessionToken, currency]);
 
@@ -259,12 +303,12 @@ export default function GiftCardsScreen() {
                     </div>
                     <div className="gift-card-info-item">
                       <Localized id="gift-cards-info-issued"><span className="gift-card-info-label">Issued</span></Localized>
-                      <span>{formatDate(gc.card.issue_date, numLocale)}</span>
+                      <span>{formatDate(gc.card.issue_date, numLocale, storeTz)}</span>
                     </div>
                     {gc.card.expiry_date && (
                       <div className="gift-card-info-item">
                         <Localized id="gift-cards-info-expires"><span className="gift-card-info-label">Expires</span></Localized>
-                        <span>{formatDate(gc.card.expiry_date, numLocale)}</span>
+                        <span>{formatDate(gc.card.expiry_date, numLocale, storeTz)}</span>
                       </div>
                     )}
                   </div>
@@ -302,7 +346,7 @@ export default function GiftCardsScreen() {
                         aria-label={requiredLocalized(l10n, 'gift-cards-topup-aria')}
                       />
                       <Localized id="gift-cards-confirm-topup">
-                        <Button variant="primary" onClick={() => handleTopUp(gc.card.card_number, gc.card.currency)}>
+                        <Button variant="primary" loading={topUpBusy} disabled={topUpBusy} onClick={() => handleTopUp(gc.card.card_number, gc.card.currency)}>
                           <span>Confirm Top-Up</span>
                         </Button>
                       </Localized>
@@ -343,7 +387,7 @@ export default function GiftCardsScreen() {
                               </td>
                               <td>{formatMoney({ minor_units: txn.balance_after_minor, currency: gc.card.currency }, numLocale)}</td>
                               <td className="gift-card-txn-notes">{txn.notes}</td>
-                              <td className="gift-card-txn-date">{formatDate(txn.created_at, numLocale)}</td>
+                              <td className="gift-card-txn-date">{formatDate(txn.created_at, numLocale, storeTz)}</td>
                             </tr>
                           ))}
 </tbody>

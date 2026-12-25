@@ -245,3 +245,199 @@ fn push_client_is_bounded_by_a_timeout() {
         "the bare Client::new() in the constructor is the COR-31 defect; it must not come back",
     );
 }
+
+/// The cloud's missing set is pushed first, queue order preserved within
+/// each group, and nothing is dropped or duplicated.
+#[test]
+fn missing_hashes_are_reordered_first_without_loss() {
+    let pending: Vec<(String, i64, i32)> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|h| (h.to_string(), 10, 0))
+        .collect();
+    let missing: std::collections::HashSet<String> =
+        ["c".to_string(), "a".to_string()].into_iter().collect();
+    let ordered = reorder_missing_first(&pending, Some(&missing));
+    let hashes: Vec<&str> = ordered.iter().map(|(h, _, _)| h.as_str()).collect();
+    assert_eq!(hashes, ["a", "c", "b", "d"]);
+    // No missing set (fetch failed) keeps queue order.
+    let ordered = reorder_missing_first(&pending, None);
+    let hashes: Vec<&str> = ordered.iter().map(|(h, _, _)| h.as_str()).collect();
+    assert_eq!(hashes, ["a", "b", "c", "d"]);
+}
+
+/// A garbled batch response must fail closed: only an explicit
+/// stored/duplicate for that exact hash counts as success; a missing
+/// hash, unknown status, or absent entry retries.
+#[test]
+fn batch_outcomes_fail_closed_on_garbled_response() {
+    let json: serde_json::Value = serde_json::json!({
+        "results": [
+            {"hash": "h1", "status": "stored"},
+            {"hash": "h2", "status": "duplicate"},
+            {"hash": "h3", "status": "rejected"},
+            {"hash": "h4", "status": "mystery"},
+            {"status": "stored"},
+            {"hash": "h6"}
+        ]
+    });
+    let outcomes = parse_batch_outcomes(&json);
+    assert!(outcome_is_success(&outcomes, "h1"));
+    assert!(outcome_is_success(&outcomes, "h2"));
+    assert!(!outcome_is_success(&outcomes, "h3"));
+    assert!(!outcome_is_success(&outcomes, "h4"));
+    assert!(!outcome_is_success(&outcomes, "h6"));
+    assert!(!outcome_is_success(&outcomes, "absent"));
+}
+
+/// An image larger than the whole batch byte cap can never be pushed, so
+/// it must be marked failed (toward dead-letter) and must not block the
+/// smaller images queued behind it. The frame loop used to `break` on the
+/// cap check: the oversized head ended the cycle, nothing was marked, and
+/// every later tick repeated the same stall forever.
+#[tokio::test]
+async fn drain_once_oversized_head_does_not_block_queue() {
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let big = "b".repeat(16);
+    let small = "a".repeat(16);
+    let big_bytes = vec![7u8; batch_max_bytes() + 1];
+    std::fs::write(tmp.join("images").join(format!("{big}.webp")), &big_bytes).unwrap();
+    std::fs::write(tmp.join("images").join(format!("{small}.webp")), b"small").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store
+            .enqueue_image_push(&big, big_bytes.len() as i64)
+            .unwrap();
+        store.enqueue_image_push(&small, 5).unwrap();
+    }
+    sched.drain_once().await;
+    let db = sched.db.lock().await;
+    for hash in [&big, &small] {
+        let attempts: i32 = db
+            .query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 1, "{hash} must record one failed attempt");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Misconfigured jitter bounds (OZ_IMG_PUSH_JITTER_MIN > MAX) must not
+/// panic the daemon: gen_range on an empty range panics, killing the
+/// scheduler task silently. Bounds are clamped instead.
+#[test]
+fn rand_jitter_tolerates_inverted_bounds() {
+    let d = rand_jitter(300, 60);
+    assert!(d.as_secs() >= 60 && d.as_secs() <= 300);
+    assert_eq!(rand_jitter(42, 42).as_secs(), 42);
+}
+
+/// Success drain end-to-end: the missing-set nudge reorders the batch,
+/// `stored`/`duplicate` outcomes remove their queue rows, and a
+/// `rejected` outcome keeps its row with a bumped attempt counter.
+/// Previously only the failure drain was driven through `drain_once`;
+/// the success outcome application (phase 4) was unit-pinned only at
+/// the parse helper.
+#[tokio::test]
+async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
+    use axum::{Json, Router, extract::State, routing::any};
+
+    let captured: Arc<std::sync::Mutex<Vec<u8>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hash_a = "a".repeat(16);
+    let hash_b = "b".repeat(16);
+    let hash_c = "c".repeat(16);
+    let (ha, hb, hc) = (hash_a.clone(), hash_b.clone(), hash_c.clone());
+    async fn handle(
+        State(captured): State<Arc<std::sync::Mutex<Vec<u8>>>>,
+        req: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let path = req.uri().path().to_owned();
+        if path.ends_with("images:missing") {
+            return Json(serde_json::json!({ "missing_hashes": ["c".repeat(16)] })).into_response();
+        }
+        let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        *captured.lock().unwrap() = body.to_vec();
+        Json(serde_json::json!({
+            "results": [
+                { "hash": "a".repeat(16), "status": "stored" },
+                { "hash": "b".repeat(16), "status": "duplicate" },
+                { "hash": "c".repeat(16), "status": "rejected" },
+            ]
+        }))
+        .into_response()
+    }
+    let app = Router::new()
+        .fallback(any(handle))
+        .with_state(Arc::clone(&captured));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    for (hash, bytes) in [
+        (&ha, &b"aaaaa"[..]),
+        (&hb, &b"bbbbbb"[..]),
+        (&hc, &b"ccccccc"[..]),
+    ] {
+        std::fs::write(tmp.join("images").join(format!("{hash}.webp")), bytes).unwrap();
+    }
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("http://localhost:{port}"),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        for (hash, len) in [(&ha, 5), (&hb, 6), (&hc, 7)] {
+            store.enqueue_image_push(hash, len).unwrap();
+        }
+    }
+
+    sched.drain_once().await;
+
+    // Missing-set reorder: c's frame (7 bytes) leads the batch body.
+    let body = captured.lock().unwrap().clone();
+    assert_eq!(
+        &body[..11],
+        &[0, 0, 0, 7, b'c', b'c', b'c', b'c', b'c', b'c', b'c'],
+        "missing hash must be pushed first"
+    );
+    let db = sched.db.lock().await;
+    for hash in [&ha, &hb] {
+        let rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0, "{hash} stored/duplicate must leave the queue");
+    }
+    let attempts: i32 = db
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hc],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1, "rejected hash stays queued with one attempt");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

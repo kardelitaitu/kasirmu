@@ -11,6 +11,20 @@ import { formatMoney } from '@/types/domain';
 import * as receivablesApi from '@/api/receivables';
 import * as hardwareApi from '@/api/hardware';
 
+// The store's configured currency, as <CurrencyProvider> would publish it. A cashier
+// screen must never name a currency of its own: this module is read for the ONE case
+// where the screen has no money row to take a code from.
+const currencyState = vi.hoisted(() => ({ code: 'IDR' }));
+// The store's zone, as <WorkspaceProvider> would publish it. Fixed +07:00 so the
+// two STORE-EVENT-STAMP tests below can name the wall clock a +07:00 store reads.
+const storeTzState = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => storeTzState.tz }));
+vi.mock('@/contexts/CurrencyContext', () => ({
+  useOptionalCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  useCurrency: () => ({ currency: currencyState.code, setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+}));
+
+
 const dummyCustomer: CustomerDto = {
   id: 'cust-123',
   name: 'Ibu Siti',
@@ -62,6 +76,7 @@ const dummyReceivables: Receivable[] = [dummy1, dummy2];
 describe('KasbonSettlementModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    currencyState.code = 'IDR';
     vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue(dummyReceivables);
     vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped').mockResolvedValue(dummy1);
     vi.spyOn(receivablesApi, 'writeOffReceivableScoped').mockResolvedValue(dummy2);
@@ -356,5 +371,160 @@ describe('KasbonSettlementModal', () => {
         }),
       );
     });
+  });
+
+  // ── An empty tab names the STORE's currency, not a hardcoded one ─────────
+  //
+  // The header's empty branch was `formatMoney({ minor_units: 0, currency: 'IDR' })`,
+  // so a USD store's customer with no open receivables read 'Total Owed: Rp 0' while
+  // every other branch of the same pill was per-currency (and the rows below it were
+  // priced in the store's money). A zero still has a currency, and it is the store's.
+  it('names the store currency on an empty total instead of a hardcoded rupiah', async () => {
+    currencyState.code = 'USD';
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([]);
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    const pill = document.querySelector('.kasbon-modal-total-val');
+    expect(pill, 'the total pill moved — re-point this test at it').not.toBeNull();
+    await waitFor(() => {
+      expect(pill?.textContent).toBe(formatMoney({ minor_units: 0, currency: 'USD' }));
+    });
+    expect(pill?.textContent).not.toContain(formatMoney({ minor_units: 0, currency: 'IDR' }));
+  });
+
+  // ── STORE-EVENT-STAMP-DEVICE-ZONE-01, the two sites this file owned ──────
+  //
+  // The settlement slip is a document of record and the receivables table lists when
+  // the debt was taken; both printed a bare `new Date().toLocaleString()`, which reads
+  // the DEVICE zone. A +07:00 store printing from a UTC tablet dated the slip seven
+  // hours early (and the wrong DAY across midnight), and the table's day came from the
+  // host calendar. The assertions below pin the STORE clock, so they fail on a UTC host
+  // against the old code and pass under every host zone.
+  it('stamps the printed settlement slip on the store clock, not the machine clock', async () => {
+    storeTzState.tz = '+07:00';
+    // Only the clock the slip reads is pinned; real timers keep act() and waitFor()
+    // behaving, so the modal's own async loads still resolve normally.
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-07T10:00:00.000Z')); // 17:00 in the store
+    const printSpy = vi.spyOn(hardwareApi, 'printKasbonSettlementSlipScoped').mockResolvedValue({ printed: true });
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    try {
+      await renderInAct(wrapped);
+
+      fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+      fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+      await waitFor(() => {
+        expect(printSpy).toHaveBeenCalledWith(
+          'mock-token',
+          expect.objectContaining({ date: expect.stringContaining('5:00:00 PM') }),
+        );
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('prints the receivables table day on the store calendar', async () => {
+    storeTzState.tz = '+07:00';
+    // 20:00Z on 07-05 is 03:00 on 07-06 in the store: the device in UTC would print
+    // "Jul 5" while every other store-day surface prints "Jul 6".
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue([
+      { ...dummy1, id: 'rec-cross', createdAt: '2026-07-05T20:00:00.000Z' },
+    ]);
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal
+          customer={dummyCustomer}
+          sessionToken="mock-token"
+          onClose={vi.fn()}
+        />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+
+    await waitFor(() => {
+      expect(screen.getByText('Jul 6, 2026')).toBeInTheDocument();
+    });
+  });
+});
+
+describe('KasbonSettlementModal — a refused repayment says why', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    currencyState.code = 'IDR';
+    vi.spyOn(receivablesApi, 'listCustomerReceivablesScoped').mockResolvedValue(dummyReceivables);
+    vi.spyOn(receivablesApi, 'recordReceivablePaymentScoped').mockResolvedValue(dummy1);
+  });
+
+  async function openFirstPayDrawer() {
+    const wrapped = withFluent(
+      <ToastProvider>
+        <KasbonSettlementModal customer={dummyCustomer} sessionToken="mock-token" onClose={vi.fn()} />
+      </ToastProvider>,
+      customersFtl,
+    );
+    await renderInAct(wrapped);
+    fireEvent.click(screen.getAllByRole('button', { name: /Pay/i })[0]!);
+    const amountInput = document.querySelector('input#kasbon-pay-amount') as HTMLInputElement | null;
+    if (!amountInput) throw new Error('amount field not found');
+    return amountInput;
+  }
+
+  it('names the balance ceiling instead of silently ignoring an over-payment', async () => {
+    // KASBON-OVERPAY-SILENT-REFUSAL-01. The drawer prefilled the 40.000 balance of
+    // rec-1; typing 50.000 and pressing Confirm Payment returned from the handler with
+    // no message, no IPC call and an enabled button, so the cashier could not tell the
+    // refusal from a hung app.
+    // rec-1's balance is 4_000_000 minor units (Rp 4.000.000), so 5.000.000 is over it.
+    const amountInput = await openFirstPayDrawer();
+    fireEvent.change(amountInput, { target: { value: '5.000.000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      // By id, not by role: a success toast from an earlier test in this file also
+      // carries role="alert" while the drawer stays mounted.
+      const message = document.getElementById('kasbon-pay-error');
+      expect(message).not.toBeNull();
+      // The figure the ceiling is about, formatted for the operator.
+      expect(message!.textContent).toMatch(/4[.,]000[.,]000/);
+    });
+    expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
+    expect(amountInput.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('names an unreadable amount instead of silently doing nothing', async () => {
+    const amountInput = await openFirstPayDrawer();
+    fireEvent.change(amountInput, { target: { value: 'abc' } });
+    // The form's required/pattern attributes are not the only contract: an
+    // unreadable value must be explained, not left to a refused submit.
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Payment/i }));
+
+    await waitFor(() => {
+      const message = document.getElementById('kasbon-pay-error');
+      expect(message).not.toBeNull();
+      expect(message!.textContent).toMatch(/amount/i);
+    });
+    expect(receivablesApi.recordReceivablePaymentScoped).not.toHaveBeenCalled();
+    expect(amountInput.getAttribute('aria-invalid')).toBe('true');
   });
 });

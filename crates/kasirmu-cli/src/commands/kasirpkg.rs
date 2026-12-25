@@ -456,24 +456,23 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
 /// The read lanes refuse a `--db` path they would have to create, but an
 /// empty SQLite file (or a stray SQLite database) passes that check; the
 /// import then fails on the first table it touches with `no such table:
-/// categories`. Checking `settings` — present in every migrated store and
-/// absent from an empty file — names the real problem up front.
+/// categories`. CLI-FOREIGN-SETTINGS-TABLE-01: checking only for `settings`
+/// let any foreign SQLite file with a table of that name pass, and the import
+/// then died inside the transaction or on a role lookup. The shared
+/// `require_migrated_schema` now requires every core store table.
 fn require_migrated_store(conn: &Connection) -> Result<()> {
-    let present: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
-        [],
-        |row| row.get(0),
-    )?;
-    if present == 0 {
-        let path = conn
-            .path()
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "<unknown path>".to_string());
-        anyhow::bail!(
-            "the database at {path} is not a migrated kasir.mu store (no settings table); import writes into an existing seeded store and never creates the schema. Run `kasir init-db --db {path}` (it applies the pending migrations and seeds the built-in roles and admin user), or point --db at a real store, and retry. Nothing was imported."
-        );
+    let path = conn
+        .path()
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| "<unknown path>".to_string());
+    let missing = crate::commands::missing_core_store_tables(conn, &path)?;
+    if missing.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let note = crate::commands::missing_core_tables_note(&missing);
+    anyhow::bail!(
+        "the database at {path} is not a migrated kasir.mu store ({note}); import writes into an existing seeded store and never creates the schema. Run `kasir init-db --db {path}` (it applies the pending migrations and seeds the built-in roles and admin user), or point --db at a real store, and retry. Nothing was imported."
+    );
 }
 
 /// CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01: `require_migrated_store` only

@@ -753,7 +753,7 @@ pub fn settle_credit_in_tx(
 
     // CREDIT-SETTLE-BYPASSES-RECEIVABLES-01: this stamp is what the checkout
     // ceiling reads (`sales_checkout.rs:395-408`), while the customer's DEBT lives in
-    // `receivables` and the AR ageing report (`db/receivables.rs:569`) counts only
+    // `receivables` and the AR overdue report (`db/receivables.rs:260`) counts only
     // open/partial there. Settling here freed the ceiling but left the book owing, so
     // the same limit could be lent twice. A sale the receivables book tracks must be
     // collected through it — one debt, one settlement path.

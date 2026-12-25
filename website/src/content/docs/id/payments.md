@@ -19,14 +19,13 @@ updated: "2026-12-08"
   menempel atau memasukkan kartu di sana. Tombol terminal hanya muncul bila
   daftar rail situs menawarkannya; tanpanya, input kartu manual tetap
   berfungsi.
-- **QRIS** — dua cara pakai, dan keduanya tidak ada di paket yang sama:
+- **QRIS** — dua cara pakai, keduanya di semua paket:
   - **QR statis (manual)** — tersedia di **semua paket, termasuk Gratis**. Tampilkan
     stiker QR toko Anda sendiri (payload NMID tersimpan); kasir mencatat referensi
     yang ditegaskan kasir dan merekonsiliasi dari server untuk struk.
-  - **QR dinamis** — **Plus ke atas**. Kasir menampilkan kode QR dengan nominal
-    transaksi (via Midtrans), pelanggan pindai, status settlement dipolling otomatis
-    dan dicocokkan kembali ke transaksi. Pada paket Gratis kasir menampilkan prompt
-    upgrade, bukan kode QR, karena entitlement membatasi rail ini.
+  - **QR dinamis** — **semua paket, termasuk Gratis**. Kasir menampilkan kode QR
+    dengan nominal transaksi (via Midtrans), pelanggan pindai, status settlement
+    dipolling otomatis dan dicocokkan kembali ke transaksi.
 - **Kredit** — tersedia hari ini. **Penjualan Kredit** tidak mengambil
   pembayaran di konter: transaksi dicatat atas nama pelanggan (wajib) dan
   muncul di daftar kredit dengan pengingat serta saldo yang masih

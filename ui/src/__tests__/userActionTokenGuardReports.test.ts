@@ -110,6 +110,9 @@ const DECLARED: string[] = [
   'features/locations/topologyBranchLocationFields.tsx',
   'features/loyalty/LoyaltyManagementScreen.tsx',
   'features/memo/MemosScreen.tsx',
+  // LOAD: the close-shift dialog's drawer read (getShiftExpectedCashScoped)
+  // returns early while closed or tokenless; it renders an empty state, not a silent action.
+  'features/sales/components/ShiftModals.tsx',
   'features/memo/useMemos.ts',
   'features/products/RecipeEditorModal.tsx',
   'features/reports/DebtRemindersCard.tsx',
@@ -118,6 +121,7 @@ const DECLARED: string[] = [
   'features/restaurant/screens/RestaurantReceiptsScreen.tsx',
   'features/restaurant/screens/RestaurantSettingsScreen.tsx',
   'features/retail/EditProductModal.tsx',
+  'features/retail/RetailModals.tsx',
   'features/retail/RetailPosScreen.tsx',
   'features/retail/hooks/useRetailColumnPrefs.ts',
   'features/sales/PaymentModal.tsx',
@@ -170,7 +174,7 @@ function offenders(): string[] {
 
 describe('a bare sessionToken guard is a load, not a silent action', () => {
   it('the set of files with a bare guard is exactly the declared debt', () => {
-    // A DECLARED ledger, not a pass. 63 files carry 152 bare guards and the sweep is
+    // A DECLARED ledger, not a pass. 64 files carry 153 bare guards and the sweep is
     // not done, so the file states which ones rather than pretending the shape is gone.
     //
     // It fails in BOTH directions, which is what makes it a ledger rather than a

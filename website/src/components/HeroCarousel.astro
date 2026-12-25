@@ -51,7 +51,7 @@ const { labels, descriptions, comingSoon, carouselLabel } = Astro.props;
       style={`transform: translateX(-0%); transition: transform ${AUTO_MS}ms cubic-bezier(0.2, 0, 0, 1);`}
     >
       {SLIDE_IDS.map((id, i) => (
-        <div data-slide-id={id} class="h-full w-full shrink-0" aria-hidden={i === 0 ? 'false' : 'true'}>
+        <div data-slide-id={id} data-slide-ready={id === 'restaurant' ? 'true' : 'false'} class="h-full w-full shrink-0" aria-hidden={i === 0 ? 'false' : 'true'}>
           <SlideWindow title={`kasir.mu — ${labels[id]}`}>
             {id === 'restaurant' ? (
               <RestaurantMockup />

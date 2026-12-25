@@ -314,8 +314,21 @@
   font-weight: var(--font-weight-semibold);
 }
 
-/* ── Category detail on donut click ─────────────────────────── */
+/* ── One pie per currency ───────────────────────────────────── */
 
+/* Two denominations cannot share an axis legend, so each pie is labelled with
+   the code its slices are denominated in. Plain text, no box: it sits directly
+   above its chart like a continuation of the section heading. */
+.dashboard-category-currency {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--color-fg-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: 0.04em;
+}
+
+/* ── Category detail on donut click ─────────────────────────── */
 .dashboard-category-detail {
   display: flex;
   align-items: center;

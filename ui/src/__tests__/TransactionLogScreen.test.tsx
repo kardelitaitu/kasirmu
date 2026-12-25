@@ -5,7 +5,7 @@
 // row expand/collapse, no-session guard.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { ToastProvider } from '@/components/Toast';
 import userEvent from '@testing-library/user-event';
@@ -425,3 +425,91 @@ describe('TransactionLogScreen', () => {
   });
 });
 
+
+// ── Date range on the store calendar ────────────────────────────────
+//
+// Rounds 53/63/94 pinned the store calendar on the due-soon window, the export
+// filename and the sales-history range. This screen had the same shape and worse
+// arithmetic: the start bound was new Date(startDate) -- UTC midnight, i.e. 07:00
+// local in a +07:00 store -- and the end bound was that same instant plus one day
+// minus a millisecond, which is 06:59:59 local on the day AFTER the one the operator
+// picked. The window was therefore shifted seven hours in both directions: it hid
+// the first seven hours of the start date and showed the first seven hours of the
+// day after the end date.
+const mockStoreTz = vi.hoisted(() => ({ tz: '+07:00' as string | null }));
+vi.mock('@/hooks/useStoreTimezone', () => ({
+  useStoreTimezone: () => mockStoreTz.tz,
+}));
+
+describe('TransactionLogScreen date range follows the store calendar', () => {
+  it('keeps the store day it named and drops the next one', async () => {
+    mockStoreTz.tz = '+07:00';
+    const earlyMorning = tx({
+      id: 'tx-early',
+      staff_id: 'early-staff',
+      // 2026-07-07T19:00Z is 2026-07-08 02:00 in a +07:00 store.
+      created_at: '2026-07-07T19:00:00.000Z',
+    });
+    const midday = tx({
+      id: 'tx-noon',
+      staff_id: 'noon-staff',
+      created_at: '2026-07-08T05:00:00.000Z',
+    });
+    const nextDay = tx({
+      id: 'tx-late',
+      staff_id: 'late-staff',
+      // 2026-07-08T19:30Z is 2026-07-09 02:30 in the store: a DIFFERENT day.
+      created_at: '2026-07-08T19:30:00.000Z',
+    });
+    mockListTransactions.mockResolvedValue([earlyMorning, midday, nextDay]);
+    mockListLocations.mockResolvedValue([loc()]);
+    mockGetTransaction.mockResolvedValue({ lines: [] });
+
+    const rowText = () =>
+      Array.from(document.querySelectorAll('tbody tr'))
+        .map((r) => r.textContent ?? '')
+        .join(' | ');
+
+    await renderPage();
+    await waitFor(() => {
+      expect(rowText()).toContain('early-staff');
+    });
+
+    fireEvent.change(screen.getByLabelText('Start Date'), { target: { value: '2026-07-08' } });
+    fireEvent.change(screen.getByLabelText('End Date'), { target: { value: '2026-07-08' } });
+
+    // The store's 2026-07-08 rows stay, and the row that belongs to 07-09 goes.
+    await waitFor(() => {
+      expect(rowText()).not.toContain('late-staff');
+    });
+    expect(rowText()).toContain('early-staff');
+    expect(rowText()).toContain('noon-staff');
+  });
+});
+
+
+describe('TransactionLogScreen stamps follow the store calendar', () => {
+  it('dates a movement by the store day, not the machine running the till', async () => {
+    // INVENTORY-STAMPS-DEVICE-ZONE-01: the row cell was `new Date(tx.created_at)
+    // .toLocaleString(numLocale)` — the DEVICE zone, even though the screen already
+    // held a storeTz (the round-95 date-window repair) and calls formatStoreTimestamp
+    // nowhere. A UTC store on this +07:00 host reads the movement one day late.
+    mockStoreTz.tz = '+00:00';
+    mockListTransactions.mockResolvedValue([
+      tx({ id: 'tx-stamp', staff_id: 'stamp-staff', created_at: '2026-07-07T17:30:00.000Z' }),
+    ]);
+    mockListLocations.mockResolvedValue([loc()]);
+    mockGetTransaction.mockResolvedValue({ lines: [] });
+
+    await renderPage();
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('stamp-staff');
+    });
+
+    const row = Array.from(document.querySelectorAll('tbody tr')).find(
+      (r) => (r.textContent ?? '').includes('stamp-staff'),
+    );
+    expect(row?.textContent).not.toContain('7/8/2026');
+    expect(row?.textContent).toContain('7/7/2026');
+  });
+});

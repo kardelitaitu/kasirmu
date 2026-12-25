@@ -18,7 +18,7 @@ order: 5
      row itself names — 250.000 + 500.000 + 360.000 = Rp1.110.000, not Rp1.100.000. The Free
      path (Rp610.000) was already right and is unchanged.
      VERIFIED AND KEPT: the three tier prices against `pricing` (`website/src/content/pricing/id.ts:36`)
-     — Gratis Rp0, Plus Rp49.000/bulan dan Rp500.000/tahun, Pro Rp99.000/bulan; "penjualan
+     — Gratis Rp0, Plus Rp49.000/bulan dan Rp490.000/tahun, Pro Rp99.000/bulan; "penjualan
      offline di semua paket", which holds because a Free tenant can still sell; and the QRIS
      MDR arithmetic (0,3% x Rp50.000 = Rp150), which is Bank Indonesia's tariff, not a product
      claim.
@@ -90,7 +90,7 @@ Mari kita bandingkan simulasi total biaya tahun pertama antara kasir cloud konve
 |---|---|---|
 | Perangkat Kasir | Tablet khusus vendor: Rp3.500.000 | Tablet Android / HP milik toko: Rp0 |
 | Printer Struk | Printer bundling: Rp800.000 | Printer thermal standar: Rp250.000 |
-| Biaya Software (1 Tahun) | Rp250.000/bln x 12 = Rp3.000.000 | Gratis Rp0 (atau Plus Rp500.000/thn) |
+| Biaya Software (1 Tahun) | Rp250.000/bln x 12 = Rp3.000.000 | Gratis Rp0 (atau Plus Rp490.000/thn) |
 | Biaya Setup / Pelatihan | Rp500.000 | Rp0 (instalasi mandiri mudah) |
 | Kertas Struk & Internet | Rp600.000 / tahun | Rp360.000 / tahun (hemat kuota) |
 | **Total Biaya Tahun Pertama** | **Rp8.400.000** | **Rp610.000 – Rp1.110.000** |

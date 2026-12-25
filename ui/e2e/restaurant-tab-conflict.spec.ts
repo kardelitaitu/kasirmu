@@ -51,12 +51,12 @@ test('a lease from another terminal warns before the tab is taken over', async (
   await openPosWithItem(page);
 
   // STAGE 1: a table number, because the kitchen-dispatch button is gated on it
-  // (`CartActionBar.tsx:210`) and the dispatch is what sets `activeOpenBillId`.
+  // (`CartPanel.tsx:968`) and the dispatch is what sets `activeOpenBillId`.
   const table = page.locator('.pos-cart-table-input').first();
   await expect(table).toBeVisible({ timeout: TIMEOUT });
   await table.fill('7');
 
-  // STAGE 2: send to kitchen (`handleSendToKitchen`, `PosScreen.tsx:1365`), which holds the cart
+  // STAGE 2: send to kitchen (`handleSendToKitchen`, `PosScreen.tsx:1410`), which holds the cart
   // and sets `activeOpenBillId` through `usePosHeldCarts`.
   const send = page.locator('[data-testid="pos-cart-send-kitchen-btn"]').first();
   await expect(

@@ -1,0 +1,10 @@
+# Audit stamps relocated from `docs/architecture/ARCHITECTURE.md`
+
+Relocated 2026-12-25 (todo-docs-agent-retrieval Phase 2): the claim file
+carries a one-line pointer; the full stamp evidence lives here verbatim.
+
+---
+
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (2 minor) · Re-audit of the pointer stub; the 2026-09-29 stamp is merged at the bottom as original evidence. · THE STUB'S ONE JOB IS TO MISDIRECT NOBODY, and it still does that job — all eight portal targets resolve in the root file, and every relative link here lands. Both repairs are counts, which is the stock-in-trade of a page whose body is a table of destinations. · MINOR 1: the 2026-09-29 stamp called this "a 25-LINE POINTER STUB"; it is 26 lines today. A line count in a stamp is a reading, not a property of the file — corrected with the date it was read. · MINOR 2: that stamp noted "13 documents still cite a path under this directory or the root file". That was a 2026-09-29 reading; by 2026-12-21 the directory holds SIX other documents (`UX_GUIDELINES.md`, `CRITICAL_PATH_INVARIANTS.md`, `codebase-map.md`, `module-boot-sequence.md`, `module-namespace-firewall.md`, `module-namespace-governance.md`) and the tree cites this directory from 47 files. The count mattered because the stub's whole justification is that inbound citations keep resolving, so what a reader needs is the DIRECTION of the number, not its value. · LEFT AS WRITTEN, and this is the point of a stub: the portal table, the explanation of why the directory-layout tree was dropped rather than merged, and the note that sibling documents are unaffected. · ALSO LEFT AS WRITTEN: the body's "Stub written 2026-09-23 … verified every ported claim's path resolves from the new home" — that was true when written and re-verified true today. · NOT re-measured: the root ARCHITECTURE.md's own content (730 lines at HEAD, against the 715 this stub's stamp cited) — that file is the canonical document and carries its own audit separately. · Prior 2026-09-29 stamp retained as original evidence. -->
+
+> last audited 25-12-26 by docs-auditor

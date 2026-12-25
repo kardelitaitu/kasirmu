@@ -60,6 +60,25 @@ TESTS = [
     "src/__tests__/analyticsTimezoneAnchor.test.ts",
     "src/__tests__/DashboardScreen.test.tsx",
     "src/__tests__/SalesReportScreen.test.tsx",
+    # Added 2026-12-25 with SHORTFALL-RECEIPT-DATE-DEVICE-ZONE-01. This file is the
+    # only place the stock-shortfall retry's printed date is read: that path builds
+    # its own PrintSalesReceiptArgs instead of calling completedSale.ts's builders,
+    # so the four other receipt files cannot see it. The case pins 17:30Z, where a
+    # device-zone stamp (this host is +07:00) disagrees with the store's UTC day.
+    "src/__tests__/PaymentModalSaleFlow.test.tsx",
+    # Added 2026-12-25 with RETAIL-MODAL-STAMPS-DEVICE-ZONE-01. The retail modal
+    # file is a SEPARATE copy of the shift "Opened" stamp and the credit-reminder
+    # date that rounds 95/96 had already fixed on the POS side; its store zone is
+    # mocked to UTC because the point is that the stamp follows the store, not
+    # whichever zone the machine running the test happens to be in.
+    "src/__tests__/RetailModals.test.tsx",
+    # Added 2026-12-24 with the paper-date repair (PAPER-DATE-NOT-STORE-DAY-01).
+    # The date line on a printed receipt, bill and kitchen chit is the STORE's
+    # trading day, and every case pins an instant plus a store offset, so a
+    # regression to the device calendar or to a raw UTC instant reddens in the
+    # four zones that are not the host's. This file is the only place the three
+    # builders' date field is asserted by value.
+    "src/__tests__/paperDateStoreDay.test.ts",
     # Added 2026-12-24 with the store-day stamping repair. Both report exports in
     # this file name the day they were produced (CSV filename, printed date line),
     # and the assertions are literals for the store's day, so a regression to the
@@ -136,6 +155,51 @@ TESTS = [
     # redden if either default goes back to reading the device or the UTC day.
     "src/__tests__/ReceivePoModal.test.tsx",
     "src/__tests__/VendorBillsScreen.test.tsx",
+    # Added 2026-12-24 with SALES-HISTORY-DATE-RANGE-UTC-FROM-01 (round 94) and
+    # INVENTORY-TRANSACTION-LOG-DATE-WINDOW-SHIFT-01 (round 95). Both screens filter
+    # a list by a day RANGE typed into two `<input type=date>` controls, and both did
+    # it by turning the day into an instant: `new Date('YYYY-MM-DD')` is UTC midnight,
+    # i.e. 07:00 local in a +07:00 store. Every case pins the instant and stubs the
+    # store zone, then asserts which named rows survive a range that names one store
+    # day -- so a regression to the instant comparison reddens in any zone that is
+    # not +07:00 rather than passing on this machine by coincidence.
+    "src/__tests__/SalesHistoryScreen.test.tsx",
+    "src/__tests__/TransactionLogScreen.test.tsx",
+    # Added 2026-12-24 with STORE-EVENT-STAMP-DEVICE-ZONE-01 (round 96). Four
+    # operator-facing surfaces printed a store EVENT with a bare toLocaleString(),
+    # which reads the device zone: the void-request queue, the close-shift dialog,
+    # the open-bills list and the backup stamp. Each case pins the instant and stubs
+    # the store zone, then asserts the store wall clock -- a regression to the device
+    # calendar reddens in every zone except +07:00, which is this machine.
+    "src/__tests__/VoidOrdersScreen.test.tsx",
+    "src/__tests__/shiftModalFocus.test.tsx",
+    # Added 2026-12-24 with KASBON-SETTLEMENT-SLIP-STAMP-01 (round 97): the printed
+    # settlement slip stamped `new Date().toLocaleString()` and the receivables table
+    # printed `new Date(r.createdAt).toLocaleDateString()` -- both store events on the
+    # DEVICE calendar. The slip case pins Date.now() at 10:00Z and asserts the store's
+    # 17:00; the table case pins a 20:00Z instant and asserts the store's next day.
+    "src/__tests__/KasbonSettlementModal.test.tsx",
+    "src/__tests__/CustomerManagementScreen.test.tsx",
+    "src/__tests__/StockTransfersDates.test.tsx",
+    # Added 2026-12-24 with GIFT-CARD-DAY-READ-ON-THE-DEVICE-CALENDAR-01 (round 98):
+    # a date-only issue/expiry string is already a store DAY, but the screen parsed it
+    # as UTC midnight and re-read it on the device calendar, so a host west of UTC
+    # printed the day BEFORE. The case pins 'Jun 1, 2026' and would name May 31 instead.
+    "src/__tests__/GiftCardsScreen.test.tsx",
+    # Added 2026-12-24 with EOD-REFUND-DEVICE-CLOCK-RESIDUAL-01 (round 114): the
+    # residue of STORE-EVENT-STAMP-DEVICE-ZONE-01. The EOD sheet is the record of one
+    # trading day, yet every shift CLOCK on it (active-since, closed-shift opened and
+    # closed cells, the printed sheet's own rows, the close-shift confirm) and the
+    # refund modal's sale date were formatted in the device zone. Each case pins a
+    # +08:00 store while this host runs at +07:00, so a device stamp cannot pass by
+    # luck: the EOD cases expect 02:30 where the host reads 01:30, and the refund case
+    # expects the 8th where the host reads the 7th.
+    "src/__tests__/EodReportScreen.test.tsx",
+    "src/__tests__/RefundModal.test.tsx",
+    # Added 2026-12-24 with TERMINAL-HEARTBEAT-DEVICE-CLOCK-01 (round 99): the terminals
+    # table printed last-seen/created with a bare toLocaleString(). The case pins +07:00
+    # and asserts 12:00Z reads as 7:00 PM; it reddens on any host but +07:00 otherwise.
+    "src/__tests__/TerminalManagementScreen.test.tsx",
 ]
 
 # Chosen to straddle the date line and both sides of UTC, and to include the

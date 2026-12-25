@@ -1245,8 +1245,10 @@ fn apply_push_conflict_routes_sale_status_dag() {
             r#"{"status":"pending","version":2}"#,
         )
         .unwrap();
-    let server_item =
-        OfflineQueueItem::new("complete_sale", r#"{"status":"completed","version":1}"#);
+    let server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","version":1,"line_items":[]}"#,
+    );
 
     queue
         .apply_push_conflict(&store, &local, &server_item)
@@ -3490,6 +3492,111 @@ fn a_remote_refund_above_the_sale_or_in_another_currency_is_refused() {
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "total"));
 }
 
+/// A NEGATIVE refund total is refused by neither bound that should catch
+/// it. The cumulative cap only asks whether SUM(total_minor) stays under
+/// the sale total, and a negative total lowers that sum. On the
+/// sale-present path the only thing that stops it is the schema CHECK
+/// (`refunds.total_minor >= 0`), surfacing as a Db error — which
+/// `CoreError::is_permanent` classifies as TRANSIENT, so the poison item
+/// burns its retry budget instead of quarantining on first failure like
+/// every other malformed payload. On the absent-sale path there is no
+/// row to check at all: the lines credit stock and the delivery is
+/// receipted as applied, for a refund worth less than nothing. No
+/// producer mints a negative refund total; the originator's own spend
+/// reversal already treats one as corrupt
+/// (`reverse_customer_spend_on_refund` clamps it rather than crediting
+/// the customer). Refuse it as permanent Validation on BOTH paths,
+/// before any row or stock moves.
+#[test]
+fn a_remote_refund_with_a_negative_total_is_refused_on_both_paths() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-neg-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    // Absent-sale first: no refund row is written there, but the lines
+    // still credit stock, and nothing refuses a negative total.
+    let absent = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-neg-2", "sale-not-here", -500),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &absent)
+        .expect_err("a negative refund total must be refused without the sale too");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "expected Validation on total, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused absent-sale refund must not credit stock"
+    );
+
+    // Then the sale-present path: refused as permanent Validation,
+    // not as a transient Db CHECK failure.
+    let negative = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-neg-1", "sale-neg-1", -500),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &negative)
+        .expect_err("a negative refund total must be refused, not applied");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "total"),
+        "expected Validation on total, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-neg-1"), 0);
+}
+
+/// The two refund paths disagreed about a non-positive line quantity.
+/// Sale-present refuses it (`refund_line.qty` Validation, and the schema
+/// CHECK `qty > 0` behind it). Absent-sale silently SKIPPED the line:
+/// a refund carrying one good line and one qty-0 line credited the good
+/// line, receipted the delivery as applied, and recorded the effect —
+/// so the lost line could never be re-delivered, because the effect
+/// ledger now suppresses the same refund id. A partial effect receipted
+/// as a whole one is the silent-loss shape every other arm refuses.
+/// No producer emits a non-positive refund qty (the originator's
+/// `create_refund` bounds it), so refuse it on the absent-sale path too,
+/// before any line credits.
+#[test]
+fn an_absent_sale_refund_with_a_non_positive_line_qty_is_refused_not_partially_applied() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    // One good line (qty 1) and one drifted line (qty 0), same sku.
+    let payload = refund_payload("refund-qty0-1", "sale-not-here").replace(
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}",
+        "\"created_at\":\"2026-01-02T00:00:00.000Z\"},{\"id\":\"rl-2\",\"sale_line_id\":\"sl-2\",\"sku\":\"COFFEE\",\"qty\":0,\"unit_minor\":350,\"line_minor\":0,\"currency\":\"USD\",\"created_at\":\"2026-01-02T00:00:00.000Z\"}]}",
+    );
+    let item = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &item)
+        .expect_err("a non-positive refund line qty must refuse, not partially apply");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.qty"),
+        "expected Validation on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit even its good line"
+    );
+}
+
 /// The money cap never bounded UNITS. Two remote refunds of one unit each on
 /// a ONE-unit sale line each stayed under the sale total (400 + 400 < 1,000),
 /// so both applied and stock went 49 → 51 — one unit more than was ever sold
@@ -3642,14 +3749,14 @@ fn apply_remote_atomic_refund_refuses_a_sku_that_disagrees_with_the_sale_line() 
     );
 }
 
-/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01 (refutation pin): `RefundLinePayload.qty`
-/// carries `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
-/// sale-line fix removed (`SaleLinePayload.qty` is now required — see
-/// `a_complete_sale_line_that_omits_qty_is_refused`). For a REFUND line the
-/// default is caught downstream instead: the arm refuses any line whose qty is
-/// not positive before it writes either the refund or the stock credit. This pin
-/// makes that dependency explicit, so removing the `qty` guard cannot silently
-/// turn an omitted key into a zero-unit refund.
+/// SYNC-SNAPSHOT-SERDE-DEFAULTS-01: `RefundLinePayload.qty` used to carry
+/// `#[serde(default)]`, the exact "a key omitted becomes zero" shape the
+/// sale-line fix removed (`SaleLinePayload.qty` is required — see
+/// `a_complete_sale_line_that_omits_qty_is_refused`), and this pin relied on
+/// the arm's downstream non-positive-qty guard to catch it. The 2026-12-25
+/// plausible-default audit removed the default itself, so the refusal now
+/// happens at deserialization, before any guard has to see a fabricated 0;
+/// the downstream guard still refuses an explicitly non-positive qty.
 #[test]
 fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
     let store_conn = migrations::fresh_db();
@@ -3674,8 +3781,8 @@ fn a_refund_line_that_omits_qty_is_refused_not_applied_as_zero_units() {
         .apply_remote_atomic_full(&store, &remote)
         .expect_err("a refund line without qty must be refused");
     assert!(
-        err.to_string().contains("non-positive qty"),
-        "the refusal must name the zero qty, got: {err}"
+        err.to_string().contains("missing field `qty`"),
+        "the refusal must name the missing qty, got: {err}"
     );
     assert_eq!(
         refunds_row_count(&store, "refund-noqty-1"),
@@ -3809,5 +3916,1144 @@ fn a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one() {
     assert!(
         queue.apply_remote_atomic(&store, &absent).unwrap(),
         "an absent product must not fail the pull"
+    );
+}
+
+/// SETTINGS-SYNC-LAST-WRITE-LOST-01: successive remote updates to the
+/// SAME key are distinct effects, not repeats of the first. Keying the
+/// effect receipt by setting name made the pull apply only the first
+/// value and silently drop every later one — including a change back
+/// to an earlier value, which is a third effect.
+#[test]
+fn successive_remote_settings_updates_all_land() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    for (id, value) in [
+        ("remote-setting-a", "First"),
+        ("remote-setting-b", "Second"),
+        ("remote-setting-c", "First"),
+    ] {
+        let mut item = OfflineQueueItem::new(
+            "settings.update",
+            format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
+        );
+        item.id = id.into();
+        assert!(
+            queue.apply_remote_atomic(&store, &item).unwrap(),
+            "update {id} ({value}) must apply, not be deduped as a repeat"
+        );
+        assert_eq!(
+            kasirmu_core::settings::Settings::get(store.conn(), "store.name")
+                .unwrap()
+                .as_deref(),
+            Some(value),
+            "the newest value must be the one that landed"
+        );
+    }
+}
+
+/// A CRDT envelope with a null side and a duplicated delta applies each
+/// real delta once: the null must not abort the envelope and the repeat
+/// must not double-count.
+#[test]
+fn stock_envelope_skips_null_and_duplicate_deltas() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":3},"remote":null,"extra":[{"sku":"COFFEE","delta":3},{"sku":"BAGEL","delta":-2}]}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        53,
+        "duplicate delta applied once"
+    );
+    assert_eq!(inventory_qty(&store, "BAGEL"), 28);
+}
+
+/// A remote settings update naming a peer-named hazard key
+/// (sync_server_url) is refused on arrival and must not be reported as
+/// a change: reporting it would make the UI refetch a value the ingest
+/// gate deliberately did not write.
+#[test]
+fn remote_settings_hazard_key_is_refused_and_unreported() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"sync_server_url","value":"https://evil.example","terminal_id":"term-remote"}"#,
+    );
+    item.id = "remote-setting-hazard".into();
+    let outcome = queue.apply_remote_atomic_full(&store, &item).unwrap();
+    assert!(
+        outcome.settings_change.is_none(),
+        "refused key must not be reported"
+    );
+    assert_ne!(
+        kasirmu_core::settings::Settings::get(store.conn(), "sync_server_url")
+            .unwrap()
+            .as_deref(),
+        Some("https://evil.example"),
+        "the hazard value must not land"
+    );
+}
+
+/// mark_failed is the retry-budget input: each failure increments
+/// retry_count and records the newest error, so dead-lettering and the
+/// status summary see the real attempt history.
+#[test]
+fn mark_failed_increments_retry_and_records_latest_error() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_failed(&store, &item.id, "first").unwrap();
+    queue.mark_failed(&store, &item.id, "second").unwrap();
+    let all = queue.list_all(&store).unwrap();
+    assert_eq!(all[0].retry_count, 2);
+    assert_eq!(all[0].last_error.as_deref(), Some("second"));
+    assert_eq!(all[0].status, OfflineQueueStatus::Failed);
+}
+
+/// An empty synced-batch is a no-op, not an error or a blanket update:
+/// the push-outcome applier calls it whenever any item synced, and an
+/// all-rejected batch must leave every row untouched.
+#[test]
+fn mark_synced_batch_empty_is_a_noop() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let item = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_synced_batch(&store, &[]).unwrap();
+    let pending = queue.list_pending(&store).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, item.id);
+}
+
+/// A product.created payload with an unparseable currency refuses and
+/// creates nothing: defaulting the currency would misprice the product
+/// on every terminal that pulls it.
+#[test]
+fn product_created_with_bad_currency_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-1","name":"New","price_minor":100,"currency":"US"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(
+        store.product_id_by_sku("NEW-1").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+}
+
+/// A product.created payload without `initial_stock` refuses and creates
+/// nothing: the producer event always carries it, so absence is payload
+/// drift. Defaulting it to 0 is a plausible value no downstream guard can
+/// distinguish from data — the product would land here with silently wrong
+/// stock and the delivery would be receipted as applied.
+#[test]
+fn product_created_without_initial_stock_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-2","name":"New","price_minor":100,"currency":"USD"}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a product.created without initial_stock must refuse");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert!(
+        store.product_id_by_sku("NEW-2").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "a refused item must not carry an applied receipt"
+    );
+}
+
+/// A product.created payload whose optional `barcode` is present but not a
+/// string refuses: the producer sends a string or null, so a number is
+/// drift. Reading it as absent would create the product without its
+/// barcode and receipt the loss as success.
+#[test]
+fn product_created_with_non_string_barcode_refuses_and_creates_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"NEW-3","name":"New","price_minor":100,"currency":"USD","initial_stock":5,"barcode":12345}"#,
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a product.created with a non-string barcode must refuse");
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert!(
+        store.product_id_by_sku("NEW-3").unwrap().is_none(),
+        "no product may be created from a refused payload"
+    );
+}
+
+/// An unknown action refuses as a validation error on the action field
+/// (dead-letter for an operator), never a silent skip that receipts the
+/// item as applied.
+#[test]
+fn unknown_remote_action_refuses_instead_of_silent_skip() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("mystery.action", "{}");
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("unknown action must refuse");
+    assert!(
+        format!("{err:?}").contains("action"),
+        "the refusal must name the action field, got: {err:?}"
+    );
+    assert!(
+        !store.is_remote_item_applied(&remote.id).unwrap(),
+        "a refused item must not carry an applied receipt"
+    );
+}
+
+/// A void for a sale this terminal never had is consumed, not an error:
+/// the effect is impossible here, and dead-lettering it would wedge the
+/// queue behind a sale that will never arrive.
+#[test]
+fn void_of_absent_sale_is_consumed() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-not-here"}"#);
+    let applied = queue.apply_remote_atomic(&store, &remote).unwrap();
+    assert!(applied);
+    assert_eq!(sales_row_count(&store), 0, "no sale row may be fabricated");
+}
+
+/// A void of a PENDING sale conflicts like a completed one: only active
+/// sales void, everything else surfaces instead of silently consuming.
+#[test]
+fn void_of_pending_sale_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_sale_row(&store, "sale-pending-1", "pending");
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-pending-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert_eq!(sale_status(&store, "sale-pending-1"), "pending");
+}
+
+/// REFUND-DOES-NOT-REDUCE-KASBON-01 sync half: a remote refund against a
+/// credit sale shrinks the receivable to paid and settles the credit
+/// payment, so the receiving terminal stops charging for returned goods.
+#[test]
+fn remote_refund_shrinks_receivable_and_settles_credit_payment() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-1", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-1', 'default', 'cust-1', 'sale-kasbon-1', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-1', 'sale-kasbon-1', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-kasbon-1", "sale-kasbon-1"),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 0, "full refund zeroes the receivable");
+    assert_eq!(status, "paid");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_some(), "credit payment must be settled");
+}
+
+/// A partial remote refund leaves the receivable open at the reduced
+/// amount and does not settle the credit payment early.
+#[test]
+fn remote_partial_refund_keeps_receivable_open() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kasbon-2", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, amount_minor,
+                                      paid_minor, currency, status)
+             VALUES ('recv-2', 'default', 'cust-1', 'sale-kasbon-2', 1000, 0, 'USD', 'open')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+             VALUES ('pay-kasbon-2', 'sale-kasbon-2', 'credit', 1000, 'USD',
+                     '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kasbon-2", "sale-kasbon-2", 400),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+
+    let (amount, status): (i64, String) = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor, status FROM receivables WHERE id = 'recv-2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(amount, 600);
+    assert_eq!(status, "open");
+    let settled: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT settled_at FROM payments WHERE id = 'pay-kasbon-2'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(settled.is_none(), "partial refund must not settle credit");
+}
+
+/// KDS-SYNC-NEVER-CANCELLED-01: when every line comes back, the remote
+/// refund cancels the kitchen ticket; a partial-quantity refund leaves
+/// the kitchen cooking.
+#[test]
+fn remote_full_refund_cancels_kds_ticket_partial_does_not() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-kds-1", 2);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO kds_orders (id, sale_id, status) VALUES ('kds-1', 'sale-kds-1', 'preparing')",
+            [],
+        )
+        .unwrap();
+
+    let queue = SyncQueue::new();
+    // Refund 1 of 2 units: kitchen keeps cooking.
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-kds-1", "sale-kds-1", 350),
+    );
+    queue.apply_remote_atomic(&store, &remote).unwrap();
+    let status: String = store
+        .conn()
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "preparing", "partial return must not cancel KDS");
+
+    // Refund the second unit (new refund + line ids): ticket cancels.
+    let payload2 =
+        refund_payload_with_total("refund-kds-2", "sale-kds-1", 350).replace("rl-1", "rl-2");
+    let remote2 = OfflineQueueItem::new("refund_sale", payload2);
+    queue.apply_remote_atomic(&store, &remote2).unwrap();
+    let status: String = store
+        .conn()
+        .query_row(
+            "SELECT status FROM kds_orders WHERE id = 'kds-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "cancelled", "full return must cancel KDS");
+}
+
+/// SYNC-REMOTE-WINS-DROPS-THE-WINNER-01: when the server row wins a
+/// conflict, its value must land locally, not just be marked resolved.
+#[test]
+fn apply_resolution_remote_winner_value_lands_locally() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(
+            &store,
+            "settings.update",
+            r#"{"key":"store.name","value":"Local","terminal_id":"term-local"}"#,
+        )
+        .unwrap();
+    let mut remote = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Server","terminal_id":"term-remote"}"#,
+    );
+    remote.id = "remote-winner-1".into();
+    let resolved = ResolvedItem {
+        local: Some(local),
+        remote: Some(remote.clone()),
+        winner: remote,
+    };
+    queue.apply_resolution(&store, &resolved).unwrap();
+    let value: String = store
+        .conn()
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, "Server", "the winning remote value must land");
+    assert!(
+        store.is_remote_item_applied("remote-winner-1").unwrap(),
+        "the winner carries an applied receipt"
+    );
+}
+
+/// The third outcome of applying a remote winner locally: the applier
+/// exists but REFUSES (here a same-SKU product whose data disagrees with
+/// the local row). Unlike the no-applier case above, that is not a
+/// warning — the error must propagate so the caller knows the winner did
+/// not land, the transaction must roll back, and no receipt may claim
+/// the item was applied. Swallowing it would mark the conflict resolved
+/// while the terminal silently keeps the losing value forever, which is
+/// the exact defect SYNC-REMOTE-WINS-DROPS-THE-WINNER-01 fixed for the
+/// success path.
+#[test]
+fn a_remote_won_conflict_whose_applier_refuses_propagates_and_rolls_back() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 100, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Different Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+        "product_type": "retail",
+    })
+    .to_string();
+    let mut remote = OfflineQueueItem::new("product.created", &payload);
+    remote.id = "remote-winner-refused".into();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local),
+            remote: Some(remote.clone()),
+            winner: remote,
+        },
+    );
+
+    assert!(
+        matches!(result, Err(CoreError::Conflict { .. })),
+        "an applier refusal must propagate, not be logged away: {result:?}"
+    );
+    assert!(
+        !store
+            .is_remote_item_applied("remote-winner-refused")
+            .unwrap(),
+        "nothing landed, so no receipt may claim it did"
+    );
+    let product = store
+        .get_product("TEA")
+        .unwrap()
+        .expect("the local row must survive the refused winner");
+    assert_eq!(
+        product.product.price.minor_units, 100,
+        "the refused winner must not overwrite the local price"
+    );
+    assert_eq!(product.product.name, "Tea");
+}
+
+/// A `product.deleted` item that does not name a product is malformed,
+/// not "already satisfied": the producer always sends `sku`
+/// (`platform/startup` event handlers), so a missing, empty, or
+/// non-string sku means the payload drifted. Consuming it silently
+/// receipts the delivery and leaves the product sellable on this
+/// terminal with no dead-letter trace — the same fail-open shape the
+/// `product.created` arm refuses via its invalid sentinels. A sku that
+/// names a product this terminal never had stays a benign no-op (see
+/// `a_remote_product_deletion_removes_the_row_and_tolerates_an_absent_one`);
+/// a payload that names nothing must refuse.
+#[test]
+fn a_product_deletion_without_a_sku_refuses_instead_of_silent_success() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 500, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+
+    for (id, payload) in [
+        ("delete-no-sku", "{}"),
+        ("delete-empty-sku", r#"{"sku":""}"#),
+        ("delete-numeric-sku", r#"{"sku":123}"#),
+    ] {
+        let mut remote = OfflineQueueItem::new("product.deleted", payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "payload {payload} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused deletion must not be receipted as applied"
+        );
+    }
+    assert!(
+        store.get_product("TEA").unwrap().is_some(),
+        "no malformed deletion may remove a product"
+    );
+}
+
+/// A `crdt_delta` envelope whose `extra` is present but not an array is
+/// payload drift: the only producer (`resolve_stock_crdt`) writes `extra`
+/// as an array of surplus deltas. Reading a non-array `extra` as "no
+/// surplus" silently drops whatever fact it carried and receipts the
+/// delivery as applied — the same fail-open shape as the sku-less
+/// deletion. The whole envelope must refuse as permanent Validation,
+/// before any side lands, so the item quarantines visibly instead of
+/// losing a stock movement.
+#[test]
+fn a_crdt_envelope_with_a_non_array_extra_refuses_instead_of_dropping_it() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let base = inventory_qty(&store, "COFFEE");
+
+    for (id, extra) in [
+        (
+            "extra-object",
+            serde_json::json!({"sku": "COFFEE", "delta": 3}),
+        ),
+        ("extra-string", serde_json::json!("COFFEE:+3")),
+        ("extra-number", serde_json::json!(3)),
+    ] {
+        let merged = serde_json::json!({
+            "local": {"sku": "COFFEE", "delta": 4},
+            "remote": serde_json::Value::Null,
+            "extra": extra,
+            "merge_type": "crdt_delta"
+        })
+        .to_string();
+        let mut remote = OfflineQueueItem::new("stock.adjusted", &merged);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "non-array extra {extra} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused envelope must not be receipted as applied"
+        );
+    }
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        base,
+        "no side of a refused envelope may land"
+    );
+}
+
+/// Negative refund LINE money (`unit_minor` / `line_minor`) had the same
+/// classification hole the negative total had. Sale-present, the schema
+/// CHECKs (`unit_minor >= 0`, `line_minor >= 0`) stop the row only as a
+/// Db error — transient under `CoreError::is_permanent`, so the poison
+/// item burns its retry budget instead of quarantining. Absent-sale,
+/// there is no row to check: the line credits stock and the delivery is
+/// receipted for a refund line worth less than nothing. No producer
+/// mints negative line money (the originator derives both from the sale
+/// line it refunds); zero stays legitimate (a free or fully-overridden
+/// line). Refuse as permanent Validation on BOTH paths, before any row
+/// or stock moves.
+#[test]
+fn a_remote_refund_with_negative_line_money_is_refused_on_both_paths() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-negline-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    for (field, from, to) in [
+        (
+            "refund_line.unit_minor",
+            "\"unit_minor\":350",
+            "\"unit_minor\":-350",
+        ),
+        (
+            "refund_line.line_minor",
+            "\"line_minor\":350",
+            "\"line_minor\":-350",
+        ),
+    ] {
+        // Absent-sale first: stock must not credit.
+        let absent = OfflineQueueItem::new(
+            "refund_sale",
+            refund_payload("refund-negline-absent", "sale-not-here").replace(from, to),
+        );
+        let err = queue
+            .apply_remote_atomic_full(&store, &absent)
+            .expect_err("negative refund line money must be refused without the sale too");
+        assert!(
+            matches!(err, CoreError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            49,
+            "a refused absent-sale refund must not credit stock"
+        );
+
+        // Then sale-present: permanent Validation, not a transient Db
+        // CHECK failure, and no refund row.
+        let present = OfflineQueueItem::new(
+            "refund_sale",
+            refund_payload("refund-negline-present", "sale-negline-1").replace(from, to),
+        );
+        let err = queue
+            .apply_remote_atomic_full(&store, &present)
+            .expect_err("negative refund line money must be refused, not applied");
+        assert!(
+            matches!(err, CoreError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            49,
+            "a refused refund must not credit stock"
+        );
+        assert_eq!(refunds_row_count(&store, "refund-negline-present"), 0);
+    }
+}
+
+/// A `stock.movement` whose identity fields are empty strings is drift,
+/// not a movement. The producer always mints `id`/`item_id`/`store_id`;
+/// an empty `id` is worse than malformed — `remote_effect_key` keys the
+/// receipt on it, so every empty-id movement shares the effect key
+/// `stock_movement:` and the SECOND distinct movement is suppressed as
+/// an already-applied redelivery, silently losing its delta. Refuse
+/// empty identity fields as permanent Validation before any ledger row
+/// or receipt is written.
+#[test]
+fn a_stock_movement_with_empty_identity_fields_refuses_instead_of_sharing_a_receipt() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (id, field) in [
+        ("movement-empty-id", "id"),
+        ("movement-empty-item", "item_id"),
+        ("movement-empty-store", "store_id"),
+    ] {
+        let mut payload = serde_json::json!({
+            "id": "sm-identity-1",
+            "item_id": "prod-coffee",
+            "delta": 10,
+            "reason": "cross-store-transfer",
+            "source_terminal_id": "term-store-b",
+            "source_user_id": "user-store-b",
+            "store_id": "store-b",
+            "created_at": "2026-01-15T00:00:00Z"
+        });
+        payload[field] = serde_json::json!("");
+        let mut remote = OfflineQueueItem::new("stock.movement", payload.to_string());
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Validation {
+                    field: "payload",
+                    ..
+                })
+            ),
+            "empty {field} must refuse as malformed, got {result:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(id).unwrap(),
+            "a refused movement must not be receipted as applied"
+        );
+    }
+    assert!(
+        store
+            .list_stock_movements("prod-coffee", 10, 0)
+            .unwrap()
+            .iter()
+            .all(|m| m.id != "sm-identity-1" && !m.id.is_empty()),
+        "no refused movement may reach the ledger"
+    );
+}
+
+/// Numeric-bounds audit (2026-12-25): the atomic `complete_sale` arm
+/// refuses a non-positive line qty, but the legacy `apply_remote` mirror
+/// still negated it unchecked — qty -5 CREDITED five units, qty 0 was a
+/// silent no-op success, and qty `i64::MIN` panicked on negation
+/// (overflow-checks are on in release too). The mirror must refuse the
+/// same payloads the live arm refuses, before any stock moves.
+#[test]
+fn legacy_complete_sale_refuses_non_positive_and_min_qty() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for qty in [-5_i64, 0, i64::MIN] {
+        let remote = OfflineQueueItem::new(
+            "complete_sale",
+            format!(r#"{{"line_items":[{{"sku":"COFFEE","qty":{qty}}}]}}"#),
+        );
+        let err = queue
+            .apply_remote(&store, &remote)
+            .expect_err("a non-positive sale line qty must refuse on the legacy arm too");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "qty"),
+            "qty {qty}: expected Validation on qty, got {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "qty {qty}: a refused sale line must not move stock"
+        );
+    }
+}
+
+/// Numeric-bounds audit (2026-12-25): refund lines for one sale line are
+/// aggregated with unchecked `+=`, so two lines of qty `i64::MAX` wrapped
+/// in dev and failed as a transient Db "integer overflow" (and panic
+/// under the release profile's overflow-checks) instead of quarantining
+/// as a permanent Validation.
+/// The aggregate and the already-refunded sum must be checked.
+#[test]
+fn a_remote_refund_with_overflowing_line_quantities_refuses_not_panics() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-qty-overflow", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = format!(
+        concat!(
+            "{{\"id\":\"refund-qty-overflow\",\"sale_id\":\"sale-qty-overflow\",",
+            "\"total_minor\":0,\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",",
+            "\"processed_by\":\"user-1\",\"created_at\":\"2026-01-02T00:00:00.000Z\",",
+            "\"lines\":[",
+            "{{\"id\":\"rl-overflow-a\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":{max},\"unit_minor\":0,\"line_minor\":0,\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}},",
+            "{{\"id\":\"rl-overflow-b\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":{max},\"unit_minor\":0,\"line_minor\":0,\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+        ),
+        max = i64::MAX
+    );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("overflowing refund quantities must refuse, not panic or apply");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.qty"),
+        "expected Validation on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-qty-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Numeric-bounds audit (2026-12-25): the sale-level money cap bounds a
+/// refund's TOTAL, never its booked line money. A refund totalling 350
+/// whose line claims `line_minor = i64::MAX` was inserted verbatim, while
+/// the originator (`create_refund`) refuses claimed line money above the
+/// pro-rata ceiling of the sold line (+1 minor unit of rounding slack).
+/// Mirror that ceiling when the sale line is present here.
+#[test]
+fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    // Sold line: qty 1, line_minor 1000, so the ceiling is 1001.
+    seed_refundable_sale(&store, "sale-line-ceiling", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = refund_payload_with_total("refund-line-ceiling", "sale-line-ceiling", 350)
+        .replace(
+            "\"line_minor\":350",
+            &format!("\"line_minor\":{}", i64::MAX),
+        );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("line money above the sold line's ceiling must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_minor"),
+        "expected Validation on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-line-ceiling"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Numeric-bounds audit (2026-12-25): a replicated non-cash tender above
+/// the sale total was inserted verbatim (up to `i64::MAX`), while the
+/// originator's split validation refuses any non-cash overage — only cash
+/// change may exceed the bill. A single non-cash split can therefore
+/// never exceed the total it was minted against. Cash overage stays
+/// legitimate, and a tender in another currency than the sale's is not
+/// comparable money at all.
+#[test]
+fn a_remote_non_cash_payment_above_the_sale_total_is_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-bound", "completed");
+
+    for (id, amount) in [("pay-card-over", 1001_i64), ("pay-card-max", i64::MAX)] {
+        let remote = OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"{id}","sale_id":"sale-pay-bound","method":"CARD","amount_minor":{amount},"currency":"USD","created_at":"2026-01-01T00:00:00Z"}}"#
+            ),
+        );
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a non-cash tender above the sale total must refuse");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+            "amount {amount}: expected Validation on amount_minor, got {err:?}"
+        );
+    }
+
+    let foreign = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-eur","sale_id":"sale-pay-bound","method":"CARD","amount_minor":1000,"currency":"EUR","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(
+        matches!(
+            queue.apply_remote_atomic(&store, &foreign),
+            Err(CoreError::CurrencyMismatch(..))
+        ),
+        "a tender denominated unlike the sale must refuse"
+    );
+    assert_eq!(
+        payments_row_count(&store),
+        0,
+        "refused tenders write no row"
+    );
+
+    // Cash change is the one legitimate overage.
+    let cash = OfflineQueueItem::new(
+        "payment.recorded",
+        r#"{"id":"pay-cash-over","sale_id":"sale-pay-bound","method":"CASH","amount_minor":1500,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &cash).unwrap());
+    assert_eq!(payments_row_count(&store), 1);
+}
+
+/// Pin (already correct): extreme stock deltas refuse through the
+/// checked writers — `i64::MAX` on top of 50 would overflow the quantity,
+/// `i64::MIN` would drive it negative. Neither may land or be receipted.
+#[test]
+fn extreme_stock_deltas_refuse_and_move_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for delta in [i64::MAX, i64::MIN] {
+        let remote = OfflineQueueItem::new(
+            "stock.adjusted",
+            format!(r#"{{"sku":"COFFEE","delta":{delta}}}"#),
+        );
+        assert!(
+            queue.apply_remote_atomic(&store, &remote).is_err(),
+            "delta {delta} must refuse"
+        );
+        assert!(
+            !store.is_remote_item_applied(&remote.id).unwrap(),
+            "delta {delta}: a refused delta must not be receipted as applied"
+        );
+        assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    }
+}
+
+/// Pin (already correct): a `complete_sale` line of qty `i64::MAX`
+/// refuses as insufficient stock instead of wrapping the deduction.
+#[test]
+fn a_complete_sale_line_of_max_qty_refuses_and_deducts_nothing() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "complete_sale",
+        format!(
+            r#"{{"line_items":[{{"sku":"COFFEE","qty":{}}}]}}"#,
+            i64::MAX
+        ),
+    );
+    assert!(queue.apply_remote_atomic(&store, &remote).is_err());
+    assert!(!store.is_remote_item_applied(&remote.id).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+}
+
+/// Pin (already correct): `product.created` with a negative price or a
+/// negative initial stock refuses at the store boundary and creates
+/// nothing (the live arm's `-1` price sentinel rides the same guard).
+#[test]
+fn product_created_with_negative_price_or_initial_stock_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    for (sku, payload) in [
+        (
+            "NEG-PRICE",
+            r#"{"sku":"NEG-PRICE","name":"New","price_minor":-5,"currency":"USD","initial_stock":5}"#,
+        ),
+        (
+            "NEG-STOCK",
+            r#"{"sku":"NEG-STOCK","name":"New","price_minor":100,"currency":"USD","initial_stock":-5}"#,
+        ),
+    ] {
+        let remote = OfflineQueueItem::new("product.created", payload);
+        assert!(
+            queue.apply_remote_atomic(&store, &remote).is_err(),
+            "{sku} must refuse"
+        );
+        assert!(
+            store.product_id_by_sku(sku).unwrap().is_none(),
+            "{sku}: no product may be created from a refused payload"
+        );
+        assert!(!store.is_remote_item_applied(&remote.id).unwrap());
+    }
+}
+
+/// A remote-won resolution whose applier REFUSES must not consume the
+/// local item. `apply_resolution` used to mark the local row resolved
+/// (status `synced`, "remote won" marker) BEFORE applying the winner, so
+/// a refusal propagated an error while the local row was already gone
+/// from the pending set: the conflict could never be re-presented, the
+/// winner never landed, and the marker claimed the opposite. The whole
+/// resolution — marker, winner application, receipt — is one outcome
+/// and must commit or roll back together, leaving the local item
+/// pending for the next cycle on refusal.
+#[test]
+fn apply_resolution_refusal_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 100, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Different Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+        "product_type": "retail",
+    })
+    .to_string();
+    let mut remote = OfflineQueueItem::new("product.created", &payload);
+    remote.id = "remote-winner-refused-pending".into();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote.clone()),
+            winner: remote,
+        },
+    );
+
+    assert!(
+        matches!(result, Err(CoreError::Conflict { .. })),
+        "an applier refusal must propagate: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a refused winner must leave the local item pending so the          conflict is re-presented, not mark it resolved"
+    );
+    assert!(
+        row.last_error.is_none(),
+        "no resolution marker may claim a resolution that did not land: {:?}",
+        row.last_error
+    );
+}
+
+/// The CRDT arm of the same atomicity rule: if enqueueing the merged
+/// winner fails (here its id collides with an existing queue row), the
+/// local item must not already be marked resolved — that ordering lost
+/// the merged delta silently, because a synced local row is never
+/// re-pushed and the merge is never recomputed.
+#[test]
+fn apply_resolution_failed_merge_enqueue_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":5}"#)
+        .unwrap();
+    let squatter = queue.enqueue(&store, "test", "{}").unwrap();
+    let remote = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-3}"#);
+    let mut winner = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    winner.id = squatter.id.clone();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote),
+            winner,
+        },
+    );
+
+    assert!(
+        result.is_err(),
+        "a merged winner that cannot be enqueued must surface: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a failed merge enqueue must leave the local item pending,          not mark it resolved and drop the merged delta"
+    );
+    assert_eq!(
+        store.list_all_offline().unwrap().len(),
+        2,
+        "no partial winner row may be left behind"
     );
 }

@@ -22,17 +22,13 @@ import type { FeatureRow, PricingTier } from './types';
 // "Display Dapur" while the app and the docs said "ruang kerja" and "Layar
 // Dapur".
 //
-// NOTE: Paddle does not support IDR as a billing currency (their supported
-// list has no IDR), so today the checkout charges the USD price id and the
-// Rp figures on this page are the display price — the checkout shows the
-// USD amount. True fixed-Rp billing needs the local provider phase
-// (Midtrans — see subscription-tiers.md §2 Payment routing), not Paddle.
-// The six real Paddle prices (Plus/Pro/Premium × monthly/yearly) are now
-// catalogued from the Paddle dashboard. The IDs are shared by both locales
-// (Paddle has no IDR billing currency — the id locale only differs in the
-// displayed Rp amount). The bundle option (restaurant_starter) and the Pro
-// A/B variant still use placeholder ids until those Paddle prices are
-// created — checkout degrades to the mailto fallback for them.
+// NOTE: Indonesian checkout bills fixed Rp through Midtrans (see
+// subscription-tiers.md §2 Payment routing), so the Rp figures here are the
+// charged amounts, not a display conversion. Paddle (USD, global) is not
+// enabled yet — the site is still in the design phase. The `pro_…` values
+// catalogued from the dashboard are PRODUCT ids, not price ids (Paddle
+// price ids start `pri_`), so they live in `productId` and every `priceId`
+// stays a `pri_placeholder_…` until Paddle goes live.
 export const pricing: PricingTier[] = [
   {
     id: 'free',
@@ -61,8 +57,8 @@ export const pricing: PricingTier[] = [
     description: 'Paket awal untuk lokasi tunggal yang siap berkembang.',
     cta: 'Berlangganan',
     prices: {
-      monthly: { price: 'Rp 49.000', period: '/bulan', priceId: 'pro_01m1amcb41qkbr7zzd1kxa3qnd' },
-      yearly: { price: 'Rp 500.000', period: '/tahun', priceId: 'pro_01m1amdj2swb3q21r2mwcy3krh' },
+      monthly: { price: 'Rp 49.000', period: '/bulan', priceId: 'pri_placeholder_plus_monthly', productId: 'pro_01m1amcb41qkbr7zzd1kxa3qnd' },
+      yearly: { price: 'Rp 490.000', period: '/tahun', priceId: 'pri_placeholder_plus_yearly', productId: 'pro_01m1amdj2swb3q21r2mwcy3krh' },
     },
     bundle: {
       id: 'restaurant_starter',
@@ -92,14 +88,14 @@ export const pricing: PricingTier[] = [
     prices: {
       monthly: {
         price: 'Rp 99.000', period: '/bulan',
-        priceId: 'pro_01m1amdwp700jp6183k9zjsgaz',
+        priceId: 'pri_placeholder_pro_monthly', productId: 'pro_01m1amdwp700jp6183k9zjsgaz',
         // C4.1: A/B variant — Rp 79.000 vs Rp 99.000 (controlled by ?ab=pro_price).
         // The variant price is NOT created on Paddle yet — placeholder keeps
         // the variant checkout on the mailto fallback.
-        variantPriceId: 'pri_pro_monthly_usd_variant_799',
+        variantPriceId: 'pri_placeholder_pro_monthly_usd_variant_799',
         variantPrice: 'Rp 79.000',
       },
-      yearly: { price: 'Rp 1.000.000', period: '/tahun', priceId: 'pro_01m1ame8ckw8vzjnf8y4q15mww' },
+      yearly: { price: 'Rp 990.000', period: '/tahun', priceId: 'pri_placeholder_pro_yearly', productId: 'pro_01m1ame8ckw8vzjnf8y4q15mww' },
     },
     features: [
       { label: '2 lokasi', included: true },
@@ -119,8 +115,8 @@ export const pricing: PricingTier[] = [
     description: 'Untuk jaringan multi-lokasi — whitelabel, loyalitas, dan otomatisasi.',
     cta: 'Berlangganan',
     prices: {
-      monthly: { price: 'Rp 399.000', period: '/bulan', priceId: 'pro_01m1amema8yj6w5mfm8wx8jwhm' },
-      yearly: { price: 'Rp 3.999.000', period: '/tahun', priceId: 'pro_01m1amf0vpbyfndg5rkvxvyqj4' },
+      monthly: { price: 'Rp 399.000', period: '/bulan', priceId: 'pri_placeholder_premium_monthly', productId: 'pro_01m1amema8yj6w5mfm8wx8jwhm' },
+      yearly: { price: 'Rp 3.990.000', period: '/tahun', priceId: 'pri_placeholder_premium_yearly', productId: 'pro_01m1amf0vpbyfndg5rkvxvyqj4' },
     },
     features: [
       { label: '5 lokasi', included: true },
@@ -180,12 +176,11 @@ export const featureRows: FeatureRow[] = [
   // dokumen ("QRIS: ✓ (statis + dinamis)" di kolom Gratis). Tabel harga inilah
   // yang menyimpang, bukan baris ini.
   //
-  // ⚠️ LAPISAN PENEGAKAN BELUM BERUBAH. `supports_qris()` masih false untuk
-  // Free/OneTime dan POS masih menggerbangkan tender QRIS di balik prompt
-  // upgrade, jadi sampai itu mendarat, tanda ✓ ini mengiklankan rel yang ditolak
-  // aplikasi saat checkout. Perubahan diputuskan website-dulu; jangan dibaca
-  // sebagai bukti entitlement-nya ada, dan jangan dikembalikan tanpa keputusan
-  // yang sama. QRIS statis (tercetak) tidak butuh entitlement dan jalan di semua
+  // Lapisan penegakan sekarang sepakat: `supports_qris()` bernilai true di
+  // semua paket, dan pricing-tier-parity.test.ts membaca aksesor itu lalu
+  // gagal kalau baris ini menyimpang. Status langganan yang tidak lagi
+  // memberi entitlement tetap menahan rel ini di aplikasi; itu jawaban
+  // status, bukan gerbang paket. QRIS statis (tercetak) tidak butuh entitlement dan jalan di semua
   // paket, jadi ia sengaja bukan baris bergerbang — dan bukan lagi butir kartu:
   // kartu membawa baris QRIS dinamis, tabel membawa gerbangnya, dan satu baris
   // yang dipakai untuk hal yang ada di semua paket tidak memberi tahu apa pun.

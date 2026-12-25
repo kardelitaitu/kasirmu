@@ -58,12 +58,13 @@ function tierPairs(): Array<{ rust: string; tier: MockTierKey }> {
 /**
  * Extract one accessor's `match` arms, keyed by the variant each answers for.
  *
- * TWO shapes exist in `subscription.rs` and both must be handled:
+ * THREE shapes exist in `subscription.rs` and all must be handled:
  *
  *   1. a `match self { Self::A | Self::B => <expr>, ... }` block — the quota and
  *      most boolean accessors;
  *   2. a bare `matches!(self, Self::A | Self::B)` expression with no `match` at
- *      all — `supports_regional_zones`, `supports_loyalty`, `supports_analytics`.
+ *      all — `supports_regional_zones`, `supports_loyalty`, `supports_analytics`;
+ *   3. a bare `true`/`false` — `supports_qris`, which every tier grants.
  *
  * Missing shape 2 was a real bug: the forward scan for `match self {` sailed
  * past those accessors into the NEXT one and silently adopted its arms, so the
@@ -79,6 +80,18 @@ function extractArms(source: string, fnSignature: string): Map<string, string> {
 
   const arms = new Map<string, string>();
   const afterSig = lines.slice(startIdx + 1);
+
+  // Shape 3: the body is a bare boolean literal (`supports_qris` is `true`
+  // for every tier). Record it under every variant, like shape 2.
+  for (const probe of afterSig) {
+    const trimmed = probe.trim();
+    if (trimmed === '}') break;
+    if (trimmed === 'true' || trimmed === 'false') {
+      for (const v of RUST_VARIANTS) arms.set(v, trimmed);
+      return arms;
+    }
+    if (trimmed !== '' && !trimmed.startsWith('//')) break;
+  }
 
   // Shape 2: the body is one `matches!(self, ...)`, which Rust may wrap across
   // lines (`supports_daily_dashboard` puts `matches!(` alone and `self,` on the

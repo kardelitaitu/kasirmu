@@ -86,17 +86,17 @@ export function useImportWizard({ sessionToken, triggerFlash }: UseImportWizardP
           types: preview.types,
           created: preview.created_at,
         },
-        dryRun: {
-          added:
-            preview.category_count +
-            preview.product_count +
-            (preview.sale_count ?? 0) +
-            (preview.customer_count ?? 0) +
-            (preview.user_count ?? 0) +
-            (preview.setting_count ?? 0),
-          updated: 0,
-          skipped: 0,
-        },
+        // What the package CARRIES. The preview cannot say how many of these rows
+        // the store already has, so the screen no longer claims an added/updated
+        // split it would have to invent.
+        packageRows:
+          preview.category_count +
+          preview.product_count +
+          (preview.sale_count ?? 0) +
+          (preview.customer_count ?? 0) +
+          (preview.user_count ?? 0) +
+          (preview.setting_count ?? 0),
+        imported: null,
       }));
       triggerFlash('import-preview');
     } catch (err) {
@@ -135,16 +135,18 @@ export function useImportWizard({ sessionToken, triggerFlash }: UseImportWizardP
       setImportState((prev) => ({
         ...prev,
         progress: 100,
-        dryRun: {
-          added:
+        // The command's own answer. `sales_imported` counts only sales this import
+        // WROTE (an existing sale is skipped, never updated), so the two numbers
+        // below are facts rather than a fabricated breakdown.
+        imported: {
+          written:
             result.products_imported +
             result.categories_imported +
             result.sales_imported +
             result.customers_imported +
             result.users_imported +
             result.settings_imported,
-          updated: 0,
-          skipped: 0,
+          salesSkipped: result.sales_skipped ?? 0,
         },
         step: 'done',
       }));

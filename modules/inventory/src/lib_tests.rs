@@ -106,3 +106,9 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+fn default_module_is_the_inventory_module() {
+    let module = InventoryModule;
+    assert_eq!(module.id(), "inventory");
+}

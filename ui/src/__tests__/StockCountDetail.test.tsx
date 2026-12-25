@@ -40,8 +40,10 @@ vi.mock('@/api/inventoryCounts', () => ({
   getStockCountScoped: () => mockGetStockCount(),
   addCountLine: () => mockAddCountLine(),
   addCountLineScoped: () => mockAddCountLine(),
-  updateCountLine: () => mockUpdateCountLine(),
-  updateCountLineScoped: () => mockUpdateCountLine(),
+  // Arguments forwarded, not dropped: a counted-qty assertion has to see WHAT was
+  // written, which is the whole point of the uncounted-vs-zero cases below.
+  updateCountLine: (...args: unknown[]) => mockUpdateCountLine(...args),
+  updateCountLineScoped: (...args: unknown[]) => mockUpdateCountLine(...args),
   removeCountLine: () => mockRemoveCountLine(),
   removeCountLineScoped: () => mockRemoveCountLine(),
   completeStockCount: (...args: unknown[]) => mockComplete(...args),
@@ -383,5 +385,49 @@ describe('StockCountDetail', () => {
 
     const removeButtons = screen.getAllByRole('button', { name: /remove/i });
     expect(removeButtons.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('StockCountDetail — an empty count field is not a physical zero', () => {
+  beforeEach(() => {
+    mockListProducts.mockResolvedValue([]);
+  });
+
+  it('clears a count line to UNCOUNTED instead of recording a physical zero', async () => {
+    // COUNT-CLEAR-RECORDS-ZERO-01. An empty field was read as the number 0 and
+    // written, so backspacing over a wrong count recorded "counted 0" — and
+    // completing the count then posts a shrink equal to the whole expected quantity
+    // (stock_counts.rs:499-650 skips only counted_qty = NULL). The bridge already
+    // accepts counted_qty: null for exactly this reading.
+    mockGetStockCount.mockResolvedValue(sampleCount);
+    mockGetLines.mockResolvedValue(sampleLines);
+
+    renderWithFluentSync(
+      <ToastProvider><StockCountDetail countId="sc-1" onBack={vi.fn()} /></ToastProvider>,
+      stockCountingFtl,
+      sharedFtl,
+    );
+
+    const input = await screen.findByLabelText(/Counted quantity for SKU-002/);
+    await act(async () => {
+      fireEvent.change(input, { target: { value: '4' } });
+    });
+    await waitFor(() => {
+      expect(mockUpdateCountLine).toHaveBeenCalled();
+    });
+
+    // Re-queried: the row re-renders from the reload that follows the first
+    // write, and a stale node no longer reaches React's root listener.
+    const cleared = await screen.findByLabelText(/Counted quantity for SKU-002/);
+    await act(async () => {
+      fireEvent.change(cleared, { target: { value: '' } });
+    });
+
+    await waitFor(() => {
+      expect(mockUpdateCountLine).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ lineId: 'line-2', countedQty: null }),
+      );
+    });
   });
 });

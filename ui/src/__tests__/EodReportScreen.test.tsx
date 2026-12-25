@@ -1090,5 +1090,58 @@ describe('EodReportScreen report day (store anchor)', () => {
     // The device running this test is in +07:00, where that instant is the 25th.
     expect(payload.body).not.toContain('December 25');
   });
+
+  // ── Shift clocks are STORE wall clocks ───────────────────────────
+  //
+  // A drawer is opened and closed in the store, and the EOD sheet is the record of
+  // that trading day, so every clock on it belongs to the store's calendar. These
+  // two cases pin a +08:00 store (a second Indonesian zone) while the host runs at
+  // +07:00, so a device-zone stamp cannot pass by luck.
+  it('shows a shift clock in the STORE wall clock, not the device clock', async () => {
+    // 2026-07-07T18:30Z is 02:30 on the 8th for a +08:00 store, 01:30 on a +07:00 host.
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+08:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: '2026-07-07T18:30:00.000Z',
+      }),
+    ]);
+    renderScreen();
+
+    const label = await screen.findByText('Active shift since');
+    const row = label.closest('.eod-report-active-shift-row') as HTMLElement;
+    expect(row.textContent).toContain('02:30');
+    expect(row.textContent).not.toContain('01:30');
+  });
+
+  it('prints a shift clock in the STORE wall clock, not the device clock', async () => {
+    // userEvent needs a mocked timer to drive its own waits; the instant is left
+    // to the wall clock because this case is about WHICH ZONE formats it.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: '+08:00' });
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        status: 'open',
+        closedAt: null,
+        closingBalanceMinor: null,
+        openedAt: '2026-07-07T18:30:00.000Z',
+      }),
+    ]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const printBtn = await screen.findByText('Print');
+    await user.click(printBtn);
+
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('Since: 02:30');
+    expect(payload.body).not.toContain('Since: 01:30');
+  });
 });
 

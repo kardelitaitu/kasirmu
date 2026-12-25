@@ -126,6 +126,7 @@ value smells stale, refresh via §7.5 folded into a call you already need.
 | Plan docs | Filename keeps the `todo-`/`plan-`/`prd-` token. The tracked plan corpus lives under `docs/plans/` (`_active/`, `_backlog/`, `_done/`) — moved out of the root 2026-12-07 (`ded55d5a3`), which keeps only the owner's `todo.md`. `done-` is earned only when the file's acceptance command ran and passed (§7.4). |
 | Paths | Forward slashes in tool args. Never hardcode the checkout root — resolve with `git rev-parse --show-toplevel`. |
 | Money / DB | `Money` (`i64` minor units), never float. SQLite writes only inside a rusqlite transaction. |
+| Docs lookup | Search `docs/index.json` (generated: path, class, title, headings for every `docs/**/*.md`) before grepping the tree. Regenerate with `node scripts/dev/generate-docs-index.mjs`; `--check` gates drift. |
 
 ## 1. Economy protocol — roundtrips are the scarce resource
 

@@ -26,6 +26,14 @@
 #         kasirmu-api with 12 pg_* FAILED and writes no report (measured
 #         2026-11-08: 376 passed / 12 failed, all pg_* names).
 #
+# Measuring against the floors? Read _measurement_protocol in
+# scripts/coverage-floors.json first: sequential runs only (the shared
+# llvm-cov-target contaminates silently under concurrency), clean profraw
+# first, dev profile pinned (never --release), no `llvm-cov report`
+# regeneration as evidence, and run twice requiring identical denominators
+# when the number matters. This script produces a report; it enforces
+# nothing -- scripts/verify/verify-coverage-floors.py is the gate.
+#
 # Why llvm-cov and not tarpaulin:
 #   - tarpaulin is Linux-only (uses ptrace); llvm-cov works on every OS the project targets.
 #   - llvm-cov uses LLVM source-based instrumentation; wider and more accurate than tarpaulin.

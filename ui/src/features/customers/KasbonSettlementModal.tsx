@@ -4,6 +4,7 @@ import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useToast } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useOptionalCurrency } from '@/contexts/CurrencyContext';
 import { formatMoney, minorUnitExponent, parseMoneyInput, type Money } from '@/types/domain';
 import { joinPerCurrency, sumRowsByCurrency } from '@/utils/moneyByCurrency';
 import {
@@ -13,6 +14,8 @@ import {
   type Receivable,
 } from '@/api/receivables';
 import { printKasbonSettlementSlipScoped } from '@/api/hardware';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreDayShort, formatStoreTimestamp, storeDayOf } from '@/features/sales/eodReportRows';
 import type { CustomerDto } from '@/api/customers';
 import './KasbonSettlementModal.css';
 
@@ -33,12 +36,27 @@ export default function KasbonSettlementModal({
   const { addToast } = useToast();
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, true, onClose);
+  // The code to name when there is no money row to take one from. Every POPULATED
+  // figure in this modal is per-currency (the pill joins one total per currency, and
+  // each row keeps its own); only the empty tab has nothing to read, and it used to
+  // invent a code -- 'IDR' -- so a USD store's customer with no receivables read
+  // 'Total Owed: Rp 0'. A zero still has a currency: the store's.
+  const storeCurrency = useOptionalCurrency()?.currency ?? 'IDR';
+  // Both stamps below are STORE events: the settlement slip is a document of record
+  // and the receivables table lists when the debt was taken. `new Date().toLocaleString()`
+  // read the DEVICE zone, so a +07:00 store printed from a UTC tablet dated the slip
+  // seven hours early (and the wrong DAY across midnight). STORE-EVENT-STAMP-DEVICE-ZONE-01.
+  const storeTz = useStoreTimezone(sessionToken);
 
   const [receivables, setReceivables] = useState<Receivable[]>([]);
   const [loading, setLoading] = useState(true);
   const [payingTarget, setPayingTarget] = useState<Receivable | null>(null);
   const [paymentAmountMajor, setPaymentAmountMajor] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
+  // KASBON-OVERPAY-SILENT-REFUSAL-01: a refused repayment used to return from the
+  // handler with no message at all. Both refusals below name themselves through this
+  // line, and the input it is attached to is marked aria-invalid while it holds.
+  const [payError, setPayError] = useState<string | null>(null);
   const [paymentNote, setPaymentNote] = useState('');
   const [printReceipt, setPrintReceipt] = useState(true);
   /** The row awaiting write-off confirmation; null closes the dialog. */
@@ -101,6 +119,7 @@ export default function KasbonSettlementModal({
     setPaymentAmountMajor(String(majorVal));
     setPaymentMethod('cash');
     setPaymentNote('');
+    setPayError(null);
     setPrintReceipt(true);
   };
 
@@ -113,8 +132,30 @@ export default function KasbonSettlementModal({
     // decimal parser also refuses over-precision and non-numeric input, and it is what
     // the retail screen already uses for the same operator input.
     const minorUnits = parseMoneyInput(paymentAmountMajor, payingTarget.amount.currency);
-    if (minorUnits === null || minorUnits <= 0) return;
-    if (minorUnits > payingTarget.balance.minor_units) return;
+    if (minorUnits === null || minorUnits <= 0) {
+      // A dead Confirm button told the operator nothing: an unreadable amount and an
+      // over-payment both returned here, so the refusal looked like a hung screen.
+      setPayError(l10n.getString(
+        'kasbon-payment-error-amount',
+        null,
+        'Enter the amount as a number, e.g. 50000 or 500.00.',
+      ));
+      return;
+    }
+    if (minorUnits > payingTarget.balance.minor_units) {
+      setPayError(l10n.getString(
+        'kasbon-payment-error-over-balance',
+        {
+          max: formatMoney(
+            { minor_units: payingTarget.balance.minor_units, currency: payingTarget.balance.currency } as Money,
+            numLocale,
+          ),
+        },
+        'The payment cannot be more than the balance.',
+      ));
+      return;
+    }
+    setPayError(null);
     // Taken AFTER the refusals above, which return before the `finally` that clears it.
     if (paymentPendingRef.current) return;
     paymentPendingRef.current = true;
@@ -139,7 +180,7 @@ export default function KasbonSettlementModal({
       if (printReceipt) {
         try {
           await printKasbonSettlementSlipScoped(sessionToken, {
-            date: new Date().toLocaleString(numLocale),
+            date: formatStoreTimestamp(Date.now(), storeTz, numLocale),
             settlementNumber: `PAY-${Date.now().toString().slice(-6)}`,
             customerName: customer.name,
             customerPhone: customer.phone,
@@ -251,7 +292,7 @@ export default function KasbonSettlementModal({
               </Localized>
               <span className="kasbon-modal-total-val">
                 {owedPerCurrency.length === 0
-                  ? formatMoney({ minor_units: 0, currency: 'IDR' } as Money)
+                  ? formatMoney({ minor_units: 0, currency: storeCurrency } as Money)
                   : joinPerCurrency(owedPerCurrency, (minor, code) =>
                       formatMoney({ minor_units: minor, currency: code } as Money),
                     )}
@@ -337,7 +378,7 @@ export default function KasbonSettlementModal({
                     const isOwed = r.status === 'open' || r.status === 'partial';
                     return (
                       <tr key={r.id} className={r.isOverdue ? 'kasbon-row--overdue' : ''}>
-                        <td>{new Date(r.createdAt).toLocaleDateString(numLocale)}</td>
+                        <td>{formatStoreDayShort(storeDayOf(Date.parse(r.createdAt), storeTz), numLocale)}</td>
                         <td>
                           <span className="kasbon-ref-tag">{r.reference || r.source}</span>
                         </td>
@@ -418,8 +459,20 @@ export default function KasbonSettlementModal({
                     required
                     className="kasbon-input"
                     value={paymentAmountMajor}
-                    onChange={(e) => setPaymentAmountMajor(e.target.value)}
+                    onChange={(e) => {
+                      setPaymentAmountMajor(e.target.value);
+                      // Editing is the answer to the message, so it clears with the
+                      // input rather than waiting for the next submit.
+                      setPayError(null);
+                    }}
+                    aria-invalid={payError ? true : undefined}
+                    aria-describedby={payError ? 'kasbon-pay-error' : undefined}
                   />
+                  {payError && (
+                    <p id="kasbon-pay-error" role="alert" className="kasbon-pay-error">
+                      {payError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="kasbon-form-field">

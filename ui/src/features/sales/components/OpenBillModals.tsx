@@ -16,6 +16,8 @@
 // pos-held-item-* rules from PosScreen.css (700 lines), which stays imported
 // by PosScreen.tsx - their only caller. No CSS moved here.
 import { useLocalization } from '@fluent/react';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '../eodReportRows';
 import { useRef, type Dispatch, type SetStateAction } from 'react';
 import { requiredLocalized } from '@/components';
 import { formatMoney } from '@/types/domain';
@@ -141,6 +143,10 @@ export function OpenBillsPanel({
   handleResumeOpenBill,
 }: OpenBillsPanelProps) {
   const { l10n } = useLocalization();
+  // How long a tab has been open is a store-time fact; a bare toLocaleString() read the
+  // device clock, so a waitress on a differently-set machine read a different age (round 96).
+  const storeTz = useStoreTimezone();
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   // Same trap as the input dialog above; the close button is the first focusable
   // element, so focus lands somewhere meaningful inside the list.
   const panelRef = useRef<HTMLDivElement>(null);
@@ -180,7 +186,7 @@ export function OpenBillsPanel({
                       {ob.label || ob.customer_name}
                     </span>
                     <span className="pos-held-item-meta">
-                      {l10n.getString('retail-cart-items', { count: ob.item_count }, `${ob.item_count} items`)} &middot; {formatMoney({ minor_units: ob.total_minor, currency: ob.currency })} &middot; {new Date(ob.created_at).toLocaleString()}
+                      {l10n.getString('retail-cart-items', { count: ob.item_count }, `${ob.item_count} items`)} &middot; {formatMoney({ minor_units: ob.total_minor, currency: ob.currency })} &middot; {formatStoreTimestamp(ob.created_at, storeTz, numLocale)}
                     </span>
                   </div>
                   <button

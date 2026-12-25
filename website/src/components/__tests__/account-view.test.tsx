@@ -555,9 +555,9 @@ describe('AccountView — subscription display', () => {
     const { container, root } = await renderAccount('en');
     try {
       // IDR yearly Plus price from pricing/id.ts.
-      assertText(container, 'Rp 500.000');
+      assertText(container, 'Rp 490.000');
       assertNoText(container, '$4.99');
-      assertNoText(container, '$49.99');
+      assertNoText(container, '$49.90');
     } finally {
       act(() => root.unmount());
       container.remove();

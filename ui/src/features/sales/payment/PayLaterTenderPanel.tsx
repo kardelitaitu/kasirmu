@@ -2,6 +2,7 @@ import { Localized } from '@fluent/react';
 import type { CustomerDto } from '@/api/customers';
 import type { CustomerReceivablesSummary } from '@/api/receivables';
 import { formatMoney, type Money } from '@/types/domain';
+import { outstandingAfterSale } from './outstanding';
 
 export interface PayLaterTenderPanelProps {
   /** Selected customer record if any. */
@@ -64,9 +65,13 @@ export default function PayLaterTenderPanel({
     );
   }
 
-  const isOverLimit =
-    creditLimitMinor > 0 &&
-    (summary?.outstandingTotal.minor_units ?? 0) + currentTotal.minor_units > creditLimitMinor;
+  // MONEY-26b: one usable figure or none. `?? 0` made an unreadable balance
+  // indistinguishable from "owes nothing", which is how the limit warning could
+  // vanish exactly when the debt was largest; and adding unlike currencies then
+  // stamping the sum with the cart's code printed a number no ledger contains.
+  const projected = outstandingAfterSale(summary, currentTotal);
+  const debtUnknown = !loadingSummary && !summary;
+  const isOverLimit = creditLimitMinor > 0 && projected !== null && projected.minorUnits > creditLimitMinor;
 
   return (
     <div className="payment-pay-later-section" data-testid="pay-later-customer-details">
@@ -80,6 +85,17 @@ export default function PayLaterTenderPanel({
           <div className="payment-pay-later-loading" role="status">
             <Localized id="payment-pay-later-loading">
               <span>Loading kasbon balance...</span>
+            </Localized>
+          </div>
+        )}
+
+        {debtUnknown && (
+          <div className="payment-pay-later-warning" data-debt-unknown role="alert">
+            <Localized id="payment-pay-later-unknown-debt">
+              <span>
+                The customer&apos;s kasbon balance could not be read. The credit-limit check was
+                skipped — retry before approving this credit sale.
+              </span>
             </Localized>
           </div>
         )}
@@ -113,17 +129,18 @@ export default function PayLaterTenderPanel({
               </div>
             )}
 
-            <div className="payment-pay-later-stat-row payment-pay-later-stat-row--total">
-              <Localized id="payment-pay-later-projected">
-                <span className="payment-pay-later-stat-label">New Total Debt</span>
-              </Localized>
-              <span className="payment-pay-later-stat-value payment-pay-later-stat-value--projected">
-                {formatMoney({
-                  minor_units: summary.outstandingTotal.minor_units + currentTotal.minor_units,
-                  currency: currentTotal.currency,
-                })}
-              </span>
-            </div>
+            {projected && (
+              <div className="payment-pay-later-stat-row payment-pay-later-stat-row--total">
+                <Localized id="payment-pay-later-projected">
+                  <span className="payment-pay-later-stat-label">New Total Debt</span>
+                </Localized>
+                {/* Two currencies cannot be summed; the row is absent rather than
+                    wrong, and the debt itself is still shown above. */}
+                <span className="payment-pay-later-stat-value payment-pay-later-stat-value--projected">
+                  {formatMoney({ minor_units: projected.minorUnits, currency: projected.currency })}
+                </span>
+              </div>
+            )}
 
             {isOverLimit && (
               <div className="payment-pay-later-warning" role="alert">

@@ -1242,6 +1242,15 @@ step "website assets self-test" "$PYTHON scripts/verify/verify-website-assets.py
 # exact sentence in its own header. Found 2026-10-23 by widening verify-selftests-wired.py
 # to the website checker directory. Needs no build: the cases are source-shape assertions.
 step "website link checker self-test" "node website/scripts/check-links.mjs --self-test" node website/scripts/check-links.mjs --self-test
+# The three website helpers split out on 2026-12-24 landed in website/scripts with the
+# `check-` prefix, which is the census convention, so the pre-flag enumeration saw them
+# carry no --self-test and reddened its self-test (step 177). They now declare real
+# ones: budgets and sizes grade their pure verdicts, and check-seo-parse grades the
+# parser the SEO gate depends on. The SEO suite itself is a module, not a checker, and
+# was renamed to seo-self-test.mjs so the convention no longer reads it as one.
+step "website budget checker self-test" "node website/scripts/check-budgets.mjs --self-test" node website/scripts/check-budgets.mjs --self-test
+step "website size checker self-test" "node website/scripts/check-file-sizes.mjs --self-test" node website/scripts/check-file-sizes.mjs --self-test
+step "website seo parser self-test" "node website/scripts/check-seo-parse.mjs --self-test" node website/scripts/check-seo-parse.mjs --self-test
 
 # ── Plugin guide / API parity (PLG-10 tail; Rust-side, always runs) ─────
 step "plugin-guide parity" "$PYTHON scripts/verify/verify-plugin-guide-parity.py" "$PYTHON" scripts/verify/verify-plugin-guide-parity.py
@@ -1709,6 +1718,15 @@ step "api drift table self-test" "$PYTHON scripts/checks/check-api-drift-table.p
 # deferred to avoid crying wolf had let the wolf in.
 # Gate: scripts/gates.json -> "records-index".
 step "records index freshness" "node scripts/dev/generate-records-index.mjs --check" node scripts/dev/generate-records-index.mjs --check
+# Same shape, same reason, for the generated docs index: docs/index.json is
+# written by scripts/dev/generate-docs-index.mjs, gated in ci-docs-drift and in
+# .githooks/pre-commit, and had no row in scripts/gates.json -- so no gate-roster
+# checker could see it. The pre-commit step grades the COMMIT (staged docs tree,
+# not the working one) because this shared checkout almost always carries another
+# lane's uncommitted doc; this step grades the working tree, so run it on a clean
+# one or expect a sibling lane's edit to be the red.
+# Gate: scripts/gates.json -> "docs-index".
+step "docs index freshness" "node scripts/dev/generate-docs-index.mjs --check" node scripts/dev/generate-docs-index.mjs --check
 # The generator above RUNS, so it cannot say anything about whether its cell
 # sanitizer still bites: --check is happy with whatever the generator writes. That
 # guard is scripts/tests/test-records-index-escaping.sh, and it ran in no runner at all --

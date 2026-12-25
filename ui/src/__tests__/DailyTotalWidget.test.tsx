@@ -1,13 +1,20 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
 import DailyTotalWidget from '@/features/sales/widgets/DailyTotalWidget';
 import salesFtl from '@/locales/sales.ftl?raw';
+import salesIdFtl from '@/locales/sales.id.ftl?raw';
 import type { DailySummaryRow } from '@/api/sales';
 import { useSubscription } from '@/contexts/SubscriptionContext';
 import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionCaps';
 import { clearWidgets, getDeniedWidgets, getWidgets } from '@/registries/widget-registry';
 import { registerSalesWidgets } from '@/features/sales/widgets';
+
+// The tile rolls at the STORE's midnight, and the store's zone comes from
+// `get_primary_location_scoped` — whose dev-mock answer is `+07:00` (mockSeedData.ts:158).
+// Pinned: with the zone null at mount the hook seeds a UTC day and the fetch then moves it,
+// so a refetch could fire for the ZONE CHANGE instead of the midnight this test is about.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
 
 vi.mock('@/contexts/SubscriptionContext', () => ({
   useSubscription: vi.fn(),
@@ -24,6 +31,17 @@ vi.mock('@/api/sales', () => ({
 vi.mock('@/contexts/WorkspaceContext', () => ({
   useWorkspace: () => ({ sessionToken: 'tok-1' }),
 }));
+
+// The store's currency, for the ZERO-day branch. Kept as a passthrough so the real
+// CurrencyProvider (used by the shared test renderer) still mounts.
+vi.mock('@/contexts/CurrencyContext', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    useOptionalCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+    useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), refresh: vi.fn(), loading: false }),
+  };
+});
 
 // ── access ─────────────────────────────────────────────────────────
 // The tile no longer decides its own access (4274ee416 had it ask
@@ -82,13 +100,18 @@ describe('DailyTotalWidget', () => {
     expect(screen.getByText('17')).toBeTruthy();
   });
 
-  it('shows zero values when no rows returned', async () => {
+  it('shows a zero day in the STORE currency, not a dollar placeholder', async () => {
+    // DASHBOARD-ZERO-DAY-USD-01. The empty branch was `formatTotal(0, 'USD')`, so every
+    // store opened each morning to 'Daily Total: $ 0,00' — the dashboard's most
+    // load-bearing KPI, in a currency the store may not take. This test used to assert
+    // the '$' and so pinned the defect; a zero day is still this store's money.
     mockExportDailySummary.mockResolvedValue([]);
-    renderWithFluentSync(<DailyTotalWidget />, salesFtl);
+    const { container } = renderWithFluentSync(<DailyTotalWidget />, salesFtl);
 
     await waitFor(() => {
-      expect(screen.getByText((t) => /^\$/.test(t))).toBeTruthy();
+      expect(container.querySelector('.reporting-widget-kpi-value--primary')?.textContent).toMatch(/Rp/);
     });
+    expect(container.querySelector('.reporting-widget-kpi-value--primary')?.textContent).not.toMatch(/\$/);
 
     const zeros = screen.getAllByText('0');
     expect(zeros.length).toBeGreaterThanOrEqual(2);
@@ -115,6 +138,63 @@ describe('DailyTotalWidget', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/Could not load/i);
     });
     expect(screen.queryByText((t) => /^\$/.test(t))).toBeNull();
+  });
+
+  // ── the failure sentence is localized, not a literal ─────────────
+  //
+  // The alert above is correct to exist; the copy inside it was hardcoded English
+  // ('Could not load today's figures.'), so an Indonesian store read its dashboard
+  // money tile's failure in a language it does not use — and the copy gate could not
+  // see it, because check-hardcoded-copy.py's TEXT_RE only matches JSX text that
+  // starts on the same line as the opening tag, while this text sits on its own line.
+  it('says the failure in the locale the operator reads', async () => {
+    mockExportDailySummary.mockRejectedValue(new Error('API error'));
+    renderWithFluentSync(<DailyTotalWidget />, salesIdFtl);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('alert').textContent,
+        'the failure sentence was not localized',
+      ).toContain('Gagal memuat');
+    });
+    expect(screen.getByRole('alert').textContent).not.toMatch(/Could not load/i);
+  });
+
+  // ── the day turns over while the screen is open ───────────────────
+  //
+  // This tile asks the backend for "today" (export_daily_summary_scoped takes no
+  // date) and fetches once per session token. A dashboard left open past the store's
+  // midnight therefore kept showing YESTERDAY'S takings under the label Daily Total —
+  // a 24-hour store reads the wrong day until it reloads the window. The fix keeps a
+  // live store day and refetches when it changes; pre-fix this measured ONE call.
+  it('refetches when the store day turns over instead of reporting yesterday as today', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // Ten seconds before the STORE's midnight. With the zone pinned to `+07:00` the boundary
+    // is 17:00:00Z, so 23:59:50Z (UTC's midnight) would be 06:59 the NEXT store day — ten
+    // hours from the roll — and the only refetch it could observe was the zone resolving at
+    // mount. That race is what failed under the full suite's parallel load: "expected 2,
+    // got 1" (run 51626739832), while isolated runs stayed green.
+    vi.setSystemTime(new Date('2026-07-07T16:59:50Z'));
+    try {
+      mockExportDailySummary.mockResolvedValue([createRow({ date: '2026-07-07', total_minor: 100000 })]);
+      renderWithFluentSync(<DailyTotalWidget />, salesFtl);
+      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(1));
+
+      // `advanceTimersByTimeAsync` flushes the timer's microtasks before the next
+      // assertion; the sync form let the second call land after `waitFor` had already
+      // read once, which failed as "expected 2, got 1" only under the full suite's
+      // parallel load (this test passed 15/15 isolated either way -- measured
+      // 2026-12-24 during the matrix certification).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+
+      await waitFor(() => expect(mockExportDailySummary).toHaveBeenCalledTimes(2), {
+        timeout: 5_000,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sets aria-label on the widget', async () => {

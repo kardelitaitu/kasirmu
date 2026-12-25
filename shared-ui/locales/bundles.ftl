@@ -6,6 +6,9 @@ bundles-no-bundles = No bundles yet.
 bundles-name = Name
 bundles-sku = Bundle SKU
 bundles-price = Price
+# The field label names the currency, because the value beside it is an amount:
+# "Price" alone asked an operator to work out whether 1250 meant $12.50.
+bundles-price-field = Price ({ $currency })
 bundles-items = Items
 bundles-active = Active
 bundles-edit = Edit
@@ -45,10 +48,10 @@ bundles-item-qty-field =
     .aria-label = Item { $number } quantity
 bundles-item-price-field =
     .placeholder = Price override
-    .aria-label = Item { $number } unit price override
+    .aria-label = Item { $number } unit price override ({ $currency })
 bundles-item-remove-aria =
     .aria-label = Remove item { $number }
-bundles-error-invalid-price = Bundle price must be a whole, non-negative number
-bundles-error-invalid-item = Item quantities and prices must be whole numbers
+bundles-error-invalid-price = Enter the bundle price as an amount, e.g. 12.50
+bundles-error-invalid-item = Item quantities must be whole numbers and item prices must be amounts
 bundles-error-save = Failed to save bundle
 bundles-error-delete = Failed to delete bundle

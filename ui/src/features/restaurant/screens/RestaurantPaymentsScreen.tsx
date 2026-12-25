@@ -32,6 +32,7 @@ import {
   sanitizeRailParams,
   type DraftRail,
 } from './paymentRailsLogic';
+import { parseMdrPercent } from './mdrPercent';
 import './RestaurantSettingsScreens.css';
 
 // ── Icons ───────────────────────────────────────────────────────────
@@ -285,8 +286,18 @@ export function RestaurantPaymentsScreen({
 
   // QRIS
   const [qrisMode, setQrisMode] = useState<'static' | 'dynamic'>('static');
-  const [qrisNmid, setQrisNmid] = useState('ID1020030040050');
-  const [qrisSurcharge, setQrisSurcharge] = useState('0.7');
+  // Both of these start EMPTY, not with an example value. They used to be seeded
+  // with 'ID1020030040050' and '0.7', so a store that had never configured either
+  // one was shown a merchant NMID it does not own and a fee rate it never agreed
+  // to — while the stored bag (see the hydration effect) still held neither key.
+  // The examples belong in the placeholders, which the FTL already carries.
+  const [qrisNmid, setQrisNmid] = useState('');
+  const [qrisSurcharge, setQrisSurcharge] = useState('');
+  // The MDR rate is recorded for the merchant's records: nothing in this build
+  // applies it to a charge (see mdrPercent.ts). What this control must not do is
+  // store text the QRIS fee engine would refuse, so an unreadable rate is shown as
+  // invalid and kept OUT of the parameters bag until it can be read.
+  const mdrInvalid = qrisSurcharge.trim() !== '' && parseMdrPercent(qrisSurcharge) === null;
 
   // EDC — terminal selection handled by edcDefaultTerminalId
   // Midtrans Gateway
@@ -779,6 +790,10 @@ export function RestaurantPaymentsScreen({
   const handleSave = useCallback(async () => {
     const effectiveLocationId = locationId || resolvedStoreId || null;
     if (!sessionToken || !effectiveLocationId) return;
+    // An unreadable MDR rate is on screen, so saving now would persist every other
+    // edit while silently dropping the rate the operator just typed. The button is
+    // disabled in that state too; this guard is what makes the two agree.
+    if (mdrInvalid) return;
     setSaving(true);
     try {
       const tasks: Promise<unknown>[] = [];
@@ -857,6 +872,7 @@ export function RestaurantPaymentsScreen({
     locationId,
     resolvedStoreId,
     drafts,
+    mdrInvalid,
     effectiveTerminalId,
     hw,
     defaultEdcTerminalId,
@@ -1008,7 +1024,7 @@ export function RestaurantPaymentsScreen({
             <button
               type="button"
               className={`btn btn--primary btn--md resto-anim-btn ${saving ? 'resto-anim-btn--loading' : ''}`}
-              disabled={!dirty || saving || loadFailed}
+              disabled={!dirty || saving || loadFailed || mdrInvalid}
               aria-busy={saving || undefined}
               onClick={handleSave}
               data-testid="restaurant-payments-save-btn"
@@ -1235,13 +1251,37 @@ export function RestaurantPaymentsScreen({
                       onChange={(e) => {
                         const val = e.target.value;
                         setQrisSurcharge(val);
-                        updateRailParams('qris', { surcharge: val });
+                        // Only a rate the fee engine can parse reaches the bag. An
+                        // empty field clears the intent and writes nothing; an
+                        // unreadable one stays on screen (aria-invalid, error below)
+                        // so the operator can see and fix it instead of losing it.
+                        const parsed = parseMdrPercent(val);
+                        if (parsed !== null) updateRailParams('qris', { surcharge: parsed });
                       }}
                       placeholder="0.7"
+                      aria-invalid={mdrInvalid ? true : undefined}
+                      aria-describedby={mdrInvalid ? 'qris-surcharge-error' : 'qris-surcharge-hint'}
                       data-testid="qris-surcharge-input"
                     />
                   </div>
                 </div>
+                <p id="qris-surcharge-hint" className="resto-compact-hint" data-testid="qris-surcharge-hint">
+                  <Localized id="restaurant-payment-midtrans-mdr-hint">
+                    Saved for your records. QRIS sales are not charged this rate.
+                  </Localized>
+                </p>
+                {mdrInvalid && (
+                  <p
+                    id="qris-surcharge-error"
+                    className="resto-compact-error"
+                    role="alert"
+                    data-testid="qris-surcharge-error"
+                  >
+                    <Localized id="restaurant-payment-midtrans-mdr-invalid">
+                      Enter a percentage like 0.7, with up to 4 decimal places.
+                    </Localized>
+                  </p>
+                )}
 
 
               </div>

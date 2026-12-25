@@ -37,14 +37,14 @@ Kami hanya mengumpulkan data yang diperlukan untuk mengoperasikan Layanan. Kami 
 
 **2.4 Dukungan dan komunikasi.** Jika Anda menghubungi kami, kami menyimpan isi pesan dan detail kontak Anda untuk menjawab dan meningkatkan Layanan.
 
-**2.5 Yang TIDAK kami kumpulkan.** Kami tidak melihat atau menyimpan nomor kartu pembayaran, CVV, atau rincian rekening bank Anda. Seluruh pembayaran diproses oleh penyedia pembayaran kami, Paddle, pada sistem mereka sendiri. Kami juga tidak menjual data pribadi, tidak menggunakan pelacak iklan, cookie iklan, atau analitik pihak ketiga di situs web (lihat Bagian 9).
+**2.5 Yang TIDAK kami kumpulkan.** Kami tidak melihat atau menyimpan nomor kartu pembayaran, CVV, atau rincian rekening bank Anda. Seluruh pembayaran diproses oleh penyedia pembayaran kami — Midtrans untuk pembayaran rupiah, dan Paddle untuk pembayaran kartu internasional bila diaktifkan — pada sistem mereka sendiri. Kami juga tidak menjual data pribadi, tidak menggunakan pelacak iklan, cookie iklan, atau analitik pihak ketiga di situs web (lihat Bagian 9).
 
 ## 3. Cara kami menggunakan data Anda
 
 Kami menggunakan data pribadi untuk tujuan berikut:
 
 1. **Menyediakan Layanan** — membuat dan mengamankan akun Anda, memverifikasi surel, menerbitkan kunci lisensi, mengaktifkan langganan, serta mengirimkan sinkronisasi cloud dan laporan;
-2. **Memproses pembayaran** — mengirimkan kepada Paddle informasi yang diperlukan untuk membuat checkout dan mencocokkan pembayaran yang selesai dengan akun Anda (Paddle yang memproses pembayaran sebenarnya; lihat Bagian 5);
+2. **Memproses pembayaran** — mengirimkan kepada penyedia pembayaran yang berlaku (Midtrans atau Paddle) informasi yang diperlukan untuk membuat checkout dan mencocokkan pembayaran yang selesai dengan akun Anda (penyedia tersebut yang memproses pembayaran sebenarnya; lihat Bagian 5);
 3. **Mengirim pesan layanan** — kode verifikasi, kode reset kata sandi, tanda terima pembayaran, dan pemberitahuan penting tentang akun atau Layanan. Kami tidak mengirim surel pemasaran kecuali Anda menyetujuinya secara terpisah;
 4. **Mengamankan dan mengoperasikan** — mendeteksi penipuan, penyalahgunaan, atau pelanggaran Syarat dan Ketentuan Layanan, serta menjaga ketersediaan Layanan;
 5. **Mematuhi hukum** — menyimpan catatan yang diwajibkan oleh hukum dan menanggapi permintaan sah dari otoritas, sepanjang diizinkan oleh hukum.
@@ -64,7 +64,8 @@ Kami berbagi data pribadi hanya dengan penyedia layanan yang diperlukan untuk me
 
 | Penyedia | Peran | Data yang terlihat |
 |---|---|---|
-| **Paddle** (paddle.com) | Pemrosesan pembayaran, langganan, dan penagihan | Surel dan detail penagihan yang diperlukan untuk checkout; jumlah dan paket yang dibeli. **Tidak pernah nomor kartu Anda.** |
+| **Midtrans** (midtrans.com) | Pemrosesan pembayaran rupiah (QRIS, virtual account, e-wallet, kartu) | Surel dan detail penagihan yang diperlukan untuk checkout; jumlah dan paket yang dibeli. **Tidak pernah nomor kartu Anda.** |
+| **Paddle** (paddle.com) | Pemrosesan pembayaran kartu internasional, bila diaktifkan | Surel dan detail penagihan yang diperlukan untuk checkout; jumlah dan paket yang dibeli. **Tidak pernah nomor kartu Anda.** |
 | **Brevo** (brevo.com) | Pengiriman surel verifikasi dan reset | Alamat surel Anda. |
 | **Northflank** (northflank.com) | Hosting backend (basis data dan API) | Data akun dan data bisnis yang disinkronkan. |
 | **Cloudflare** (cloudflare.com) | Hosting situs web, CDN, dan keamanan | Data permintaan web standar (IP, header) untuk pengiriman dan perlindungan. |

@@ -69,11 +69,18 @@ export function initHeroCarousel(root: HTMLElement): (() => void) | null {
     });
   };
 
+  // Auto-advance visits only slides with a real mockup: rotating into a
+  // "screenshot coming soon" placeholder makes the hero look broken.
+  // Placeholder slides stay reachable by pill click.
+  const readyIndexes = slides
+    .map((slide, i) => (slide.dataset.slideReady === 'false' ? -1 : i))
+    .filter((i) => i >= 0);
   const schedule = (): void => {
     clearTimeout(timer);
-    if (paused) return;
+    if (paused || readyIndexes.length < 2) return;
     timer = setTimeout(() => {
-      draw((index + 1) % slides.length, AUTO_MS);
+      const next = readyIndexes.find((i) => i > index) ?? readyIndexes[0];
+      draw(next, AUTO_MS);
       schedule();
     }, DWELL_MS);
   };

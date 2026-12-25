@@ -24,15 +24,15 @@ sync, and scripting — is shown on the [pricing page](../../pricing/).
 | Warehouses      | No   | No   | No  | Unlimited | Unlimited |
 | Staff users     | 1    | 5    | 20  | 50      | Unlimited |
 | Sales history   | 3 months | 1 year | 5 years | Unlimited | Unlimited |
-| QRIS payments   | Static only ¹ | ✓ (static + dynamic) | ✓ | ✓ | ✓ |
+| QRIS payments   | ✓ (static + dynamic) ¹ | ✓ | ✓ | ✓ | ✓ |
 | Cloud sync      | No   | ✓    | ✓   | ✓       | ✓         |
 | Scripting (Lua) | No   | No   | No  | ✓       | ✓         |
 
-¹ **Static QR** (your own store QR sticker, reconciled on the receipt) needs no
-entitlement and rides every plan. **Dynamic QR** (the checkout generates a
-per-transaction QR through Midtrans) is gated behind the Plus plan, matching
-`SubscriptionTier::supports_qris()` — on Free the checkout shows the upgrade
-prompt instead of the QR.
+¹ **Static QR** (your own store QR sticker, reconciled on the receipt) and
+**dynamic QR** (the checkout generates a per-transaction QR through Midtrans)
+both ride every plan, including Free — dynamic QRIS is included on every tier
+(`SubscriptionTier::supports_qris()`), subject to the subscription being in a
+state that grants entitlements.
 
 Yearly plans = 2 months free (pay 10 months, get 12).
 
@@ -102,5 +102,10 @@ records a *different* set for the same functions (`max_locations` `:96-104`, `ma
 the same day and disagree about where its functions live; at least one was inherited rather than
 measured. That is the point worth keeping, and it is why the coordinate list above is written once,
 here, as the current reading: follow this one.
+
+**Update 2026-12-24:** dynamic QRIS is now included on every tier, including
+Free (`supports_qris()` returns true for all tiers; lifecycle state still
+gates entitlements). The 2026-12-08 reading above is preserved as the
+historical record of the old gate.
 
 > last audited 08-12-26 by docs-auditor

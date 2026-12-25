@@ -1559,3 +1559,80 @@ describe('RestaurantPaymentsScreen — a Retry after a failure loads clean (F40)
     expect(screen.getByTestId('restaurant-payments-save-btn')).toBeEnabled();
   });
 });
+
+describe('RestaurantPaymentsScreen — the MDR field', () => {
+  // The Midtrans card asks for an "MDR Fee (%)" and stores it in the qris rail's
+  // parameters bag. Nothing in this repo reads that key: not the QRIS charge path
+  // (useAutoQr / qris_auto_charge_scoped pass the payable amount, no fee), not the
+  // bridge (crates/kasirmu-bridge/src/qris_auto.rs), not the core, not reporting —
+  // `grep -rn surcharge crates apps modules platform` finds no reader at all. The
+  // field was therefore a control that promised a surcharge and applied none, and
+  // it accepted any text, so the bag could hold a value the QRIS fee engine
+  // (crates/qris-core/src/amount.rs calculate_percentage_fee) would refuse.
+  const mountQris = async () => {
+    mocks.getMethods.mockResolvedValue([
+      { rail_code: 'qris', label: 'QRIS', is_enabled: true, parameters: QRIS_BAG, scope: 'entity' as const },
+    ]);
+    await renderScreen();
+    await screen.findByText('QRIS');
+    return screen.getByTestId('qris-surcharge-input');
+  };
+
+  const savedQrisBag = () => {
+    const payload = mocks.setMethods.mock.calls[0]?.[2] as { rail_code: string; parameters: string }[];
+    const entry = payload.find((r) => r.rail_code === 'qris')!;
+    return JSON.parse(entry.parameters) as Record<string, unknown>;
+  };
+
+  it('shows no fee a store never configured', async () => {
+    const input = await mountQris();
+    // QRIS_BAG carries no surcharge key, so the field must be empty: 0.7 was the
+    // useState seed and it made every merchant look like they had set a fee.
+    expect(input).toHaveValue('');
+  });
+
+  it('refuses text the fee engine could not read, and keeps it out of the bag', async () => {
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    const input = await mountQris();
+
+    await user.type(input, 'abc');
+
+    expect(screen.getByTestId('qris-surcharge-error')).toBeInTheDocument();
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+
+    // Save must not quietly persist every other edit while dropping this rate:
+    // with an unreadable rate typed, the button stays off even once the screen is
+    // dirty for another reason (the card toggle here).
+    await user.type(screen.getByTestId('qris-nmid-input'), 'ID1');
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(mocks.setMethods).not.toHaveBeenCalled();
+  });
+
+  it('stores a rate the engine can read, and says what it is for', async () => {
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    const input = await mountQris();
+
+    await user.type(input, '0.75');
+
+    expect(screen.queryByTestId('qris-surcharge-error')).toBeNull();
+    expect(screen.getByTestId('qris-surcharge-hint')).toHaveTextContent(
+      productsFtlLine('restaurant-payment-midtrans-mdr-hint'),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(mocks.setMethods).toHaveBeenCalledTimes(1);
+    });
+    expect(savedQrisBag()['surcharge']).toBe('0.75');
+  });
+
+  it('shows no merchant NMID the store never owned either', async () => {
+    // Same class as the rate above, on the field next to it: the NMID seeded
+    // 'ID1020030040050', an example from the placeholder, so every merchant's card
+    // displayed an NMID that is not theirs while the bag held no nmid key at all.
+    await mountQris();
+    expect(screen.getByTestId('qris-nmid-input')).toHaveValue('');
+  });
+});

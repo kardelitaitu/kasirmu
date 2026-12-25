@@ -214,8 +214,12 @@ function buildTopProduct(overrides: Partial<{ currency: string; product_id: stri
   };
 }
 
-function buildCategory(overrides: Partial<{ category_id: string | null; category_name: string; total_minor: number; sale_count: number; percentage: number }> = {}) {
+function buildCategory(overrides: Partial<{ currency: string; category_id: string | null; category_name: string; total_minor: number; sale_count: number; percentage: number }> = {}) {
   return {
+    // REP-06: every category row names its own currency; the fixture used to omit
+    // the field the type requires, which is how the mixed-currency pie below went
+    // unnoticed for so long.
+    currency: overrides.currency ?? 'USD',
     category_id: overrides.category_id ?? 'cat-1',
     category_name: overrides.category_name ?? 'Beverages',
     total_minor: overrides.total_minor ?? 300000,
@@ -733,6 +737,34 @@ describe('SalesReportScreen', () => {
       expect(screen.getByText('1.7×')).toBeTruthy();
       expect(screen.getByText('1. Latte · 2. Mocha · 3. Tea')).toBeTruthy();
     });
+  });
+
+
+  it('draws one category pie per currency instead of one mixed pie', async () => {
+    resolveDefaultData();
+    // REP-06: percentage normalises WITHIN a currency, so these two slices are each
+    // 100% of their own code. Drawn as one pie, the USD slice is 0.0001% of the
+    // geometry while still labelling itself '100%'.
+    mockGetCategoryBreakdown.mockResolvedValue([
+      buildCategory({ category_name: 'Beverages', currency: 'USD', total_minor: 500, percentage: 100 }),
+      buildCategory({ category_name: 'Makanan', currency: 'IDR', total_minor: 5000000, percentage: 100 }),
+    ]);
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-report-category-USD')).toBeTruthy();
+    });
+    expect(screen.getByTestId('sales-report-category-IDR')).toBeTruthy();
+  });
+
+  it('keeps a single category pie for a one-currency report', async () => {
+    resolveDefaultData();
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-report-category-USD')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('sales-report-category-IDR')).toBeNull();
   });
 
   it('localizes the uncategorized label when category_name is null', async () => {
@@ -1367,4 +1399,31 @@ describe('SalesReportScreen', () => {
   // fired mid-flight, which is a UX change tracked separately.
   // Was `expect(true).toBe(true); // Placeholder - logic verified by code review`.
   it.todo('generation counter ignores stale responses (concurrent fetches)');
+
+  // Top-product rows are per (product, currency) (REP-06) and the backend orders
+  // them by minor value ACROSS currencies, so one shared table numbers Rp
+  // 1.000.000 above $5.000,00 and calls the rupiah row '#1'. The print sheets
+  // already split per currency (salesReportPrint.ts: 'ONE sheet per currency');
+  // this pins the SCREEN to the same decision.
+  it('gives each top-product currency its own table and its own numbering', async () => {
+    mockGetDailyRevenue.mockResolvedValue([buildDailyRevenue()]);
+    mockGetHourlyHeatmap.mockResolvedValue([]);
+    mockGetCategoryBreakdown.mockResolvedValue([]);
+    mockGetTopProducts.mockResolvedValue([
+      buildTopProduct({ sku: 'KOPI', name: 'Kopi Susu', currency: 'IDR', total_minor: 1000000 }),
+      buildTopProduct({ sku: 'BEANS', name: 'Beans', currency: 'USD', total_minor: 500000 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Kopi Susu')).toBeTruthy());
+
+    const idr = screen.getByRole('table', { name: /Top Products \(IDR\)/ });
+    const usd = screen.getByRole('table', { name: /Top Products \(USD\)/ });
+    expect(within(idr).getByText('Kopi Susu')).toBeTruthy();
+    expect(within(idr).queryByText('Beans')).toBeNull();
+    expect(within(usd).getByText('Beans')).toBeTruthy();
+    // Numbering restarts: each table's first data row is rank 1.
+    const firstDataRow = (table: HTMLElement) => within(table).getAllByRole('row')[1]!;
+    expect(firstDataRow(idr).textContent).toMatch(/^1/);
+    expect(firstDataRow(usd).textContent).toMatch(/^1/);
+  });
 });

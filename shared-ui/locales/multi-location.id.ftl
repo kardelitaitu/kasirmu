@@ -30,6 +30,7 @@ multi-store-btn-details = Lihat detail
 multi-store-btn-details-label = Lihat detail { $name }
 multi-store-btn-configure-topology = Atur topologi
 multi-store-btn-configure-topology-label = Atur topologi untuk { $name }
+multi-store-topology-desktop-only = Penyetelan lokasi dijalankan di aplikasi desktop.
 multi-store-details-close = Tutup
 multi-store-details-close-aria = Tutup detail lokasi
 

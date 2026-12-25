@@ -25,7 +25,9 @@ fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
 }
 
 fn product_payload(sku: &str) -> String {
-    format!(r#"{{"sku":"{sku}","name":"Cola","price_minor":100,"currency":"IDR"}}"#)
+    format!(
+        r#"{{"sku":"{sku}","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}}"#
+    )
 }
 
 #[test]
@@ -207,4 +209,263 @@ fn a_dead_lettered_item_is_not_retried_by_later_pages() {
     // The same item, now dead-lettered: a no-op outcome, not another error.
     let outcome = queue.apply_remote_atomic_full(&store, &bad).unwrap();
     assert!(!outcome.applied);
+}
+
+/// Plausible-default audit (2026-12-25): the typed arms' `#[serde(default)]`
+/// fields are the same bug family as the `product.created` defaults — a
+/// missing field the producer always sends must refuse as drift, not
+/// deserialize to a plausible 0/empty and receipt as applied.
+#[test]
+fn a_complete_sale_without_line_items_refuses_instead_of_deducting_nothing() {
+    // Both producers (settlement outbox and SaleSyncEnqueuer) always send
+    // `line_items`; absence is drift. Defaulting to an empty vec deducted
+    // nothing while the item was receipted as applied — silent stock
+    // inflation on every replicated sale that lost the key. An explicitly
+    // empty array remains a legitimate zero-line sale.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+
+    let err = queue
+        .apply_remote_atomic_full(
+            &store,
+            &item("complete_sale", r#"{"sale_id":"sale-1"}"#, "i1"),
+        )
+        .unwrap_err();
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert_eq!(
+        count(&conn, "sync_applied_items"),
+        0,
+        "no receipt for a refusal"
+    );
+}
+
+#[test]
+fn a_refund_without_total_minor_refuses_instead_of_crediting_stock_for_free() {
+    // `enqueue_refund_outbox_in_tx` always sends `total_minor`. Defaulting
+    // it to 0 passes the money cap trivially while the lines still credit
+    // stock — a refund row worth nothing that restocks the goods.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+         INSERT INTO inventory (product_id, qty, updated_at) VALUES
+            ('prod-coffee', 49, '2026-01-01T00:00:00Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id,
+                            created_at, updated_at, subtotal_minor, tax_total_minor, version)
+         VALUES ('sale-1', 1000, 'USD', 1, 'completed', 'CARD', 1000, 0, NULL, 'user-1',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0, 1);
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency,
+                                 line_position, tax_minor, store_id)
+         VALUES ('sl-1', 'sale-1', 'COFFEE', 1, 350, 350, 'USD', 1, 0, NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let payload = concat!(
+        r#"{"id":"refund-1","sale_id":"sale-1","currency":"USD","reason":"damaged","#,
+        r#""note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","#,
+        r#""lines":[{"id":"rl-1","sale_line_id":"sl-1","sku":"COFFEE","qty":1,"#,
+        r#""unit_minor":350,"line_minor":350,"currency":"USD","#,
+        r#""created_at":"2026-01-02T00:00:00Z"}]}"#
+    );
+
+    let err = queue
+        .apply_remote_atomic_full(&store, &item("refund_sale", payload, "i1"))
+        .unwrap_err();
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert_eq!(count(&conn, "refunds"), 0, "no zero-value refund row");
+    assert_eq!(
+        count(&conn, "sync_applied_items"),
+        0,
+        "no receipt for a refusal"
+    );
+}
+
+#[test]
+fn a_refund_without_lines_refuses_instead_of_recording_money_without_stock() {
+    // The producer always sends `lines`. Defaulting to an empty vec
+    // recorded the refund header (and shrank any receivable) while no
+    // stock was credited back.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let payload = concat!(
+        r#"{"id":"refund-1","sale_id":"sale-absent","total_minor":350,"currency":"USD","#,
+        r#""reason":"damaged","note":"","processed_by":"user-1","#,
+        r#""created_at":"2026-01-02T00:00:00Z"}"#
+    );
+
+    let err = queue
+        .apply_remote_atomic_full(&store, &item("refund_sale", payload, "i1"))
+        .unwrap_err();
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert_eq!(
+        count(&conn, "sync_applied_items"),
+        0,
+        "no receipt for a refusal"
+    );
+}
+
+#[test]
+fn a_payment_without_amount_minor_refuses_instead_of_inserting_a_zero_tender() {
+    // `enqueue_payment_recorded_outbox_in_tx` always sends `amount_minor`.
+    // Defaulting it to 0 passes the `>= 0` guard and inserts a zero tender
+    // the shift close then reads back as money received.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id,
+                            created_at, updated_at, subtotal_minor, tax_total_minor, version)
+         VALUES ('sale-1', 1000, 'USD', 1, 'completed', 'CARD', 1000, 0, NULL, 'user-1',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0, 1);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let payload = concat!(
+        r#"{"id":"pay-1","sale_id":"sale-1","method":"CARD","currency":"USD","#,
+        r#""created_at":"2026-01-01T00:00:00Z"}"#
+    );
+
+    let err = queue
+        .apply_remote_atomic_full(&store, &item("payment.recorded", payload, "i1"))
+        .unwrap_err();
+
+    match err {
+        CoreError::Validation { field, .. } => assert_eq!(field, "payload"),
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+    assert_eq!(count(&conn, "payments"), 0, "no zero tender row");
+    assert_eq!(
+        count(&conn, "sync_applied_items"),
+        0,
+        "no receipt for a refusal"
+    );
+}
+
+#[test]
+fn empty_sale_id_finalize_and_void_refuse_instead_of_silent_success() {
+    // Same silent-success class as the empty-SKU product.deleted fix: an
+    // empty/whitespace sale_id matches no row, both arms read that as
+    // "already satisfied", and the malformed item is receipted as applied.
+    // A payload naming no sale is malformed, not satisfied — permanent
+    // Validation, no receipt, so it quarantines on first failure.
+    for (i, action) in ["finalize_sale", "void_sale"].iter().enumerate() {
+        for (j, sale_id) in ["", "   "].iter().enumerate() {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let payload = format!(r#"{{"sale_id":"{sale_id}"}}"#);
+            let err = queue
+                .apply_remote_atomic_full(&store, &item(action, &payload, &format!("i{i}-{j}")))
+                .unwrap_err();
+            match err {
+                CoreError::Validation { field, .. } => assert_eq!(field, "sale_id"),
+                other => panic!("{action} empty sale_id: expected Validation, got {other:?}"),
+            }
+            assert_eq!(
+                count(&conn, "sync_applied_items"),
+                0,
+                "no receipt for a refusal"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_refund_and_payment_identity_refuse_instead_of_silent_success() {
+    // Empty-identity audit (follow-up to empty sale_id finalize/void): a
+    // refund naming no refund/sale fell into the absent-sale branch and
+    // still credited stock; a payment naming no payment/sale fell into
+    // the no-sale branch and receipted as applied. Malformed, not
+    // satisfied — permanent Validation naming the field, no receipt.
+    let refund = |id: &str, sale_id: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","lines":[]}}"#
+        )
+    };
+    let payment = |id: &str, sale_id: &str, key: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":{key}}}"#
+        )
+    };
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("refund_sale", refund("", "sale-absent"), "id"),
+        ("refund_sale", refund("  ", "sale-absent"), "id"),
+        ("refund_sale", refund("refund-1", ""), "sale_id"),
+        ("payment.recorded", payment("", "sale-absent", "null"), "id"),
+        ("payment.recorded", payment("pay-1", " ", "null"), "sale_id"),
+        (
+            "payment.recorded",
+            payment("pay-1", "sale-absent", r#""""#),
+            "idempotency_key",
+        ),
+    ];
+    for (i, (action, payload, want_field)) in cases.iter().enumerate() {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let err = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("i{i}")))
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, *want_field, "{action}"),
+            other => panic!("{action} empty {want_field}: expected Validation, got {other:?}"),
+        }
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            0,
+            "no receipt for a refusal"
+        );
+    }
+}
+
+#[test]
+fn empty_identity_sweep_refuses_instead_of_silent_success() {
+    // Final empty-identity sweep (follow-ups from 47a9761f9): every pull
+    // arm identity field that names nothing must refuse permanently,
+    // naming the field, with no receipt — never receipt as applied.
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("settings.update", r#"{"key":"","value":"x","terminal_id":"t1"}"#.to_string(), "key"),
+        ("settings.change", r#"{"key":"  ","value":"x","terminal_id":"t1"}"#.to_string(), "key"),
+        ("complete_sale", r#"{"sale_id":"sale-1","line_items":[{"sku":"","qty":1}]}"#.to_string(), "sku"),
+        ("complete_sale", r#"{"sale_id":"","line_items":[]}"#.to_string(), "sale_id"),
+        ("stock.adjusted", r#"{"sku":"","delta":5}"#.to_string(), "sku"),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":5,"location_id":""}"#.to_string(), "location_id"),
+        ("product.created", r#"{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0,"category_id":""}"#.to_string(), "category_id"),
+        ("product.created", r#"{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0,"barcode":" "}"#.to_string(), "barcode"),
+    ];
+    for (i, (action, payload, want_field)) in cases.iter().enumerate() {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let err = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("s{i}")))
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, *want_field, "{action} payload {payload}")
+            }
+            other => panic!("{action} empty {want_field}: expected Validation, got {other:?}"),
+        }
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            0,
+            "no receipt for a refusal"
+        );
+    }
 }

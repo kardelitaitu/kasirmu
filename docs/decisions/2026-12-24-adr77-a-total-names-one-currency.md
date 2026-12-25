@@ -11,7 +11,7 @@ status: PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** reports lane after the ruling
-**Related:** `SHIFT-DRAWER-CURRENCY-MIX-01`, `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01` (`docs/records/findings/audit-open-findings.md`), `crates/kasirmu-core/src/db/shifts.rs:443-464` (breakdown groups by `p.method` alone), `:652-659` (`ShiftPaymentBreakdown` has no currency), `crates/kasirmu-core/src/db/reports/` (staff analytics), `ui/src/features/analytics/cards/StaffCard.tsx`
+**Related:** `SHIFT-DRAWER-CURRENCY-MIX-01`, `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01` (`docs/records/findings/audit-open-findings.md`), `crates/kasirmu-core/src/db/shifts.rs:524-534` (breakdown groups by `p.method` alone, `GROUP BY p.method` at `:531`), `:725-734` (`ShiftPaymentBreakdown` has `method`/`count`/`total_minor`, no currency), `crates/kasirmu-core/src/db/reports/` (staff analytics), `ui/src/features/analytics/cards/StaffCard.tsx`
 **Tags:** reports, money, multi-currency, shifts, analytics, freeze
 
 ---
@@ -23,7 +23,7 @@ Two surfaces still add across currencies, both measured on 2026-12-23:
 - **The shift drawer.** One shift, one USD cash sale (5 000 minor) and one IDR cash sale (500 000
   minor): `get_shift_report(...).payment_breakdown == [("cash", 505000)]`, and `close_shift`'s
   expected drawer sums the same way. The query groups by `p.method` alone
-  (`shifts.rs:443-464`); `ShiftPaymentBreakdown` (`:652-659`) and `shifts` itself have no currency
+  (`shifts.rs:524-534`, `GROUP BY p.method` at `:531`); `ShiftPaymentBreakdown` (`:725-734`) and `shifts` itself have no currency
   column, so the drawer cannot tell a USD dollar from an IDR rupiah.
 - **Staff analytics.** `staff_analytics_summary` returns `sale_total_minor = 512 000` for a cashier
   whose sales were USD 7 000 + USD 5 000 + IDR 500 000 — three sales, two currencies, one number —

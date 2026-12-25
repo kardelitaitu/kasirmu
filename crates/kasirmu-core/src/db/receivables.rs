@@ -111,6 +111,17 @@ impl Store<'_> {
                 message: "receivable amount must be positive".into(),
             });
         }
+        // ONE DEBT PER SALE. A sale raises its receivable inside the settlement
+        // transaction (sales_checkout.rs), and the POS still calls
+        // `create_receivable_scoped` afterwards for compatibility. Without this
+        // probe the second call inserted a SECOND row for the same sale, so the
+        // customer owed the sale twice in the Kasbon screen while the sale's
+        // payment row was settled once. Returns the existing debt unchanged.
+        if let Some(sale_id) = input.sale_id.as_deref()
+            && let Some(existing) = self.receivable_for_sale(&input.tenant_id, sale_id)?
+        {
+            return Ok(existing);
+        }
         let id = uuid::Uuid::now_v7().to_string();
         let now = now_iso();
         let currency = input.amount.currency.to_string();
@@ -144,6 +155,30 @@ impl Store<'_> {
         )?;
         self.get_receivable(&input.tenant_id, &id)?
             .ok_or_else(|| CoreError::Internal("receivable vanished after insert".into()))
+    }
+
+    /// The single receivable raised by a sale, if any.
+    ///
+    /// A sale owns at most one debt: the settlement transaction writes it
+    /// (sales_checkout.rs) and [`Self::create_receivable_in_tx`] returns this row
+    /// instead of inserting a duplicate when a caller asks again for the same sale.
+    pub fn receivable_for_sale(
+        &self,
+        tenant_id: &str,
+        sale_id: &str,
+    ) -> Result<Option<Receivable>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT id, tenant_id, customer_id, sale_id, source, reference,
+                        amount_minor, paid_minor, currency, due_date, status, note,
+                        created_at, updated_at, settled_at, written_off_at
+                 FROM receivables WHERE tenant_id = ?1 AND sale_id = ?2
+                 ORDER BY created_at ASC LIMIT 1",
+                params![tenant_id, sale_id],
+                Self::row_to_receivable,
+            )
+            .optional()
+            .map_err(CoreError::from)
     }
 
     /// Fetch one receivable scoped to its tenant.

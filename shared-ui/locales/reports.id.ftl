@@ -199,6 +199,7 @@ dashboard-delta-new = Baru
 
 # Dashboard — CSV export columns
 dashboard-export-col-date = Tanggal
+dashboard-export-col-currency = Mata Uang
 dashboard-export-col-revenue = Pendapatan
 dashboard-export-col-profit = Laba Kotor
 dashboard-export-col-orders = Pesanan

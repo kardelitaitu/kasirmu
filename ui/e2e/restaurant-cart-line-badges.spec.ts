@@ -42,7 +42,7 @@ test('Send makes a line Sent, and a raised qty makes it carry a remainder', asyn
   //
   // Both badges are gated on `line.dispatchedQty !== undefined`
   // (`CartLineItem.tsx:192`, `:199`), and `dispatchedQty` is only ever written by a
-  // dispatch (`PosScreen.tsx:1132`) — never initialised when a line is added. So the
+  // dispatch (`PosScreen.tsx:1459`) — never initialised when a line is added. So the
   // first version of this assertion ('a line that has not been sent is New') was WRONG
   // about the product, and failed for 20s against a line with no badge at all.
   //

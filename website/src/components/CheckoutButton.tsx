@@ -46,6 +46,8 @@ interface Props {
   /** Billing-resolved tier (price id for the selected period — see PricingGrid). */
   tier: CheckoutTier;
   locale: string;
+  /** Visual weight: the highlighted plan is solid, other plans outline. */
+  variant?: 'primary' | 'outline';
   /** Strings this button reads; see `CHECKOUT_LABELS`. */
   labels: Labels;
 }
@@ -57,7 +59,7 @@ export const CHECKOUT_LABELS = [
   'checkout.unavailable',
 ] as const;
 
-export default function CheckoutButton({ tier, locale, labels }: Props) {
+export default function CheckoutButton({ tier, locale, labels, variant = 'primary' }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   // Distinct from `error`: set when the tier's checkout is not purchasable
@@ -152,9 +154,14 @@ export default function CheckoutButton({ tier, locale, labels }: Props) {
     <div className="space-y-2">
       <button
         type="button"
+        aria-label={`${tier.cta} — ${tier.name}`}
         onClick={() => void handleClick()}
         disabled={loading}
-        className="block w-full rounded-md bg-accent px-4 py-2.5 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90 disabled:opacity-60"
+        className={
+          variant === 'primary'
+            ? 'block w-full rounded-md bg-accent px-4 py-2.5 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90 disabled:opacity-60'
+            : 'block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30 disabled:opacity-60'
+        }
       >
         {loading ? '…' : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}
       </button>

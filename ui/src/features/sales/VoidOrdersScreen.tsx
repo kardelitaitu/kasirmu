@@ -1,5 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useLocalization } from '@fluent/react';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from './eodReportRows';
 import { Localized } from '@/components/Localized';
 import {
   listSales,
@@ -69,12 +71,18 @@ function statusLabelFluentId(status: string): string {
   }
 }
 
-function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString();
-  } catch {
-    return iso;
-  }
+/**
+ * Renders a request instant as the STORE's wall clock (round 96).
+ *
+ * This used to be a bare `new Date(iso).toLocaleString()`, which reads the DEVICE's
+ * zone: the queue exists so a manager can match a void request against a printed
+ * receipt and a shift, and on a machine set away from the store the clock it showed
+ * was hours off the paper in their hand. The same two-step every store-calendar
+ * helper here uses — shift by the store offset, then read on UTC — so the stamp
+ * cannot disagree with the day the reports bucket the sale into.
+ */
+function formatDate(iso: string, storeTz: string | null, locale: string): string {
+  return formatStoreTimestamp(iso, storeTz, locale);
 }
 
 // ── Component ───────────────────────────────────────────────────────
@@ -91,6 +99,9 @@ interface VoidOrdersScreenProps {
 export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProps) {
   const { l10n } = useLocalization();
   const { sessionToken } = useWorkspace();
+  // REP-03 anchor: the store's zone, never the device's (round 96).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
 
   // Data
   const [sales, setSales] = useState<SaleListItem[]>([]);
@@ -364,6 +375,21 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
           </Localized>
         </div>
 
+        {/* The read is capped at VOID_ORDERS_FETCH_LIMIT and every chip, the search,
+            the pager and the empty state run over that array. A supervisor's void trail
+            loses every void older than the 500th sale, and "No orders recorded yet" then
+            reads as an empty database rather than an unloaded one. */}
+        {!loading && !error && sales.length >= VOID_ORDERS_FETCH_LIMIT && (
+          <p className="void-orders-truncated" data-testid="void-orders-truncated" role="status">
+            <Localized id="void-orders-truncated-note" vars={{ limit: VOID_ORDERS_FETCH_LIMIT }}>
+              <span>
+                Only the most recent {VOID_ORDERS_FETCH_LIMIT} orders are loaded. Older orders
+                — including older voids — are not shown, so the filters cover these rows only.
+              </span>
+            </Localized>
+          </p>
+        )}
+
         {/* Content */}
         {loading ? (
           <div className="void-orders-loading-skeleton" aria-hidden="true">
@@ -468,7 +494,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
                 <tbody>{pageItems.map((sale) => (
                     <tr key={sale.id} className={sale.status === 'active' ? 'void-orders-row--active' : ''}>
                       <td className="void-orders-cell-id">{sale.id.slice(0, 8)}&hellip;</td>
-                      <td>{formatDate(sale.createdAt)}</td>
+                      <td>{formatDate(sale.createdAt, storeTz, numLocale)}</td>
                       { }
                       <td>
                         <Badge variant={statusBadgeVariant(sale.status)}>
@@ -669,7 +695,7 @@ export default function VoidOrdersScreen({ initialSaleId }: VoidOrdersScreenProp
                   <Localized id="void-orders-meta-date">
                     <span className="void-orders-meta-label">Date</span>
                   </Localized>
-                  <span className="void-orders-meta-value">{formatDate(detail.createdAt)}</span>
+                  <span className="void-orders-meta-value">{formatDate(detail.createdAt, storeTz, numLocale)}</span>
                 </div>
                 <div className="void-orders-meta-item">
                   <Localized id="void-orders-meta-payment">

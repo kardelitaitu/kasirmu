@@ -199,6 +199,9 @@ payment-customer-remove-aria = Remove customer
 payment-loyalty-use-points = Use Points
 payment-loyalty-points-label = Points
 payment-loyalty-discount-label = Discount: -{ $amount }
+# LOYALTY-TENDER-NOT-IN-SALE-01: a redemption cannot ride on a split or gateway
+# tender yet - the checkout records the full total, so the split sums short.
+payment-points-cash-only = Loyalty points can only be used with a cash tender for now. Choose cash, or remove the points.
 payment-customer-search-heading = Select Customer
 payment-customer-search-empty = No customers found
 payment-complete = Complete
@@ -231,6 +234,8 @@ payment-toast-finalize-failed = The sale could not be finalised — check the sa
 payment-toast-void-failed = The pending sale could NOT be voided — it is still open and must be cleared manually
 payment-toast-receivable-failed = Payment succeeded, but the receivable entry could not be created — record it manually
 payment-toast-gift-card-redeem-failed = Payment succeeded, but the gift card balance was NOT deducted — deduct the card balance manually
+payment-toast-gift-card-sale-voided = Payment succeeded, but the gift card could not be debited — the sale was voided. Nothing was taken from the card.
+payment-toast-gift-card-void-reason = Gift card could not be debited after the sale completed
 payment-pay-later-select-customer = Select Customer for Kasbon
 payment-pay-later-customer-desc = Kasbon records a receivable against an identified customer account.
 payment-pay-later-open-search = Select Customer
@@ -239,6 +244,7 @@ payment-pay-later-outstanding = Current Kasbon Debt
 payment-pay-later-invoices = Open Bills
 payment-pay-later-overdue = Has Overdue Kasbon
 payment-pay-later-projected = New Total Debt
+payment-pay-later-unknown-debt = The customer's kasbon balance could not be read. The credit-limit check was skipped — retry before approving this credit sale.
 payment-pay-later-limit-warning = Warning: Total kasbon exceeds customer credit limit.
 payment-customer-placeholder = e.g. John Doe
 payment-loyalty-points-aria = Points
@@ -277,6 +283,10 @@ sales-history-count = { $count } sale{ $count ->
   *[other] s
 }
 sales-history-page-info = Page { $current } of { $total }
+# The screen asks the bridge for the newest {$limit} sales only (SALES_FETCH_LIMIT). When
+# the list comes back full, older sales are absent from the count, the filters and the CSV
+# export alike — say so rather than letting them read as complete.
+sales-history-truncated-note = Only the most recent { $limit } sales are loaded. Older sales are not shown, so the filters and the CSV export cover these rows only.
 sales-history-col-receipt = Receipt
 sales-history-col-date = Date
 sales-history-col-total = Total
@@ -409,6 +419,8 @@ sales-history-stamp-title = Input e-Faktur NSFP (DJP Coretax)
 sales-history-stamp-nsfp-placeholder = e.g. 2600000000123
 sales-history-stamp-preview = Format Faktur Pajak:
 sales-history-stamp-confirm = Stamp e-Faktur
+sales-history-stamp-nsfp-desc = Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
+sales-history-stamp-kode-label = Transaction Code (PER-11/PJ/2025)
 # Toast shown when creating a Faktur Pengganti fails.
 sales-history-pengganti-error = Failed to create the Faktur Pengganti
 
@@ -438,6 +450,8 @@ sales-dashboard-total-sales = Total Sales
 sales-dashboard-total-items = Total Items
 sales-dashboard-hourly-title = Sales by Hour
 sales-dashboard-no-data = No data for today
+# An UNANSWERED read is not a zero day; this is the dashboard tile's failure sentence.
+sales-dashboard-daily-failed = Could not load today's figures.
 sales-dashboard-revenue-title = Revenue (14d)
 sales-dashboard-category-title = By Category
 sales-dashboard-heatmap-title = Busiest Hours
@@ -471,6 +485,9 @@ void-orders-status-unknown = Unknown status
 void-orders-retry = Retry
 void-orders-empty-filtered = No orders match the current filters.
 void-orders-empty-none = No orders recorded yet.
+# The read is capped at VOID_ORDERS_FETCH_LIMIT (500) and every chip, the search and the
+# empty state run over that array; the void trail loses anything older than the 500th sale.
+void-orders-truncated-note = Only the most recent { $limit } orders are loaded. Older orders, including older voids, are not shown, so the filters cover these rows only.
 void-orders-table-aria =
     .aria-label = Orders
 void-orders-col-order-id = Order ID
@@ -558,6 +575,8 @@ refund-note-placeholder =
     .placeholder = Optional internal note
 refund-note-aria = Refund note
 refund-total-label = Refund Total
+# Shown when the paid total carries tax/tip/service the per-line refund cannot return.
+refund-charges-not-included = { $amount } of tax and charges is not refunded here.
 refund-cancel = Cancel
 refund-submit = Process Refund
 refund-error = Refund failed
@@ -594,6 +613,7 @@ sales-history-export-margins-unknown = Cost and margin could not be read for { $
 
 # Item Modifier Modal
 modifier-no-options = No options available
+modifier-group-impossible = { $group } asks for { $min } choices but only { $available } are offered — ask a manager to fix this option group.
 modifier-free = Free
 modifier-base-price = Base price
 modifier-addons = Add-ons
@@ -1127,8 +1147,8 @@ gift-cards-txn-notes = Notes
 gift-cards-txn-date = Date
 
 # C2.2: QRIS is a Plus+ feature — upgrade prompt on the payment modal.
-payment-qris-upgrade-required = QRIS payments are a Plus feature. Upgrade to Plus to accept QRIS.
-payment-qris-upgrade-cta = Upgrade to Plus
+payment-qris-upgrade-required = QRIS payments are not available on your current subscription state. Check your plan to accept QRIS.
+payment-qris-upgrade-cta = View plans
 
 # ── Receipt Preview ──
 receipt-preview-aria = Receipt Preview
@@ -1150,6 +1170,11 @@ receipt-preview-thanks = Thank you for your purchase!
 receipt-preview-skip = Skip
 receipt-preview-print = Print Receipt
 receipt-preview-issue-invoice = Issue Tax Invoice
+# R89: labels that sit on their own line under their tag — the copy gate could not see
+# them until its multi-line arm was added, so they shipped untranslated.
+receipt-preview-table-number = Table: { $table }
+receipt-preview-invoice-number = Invoice No: { $number }
+receipt-preview-item-tax = Tax: { $amount }
 
 # Dashboard
 # Daily Sales Dashboard — Free tier lock (C2.2, §6)

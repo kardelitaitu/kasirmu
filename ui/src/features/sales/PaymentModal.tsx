@@ -30,6 +30,7 @@ import { animDuration } from '@/utils/animation';
 import StockShortfallDialog from '@/features/sales/StockShortfallDialog';
 import ReceiptPreview from '@/features/sales/ReceiptPreview';
 import type { PrintSalesReceiptArgs } from '@/api/sales';
+import { pointsTenderBlock } from './payment/pointsTenderPolicy';
 import { useAutoQr } from './payment/useAutoQr';
 import { useGatewayQr } from './payment/useGatewayQr';
 import { useEdcTenderPhase } from './payment/useEdcTenderPhase';
@@ -40,6 +41,7 @@ import { useSplitTenderState } from './payment/useSplitTenderState';
 import { bareTableNumber, heldCartLabel } from './utils/tableLabel';
 import QrisTenderPanel from './payment/QrisTenderPanel';
 import CashTenderPanel from './payment/CashTenderPanel';
+import { outstandingAfterSale } from './payment/outstanding';
 import CardTenderPanel from './payment/CardTenderPanel';
 import SplitTenderRows from './payment/SplitTenderRows';
 import LoyaltyTenderPanel from './payment/LoyaltyTenderPanel';
@@ -48,7 +50,9 @@ import GiftCardPayment from '@/features/gift-cards/GiftCardPayment';
 import { redeemGiftCard } from '@/api/giftCards';
 import PaymentModalCustomerBadge from './components/PaymentModalCustomerBadge';
 import { distributeEvenly } from './payment/splitDistribution';
-import { buildCompletedSaleReceipt } from './payment/completedSale';
+import { buildCompletedSaleReceipt, paperDateLine } from './payment/completedSale';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { voidSaleAfterGiftCardFailure } from './payment/giftCardFailure';
 import type { PaymentModalProps } from './payment/types';
 import { classifyRetry, plainErrorMessage, rejectionText } from '@/utils/app-error';
 import { getCustomerReceivablesSummaryScoped, createReceivableScoped, type CustomerReceivablesSummary } from '@/api/receivables';
@@ -117,6 +121,7 @@ export default function PaymentModal({
   // RECEIPT-FALLBACK-SUBTOTAL-ARITHMETIC-01: the receipt's subtotal fallback is only
   // correct when it knows whether tax is inside the total. Default false = inclusive.
   cartTaxExclusive = false,
+  cartTaxMinor = 0,
   // Omitted = not loaded / never written -> the model's default, which is to print.
   autoPrintKitchen = true,
   selectedCustomer: selectedCustomerProp,
@@ -137,7 +142,12 @@ export default function PaymentModal({
   const { l10n } = useLocalization();
   const l10nRef = useRef(l10n);
   l10nRef.current = l10n;
-  // C2.2: QRIS is a Plus+ feature — caps arrive from the subscription context.
+  // PAPER-DATE-NOT-STORE-DAY-01: the receipt's date line is the STORE's trading day in
+  // the operator locale, so both are threaded into buildCompletedSaleReceipt below.
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+  // C2.2: QRIS caps arrive from the subscription context; dynamic QRIS is
+// included on every tier, so a false cap means lifecycle/server policy.
   const { caps } = useSubscription();
   // agents-5 R1: the regional slice-6 rail store is the real per-site
   // surface for "does this location offer QRIS" (the master doc's
@@ -1091,6 +1101,8 @@ retryCurrencyLoad,
           cartCurrency,
           taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
+          storeTz,
+          locale: numLocale,
           // The one field this site and the direct-checkout site below really
           // do differ: a gateway sale defaults to a single QRIS tender with no change,
           // or takes explicit tender details (e.g. Card with authCode and cardLast4 for EDC).
@@ -1286,10 +1298,17 @@ retryCurrencyLoad,
           }
         } catch (redeemErr) {
           console.error('redeemGiftCard failed', redeemErr);
-          addToast({
-            message: requiredLocalized(l10nRef.current, 'payment-toast-gift-card-redeem-failed'),
-            type: 'warning',
-          });
+          // GIFT-CARD-TENDER-AFTER-COMMIT-01: same compensation as the main
+          // checkout door — the sale is committed, so a card that cannot be
+          // debited voids it rather than leaving paper that says paid.
+          const toast = sessionToken
+            ? await voidSaleAfterGiftCardFailure(
+                sessionToken,
+                saleResult.saleId,
+                requiredLocalized(l10nRef.current, 'payment-toast-gift-card-void-reason'),
+              )
+            : 'payment-toast-gift-card-redeem-failed';
+          addToast({ message: requiredLocalized(l10nRef.current, toast), type: 'warning' });
         }
       }
 
@@ -1301,7 +1320,9 @@ retryCurrencyLoad,
     // still take the dine-in branch and claim a table.
     [sessionToken, lineItemsInCartCurrency, cartCurrency, tableNumber, orderType, addToast,
      loyaltyAccount, redeemPoints, loyaltyDiscount, selectedCustomer, effectiveTotalInCartCurrency,
-     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive],
+     giftCardApplied, publishFiredCourses, activeMarketProfile, paymentRails, printKitchenChits, loadKdsOrders, cartTaxExclusive,
+    // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
+    storeTz, numLocale],
   );
 
   // ── Manual QRIS (gateway tender, cashier-asserted reference) ─────────
@@ -1429,6 +1450,22 @@ retryCurrencyLoad,
     splitWays(ways, literals);
   }, [effectiveTotalInCartCurrency, cartCurrency, splitWays]);
 
+  // LOYALTY-TENDER-NOT-IN-SALE-01: a points discount never reaches the sale.
+  // The checkout records ONE tender for the full sale total, while the split or
+  // gateway payload is built from the DISCOUNTED payable - so it sums short and
+  // `validate_payment_splits_cover_total` refuses it. On the card path the
+  // terminal has already been charged by then, with no void. Refuse the
+  // combination here, before anything moves; the root repair is filed OPEN on
+  // the register (docs/records/findings/audit-open-findings.md).
+  const pointsBlock = useMemo(
+    () => pointsTenderBlock(loyaltyDiscount, splitMode, method),
+    [loyaltyDiscount, splitMode, method],
+  );
+
+  const refusePointsTender = useCallback(() => {
+    addToast({ message: requiredLocalized(l10nRef.current, 'payment-points-cash-only'), type: 'warning' });
+  }, [addToast]);
+
   const canComplete = useMemo(() => {
     // CUR-02: settling in a charge currency records `tender_rate_millionths`
     // against the sale. With the rate read failed we do not know that number,
@@ -1442,6 +1479,9 @@ retryCurrencyLoad,
     // MONEY-25: no rate at all is the same refusal as a failed read — the numbers
     // below are the base integers wearing the charge currency's label.
     if (chargeRateMissing) return false;
+    // LOYALTY-TENDER-NOT-IN-SALE-01: see the pointsBlock memo above - the
+    // payload this settle would send cannot be recorded, so Complete stays off.
+    if (pointsBlock) return false;
     if (splitMode) return splitComplete;
     if (method === 'other' && !otherLabel.trim()) return false;
     if (method === 'open_bill') {
@@ -1505,7 +1545,7 @@ retryCurrencyLoad,
     // bill on a table number. THIRD occurrence of this exact trap in this area
     // (see PosScreen's release guard and PaymentModal's claim guard), which is why
     // the class sweep asserts the rule positively rather than trusting each site.
-  }, [rateUnknown, chargeRateMissing, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
+  }, [rateUnknown, chargeRateMissing, pointsBlock, splitMode, splitComplete, method, otherLabel, sufficient, customerName, tableNumber, orderType, qrReference, creditOffered, creditSettings, total.minor_units, edcTerminalFailed, cashOffered, cardOffered, isRestaurantPos, payLaterOffered, selectedCustomer, giftCardApplied, effectiveTotalInCartCurrency]);
 
   /**
    * Print one kitchen chit per KDS order, when the merchant asked for it (F20).
@@ -1563,6 +1603,11 @@ retryCurrencyLoad,
           ...(tipPercent > 0 ? { tipPercent } : {}),
           serviceChargeEnabled,
           ...(serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+          // The exclusive tax already inside `total.minor_units` below. It is stamped
+          // because the resume path can only rebuild tax from the LINES, and the store's
+          // rate is not in cart_data — without this the floor-plan bill either omits the
+          // tax row or invents one from a difference it cannot attribute.
+          ...(cartTaxMinor > 0 ? { includedTaxMinor: cartTaxMinor } : {}),
           ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
           ...(trimmedName ? { customerName: trimmedName } : {}),
           orderType,
@@ -1788,6 +1833,8 @@ retryCurrencyLoad,
           cartCurrency,
           taxExclusive: cartTaxExclusive,
           fallbackTotalMinor: effectiveTotalInCartCurrency,
+          storeTz,
+          locale: numLocale,
           // Differs from the gateway site on purpose: split mode prints one row
           // per tender; a lone cash tender prints its real change.
           //
@@ -1822,12 +1869,15 @@ retryCurrencyLoad,
           marketProfile: activeMarketProfile,
           customerName: selectedCustomer?.name ?? (method === 'credit' && customerName.trim() ? customerName.trim() : undefined),
           customerPhone: selectedCustomer?.phone ?? undefined,
-          outstandingBalance: method === 'pay_later' && selectedCustomer
-            ? {
-                minorUnits: (customerReceivablesSummary?.outstandingTotal.minor_units ?? 0) + total.minor_units,
-                currency: cartCurrency,
-              }
-            : undefined,
+          // MONEY-26: the receipt prints ONE Money, so the figure has to be a sum
+          // the app can justify (payment/outstanding.ts). The old expression added
+          // the debt to `total.minor_units` — the BASE currency — while stamping the
+          // sum with `cartCurrency`, and `?? 0` turned a missing summary into a
+          // balance equal to this sale alone, understating the customer's debt.
+          outstandingBalance:
+            method === 'pay_later' && selectedCustomer
+              ? (outstandingAfterSale(customerReceivablesSummary, total) ?? undefined)
+              : undefined,
         });
         // Store receipt data for preview (user chooses to print or skip)
         setReceiptArgs(receiptData);
@@ -1978,10 +2028,19 @@ retryCurrencyLoad,
           }
         } catch (redeemErr) {
           console.error('redeemGiftCard failed', redeemErr);
-          addToast({
-            message: requiredLocalized(l10n, 'payment-toast-gift-card-redeem-failed'),
-            type: 'warning',
-          });
+          // GIFT-CARD-TENDER-AFTER-COMMIT-01: the sale is already committed, so
+          // the only compensation left is a VOID. Leaving it completed printed
+          // paper that said paid while the card was never debited; voiding
+          // reverses stock and the sale instead of asking the cashier to
+          // reconcile it by hand.
+          const toast = sessionToken
+            ? await voidSaleAfterGiftCardFailure(
+                sessionToken,
+                saleResult.saleId,
+                requiredLocalized(l10n, 'payment-toast-gift-card-void-reason'),
+              )
+            : 'payment-toast-gift-card-redeem-failed';
+          addToast({ message: requiredLocalized(l10n, toast), type: 'warning' });
         }
       }
 
@@ -2016,7 +2075,9 @@ retryCurrencyLoad,
     } finally {
       setProcessing(false);
     }
-  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary?.outstandingTotal.minor_units, giftCardApplied, cartTaxExclusive, tipPercent, serviceChargeEnabled, serviceChargePercent]);
+  }, [method, customerName, lineItems, discountPercent, discountLabel, promotionIds, splitMode, splits, change, sessionToken, selectedCustomer, loyaltyAccount, redeemPoints, loyaltyDiscount, serialNumbers, tableNumber, orderType, addToast, classifyError, l10n, cartCurrency, effectiveTotalInCartCurrency, lineItemsInCartCurrency, tenderedMinorInCartCurrency, total, tenderSnapshot, taxEstimated, publishFiredCourses, activeMarketProfile, storedMethod, methodLabel, paymentRails, printKitchenChits, loadKdsOrders, deductionLocationId, customerReceivablesSummary, giftCardApplied, cartTaxExclusive, cartTaxMinor, tipPercent, serviceChargeEnabled, serviceChargePercent,
+    // PAPER-DATE-NOT-STORE-DAY-01: the receipt date line reads both.
+    storeTz, numLocale]);
 
   useEffect(() => {
     if (!done || receiptArgs) return;
@@ -2329,9 +2390,14 @@ retryCurrencyLoad,
               const shortfallTotalMinor = result.total?.minor_units ?? completedSale?.total.minor_units ?? effectiveTotalInCartCurrency;
               const shortfallCurrency = result.total?.currency ?? completedSale?.total.currency ?? cartCurrency;
               const receiptData: PrintSalesReceiptArgs = {
-                date: new Date().toLocaleDateString('en-US', {
-                  year: 'numeric', month: 'short', day: 'numeric',
-                }),
+                // SHORTFALL-RECEIPT-DATE-DEVICE-ZONE-01: this path builds its own
+                // PrintSalesReceiptArgs instead of calling the builders in
+                // payment/completedSale.ts, so it also missed their store-calendar
+                // date (rounds 95/96/97). A hardcoded en-US date on the DEVICE zone
+                // put a statutory invoice on the wrong day for any store whose
+                // midnight is not the machine's — storeTz null means UTC, never the
+                // device (the same rule the three builders follow).
+                date: paperDateLine(Date.now(), storeTz, numLocale),
                 // Phase 4: print the frozen hierarchy code from the just-fetched
                 // sale detail (SaleDetail.displayCode), not a synthetic
                 // `SALE-<uuid>`. Legacy sales keep the fallback below.
@@ -2695,7 +2761,12 @@ retryCurrencyLoad,
                   part="toggle"
                   splitMode={splitMode}
                   splits={splits}
-                  currency={total.currency}
+                  // MONEY-27: rows are parsed at `cartCurrency` and
+                  // `splitTotals.remaining` is in that unit, so the chip and the
+                  // Remaining line must use it too — `total.currency` printed a
+                  // rupiah figure beside a dollar amount and against a
+                  // charge-currency sum the guard was checking.
+                  currency={cartCurrency}
                   remainingMinor={splitTotals.remaining}
                   unreadableRows={splitTotals.unreadableRows}
                   onSplitModeChange={setSplitMode}
@@ -2710,6 +2781,14 @@ retryCurrencyLoad,
                   onOpenSearch={() => setShowCustomerSearch(true)}
                   onRemove={() => notifyCustomerChange(null)}
                 />
+
+                {pointsBlock && (
+                  <p className="payment-points-tender-note" role="alert" data-testid="points-tender-blocked">
+                    <Localized id="payment-points-cash-only">
+                      <span>Loyalty points can only be used with a cash tender for now. Choose cash, or remove the points.</span>
+                    </Localized>
+                  </p>
+                )}
 
                 <footer className="payment-actions">
                   <Localized id="payment-cancel">
@@ -2963,7 +3042,10 @@ retryCurrencyLoad,
                     processing={processing}
                     terminalPending={edc !== null}
                     autoQrPending={autoQr !== null}
-                    onTerminalPay={handleTerminalPay}
+                    onTerminalPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      void handleTerminalPay();
+                    }}
                     terminals={edcTerminals}
                     selectedTerminalId={edcSelectedTerminalId}
                     onSelectTerminal={setEdcSelectedTerminalId}
@@ -2976,8 +3058,14 @@ retryCurrencyLoad,
                     locale={locale}
                     processing={processing}
                     autoQrPending={autoQr !== null}
-                    onQrPay={handleQrPay}
-                    onDynamicQrPay={handleDynamicQrPay}
+                    onQrPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      handleQrPay();
+                    }}
+                    onDynamicQrPay={() => {
+                      if (pointsBlock) { refusePointsTender(); return; }
+                      void handleDynamicQrPay();
+                    }}
                   />
                 )}
 
@@ -3019,7 +3107,7 @@ retryCurrencyLoad,
               part="section"
               splitMode={splitMode}
               splits={splits}
-              currency={total.currency}
+              currency={cartCurrency}
               remainingMinor={splitTotals.remaining}
               unreadableRows={splitTotals.unreadableRows}
               onSplitModeChange={setSplitMode}

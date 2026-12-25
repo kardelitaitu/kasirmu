@@ -291,21 +291,22 @@ fn delete_terminal_override_removes_row() {
 fn set_terminal_override_nonexistent_terminal_fails() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
-    // No terminal created — the door refuses by name rather than letting the FK
-    // constraint surface as a raw Db error (the COR-23 shape).
+    // No terminal created. Since `f06dccff3` the refusal is named up front
+    // (`CoreError::Validation { field: "terminal_id" }`) instead of surfacing the raw
+    // FOREIGN KEY failure — this test was the tablet's last copy of the old shape.
     let err = store
         .set_terminal_override("no-such-terminal", "card-payment", true)
         .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            kasirmu_core::CoreError::Validation {
-                field: "terminal_id",
-                ..
-            }
-        ),
-        "expected a named refusal, got {err:?}",
-    );
+    match err {
+        kasirmu_core::CoreError::Validation { field, message } => {
+            assert_eq!(field, "terminal_id");
+            assert!(
+                message.contains("no-such-terminal"),
+                "the refusal must name the id: {message}"
+            );
+        }
+        other => panic!("expected a named Validation refusal, got {other:?}"),
+    }
 }
 
 #[test]

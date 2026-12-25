@@ -1,13 +1,5 @@
----
-num: 59
-area: topology
-title: "ADR #59: Regional Topology and Modular Delivery — market scope on the Legal Entity, residency on the Organization, and the built-vs-module seam"
-status: Proposed (2026-09-21) — the region field, admin route and audit trail are IMPLEMENTED; topology and modules are not
----
+<!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr59-regional-topology-and-modular-delivery-audit-stamps.md -->
 
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 4 minor) · Re-audit. THE STATUS LINE'S SPLIT STILL HOLDS: the region field, the admin route and the audit trail are IMPLEMENTED; topology and modules are not. Every repair is a drifted coordinate in a grown file, not a claim the decision got wrong. · F1: FOUR COORDINATES IN THE §1.2 EVIDENCE TABLE HAD MOVED. `ConfigScope` is now `regional.rs:221-242` (cited `:153-164`), `RegionalValue` is `:246-263` (cited `:179-185`), the country-axis validation is `:197` (`"country" => is_valid_iso3166_alpha2`) with the layer funnel at `:293-300`, and `RegionalLayer.country_code` is `:269-282`. The file is 761 lines today and the whole struct block shifted. All four repointed in place with the old values recorded, because that table is the evidence a reader uses to check the implemented half. · F2 (a claim that has since become MORE precise, not false): the prior stamp noted the module doc "still says three" axes. It no longer does — `regional.rs:6-9` now names the three STORED axes (locale, timezone, currency) and records that tax regime joins as a `DERIVED seam` (`RegionalConfig::tax_regime`, `regional.rs:446`) rather than a fourth stored axis, "so the two configurations cannot drift into two stored truths". That is the §2.3 decision being implemented in the code's own header; the row now says so instead of calling the doc stale. · F3: the tax-regime anchor row's `regional.rs:213-215` is now `:269-282` (same struct move), and the row's substantive claim is unchanged and still true — only the legal entity populates `country_code`, and the location layer passes `""` (the blank-means-unset convention the resolver relies on). · F4: THE FOOTER WAS GLUED TO THE LAST PROSE LINE with no blank separator (an artifact of an earlier append), so the final sentence and the footer ran together. Separated; nothing else moved. · VERIFIED LINE-EXACT AND LEFT ALONE: `crates/kasirmu-core/src/export/email_sender.rs:310` is still `pub fn resolve_now_in_timezone` — the ADR-48 tie the prior stamp praised is intact; `regional.rs:16-23` still describes the narrowest-first Location → Legal Entity → Organization → default walk with the blank-means-unset rule; the migration `20260919_regional_configuration.sql` exists; `db/regional.rs:43` is `regional_config_for_location` and `:130` `primary_regional_config`; `crates/kasirmu-bridge/src/regional.rs` exists; and the appended 2026-10-04 section is present with its own H2. · NOT re-measured: the live regional resolution across the four axes on a running store, and the module-extraction half of the decision (still proposed). · Prior 2026-09-29 stamp merged below as plain quoted text (delimiters stripped so it cannot nest):
-
-Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · First pass over this file: 900 lines, no audit stamp, no footer and no marker. Its status line splits the decision cleanly in two and is checkable in the same way ADR-58's was: the region field, the admin route and the audit trail are IMPLEMENTED, while topology and modules are NOT. A status line distinguishing the shipped half of a decision from the proposed half is exactly the property that survives a restructure, because it depends on no coordinate to remain meaningful. · THE IMPLEMENTED HALF TIES THIS DOCUMENT TO OTHERS IN THE CAMPAIGN, which is what makes it worth reading carefully rather than skimming. The regional model is not local to this decision: ADR-48 decided how a location's timezone is stored and resolved — IANA name, a bounded three-zone preset list, as_of as a business date — and its resolution helper is live at `crates/kasirmu-core/src/export/email_sender.rs:310`. The statutory-rounding record audited in round 10 sits on the same regional foundation. So the region field this decision implements is the substrate under a timezone decision and a tax-rounding contract, which makes its being live load-bearing in a way an administrative field would not be. That relationship is not stated in this document and is recorded here. · WHAT WAS NOT CHECKED, stated plainly: the admin route and the audit trail are named as implemented but this pass did not walk the license server's admin surface to confirm them, because a route inventory is a code reading rather than a documentation check and the status line is the claim of record. What IS verified is the regional substrate the decision builds on. · STALE PATHS LEFT AS WRITTEN, consistent with every other decision record of this period: the body is expressed in pre-restructure crate and shell names, and the regional module it concerns has since been split by concern. The decision is unaffected; only the coordinates are. · No stamp existed; this is the first, and the footer is new rather than bumped. -->
 # ADR #59: Regional Topology and Modular Delivery
 
 **Status:** Proposed (2026-09-21). **Updated 2026-09-21 (second pass): §2.1a's sequencing steps 1–3
@@ -189,7 +181,7 @@ into one column."
 **Terminology first, because it is the thing this record got wrong once already.** This section is
 about **RESIDENCY** — where a tenant's data is physically stored — and residency is an
 **Organization-level deployment decision**, not a market and not a legal-entity attribute.
-`docs/security/data-residency-and-retention.md:35-42` (audited VERIFIED-TRUE) is the existing
+`docs/security/data-residency-and-retention.md:34-41` (audited VERIFIED-TRUE) is the existing
 authority and says so: *"region is a property of the deployment (the Northflank service and its
 Postgres addon), not a per-tenant choice"*, and §K's ruling is *"decided, not implemented"* — *"when
 that lands, this section is the contract it must satisfy."* This record is that contract's first
@@ -353,7 +345,7 @@ putting it anywhere else would be the collapse the migration comment forbids.
 
 **Why residency does *not* belong there.** Residency is a property of the deployment, selected at
 organization creation and moved only by an explicit support/migration workflow
-(`docs/security/data-residency-and-retention.md:35-42`, which records §K's ruling as *decided, not
+(`docs/security/data-residency-and-retention.md:34-41`, which records §K's ruling as *decided, not
 implemented* and names itself the contract any implementation must satisfy). A legal entity is not
 a server. `legal_entities` carrying a `region` column would be the same collapse in the other
 direction: it would put a deployment fact on a row a tenant can edit.
@@ -657,7 +649,7 @@ the corrected form.
 
 | Value | Where | Why |
 |---|---|---|
-| `home_region` — which deployment holds this *organization's* data (**RESIDENCY**) | `provisioning` (ADR #56 §2.1), mirrored by the license server's `tenants.region` (Q5) | It is a property of the deployment, selected at organization creation and moved only by an explicit migration workflow — `docs/security/data-residency-and-retention.md:35-42`, the existing authority |
+| `home_region` — which deployment holds this *organization's* data (**RESIDENCY**) | `provisioning` (ADR #56 §2.1), mirrored by the license server's `tenants.region` (Q5) | It is a property of the deployment, selected at organization creation and moved only by an explicit migration workflow — `docs/security/data-residency-and-retention.md:34-41`, the existing authority |
 | `country_code` — which market the entity trades under (**MARKET**) | `legal_entities` — **already exists** (`20260919_regional_configuration.sql:42-43`) | A registered company is registered somewhere; the market drives tax, numbering, receipts and local rails, so it is the column those tables key off |
 
 **Decision: both fields, with the market/residency split enforced as a rule — and no invariant

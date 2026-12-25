@@ -193,6 +193,8 @@ body {
   transition: opacity 200ms ease, transform 300ms ease;
 }
 /* Light is default: sun visible, moon hidden */
+.nav-link { padding-block: 0.65rem; }
+.footer-link { padding-block: 0.35rem; }
 .theme-toggle .icon-sun {
   opacity: 1;
   transform: rotate(0deg) scale(1);
@@ -206,7 +208,9 @@ body {
   opacity: 1;
   transform: rotate(0deg) scale(1);
 }
-:root[data-theme="dark"] .theme-toggle .icon-sun {
+:root[data-theme="dark"] .nav-link { padding-block: 0.65rem; }
+.footer-link { padding-block: 0.35rem; }
+.theme-toggle .icon-sun {
   opacity: 0;
   transform: rotate(90deg) scale(0.5);
 }

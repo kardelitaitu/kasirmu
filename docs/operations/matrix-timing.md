@@ -167,7 +167,7 @@ uniform sizes, which this measurement disproves.
      RE-VERIFIED 2026-12-22: the count was 230 when this stamp was written; it is now 254
      `step` invocations (250 distinct labels) in `scripts/check.sh`; the shell/self-test
      adjacency the hazard note describes is still real: the `shell syntax` step at
-     `scripts/check.sh:1258` (self-test `:1259`) and the `powershell syntax` pair at `:1266-1267`; the
+     `scripts/check.sh:1273` (self-test `:1259`) and the `powershell syntax` pair at `:1266-1267`; the
      probe that hazard is about still lands in `_scratch_dir`
      (`scratch` at `scripts/verify/verify-shell-syntax.py:420`), which is `ROOT / "target"`, so the fix described is
      the fix shipped; and

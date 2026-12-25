@@ -124,7 +124,7 @@ fn refund_nonexistent_sale_fails() {
 ///
 /// WHY IT MATTERS BEYOND "bad input". `total_spent_minor` is an increment on
 /// completion (sales_lifecycle.rs:59) and a CLAMPED subtraction on refund
-/// (db/refunds.rs:479 -> reverse_customer_spend_on_refund at :875 -> the
+/// (db/refunds.rs:527-534 -> reverse_customer_spend_on_refund at :934 -> the
 /// `MAX(total_spent_minor - ?1, 0)` floor at db/customers.rs:386), so refunding
 /// a sale that never completed reverses spend
 /// that was never accrued: the floor eats the reversal, and the later

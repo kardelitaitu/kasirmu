@@ -161,3 +161,19 @@ describe('shift dialogs trap focus', () => {
     await assertTrapped(<ShiftSummary {...summaryProps()} />);
   });
 });
+
+// ── Store-zone stamp (round 96) ─────────────────────────────────────
+//
+// The close dialog is the one place the operator reconciles a drawer count against
+// the shift's own timestamps. It printed openedAt with a bare toLocaleString(), so a
+// terminal set away from the store showed a different clock than the receipt in hand.
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => 'UTC' }));
+
+describe('CloseShiftConfirm — the opened stamp is the store clock', () => {
+  it('prints the shift open time in the store zone, not the device zone', () => {
+    render(withFluent(<CloseShiftConfirm {...closeProps()} sessionToken="session-1" />, productsFtl));
+    // openedAt is 2026-01-01T00:00:00Z: midnight in a UTC store, 07:00 on a +07:00 host.
+    expect(screen.getByText('1/1/2026, 12:00:00 AM')).toBeInTheDocument();
+    expect(screen.queryByText('1/1/2026, 7:00:00 AM')).toBeNull();
+  });
+});

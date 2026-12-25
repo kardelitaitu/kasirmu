@@ -33,3 +33,46 @@ fn unknown_zone_falls_back_to_utc_not_a_wrong_day() {
     let instant = Utc.with_ymd_and_hms(2026, 3, 15, 23, 30, 0).unwrap();
     assert_eq!(business_date_in_zone(instant, "Not/A-Zone"), "2026-03-15");
 }
+
+#[test]
+fn the_resolver_accepts_every_spelling_either_engine_writes() {
+    // REPORT-SCHEDULE-ZONE-FALLBACK-01: the scheduler used to resolve a zone
+    // string with its own table while report queries used this one, so
+    // `Asia/Bangkok` meant +07:00 to the query and +00:00 to the scheduler.
+    // Accepting the spellings here is what makes one saved value mean one offset.
+    let plus_seven = 7 * 3600;
+    for spelling in ["asia/bangkok", "Asia/Bangkok", "+07:00", "UTC+7", "GMT+7"] {
+        assert_eq!(
+            resolve_offset(spelling).map(|o| o.local_minus_utc()),
+            Some(plus_seven),
+            "{spelling} must resolve to +07:00"
+        );
+    }
+    assert_eq!(
+        resolve_offset("-03:30").map(|o| o.local_minus_utc()),
+        Some(-(3 * 3600 + 30 * 60))
+    );
+    assert_eq!(resolve_offset("UTC").map(|o| o.local_minus_utc()), Some(0));
+    assert_eq!(resolve_offset("").map(|o| o.local_minus_utc()), Some(0));
+}
+
+#[test]
+fn an_unrecognised_zone_is_none_rather_than_a_silent_utc() {
+    // The caller has to know the difference: `Some(0)` is a real UTC store,
+    // `None` is a value nobody can resolve and the reason the scheduler warns.
+    assert!(resolve_offset("Mars/Olympus_Mons").is_none());
+    assert!(resolve_offset("+25:00").is_none());
+    assert!(resolve_offset("utc+thirty").is_none());
+}
+
+#[test]
+fn every_known_zone_resolves_through_the_shared_table() {
+    // The union table is the contract: a name `is_known_zone` accepts must
+    // resolve, and it must resolve to the same offset the report parser gets
+    // from it.
+    for zone in KNOWN_ZONES {
+        let offset = resolve_offset(zone)
+            .unwrap_or_else(|| panic!("{zone} is listed as known but does not resolve"));
+        assert_eq!(offset, offset_for_zone(zone), "{zone} resolves differently");
+    }
+}

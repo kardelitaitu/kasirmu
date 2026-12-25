@@ -25,10 +25,46 @@
  * site's answer by accident.
  */
 import { allocateProportionally } from './receiptTaxAllocation';
+import { formatStoreDayShort, storeDayOf } from '../eodReportRows';
 import { courseLabel, type CartLine, type Money } from '@/types/domain';
 import type { PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
 import type { ActiveMarketProfile } from '@/api/regional';
 import { bareTableNumber } from '../utils/tableLabel';
+
+/**
+ * The date line the printer prints VERBATIM, computed as the store's trading day.
+ *
+ * PAPER-DATE-NOT-STORE-DAY-01 (round 97). `crates/kasirmu-hal/src/drivers/receipt.rs:674`
+ * places `r.date` on the same line as `#<receipt number>` for every
+ * SalesReceipt-shaped document, so this field is literally what the guest reads.
+ * The three builders below each invented their own answer: the completed sale used
+ * `toLocaleDateString('en-US', ...)` (a hardcoded locale, so an Indonesian store
+ * printed an English month, read on the DEVICE calendar), and the bill and kitchen
+ * chit used `new Date().toISOString()` — a raw UTC instant, 24 characters of
+ * '2026-07-05T10:00:00.000Z' in a date cell that on a 32-column line leaves no room
+ * for the receipt number beside it.
+ *
+ * Why the STORE day and not the device's: rounds 95/96 fixed exactly this class on
+ * screen (the sales-history stamps, the void queue, the shift rows). Paper is worse,
+ * because a statutory invoice dated the wrong day is an accounting document that
+ * cannot be corrected without voiding the sale.
+ *
+ * `storeTz` unknown (null/undefined) falls back to FALLBACK_STORE_TZ, i.e. UTC —
+ * never to the device zone. 'We do not know which day this is' must not silently
+ * become 'whatever this machine's clock says', the same rule the currency-unknown
+ * paths follow (CREDIT-CEILING-UNKNOWN-CURRENCY-01).
+ *
+ * `now` is a seam for tests, like `closedShiftsOnStoreDay`'s: production passes
+ * nothing and gets the wall clock, and a test that pins an instant does not become
+ * a case that only fails during certain hours.
+ */
+export function paperDateLine(
+  now: number | Date | undefined,
+  storeTz: string | null | undefined,
+  locale: string,
+): string {
+  return formatStoreDayShort(storeDayOf(now ?? Date.now(), storeTz), locale);
+}
 
 export interface CompletedSaleReceiptInput {
   /** `saleResult.saleId` — keys the receipt number. */
@@ -73,6 +109,12 @@ export interface CompletedSaleReceiptInput {
   outstandingBalance?: { minorUnits: number; currency: string } | null | undefined;
   /** Customer Tax ID (e.g. NPWP, VAT ID) for B2B statutory invoice header. */
   customerTaxId?: string | null | undefined;
+  /** Clock seam for the printed date line; omitted = now. See paperDateLine. */
+  now?: number | Date | undefined;
+  /** Store's UTC offset ("+07:00"); omitted/unknown = UTC, never the device zone. */
+  storeTz?: string | null | undefined;
+  /** Operator locale for the printed date ("Jul 8, 2026" vs "8 Jul 2026"). */
+  locale?: string | undefined;
 }
 
 /**
@@ -178,6 +220,9 @@ export function buildCompletedSaleReceipt({
   dueDate,
   outstandingBalance,
   customerTaxId,
+  now,
+  storeTz,
+  locale = 'en-US',
 }: CompletedSaleReceiptInput): PrintSalesReceiptArgs {
   const isInvoice = isInvoiceProp ?? Boolean(statutoryNumberProp ?? completedSale?.statutoryNumber);
   const statutoryNumber = statutoryNumberProp ?? completedSale?.statutoryNumber ?? null;
@@ -251,9 +296,7 @@ export function buildCompletedSaleReceipt({
   const printedDiscountMinor = readBackDiscountMinor(completedSale, receiptTotalMinor);
 
   return {
-    date: new Date().toLocaleDateString('en-US', {
-      year: 'numeric', month: 'short', day: 'numeric',
-    }),
+    date: paperDateLine(now, storeTz, locale),
     receiptNumber: (isInvoice && statutoryNumber) ? statutoryNumber : (completedSale?.displayCode ?? `SALE-${saleId}`),
     items: cartLines.map((line, i) => {
       const computedLine = completedSale?.lines?.[i];
@@ -372,6 +415,12 @@ export interface PreCheckoutBillReceiptInput {
   tableNumber?: string | undefined;
   customerName?: string | undefined;
   marketProfile?: ActiveMarketProfile | null | undefined;
+  /** Clock seam for the printed date line; omitted = now. See paperDateLine. */
+  now?: number | Date | undefined;
+  /** Store's UTC offset ("+07:00"); omitted/unknown = UTC, never the device zone. */
+  storeTz?: string | null | undefined;
+  /** Operator locale for the printed date ("Jul 8, 2026" vs "8 Jul 2026"). */
+  locale?: string | undefined;
 }
 
 /**
@@ -391,6 +440,9 @@ export function buildPreCheckoutBillReceipt({
   tableNumber,
   customerName,
   marketProfile,
+  now,
+  storeTz,
+  locale = 'en-US',
 }: PreCheckoutBillReceiptInput): PrintSalesReceiptArgs {
   const taxIdLabel = marketProfile
     ? marketProfile.country_code === 'ID'
@@ -407,7 +459,10 @@ export function buildPreCheckoutBillReceipt({
   );
 
   return {
-    date: new Date().toISOString(),
+    // PAPER-DATE-NOT-STORE-DAY-01: this used to be `new Date().toISOString()`, so the
+    // bill's date cell held '2026-07-05T10:00:00.000Z'. A bill is the document the
+    // guest checks against the menu, so it carries a human store date.
+    date: paperDateLine(now, storeTz, locale),
     receiptNumber: billNumber ?? (tableNumber ? `CHECK-${tableNumber.trim()}` : `BILL-${Date.now().toString().slice(-6)}`),
     items: cartLines.map((line, index) => {
       // BILL-LINE-TAX-EVEN-SPLIT-01: proportional to the line's own gross and
@@ -462,6 +517,12 @@ export interface KitchenChitReceiptInput {
   customerName?: string | undefined;
   printerTarget?: string | undefined;
   documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | undefined;
+  /** Clock seam for the printed date line; omitted = now. See paperDateLine. */
+  now?: number | Date | undefined;
+  /** Store's UTC offset ("+07:00"); omitted/unknown = UTC, never the device zone. */
+  storeTz?: string | null | undefined;
+  /** Operator locale for the printed date ("Jul 8, 2026" vs "8 Jul 2026"). */
+  locale?: string | undefined;
 }
 
 /**
@@ -496,6 +557,9 @@ export function buildKitchenChitReceipt({
   customerName,
   printerTarget,
   documentKind,
+  now,
+  storeTz,
+  locale = 'en-US',
 }: KitchenChitReceiptInput): PrintSalesReceiptArgs {
   const tablePart = bareTableNumber(tableNumber || '');
   const customerPart = customerName ? customerName.trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase() : '';
@@ -508,7 +572,11 @@ export function buildKitchenChitReceipt({
   });
 
   return {
-    date: new Date().toISOString(),
+    // PAPER-DATE-NOT-STORE-DAY-01, same raw-ISO cell as the bill above. A chit is
+    // how the kitchen knows WHICH service the ticket belongs to, so its date has to
+    // be the store's trading day too (a 00:30 order at +07:00 belongs to the new day,
+    // the UTC instant it was stamped with still says the old one).
+    date: paperDateLine(now, storeTz, locale),
     receiptNumber: chitNumber ?? `KOT-${identifier}-${Date.now().toString().slice(-4)}`,
     items: sortedLines.map((line) => {
       let displayName = line.name ?? line.sku;

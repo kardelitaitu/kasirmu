@@ -23,15 +23,15 @@ pembayaran QRIS, sinkron cloud, dan skrip — ditampilkan di
 | Gudang              | Tidak  | Tidak | Tidak | Tanpa batas | Tanpa batas |
 | Staf pengguna       | 1      | 5    | 20  | 50      | Tanpa batas |
 | Riwayat penjualan   | 3 bulan | 1 tahun | 5 tahun | Tanpa batas | Tanpa batas |
-| Pembayaran QRIS     | Statis saja ¹ | ✓ (statis + dinamis) | ✓ | ✓ | ✓ |
+| Pembayaran QRIS     | ✓ (statis + dinamis) ¹ | ✓ | ✓ | ✓ | ✓ |
 | Sinkron cloud       | Tidak  | ✓    | ✓   | ✓       | ✓         |
 | Skrip (Lua)         | Tidak  | Tidak | Tidak | ✓     | ✓         |
 
-¹ **QR statis** (stiker QR toko Anda sendiri, direkonsiliasi pada struk) tidak
-memerlukan entitlement dan tersedia di semua paket. **QR dinamis** (kasir
-membuat QR per transaksi melalui Midtrans) dibatasi pada paket Plus ke atas,
-sesuai `SubscriptionTier::supports_qris()` — pada paket Gratis kasir
-menampilkan prompt upgrade, bukan kode QR.
+¹ **QR statis** (stiker QR toko Anda sendiri, direkonsiliasi pada struk) dan
+**QR dinamis** (kasir membuat QR per transaksi melalui Midtrans) tersedia di
+semua paket, termasuk Gratis — QRIS dinamis termasuk di semua tier
+(`SubscriptionTier::supports_qris()`), selama langganan berada dalam status
+yang memberikan entitlement.
 
 Paket tahunan = 2 bulan gratis (bayar 10 bulan, dapat 12).
 
@@ -105,5 +105,10 @@ stempel tidak mungkin sama-sama menurunkan ulang berkas yang sama pada hari yang
 soal letak fungsinya; paling sedikit satu di antaranya diwarisi, bukan diukur. Itulah temuan yang
 layak disimpan, dan itulah sebabnya daftar koordinat di atas ditulis satu kali, di sini, sebagai
 pembacaan terkini: ikuti yang ini.
+
+**Pembaruan 2026-12-24:** QRIS dinamis kini termasuk di semua tier, termasuk
+Gratis (`supports_qris()` bernilai true untuk semua tier; status langganan
+tetap mengatur entitlement). Pembacaan 2026-12-08 di atas dipertahankan
+sebagai catatan historis gerbang lama.
 
 > last audited 08-12-26 by docs-auditor

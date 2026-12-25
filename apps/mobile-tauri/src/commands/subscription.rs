@@ -106,7 +106,8 @@ pub struct SubscriptionCapabilitiesDto {
     pub max_staff_users: Option<i64>,
     /// Free = 3 months; Plus = 1 year; Pro = 5 years; Premium/Enterprise = unlimited (`None`).
     pub sales_history_days: Option<i64>,
-    /// Whether the tier can process QRIS payments (Plus+).
+    /// Whether dynamic QRIS is available (every tier, when the subscription
+    /// is loaded and in a state that grants entitlements).
     pub supports_qris: bool,
     /// Whether the tier can view analytics (Pro+).
     pub supports_analytics: bool,

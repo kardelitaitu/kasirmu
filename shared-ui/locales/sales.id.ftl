@@ -227,6 +227,7 @@ sales-history-cap-teaser = Lihat riwayat penjualan lebih dari 3 bulan — tingka
 sales-history-cap-upgrade-cta = Tingkatkan
 sales-history-count = { $count } penjualan
 sales-history-page-info = Halaman { $current } dari { $total }
+sales-history-truncated-note = Hanya { $limit } transaksi terbaru yang dimuat. Transaksi yang lebih lama tidak ditampilkan, jadi filter dan ekspor CSV hanya mencakup baris ini.
 sales-history-col-receipt = No. Struk
 sales-history-col-date = Tanggal
 sales-history-col-total = Total
@@ -316,6 +317,8 @@ sales-history-stamp-title = Masukkan NSFP e-Faktur (DJP Coretax)
 sales-history-stamp-nsfp-placeholder = mis. 2600000000123
 sales-history-stamp-preview = Format Faktur Pajak:
 sales-history-stamp-confirm = Bubuhkan e-Faktur
+sales-history-stamp-nsfp-desc = Masukkan 13-digit Nomor Seri Faktur Pajak (NSFP) yang diterbitkan oleh DJP Coretax untuk transaksi ini.
+sales-history-stamp-kode-label = Kode Transaksi (PER-11/PJ/2025)
 # Toast shown when creating a Faktur Pengganti fails.
 sales-history-pengganti-error = Gagal membuat Faktur Pengganti
 sales-history-export-id = ID Penjualan
@@ -343,6 +346,7 @@ sales-dashboard-total-sales = Total Penjualan
 sales-dashboard-total-items = Total Item
 sales-dashboard-hourly-title = Penjualan Per Jam
 sales-dashboard-no-data = Tidak ada data hari ini
+sales-dashboard-daily-failed = Gagal memuat angka hari ini.
 sales-dashboard-revenue-title = Pendapatan (14h)
 sales-dashboard-category-title = Berdasarkan Kategori
 sales-dashboard-heatmap-title = Jam Tersibuk
@@ -376,6 +380,7 @@ void-orders-status-unknown = Status tidak dikenal
 void-orders-retry = Coba Lagi
 void-orders-empty-filtered = Tidak ada pesanan yang cocok dengan filter saat ini.
 void-orders-empty-none = Belum ada pesanan tercatat.
+void-orders-truncated-note = Hanya { $limit } pesanan terbaru yang dimuat. Pesanan yang lebih lama, termasuk pembatalan lama, tidak ditampilkan, jadi filter hanya mencakup baris ini.
 void-orders-table-aria =
     .aria-label = Pesanan
 void-orders-col-order-id = ID Pesanan
@@ -463,6 +468,8 @@ refund-note-placeholder =
     .placeholder = Catatan internal opsional
 refund-note-aria = Catatan pengembalian
 refund-total-label = Total Pengembalian
+# Shown when the paid total carries tax/tip/service the per-line refund cannot return.
+refund-charges-not-included = { $amount } pajak dan biaya tambahan tidak ikut dikembalikan di sini.
 refund-cancel = Batal
 refund-submit = Proses Pengembalian Dana
 refund-error = Pengembalian dana gagal
@@ -492,6 +499,7 @@ sales-history-staff-unknown = Nama kasir tidak dapat dimuat
 
 # Item Modifier Modal
 modifier-no-options = Tidak ada opsi tersedia
+modifier-group-impossible = { $group } meminta { $min } pilihan, tetapi hanya { $available } yang tersedia — minta manajer memperbaiki grup opsi ini.
 modifier-free = Gratis
 modifier-base-price = Harga dasar
 modifier-addons = Tambahan
@@ -700,6 +708,8 @@ payment-toast-finalize-failed = Penjualan gagal diselesaikan — periksa riwayat
 payment-toast-void-failed = Penjualan tertunda TIDAK bisa dibatalkan — masih terbuka dan harus dibersihkan secara manual
 payment-toast-receivable-failed = Pembayaran berhasil, tetapi catatan piutang gagal dibuat — catat secara manual
 payment-toast-gift-card-redeem-failed = Pembayaran berhasil, tetapi saldo kartu hadiah TIDAK terpotong — potong saldo kartu secara manual
+payment-toast-gift-card-sale-voided = Pembayaran berhasil, tetapi saldo kartu hadiah tidak dapat dipotong — transaksi dibatalkan. Tidak ada yang diambil dari kartu.
+payment-toast-gift-card-void-reason = Saldo kartu hadiah tidak dapat dipotong setelah transaksi selesai
 payment-pay-later-select-customer = Pilih Pelanggan untuk Kasbon
 payment-pay-later-customer-desc = Kasbon mencatat piutang atas nama akun pelanggan.
 payment-pay-later-open-search = Pilih Pelanggan
@@ -708,6 +718,7 @@ payment-pay-later-outstanding = Saldo Kasbon Saat Ini
 payment-pay-later-invoices = Tagihan Belum Lunas
 payment-pay-later-overdue = Ada Kasbon Jatuh Tempo
 payment-pay-later-projected = Total Kasbon Baru
+payment-pay-later-unknown-debt = Saldo kasbon pelanggan tidak dapat dibaca. Pemeriksaan batas kredit dilewati — coba lagi sebelum menyetujui penjualan kredit ini.
 payment-pay-later-limit-warning = Peringatan: Total kasbon melebihi batas kredit pelanggan.
 payment-customer-placeholder = mis. John Doe
 payment-loyalty-points-aria = Poin
@@ -743,6 +754,8 @@ payment-customer-remove-aria = Hapus pelanggan
 payment-loyalty-use-points = Gunakan Poin
 payment-loyalty-points-label = Poin
 payment-loyalty-discount-label = Diskon: -{ $amount }
+# LOYALTY-TENDER-NOT-IN-SALE-01: poin hanya bisa dipakai bersama pembayaran tunai.
+payment-points-cash-only = Poin loyalti baru bisa dipakai dengan pembayaran tunai. Pilih tunai, atau hapus poinnya.
 payment-customer-search-heading = Pilih Pelanggan
 payment-customer-search-empty = Tidak ada pelanggan
 payment-complete = Selesaikan
@@ -1042,8 +1055,8 @@ gift-cards-txn-notes = Catatan
 gift-cards-txn-date = Tanggal
 
 # C2.2: QRIS adalah fitur Plus+ — ajakan tingkatkan paket di modal pembayaran.
-payment-qris-upgrade-required = Pembayaran QRIS adalah fitur Plus. Tingkatkan ke Plus untuk menerima QRIS.
-payment-qris-upgrade-cta = Tingkatkan ke Plus
+payment-qris-upgrade-required = Pembayaran QRIS tidak tersedia pada status langganan Anda saat ini. Periksa paket Anda untuk menerima QRIS.
+payment-qris-upgrade-cta = Lihat paket
 
 # ── Receipt Preview ──
 receipt-preview-aria = Pratinjau Struk
@@ -1065,6 +1078,9 @@ receipt-preview-thanks = Terima kasih atas pembelian Anda!
 receipt-preview-skip = Lewati
 receipt-preview-print = Cetak Struk
 receipt-preview-issue-invoice = Terbitkan Faktur Pajak
+receipt-preview-table-number = Meja: { $table }
+receipt-preview-invoice-number = No. Faktur: { $number }
+receipt-preview-item-tax = Pajak: { $amount }
 
 # ── Sales History ARIA (remaining) ──
 sales-history-search-placeholder =

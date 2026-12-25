@@ -242,10 +242,10 @@ describe('PaymentModal — rendering & fast interaction', () => {
     expect(screen.getByLabelText(/Card/)).toBeInTheDocument();
   });
 
-  it('shows the QRIS upgrade prompt when the tier does not support QRIS (C2.2)', async () => {
+  it('shows the QRIS unavailable prompt when caps withhold QRIS (C2.2)', async () => {
     vi.mocked(useSubscription).mockReturnValue({
       caps: makeSubscriptionCaps({ tier: 'free', supportsQris: false }),
-      state: 'active',
+      state: 'unavailable',
       loading: false,
       refresh: vi.fn(),
     });
@@ -260,13 +260,13 @@ describe('PaymentModal — rendering & fast interaction', () => {
       />,
     );
     fireEvent.click(screen.getByLabelText(/QRIS/));
-    expect(screen.getByText(/QRIS payments are a Plus feature/)).toBeInTheDocument();
-    expect(screen.getByText('Upgrade to Plus')).toBeInTheDocument();
+    expect(screen.getByText(/QRIS payments are not available/)).toBeInTheDocument();
+    expect(screen.getByText('View plans')).toBeInTheDocument();
   });
 
-  it('shows the QRIS generation UI when the tier supports QRIS (C2.2)', async () => {
+  it('shows the QRIS generation UI on Free, which includes dynamic QRIS (C2.2)', async () => {
     vi.mocked(useSubscription).mockReturnValue({
-      caps: makeSubscriptionCaps({ tier: 'plus', supportsQris: true }),
+      caps: makeSubscriptionCaps({ tier: 'free', supportsQris: true }),
       state: 'active',
       loading: false,
       refresh: vi.fn(),
@@ -282,7 +282,7 @@ describe('PaymentModal — rendering & fast interaction', () => {
       />,
     );
     fireEvent.click(screen.getByLabelText(/QRIS/));
-    expect(screen.queryByText(/QRIS payments are a Plus feature/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/QRIS payments are not available/)).not.toBeInTheDocument();
     expect(screen.getByText('Pay with QR')).toBeInTheDocument();
   });
 

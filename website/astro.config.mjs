@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { unified } from '@astrojs/markdown-remark';
 import rehypeCallouts from './src/plugins/rehype-callouts.mjs';
 import rehypeMermaidClass from './src/plugins/rehype-mermaid-class.mjs';
+import { shouldRenderDiagrams } from './src/plugins/mermaid-host.ts';
 import rehypeStripAuditFooter from './src/plugins/rehype-strip-audit-footer.mjs';
 import rehypeMermaid from 'rehype-mermaid';
 import { SITE, createSitemapOptions } from './scripts/sitemap-options.mjs';
@@ -13,17 +14,31 @@ import { SITE, createSitemapOptions } from './scripts/sitemap-options.mjs';
 // Static marketing site — two locales, path-prefixed (/en/, /id/), no
 // server runtime. See website-plan.md §10 for the Cloudflare Pages settings.
 // Canonical, og:url, sitemap, and hreflang all derive from `site`.
+// Diagrams are rendered at build time by rehype-mermaid, which launches
+// Playwright's Chromium (see the note beside `diagramPlugins` below). A host
+// without a browser — the Cloudflare Workers builder is one — gets the fence's
+// highlighted source instead of a failed build, so the plugin pair is simply
+// left out there. Force either way with KASIRMU_MERMAID_OFFLINE=1 (source) or
+// KASIRMU_MERMAID_OFFLINE=0 (render).
+/** @type {any[]} — unified's plugin tuple shape is not expressible here without
+ *  fighting rehype-mermaid's own option types. */
+const diagramPlugins = shouldRenderDiagrams()
+  ? [rehypeMermaidClass, [rehypeMermaid, { strategy: 'img-svg', cache: true }]]
+  : [];
+
 export default defineConfig({
   site: SITE,
-  // Inline global.css into every page's <head> instead of emitting a
-  // render-blocking <link rel="stylesheet">. A worker-side hack that
-  // deferred the link (media="print" onload swap) caused a flash of
-  // UNSTYLED content on mobile reloads (giant nav icons + UA-default
-  // purple visited-link colors for a split second) — see git history,
-  // 3b505842 (reverted). Inlining removes the external request entirely:
-  // nothing render-blocking, no FOUC, no worker rewrite. Cost: each HTML
-  // page grows ~14 KB gzip; acceptable for a static marketing site.
-  build: { inlineStylesheets: 'always' },
+  // External, content-hashed stylesheet (Astro 'auto': small sheets still
+  // inline, global.css is emitted to /_astro/*.css). Measured 2026-12-24:
+  // inlining cost ~14.6 KB gzip on EVERY page (homepage 32.0 KB gzip,
+  // 3.66 MB gzip across 127 pages); externalising halves total HTML gzip
+  // to 1.87 MB and the sheet is cached immutable for a year (public/_headers
+  // /_astro/*), so only the first page pays for it. The FOUC in git history
+  // (3b505842, reverted) came from a worker hack that DEFERRED the link
+  // (media="print" onload swap) — a plain render-blocking <link> in <head>
+  // does not flash unstyled content; it just waits for the sheet, same
+  // origin, before first paint.
+  build: { inlineStylesheets: 'auto' },
   integrations: [
     react(),
     // Sitemap rules (per-URL <lastmod>, x-default, the excluded root, the
@@ -51,11 +66,18 @@ export default defineConfig({
     // so unchanged diagrams skip the Chromium launch on subsequent builds.
     // strategy img-svg embeds the SVG inline (no extra HTTP request).
     //
+    // Both are left out entirely when this host has no Chromium (see
+    // `diagramPlugins` at the top of this file): the fence stays shiki-highlighted
+    // source, which is a page that builds. The Cloudflare Workers builder is that
+    // host — it has no browser and no root to install one — and every worker build
+    // from eda0ea931 failed on these two pages with `browserType.launch: Executable
+    // doesn't exist`. Force either behaviour with KASIRMU_MERMAID_OFFLINE.
+    //
     // rehypeStripAuditFooter drops the internal `> last audited …` marker that half
     // the copied docs pages carry; it is an audit artefact, not reader content. See
     // src/plugins/rehype-strip-audit-footer.mjs for why it is a build rule rather
     // than a one-off edit of those pages.
-    processor: unified({ rehypePlugins: [rehypeStripAuditFooter, rehypeCallouts, rehypeMermaidClass, [rehypeMermaid, { strategy: 'img-svg', cache: true }]] }),
+    processor: unified({ rehypePlugins: [rehypeStripAuditFooter, rehypeCallouts, ...diagramPlugins] }),
   },
   vite: {
     plugins: [tailwindcss()],

@@ -7,9 +7,10 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
-import { formatMoney, type CartLine } from '@/types/domain';
+import { formatMoney, type CartLine, type Money } from '@/types/domain';
 import {
   listOpenBillsScoped,
   getHeldCartScoped,
@@ -33,7 +34,8 @@ import { listen } from '@/api/tauri';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
-import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS } from './heldCartMergePricing';
+import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
+import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
 import './TableManagementScreen.css';
 
 export interface TableModalState {
@@ -97,6 +99,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const sessionToken = rawToken || '';
   const optionalSettings = useOptionalSettings();
   const storeCurrency = optionalSettings?.settings?.store?.currency || 'IDR';
+  // PAPER-DATE-NOT-STORE-DAY-01: the held-cart bill's date line is the STORE's trading
+  // day in the operator locale (completedSale.ts paperDateLine).
+  const storeTz = useStoreTimezone(sessionToken);
+  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
   const [sections, setSections] = useState<string[]>([]);
@@ -702,20 +708,53 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         parsed = {};
       }
       const cartLines = (Array.isArray(parsed.lines) ? parsed.lines : []) as CartLine[];
-      // ⚠️ No discount / service-charge / tip rows are passed here, and that is a
-      // limitation of this path, not a claim that the cart had none: a held cart
-      // exposes only its stored `total_minor` (ui/src/api/sales.ts HeldCartFull),
-      // so the breakdown that `PosScreen.handlePrintBill` hands over from
-      // usePosState is not available. When it matters, print the bill from the POS
-      // screen, which does pass them.
+      // THE ROWS THE STORED TOTAL WAS BUILT FROM (FLOOR-PLAN-BILL-UNEXPLAINED-TOTAL-01).
+      // A held cart exposes one money field — `total_minor` — so this bill used to print
+      // SUBTOTAL = TOTAL and leave a discounted or service-charged tab looking like a
+      // statement with no arithmetic. The record does carry what it needs: the line
+      // prices, the discount and charge PERCENTS, and (since the writers stamp it) the
+      // exclusive tax that was inside the total. Derive them with the SAME helpers the
+      // POS footer uses, then print a breakdown only when it reconciles to the stored
+      // total to the minor unit; a tab parked by an older build carries no tax stamp, and
+      // there a fabricated tax row would be worse than no rows at all.
+      const currency = full.currency || storeCurrency;
+      const storedTotal: Money = { minor_units: full.total_minor, currency };
+      const settings = readHeldCartPriceSettings(full.cart_data);
+      const linesMinor = cartLines.reduce(
+        (sum, line) => sum + (line.unit_price?.minor_units ?? 0) * (line.qty ?? 0),
+        0,
+      );
+      const linesMoney: Money = { minor_units: linesMinor, currency };
+      const discounted = discountedTotal(linesMoney, settings.discountPercent);
+      const charges = cartChargeAmounts(discounted, settings);
+      const discountMinor = linesMinor - discounted.minor_units;
+      const derivedMinor =
+        discounted.minor_units + charges.serviceChargeMinor + charges.tipMinor + settings.includedTaxMinor;
+      const reconciles = linesMinor > 0 && derivedMinor === full.total_minor;
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
         cartLines,
-        cartCurrency: full.currency || storeCurrency,
-        subtotal: { minor_units: full.total_minor, currency: full.currency || storeCurrency },
-        total: { minor_units: full.total_minor, currency: full.currency || storeCurrency },
+        cartCurrency: currency,
+        subtotal: reconciles ? linesMoney : storedTotal,
+        total: storedTotal,
+        ...(reconciles
+          ? {
+              discount: discountMinor > 0 ? { minor_units: discountMinor, currency } : null,
+              serviceCharge:
+                charges.serviceChargeMinor > 0
+                  ? { minor_units: charges.serviceChargeMinor, currency }
+                  : null,
+              tip: charges.tipMinor > 0 ? { minor_units: charges.tipMinor, currency } : null,
+              taxAmount:
+                settings.includedTaxMinor > 0
+                  ? { minor_units: settings.includedTaxMinor, currency }
+                  : null,
+            }
+          : {}),
         tableNumber: t.name,
         customerName: full.customer_name ?? undefined,
+        storeTz,
+        locale: numLocale,
       });
       await printSalesReceipt(sessionToken, receipt);
       addToast({
@@ -730,7 +769,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     } finally {
       setPrintingBill(false);
     }
-  }, [getTableBill, sessionToken, addToast, l10n, storeCurrency]);
+    // The printed date line reads the store offset and the operator locale.
+  }, [getTableBill, sessionToken, addToast, l10n, storeCurrency, storeTz, numLocale]);
 
   const handleOpenMoveTable = useCallback((t: Table) => {
     const available = activeTableList.filter(
@@ -1088,7 +1128,32 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         if (reservationBill) {
           const resPromise = getHeldCartScoped(sessionToken, reservationBill.id);
-          const resFull = resPromise && typeof resPromise.then === 'function' ? await resPromise.catch(() => null) : null;
+          // A FAILED read is not an empty reservation (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+          // This used to swallow the rejection into null, and null then meant "no
+          // pre-order": the handler parked an EMPTY tab at total 0 and deleted the
+          // reservation, so a party booked for 75.000 of pre-ordered food was seated
+          // against nothing while the toast said they were seated. The move and merge
+          // handlers above refuse on an unreadable record; this one must too, and it
+          // must refuse BEFORE the first write.
+          let reservationUnreadable = false;
+          const resFull =
+            resPromise && typeof resPromise.then === 'function'
+              ? await resPromise.catch(() => {
+                  reservationUnreadable = true;
+                  return null;
+                })
+              : null;
+          if (reservationUnreadable) {
+            addToast({
+              message: l10n.getString('tables-toast-reservation-unreadable'),
+              type: 'error',
+            });
+            // Refresh the plan for the same reason the catch below does: the operator
+            // has just been told the screen could not read the reservation, and the
+            // plan they are looking at may be stale in the same way.
+            await loadTables();
+            return;
+          }
           let resLines: unknown[] = [];
           let resPartySize: number | undefined;
           let resGuestCount: string | undefined;

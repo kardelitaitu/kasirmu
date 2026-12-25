@@ -55,6 +55,24 @@ impl Store<'_> {
         // is always a non-NULL FK string, while keeping the function
         // signature ergonomic (Option<&str> for callers that don't care
         // to specify a location).
+        // STOCK-TRANSFER-SAME-LOCATION-01: a transfer whose two ends are the
+        // same location moves nothing — the send deducts and the receive credits
+        // the same shelf — yet it still produces a numbered document and two
+        // ledger rows, so the stock ledger reports a movement that never
+        // happened. The form lets both pickers resolve to one location, and the
+        // receive path then reconciles a phantom. Refused only when BOTH ends
+        // were named explicitly: the `None`/`None` pair is the legacy default
+        // (canonical location on both sides) that older callers rely on, and
+        // refusing that would be a behaviour change dressed as a guard.
+        if let (Some(source), Some(destination)) = (source_location, destination_location)
+            && source == destination
+        {
+            return Err(CoreError::Validation {
+                field: "destination_location",
+                message: "a transfer must move stock to a different location".into(),
+            });
+        }
+
         let canonical_default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
         let source_loc = source_location.unwrap_or(canonical_default_loc);
         let destination_loc = destination_location.unwrap_or(canonical_default_loc);

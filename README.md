@@ -43,7 +43,7 @@
 | **Merchant hardware CapEx** | **$0** — Bring Your Own Device (BYOD); runs on existing Windows PCs & laptops (Android in dev) |
 | **Monetization model** | Flat-rate SaaS (Free forever, $4.99 Plus, $9.99 Pro, $39.99 Premium); capacity-gated, zero feature hostage-taking |
 | **Sales commission** | **0%** — we never charge a transaction fee or a cut of merchant turnover |
-| **Payment integrations** | Static QRIS on every plan (including Free); dynamic QRIS from Plus; Stripe cards from Pro |
+| **Payment integrations** | Static and dynamic QRIS on every plan (including Free); Midtrans e-wallet/cards from Plus; Stripe cards from Pro |
 | **Network requirement** | **100% offline-capable.** Every transaction, inventory movement, shift, and receipt runs locally |
 | **Core target market** | 64M+ MSMEs across Indonesia and Southeast Asia facing unreliable network infrastructure |
 
@@ -342,7 +342,7 @@ We believe in radical transparency:
 
 ### Prerequisites
 - [Rust](https://rustup.rs/) (1.88+ — `rust-version = "1.88"` in `Cargo.toml`)
-- [Node.js](https://nodejs.org/) (22+ LTS; CI pins **24** through `node-version` at `.github/workflows/dev-ci.yml:224`)
+- [Node.js](https://nodejs.org/) (22+ LTS; local `.nvmrc` and live CI workflows select **26**)
 - OS: **Windows 10/11 (Primary production platform)**; macOS or Linux for development
 
 ### 4-step setup

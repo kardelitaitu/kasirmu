@@ -34,7 +34,7 @@ found two analysis engines and no export path.
 **Where the CSV export lives.** `write_analytics_bundle_csv` at
 `crates/kasirmu-core/src/export/mod.rs:327`, and the report screens' own writer in
 `ui/src/features/reports/csv.ts` (`buildCsv` / `downloadCsv`, called from
-`ui/src/features/reports/CustomReportScreen.tsx:249`). The crate that owns the analysis is not the
+`ui/src/features/reports/CustomReportScreen.tsx:265`). The crate that owns the analysis is not the
 crate that owns the file.
 
 **Also settled: the two engines are live, and this page could not say so before.** The 2026-10-11

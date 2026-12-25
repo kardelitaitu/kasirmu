@@ -1745,6 +1745,21 @@ async fn a_split_tender_records_one_payment_row_per_method() {
         vec![("card".to_string(), 150), ("cash".to_string(), 200)],
         "every tender keeps its own row and its own amount"
     );
+    // ADR-73 D1/D4: the header column carries the MARKER for a split sale, not the
+    // raw `payment_method` arg — the bridge stamps `PaymentKind::Split`'s canonical
+    // word, and the breakdown groups on it (a `cash`/`card` header would file the
+    // sale under one rail it only partially used).
+    let stored_header: String = db
+        .query_row(
+            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
+            rusqlite::params![sale.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_header, "split",
+        "a split sale's header is the marker, not the first tender's rail"
+    );
 }
 
 #[tokio::test]

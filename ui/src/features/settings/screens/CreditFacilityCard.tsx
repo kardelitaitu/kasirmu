@@ -77,6 +77,12 @@ export function CreditFacilityCard() {
   /** The ceiling as the operator typed it. Parsed on save, never on change. */
   const [limitInput, setLimitInput] = useState('0');
   const [currency, setCurrency] = useState('IDR');
+  // CREDIT-CEILING-UNKNOWN-CURRENCY-01. The ceiling is typed in MAJOR units and
+  // converted with this currency's exponent, so an unread currency is not a
+  // cosmetic gap: the same typed figure stored against the wrong exponent is a
+  // ceiling 10^n too small (or too large). When the read fails the field is
+  // withdrawn and the save is refused BY NAME rather than guessed at.
+  const [currencyUnreadable, setCurrencyUnreadable] = useState(false);
 
   // The exponent depends on the store currency, so it is read rather than
   // assumed. A wrong exponent scales every ceiling by 10^n, and the failure
@@ -87,11 +93,15 @@ export function CreditFacilityCard() {
     void (async () => {
       try {
         const code = await getDefaultCurrencyScoped(sessionToken);
-        if (!cancelled && code) setCurrency(code);
+        if (cancelled || !code) return;
+        setCurrency(code);
+        setCurrencyUnreadable(false);
       } catch {
-        // A failed currency read is not fatal: the card still renders and the
-        // exponent falls back to the 2-decimal default. Recorded rather than
-        // silently swallowed so a later reader knows the branch is reachable.
+        // NOT a silent fallback to a default exponent: 'IDR' (exp 0) is only the
+        // state's initial value, and keeping it here would scale a USD store's
+        // ceiling by 100. The whole point of the flag is that no exponent is
+        // guessed -- the field is withdrawn below and the save refuses.
+        if (!cancelled) setCurrencyUnreadable(true);
       }
     })();
     return () => { cancelled = true; };
@@ -123,6 +133,10 @@ export function CreditFacilityCard() {
 
   const handleSave = useCallback(async () => {
     if (!sessionToken) return;
+    if (currencyUnreadable) {
+      setSaveError(requiredLocalized(l10n, 'settings-credit-error-currency'));
+      return;
+    }
     // `parseMoneyInput` returns null for anything that is not a plain decimal
     // literal, and null must NEVER become zero — a typo would silently remove
     // the ceiling. Refuse the save instead.
@@ -160,7 +174,7 @@ export function CreditFacilityCard() {
       savingRef.current = false;
       setSaving(false);
     }
-  }, [sessionToken, enabled, reminderHours, limitInput, currency, l10n]);
+  }, [sessionToken, enabled, reminderHours, limitInput, currency, currencyUnreadable, l10n]);
 
   if (loading) {
     return (
@@ -239,7 +253,24 @@ export function CreditFacilityCard() {
             onChange={(e) => { setLimitInput(e.target.value); setSaved(false); }}
             aria-label={requiredLocalized(l10n, 'settings-credit-limit-label')}
             autoComplete="off"
+            disabled={currencyUnreadable}
           />
+          {currencyUnreadable ? (
+            <span className="credit-hint" data-testid="credit-currency-unknown">
+              <Localized id="settings-credit-currency-unknown">
+                <span>The store currency could not be read, so no ceiling can be entered.</span>
+              </Localized>
+            </span>
+          ) : (
+            // The field names the unit it is entered in. Without this the number
+            // is indistinguishable from a raw minor-unit count -- the class the
+            // bundle editor and the promotions form were each fixed for.
+            <span className="credit-hint" data-testid="credit-limit-currency">
+              <Localized id="settings-credit-limit-currency" vars={{ currency }}>
+                <span>Entered in {currency}</span>
+              </Localized>
+            </span>
+          )}
         </label>
 
         <label className="credit-field">

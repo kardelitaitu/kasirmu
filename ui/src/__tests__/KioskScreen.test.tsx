@@ -731,3 +731,155 @@ describe('KioskScreen', () => {
     expect(screen.getByText(/RCP-QRIS-202/)).toBeInTheDocument();
   });
 });
+
+describe('KioskScreen — a double-tapped Pay places one order', () => {
+  it('opens one sale when Pay is tapped twice', async () => {
+    // KIOSK-DOUBLE-ORDER-01. `processOrder` starts with
+    // `if (processingOrder || cart.length === 0) return;` and the Pay button with
+    // `disabled={processingOrder}` -- both React state, so both are one render behind.
+    // Two taps dispatched inside that window run the whole flow twice: a SECOND
+    // startSaleScoped -> a second cart -> a second completeSaleScoped -> two sales,
+    // two stock deductions, two kitchen tickets for one customer order. The kiosk
+    // shows only the last success screen, and nothing on it ever says 'two'.
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    let release: (v: unknown) => void = () => {};
+    const held = new Promise((resolve) => { release = resolve; });
+    mockStartSaleScoped.mockImplementation(() => held);
+
+    await renderKiosk(kioskFtl);
+    await waitFor(() => {
+      expect(screen.getByText('Indomie Goreng')).toBeInTheDocument();
+    });
+
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => {
+      expect(screen.getByText('Pay')).toBeInTheDocument();
+    });
+
+    const pay = screen.getByRole('button', { name: /^pay$/i });
+    await act(async () => {
+      fireEvent.click(pay);
+      // The attribute React set is not authoritative for a live double tap.
+      pay.removeAttribute('disabled');
+      fireEvent.click(pay);
+    });
+
+    await waitFor(() => {
+      expect(mockStartSaleScoped.mock.calls.length).toBeGreaterThan(0);
+    });
+    expect(
+      mockStartSaleScoped.mock.calls.length,
+      'a second tap started a second sale for the same order',
+    ).toBe(1);
+
+    release({ cartId: 'cart-kiosk-101' });
+  });
+});
+
+describe('KioskScreen — the checkout carries an attempt id', () => {
+  it('stamps completeSaleScoped with an attempt id', async () => {
+    // KIOSK-NO-ATTEMPT-ID-01. `complete_sale_scoped` dedupes on `attemptId`
+    // (CompleteSaleScopedArgs.attemptId, ui/src/api/sales.ts:443-445): a retry that
+    // reuses the id replays the sale it already rang up, a fresh id rings up a
+    // SECOND one. The kiosk sent none, so an order retried after a lost response
+    // (the classic kiosk case: the customer tapped, the screen errored, they tapped
+    // again) created two sales for one payment.
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    mockStartSaleScoped.mockResolvedValue({ cartId: 'cart-kiosk-201' });
+    mockCompleteSaleScoped.mockResolvedValue({
+      saleId: 'sale-kiosk-201',
+      receiptNumber: 'RCP-2026-201',
+      lineCount: 1,
+      total: { minor_units: 3500, currency: 'IDR' },
+    });
+
+    await renderKiosk(kioskFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => expect(screen.getByText('Pay')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /^pay$/i }));
+
+    await waitFor(() => expect(mockCompleteSaleScoped).toHaveBeenCalled());
+    const args = mockCompleteSaleScoped.mock.calls[0]?.[1] as { attemptId?: string };
+    expect(args.attemptId, 'the checkout sent no attempt id, so a retry cannot replay it').toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    );
+  });
+
+  it('reuses the same attempt id when the order is retried', async () => {
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    mockStartSaleScoped.mockResolvedValue({ cartId: 'cart-kiosk-202' });
+    mockCompleteSaleScoped
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValue({
+        saleId: 'sale-kiosk-202',
+        receiptNumber: 'RCP-2026-202',
+        lineCount: 1,
+        total: { minor_units: 3500, currency: 'IDR' },
+      });
+
+    await renderKiosk(kioskFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => expect(screen.getByText('Pay')).toBeInTheDocument());
+
+    await userEvent.click(screen.getByRole('button', { name: /^pay$/i }));
+    await waitFor(() => expect(mockCompleteSaleScoped).toHaveBeenCalledTimes(1));
+    // The cart survives a failed checkout, so the customer taps Pay again.
+    await waitFor(() => expect(screen.getByRole('button', { name: /^pay$/i })).not.toBeDisabled());
+    await userEvent.click(screen.getByRole('button', { name: /^pay$/i }));
+    await waitFor(() => expect(mockCompleteSaleScoped).toHaveBeenCalledTimes(2));
+
+    const first = mockCompleteSaleScoped.mock.calls[0]?.[1] as { attemptId?: string };
+    const second = mockCompleteSaleScoped.mock.calls[1]?.[1] as { attemptId?: string };
+    expect(second.attemptId, 'the retry sent no attempt id either').toBeTruthy();
+    expect(second.attemptId, 'a retry minted a new attempt id, so it rang up a second sale').toBe(
+      first.attemptId,
+    );
+  });
+
+  it('mints a new attempt id for the next customer', async () => {
+    // The other half of KIOSK-NO-ATTEMPT-ID-01: a retry must replay, but a SECOND
+    // order must never be mistaken for one — a shared id across customers would let
+    // the backend answer a brand-new order with the previous sale.
+    mockListProducts.mockResolvedValue(sampleProducts);
+    mockListCategories.mockResolvedValue(sampleCategories);
+    mockStartSaleScoped.mockResolvedValue({ cartId: 'cart-kiosk-301' });
+    mockCompleteSaleScoped.mockResolvedValue({
+      saleId: 'sale-kiosk-301',
+      receiptNumber: 'RCP-2026-301',
+      lineCount: 1,
+      total: { minor_units: 3500, currency: 'IDR' },
+    });
+
+    await renderKiosk(kioskFtl);
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => expect(screen.getByText('Pay')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /^pay$/i }));
+    await waitFor(() => expect(mockCompleteSaleScoped).toHaveBeenCalledTimes(1));
+
+    // The success screen's Done ends the session, then the next customer starts.
+    await userEvent.click(screen.getByRole('button', { name: /done/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /kiosk attract/i })).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /kiosk attract/i }));
+    await waitFor(() => expect(screen.getByText('Indomie Goreng')).toBeInTheDocument());
+    await userEvent.click(screen.getByText('Indomie Goreng'));
+    await userEvent.click(screen.getByText('Checkout'));
+    await waitFor(() => expect(screen.getByText('Pay')).toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: /^pay$/i }));
+    await waitFor(() => expect(mockCompleteSaleScoped).toHaveBeenCalledTimes(2));
+
+    const first = mockCompleteSaleScoped.mock.calls[0]?.[1] as { attemptId?: string };
+    const second = mockCompleteSaleScoped.mock.calls[1]?.[1] as { attemptId?: string };
+    expect(first.attemptId).toBeTruthy();
+    expect(second.attemptId, 'the next customer replayed the previous sale').not.toBe(first.attemptId);
+  });
+});

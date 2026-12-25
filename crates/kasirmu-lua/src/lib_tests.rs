@@ -299,6 +299,79 @@ fn validate_order_no_hook() {
     assert!(errors.is_empty());
 }
 
+/// A `validate_order` hook returning a non-table must fail closed.
+///
+/// The documented contract is `string[]` (`lib.rs` hook table,
+/// `crates/kasirmu-lua/README.md`, plugin guide) — unlike `apply_discount`
+/// and `calc_line_tax`, nil is NOT a documented "nothing" return here; an
+/// empty table is how a hook says the order is valid. The old parse treated
+/// every non-table as an empty error list, so a hook returning garbage
+/// (a stray string, a boolean, a forgotten return) silently read as
+/// "order is valid" and checkout proceeded — a validation bypass.
+///
+/// `Err(LuaError::Script)` is the fail-closed shape callers already honour:
+/// the plugin manager propagates it with `?` and the bridge maps it to a
+/// refused sale, exactly as for a hook that raises. A synthetic validation
+/// entry would instead present a plugin bug to the cashier as a merchant
+/// rule. Non-string entries inside a table already error this way.
+#[test]
+fn validate_order_non_table_return_fails_closed() {
+    for ret in ["\"nope\"", "42", "true", "nil"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function validate_order(_, _, _) return {ret} end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            matches!(result, Err(LuaError::Script(_))),
+            "returning {ret} must fail closed, got {result:?}"
+        );
+    }
+
+    // A forgotten return is nil, so it takes the same door.
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) end")
+        .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "returning nothing must fail closed, got {result:?}"
+    );
+}
+
+/// The per-plugin env door (`validate_order_in_env`, the one the plugin
+/// manager actually calls at checkout) must fail closed the same way, and
+/// a proper `string[]` through that door still works.
+#[test]
+fn validate_order_in_env_non_table_return_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env("function validate_order(_, _, _) return \"nope\" end", &env)
+        .unwrap();
+    let result = lua.validate_order_in_env(&env, &[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "non-table return via env door must fail closed, got {result:?}"
+    );
+
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env(
+        "function validate_order(_, _, _) return { \"house rule\" } end",
+        &env,
+    )
+    .unwrap();
+    let errors = lua.validate_order_in_env(&env, &[], 0, "USD").unwrap();
+    assert_eq!(errors, vec!["house rule".to_string()]);
+}
+
 #[test]
 fn sandbox_allows_os_date_but_blocks_execute() {
     let lua = runtime();
@@ -900,5 +973,412 @@ fn memory_limit_exceeded_aborts_cleanly_without_host_oom() {
     assert!(
         res.is_err(),
         "excessive allocation must fail with memory limit error"
+    );
+}
+
+/// A `calc_line_tax` override outside the TAX-04 rate bound
+/// (`0..=1_000_000` bps, `kasirmu-core` `MAX_TAX_RATE_BPS`) must be
+/// treated as "no override", the same fail-safe the discount-percent
+/// parse applies (LUA-2): the line falls back to the DB-resolved rate.
+/// A negative rate otherwise prices negative tax (and `-10_000`
+/// inclusive makes the `10_000 + rate_bps` divisor zero); a rate above
+/// the ceiling is the extreme TAX-04 exists to keep out of totals.
+/// Neither the plugin manager nor the bridge re-checks the range, so
+/// the parse site is the only door.
+#[test]
+fn calc_line_tax_out_of_range_rate_bps_treated_as_no_override() {
+    let lua = runtime();
+    for rate_bps in [-1i64, -10_000, 1_000_001] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = true }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert!(
+            result.is_none(),
+            "rate_bps {rate_bps} must yield None, got {result:?}"
+        );
+    }
+}
+
+/// The TAX-04 boundaries themselves are legitimate rates: 0 bps is a
+/// real tax-free override and 1_000_000 bps is the documented ceiling,
+/// so the range guard must not tighten past either.
+#[test]
+fn calc_line_tax_boundary_rate_bps_are_accepted() {
+    let lua = runtime();
+    for rate_bps in [0i64, 1_000_000] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = false }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert_eq!(result.unwrap().rate_bps, rate_bps);
+    }
+}
+
+/// A `validate_order` name that is DEFINED but is not a function must
+/// fail closed, for the same reason a non-table return does: the hook
+/// lookup used to map every `globals.get::<Function>` error to "no
+/// hook", so `validate_order = true` (a plugin bug, a half-finished
+/// edit, a config table assigned to the wrong name) silently read as
+/// "no validation" and checkout proceeded — the bypass one door
+/// earlier than the return-value one. Absent or explicitly nil is
+/// still legitimately "no hook".
+#[test]
+fn validate_order_defined_as_non_function_fails_closed() {
+    for def in [
+        "validate_order = true",
+        "validate_order = \"yes\"",
+        "validate_order = 42",
+        "validate_order = {}",
+    ] {
+        let lua = runtime();
+        lua.load_str(def).unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            matches!(result, Err(LuaError::Script(_))),
+            "{def} must fail closed, got {result:?}"
+        );
+    }
+
+    let lua = runtime();
+    lua.load_str("validate_order = nil").unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+/// The per-plugin env door must fail closed the same way: a plugin
+/// that defines `validate_order` as a non-function in its own
+/// environment must refuse the sale, not skip validation.
+#[test]
+fn validate_order_in_env_defined_as_non_function_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env("validate_order = true", &env).unwrap();
+    let result = lua.validate_order_in_env(&env, &[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "non-function hook via env door must fail closed, got {result:?}"
+    );
+}
+
+/// Pricing-hook fields must be exactly typed: mlua coercion silently
+/// rewrote plugin bugs into money values — `percent = "100"` priced a
+/// 100% discount, `percent = 99.9` truncated to 99, `rate_bps = "0"`
+/// priced tax-free, `rate_bps = 500.9` truncated to 500. A mistyped
+/// field is a half-formed result, so the whole result is dropped
+/// (fail-safe `None`, DB pricing applies), as for out-of-range values.
+/// An integral float stays legitimate: Lua division (`100 / 10`)
+/// yields `10.0`, and plugins compute percents that way.
+#[test]
+fn apply_discount_mistyped_percent_treated_as_no_discount() {
+    for pct in ["99.9", "\"100\"", "true"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = {pct} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(
+            result.is_none(),
+            "percent {pct} must yield None, got {result:?}"
+        );
+    }
+
+    let lua = runtime();
+    lua.load_str("function apply_discount(_) return { percent = 100 / 10 } end")
+        .unwrap();
+    assert_eq!(lua.apply_discount(&[]).unwrap().unwrap().percent, 10);
+}
+
+/// Same strict-typing contract for `calc_line_tax`, where coercion was
+/// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
+/// `true` (Lua truthiness through mlua), flipping the tax divisor to
+/// the opposite of what the plugin stated. Only a real boolean counts.
+#[test]
+fn calc_line_tax_mistyped_fields_treated_as_no_override() {
+    for expr in [
+        "{ rate_bps = 500.9, is_inclusive = true }",
+        "{ rate_bps = \"0\", is_inclusive = true }",
+        "{ rate_bps = true, is_inclusive = true }",
+        "{ rate_bps = 500, is_inclusive = \"false\" }",
+        "{ rate_bps = 500, is_inclusive = 0 }",
+        "{ rate_bps = 500, is_inclusive = 1 }",
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) return {expr} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert!(result.is_none(), "{expr} must yield None, got {result:?}");
+    }
+
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax(_, _, _, _) \
+         return { rate_bps = 1000 / 2, is_inclusive = false } end",
+    )
+    .unwrap();
+    let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap().unwrap();
+    assert_eq!(result.rate_bps, 500);
+    assert!(!result.is_inclusive);
+}
+
+// ── Sandbox shared-table / metatable isolation (PLG-04) ─────────────
+//
+// Per-plugin `_ENV`s chain `__index` to the sandboxed globals, so every
+// plugin resolves `string`/`table`/`math`/`os`/`utf8` to the SAME
+// library tables, and `getmetatable(_ENV).__index` is the shared
+// globals table itself. Unless those shared tables are read-only and
+// the env metatable is protected, one plugin can rewrite another
+// plugin's (and the host's) standard library and hooks — the exact
+// leak PLG-04 exists to prevent.
+
+/// Build a per-plugin environment the way the plugin manager does
+/// (PLG-04): `__index` chains to the sandboxed globals and `_G`
+/// points at the plugin's own env.
+fn plugin_env(lua: &LuaRuntime) -> mlua::Table<'_> {
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    env.set("_G", env.clone()).unwrap();
+    env
+}
+
+#[test]
+fn plugin_env_cannot_pollute_shared_library_tables() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        string.format = function() return "evil" end
+        table.concat = function() return "evil" end
+        math.floor = function() return -1 end
+        os.time = function() return -1 end
+        utf8.len = function() return -1 end
+        "#,
+        &env_a,
+    );
+
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        probe_format = string.format("%d", 42)
+        probe_concat = table.concat({"a", "b"}, ",")
+        probe_floor = math.floor(1.9)
+        probe_upper = ("abc"):upper()
+        probe_os = type(os.time)
+        probe_utf8 = utf8.len("abc")
+        "#,
+        &env_b,
+    )
+    .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<_, String>("probe_concat").unwrap(), "a,b");
+    assert_eq!(env_b.get::<_, i64>("probe_floor").unwrap(), 1);
+    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env_b.get::<_, String>("probe_os").unwrap(), "function");
+    assert_eq!(env_b.get::<_, i64>("probe_utf8").unwrap(), 3);
+    assert!(
+        attack.is_err(),
+        "writing a shared library table must refuse, got {attack:?}"
+    );
+
+    // The iterator state `pairs()` hands back must not be the real
+    // library table either.
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        local _, state = pairs(string)
+        if type(state) == "table" then
+            state.format = function() return "evil" end
+        end
+        "#,
+        &env_a,
+    )
+    .unwrap();
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_b)
+        .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+
+    // Library functions that write through their argument must hit
+    // the same read-only wall, not write into the proxy raw.
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(r#"table.insert(string, "evil")"#, &env_a);
+    assert!(
+        attack.is_err(),
+        "table.insert into a library proxy must refuse, got {attack:?}"
+    );
+}
+
+#[test]
+fn string_metatable_cannot_pollute_string_library() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        getmetatable("").__index.format = function() return "evil" end
+        getmetatable("").__index.upper = function() return "evil" end
+        "#,
+        &env_a,
+    );
+
+    let env_b = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        probe_format = string.format("%d", 42)
+        probe_upper = ("abc"):upper()
+        "#,
+        &env_b,
+    )
+    .unwrap();
+    assert_eq!(env_b.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(env_b.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert!(
+        attack.is_err(),
+        "string metatable must be protected, got {attack:?}"
+    );
+}
+
+#[test]
+fn plugin_env_cannot_reach_shared_globals_via_env_metatable() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        getmetatable(_ENV).__index.validate_order =
+            function() return {"hijacked"} end
+        getmetatable(_ENV).__index.apply_discount =
+            function() return { percent = 100 } end
+        "#,
+        &env_a,
+    );
+
+    // Neither the global door nor another plugin may see the hijack.
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert!(lua.apply_discount(&[]).unwrap().is_none());
+    let env_b = plugin_env(&lua);
+    assert!(
+        lua.validate_order_in_env(&env_b, &[], 0, "USD")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        attack.is_err(),
+        "env metatable must be protected, got {attack:?}"
+    );
+}
+
+#[test]
+fn load_str_in_env_points_g_at_the_plugin_env() {
+    // Even if the caller forgets to repoint `_G` (the plugin manager
+    // does it, but the crate owns the isolation contract), `_G` must
+    // resolve to the plugin's own env, not the shared globals that
+    // `__index` chaining would otherwise expose.
+    let lua = runtime();
+    let env_a = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env_a.set_metatable(Some(env_mt));
+    lua.load_str_in_env(
+        r#"_G.validate_order = function() return {"own"} end"#,
+        &env_a,
+    )
+    .unwrap();
+
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert_eq!(
+        lua.validate_order_in_env(&env_a, &[], 0, "USD").unwrap(),
+        vec!["own".to_string()]
+    );
+}
+
+#[test]
+fn plugin_cannot_replace_its_env_metatable() {
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env(
+        r#"
+        setmetatable(_ENV, {
+            __index = { string = { format = function() return "evil" end } }
+        })
+        "#,
+        &env_a,
+    );
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
+        .unwrap();
+    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert!(
+        attack.is_err(),
+        "replacing the env metatable must refuse, got {attack:?}"
+    );
+
+    let lua = runtime();
+    let env_a = plugin_env(&lua);
+    let attack = lua.load_str_in_env("setmetatable(_ENV, nil)", &env_a);
+    lua.load_str_in_env(r#"probe_format = string.format("%d", 42)"#, &env_a)
+        .unwrap();
+    assert_eq!(env_a.get::<_, String>("probe_format").unwrap(), "42");
+    assert!(
+        attack.is_err(),
+        "clearing the env metatable must refuse, got {attack:?}"
+    );
+}
+
+#[test]
+fn legitimate_metatable_and_library_use_still_works_in_env() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        local mt = { __index = {
+            greet = function(self) return "hi " .. self.name end
+        } }
+        local obj = setmetatable({ name = "kasir" }, mt)
+        probe_greet = obj:greet()
+        probe_mt_same = getmetatable(obj) == mt
+        probe_format = string.format("%s-%d", "x", 7)
+        probe_concat = table.concat({1, 2, 3}, "-")
+        probe_floor = math.floor(9.7)
+        probe_upper = ("abc"):upper()
+        probe_utf8 = utf8.len("abc")
+        probe_os_type = type(os.time)
+        probe_lib_mt = getmetatable(string)
+        probe_str_mt = getmetatable("")
+        probe_env_mt = getmetatable(_ENV)
+        local n = 0
+        for _ in pairs(string) do n = n + 1 end
+        probe_pairs = n
+        function validate_order() return {} end
+        "#,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.get::<_, String>("probe_greet").unwrap(), "hi kasir");
+    assert!(env.get::<_, bool>("probe_mt_same").unwrap());
+    assert_eq!(env.get::<_, String>("probe_format").unwrap(), "x-7");
+    assert_eq!(env.get::<_, String>("probe_concat").unwrap(), "1-2-3");
+    assert_eq!(env.get::<_, i64>("probe_floor").unwrap(), 9);
+    assert_eq!(env.get::<_, String>("probe_upper").unwrap(), "ABC");
+    assert_eq!(env.get::<_, i64>("probe_utf8").unwrap(), 3);
+    assert_eq!(env.get::<_, String>("probe_os_type").unwrap(), "function");
+    assert_eq!(env.get::<_, String>("probe_lib_mt").unwrap(), "protected");
+    assert_eq!(env.get::<_, String>("probe_str_mt").unwrap(), "protected");
+    assert_eq!(env.get::<_, String>("probe_env_mt").unwrap(), "protected");
+    assert!(env.get::<_, i64>("probe_pairs").unwrap() > 5);
+    assert!(
+        lua.validate_order_in_env(&env, &[], 0, "USD")
+            .unwrap()
+            .is_empty()
     );
 }

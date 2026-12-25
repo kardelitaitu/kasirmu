@@ -5,8 +5,8 @@
  * shell: `./useGatewayQr` owns the manual (cashier-asserted) dialog state and
  * both its ends, `./useAutoQr` owns the dynamic Midtrans charge, and the shared
  * gateway front/tail halves those two call stay in PaymentModal because three
- * tenders share them. What lived here was the two buttons plus the Free->Plus
- * notice, and nothing else — no state, no effect, no memo.
+ * tenders share them. What lived here was the two buttons plus the
+ * unavailable notice, and nothing else — no state, no effect, no memo.
  *
  * The gate is passed IN rather than read from `useSubscription()` here so the
  * shell keeps a single caps read for the whole modal; `qrisAllowed` is the
@@ -39,7 +39,7 @@ export interface QrisTenderPanelProps {
   onDynamicQrPay: () => void;
 }
 
-/** The QRIS method panel: the Plus+ upgrade gate, or its two tender buttons. */
+/** The QRIS method panel: the unavailable gate, or its two tender buttons. */
 export default function QrisTenderPanel({
   qrisAllowed,
   locale,
@@ -51,8 +51,9 @@ export default function QrisTenderPanel({
   const { l10n } = useLocalization();
 
   if (!qrisAllowed) {
-    // C2.2: QRIS setup gate (Free→Plus trigger) — show the
-    // upgrade prompt instead of the QR generation UI.
+    // C2.2: QRIS unavailable gate (lifecycle/server policy; dynamic QRIS
+    // itself is included on every tier) — show the notice instead of the
+    // QR generation UI.
     return (
       <div className="payment-qris-upgrade" role="note">
         <p>{l10n.getString('payment-qris-upgrade-required')}</p>

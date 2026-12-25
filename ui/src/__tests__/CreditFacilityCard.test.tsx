@@ -189,3 +189,41 @@ describe('CreditFacilityCard', () => {
     });
   });
 });
+
+describe('CreditFacilityCard — the ceiling names its currency', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getCredit.mockResolvedValue(IDR_SETTINGS);
+    mocks.setCredit.mockResolvedValue(undefined);
+    mocks.getCurrency.mockResolvedValue('IDR');
+  });
+
+  it('withdraws the ceiling and refuses the save when the currency never answers', async () => {
+    // CREDIT-CEILING-UNKNOWN-CURRENCY-01. The ceiling is a typed MAJOR amount
+    // converted with the store currency's exponent. When the read failed, the
+    // state's initial 'IDR' (exp 0) was used silently, so a USD store rendered
+    // 500000 for $5,000.00 and typed figures saved 100x small. The comment
+    // claimed a "2-decimal default" that the code never applied.
+    mocks.getCurrency.mockRejectedValue(new Error('ipc down'));
+    render();
+    await waitFor(() => expect(mocks.getCredit).toHaveBeenCalled());
+
+    const limit = (await screen.findByDisplayValue('500000')) as HTMLInputElement;
+    expect(limit.disabled).toBe(true);
+    expect(screen.getByTestId('credit-currency-unknown')).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: /save credit settings/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/currency/i);
+    });
+    expect(mocks.setCredit).not.toHaveBeenCalled();
+  });
+
+  it('names the currency the ceiling is entered in', async () => {
+    mocks.getCurrency.mockResolvedValue('USD');
+    render();
+    await waitFor(() => {
+      expect(screen.getByTestId('credit-limit-currency').textContent).toContain('USD');
+    });
+  });
+});

@@ -2187,6 +2187,53 @@ fn kasirpkg_import_refuses_an_unmigrated_store_with_an_explicit_message() {
         .expect("dry-run must stay a package read even against an unmigrated store");
 }
 
+// CLI-FOREIGN-SETTINGS-TABLE-01: a foreign SQLite file with a table named
+// `settings` passed the old settings-only schema probe and the import then
+// failed on a role lookup (`no such table: roles`) instead of naming the
+// missing schema. The guard now requires every core store table.
+#[test]
+fn kasirpkg_import_refuses_a_foreign_settings_table_store() {
+    let (path, _dir) = package_for(&first_import_payload());
+    let target = kasirmu_test_support::tempdir();
+    let db_path = target.path().join("foreign.db");
+    let conn = Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO settings VALUES ('store.name', 'Other App');
+         CREATE TABLE unrelated (a INTEGER);",
+    )
+    .unwrap();
+
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a foreign settings-table store must be refused before the transaction");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a migrated kasir.mu store")
+            && rendered.contains("missing core table(s)"),
+        "the refusal must name the incomplete schema: {rendered}"
+    );
+    assert!(
+        !rendered.contains("no such table: roles"),
+        "the raw role SQL chain must not be the message: {rendered}"
+    );
+    let kasir_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('products','categories','roles')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kasir_tables, 0, "the refused import must write nothing");
+    let name: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App", "the foreign settings row is untouched");
+}
+
 // CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01: a store created by `kasir migrate`
 // alone has the schema but an EMPTY roles table, so `require_migrated_store`
 // passed and the import then aborted INSIDE the transaction with "the import

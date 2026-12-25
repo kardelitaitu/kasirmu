@@ -74,6 +74,7 @@ import {
   pctOfPeak,
   periodDelta,
   periodDeltaByCurrency,
+  comparableSingleCurrency,
   previousRange,
   rangeForGranularity,
   seriesDelta,
@@ -88,6 +89,7 @@ import {
   monthDayIntensities,
   yearlyWeekIntensities,
 } from '@/features/analytics/analytics-data';
+
 
 describe('rangeForGranularity — inclusive date windows', () => {
   it('daily spans the current week (Monday-first) ending today', () => {
@@ -1081,5 +1083,43 @@ describe('periodDeltaByCurrency', () => {
 
   it('does not compare a legacy aggregate against a named currency', () => {
     expect(periodDeltaByCurrency([{}], [{ currency: 'IDR' }], 100, 50)).toBeNull();
+  });
+});
+
+describe('comparableSingleCurrency', () => {
+  const rev = (currency: string, minor: number) => ({ currency, total_minor: minor });
+  const pick = (t: { total_minor: number }) => t.total_minor;
+
+  it('compares two single-currency periods in the same currency', () => {
+    expect(comparableSingleCurrency([rev('USD', 100)], [rev('USD', 50)], pick)).toEqual({
+      currency: 'USD',
+      current: 100,
+      previous: 50,
+    });
+  });
+
+  it('refuses when the previous period mixes currencies', () => {
+    // The defect: USD 100 today vs USD 50 + IDR 500,000 yesterday became "▼ 98.0%".
+    expect(
+      comparableSingleCurrency([rev('USD', 100)], [rev('USD', 50), rev('IDR', 500_000)], pick),
+    ).toBeNull();
+  });
+
+  it('refuses when the two single-currency periods use different codes', () => {
+    expect(comparableSingleCurrency([rev('USD', 100)], [rev('IDR', 500_000)], pick)).toBeNull();
+  });
+
+  it('keeps an empty previous period comparable so a new metric can say "New"', () => {
+    expect(comparableSingleCurrency([rev('USD', 100)], [], pick)).toEqual({
+      currency: 'USD',
+      current: 100,
+      previous: 0,
+    });
+  });
+
+  it('refuses when the current period mixes currencies', () => {
+    expect(
+      comparableSingleCurrency([rev('USD', 100), rev('IDR', 5)], [rev('USD', 50)], pick),
+    ).toBeNull();
   });
 });

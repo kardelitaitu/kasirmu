@@ -7,6 +7,8 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useExitAnimation } from '@/hooks/useExitAnimation';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
+import { useStoreTimezone } from '@/hooks/useStoreTimezone';
+import { formatStoreTimestamp } from '@/features/sales/eodReportRows';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { transactionTypeLabel } from './transactionTypeLabel';
 import {
@@ -31,8 +33,13 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
   l10nRef.current = l10n;
   // Date/number formatting follows the active Fluent locale.
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  // INVENTORY-STAMPS-DEVICE-ZONE-01: a stock count and an inventory cash movement
+  // are STORE events, so their stamps follow the store calendar (the same rule
+  // rounds 95/96/114 applied to sales, shifts and the EOD sheet). Unknown zone is
+  // UTC, never this machine's.
   const { session } = useAuth();
   const { sessionToken } = useWorkspace();
+  const storeTz = useStoreTimezone(sessionToken);
   const { addToast } = useToast();
 
   const [activeShift, setActiveShift] = useState<InventoryShift | null>(null);
@@ -324,7 +331,7 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
                     <span className="summary-item-type">
                       {transactionTypeLabel(l10n, tx.type)}
                     </span>
-                    <span>{new Date(tx.created_at).toLocaleTimeString(numLocale)}</span>
+                    <span>{formatStoreTimestamp(tx.created_at, storeTz, numLocale, { hour: '2-digit', minute: '2-digit' })}</span>
                   </li>
                 ))
               ) : (

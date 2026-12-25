@@ -112,6 +112,113 @@ fn tender_with_colliding_keys(total: i64) -> Vec<crate::PaymentSplitArg> {
     vec![mk(half), mk(total - half)]
 }
 
+// ── Split marker vs the rail surface ─────────────────────────────
+
+/// The UI writes the header `payment_method` as the MARKER "split" whenever a sale
+/// is split across rails (the payment modal's `storedMethod`), and the per-rail
+/// truth lives in `payment_splits`. The checkout's rail re-validation walked BOTH
+/// the header and every split row, so a site with a configured rail surface
+/// refused the marker itself ("split" is not a rail) — every split sale at a
+/// market-configured store. This pins that the marker validates the SPLITS.
+#[test]
+fn split_sale_is_not_refused_when_the_site_configures_rails() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-RAIL-SKU");
+    conn.execute(
+        "INSERT OR IGNORE INTO legal_entities (id, tenant_id, name, legal_name,
+                registration_number, tax_id, status, country_code, locale,
+                timezone, currency, created_at, updated_at)
+         VALUES ('ent-split', 'default', 'ent-split', '', '', '', 'active', 'ID', '', '', '',
+                 '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    // A provisioned store has a `locations` row for the canonical default id
+    // (fresh_db seeds only the legacy 'default' row), and the market link lives
+    // on that row — without it the surface lookup answers "no location".
+    conn.execute(
+        "INSERT OR IGNORE INTO locations (id, name, legal_entity_id, currency, timezone, locale)
+         VALUES (?1, 'Split Probe', 'ent-split', 'IDR', 'UTC', '')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE locations SET legal_entity_id = 'ent-split' WHERE id = ?1",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    s.replace_local_payment_methods(
+        "legal_entity",
+        "ent-split",
+        &[crate::db::payment_methods::NewPaymentRail {
+            rail_code: "cash".into(),
+            label: "Cash".into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        }],
+        "2026-12-24T00:00:00.000Z",
+    )
+    .unwrap();
+
+    let mut sale = single_line_sale("SPLIT-RAIL-SKU", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let outcome = s.complete_sale_deduction(&sale, None, &tender(1000), "cashier-1", None);
+    assert!(
+        outcome.is_ok(),
+        "the header carries the split MARKER; the splits carry the rails: {:?}",
+        outcome.err()
+    );
+}
+
+/// The exemption above is narrow: a header that says "split" with NO split rows is
+/// not a split sale, and the marker must not become a free pass through the rail
+/// surface. The site offers `cash` only, so an unsplit "split" header is refused.
+#[test]
+fn a_split_marker_without_splits_is_still_refused_by_the_rail_surface() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-RAIL-SKU-2");
+    conn.execute(
+        "INSERT OR IGNORE INTO legal_entities (id, tenant_id, name, legal_name,
+                registration_number, tax_id, status, country_code, locale,
+                timezone, currency, created_at, updated_at)
+         VALUES ('ent-split-2', 'default', 'ent-split-2', '', '', '', 'active', 'ID', '', '', '',
+                 '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO locations (id, name, legal_entity_id, currency, timezone, locale)
+         VALUES (?1, 'Split Probe 2', 'ent-split-2', 'IDR', 'UTC', '')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    s.replace_local_payment_methods(
+        "legal_entity",
+        "ent-split-2",
+        &[crate::db::payment_methods::NewPaymentRail {
+            rail_code: "cash".into(),
+            label: "Cash".into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        }],
+        "2026-12-24T00:00:00.000Z",
+    )
+    .unwrap();
+
+    let mut sale = single_line_sale("SPLIT-RAIL-SKU-2", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_deduction(&sale, None, &[], "cashier-1", None)
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("split") && message.contains("not offered"),
+        "an unsplit marker must still be refused as a rail: got {message}"
+    );
+}
+
 // ── In-transaction audit row (door seat) ────────────────────────
 
 /// HEAD-failure: FAILS AGAINST HEAD. Before this change the wired door
@@ -1449,4 +1556,88 @@ fn the_credit_ceiling_does_not_add_a_debt_in_another_currency() {
         result.is_ok(),
         "an IDR debt must not consume a USD ceiling: {result:?}"
     );
+}
+
+fn seed_customer(conn: &Connection, id: &str) {
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES (?1, 'Kasbon Customer', '2025-01-01', '2025-01-01')",
+        rusqlite::params![id],
+    )
+    .unwrap();
+}
+
+fn pay_later_tender(amount_minor: i64) -> Vec<crate::PaymentSplitArg> {
+    vec![crate::PaymentSplitArg {
+        method: "pay_later".into(),
+        amount_minor,
+        gateway_reference: None,
+        gateway_status: None,
+        gateway_response: None,
+        idempotency_key: None,
+    }]
+}
+
+#[test]
+fn a_pay_later_settlement_records_the_debt_in_its_own_transaction() {
+    // RECEIVABLE-WRITTEN-AFTER-COMMIT-01: the POS created the receivable with a
+    // SECOND IPC after the sale committed and swallowed the failure, so a shop
+    // whose receivables:create was revoked mid-shift completed a kasbon sale that
+    // no customer ever owed — invisible to the Kasbon screen, uncollectable, and
+    // still counted by the checkout credit ceiling.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CHECKOUT-SKU");
+    seed_customer(&conn, "cust-kasbon");
+    let mut sale = single_line_sale("CHECKOUT-SKU", Some("cashier-1"));
+    sale.customer_id = Some("cust-kasbon".into());
+
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &pay_later_tender(1000),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+
+    let (amount, currency, sale_id): (i64, String, String) = conn
+        .query_row(
+            "SELECT amount_minor, currency, sale_id FROM receivables WHERE customer_id = 'cust-kasbon'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("the deferred tender must have raised a receivable");
+    assert_eq!(amount, 1000, "the debt is the deferred portion");
+    assert_eq!(currency, "USD");
+    assert_eq!(sale_id, sale.id);
+}
+
+#[test]
+fn a_cash_settlement_raises_no_receivable() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "CHECKOUT-SKU");
+    seed_customer(&conn, "cust-kasbon");
+    let mut sale = single_line_sale("CHECKOUT-SKU", Some("cashier-1"));
+    sale.customer_id = Some("cust-kasbon".into());
+
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &tender(1000),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM receivables", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "collected money owes nothing");
 }

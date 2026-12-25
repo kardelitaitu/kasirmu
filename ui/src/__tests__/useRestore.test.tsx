@@ -14,14 +14,16 @@ vi.mock('@/api/data', () => ({
   prepareRestore: vi.fn(),
 }));
 
+const toastSpy = vi.hoisted(() => ({ addToast: vi.fn() }));
 vi.mock('@/components/Toast', () => ({
-  useToast: () => ({ addToast: vi.fn() }),
+  useToast: () => ({ addToast: toastSpy.addToast }),
 }));
 
 import { renderHook, act } from '@testing-library/react';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
 import sharedFtl from '@/locales/shared.ftl?raw';
+import settingsFtl from '@/locales/settings.ftl?raw';
 import type { ReactNode } from 'react';
 import { prepareRestore, listRestoreCandidates, getRestoreStatus, type RestoreCandidate } from '@/api/data';
 import { useRestore } from '@/features/settings/hooks/useRestore';
@@ -44,6 +46,9 @@ const candidate: RestoreCandidate = {
 
 const bundle = new FluentBundle('en-US');
 bundle.addResource(new FluentResource(sharedFtl));
+// The restore toast copy lives in settings.ftl; without it every assertion here would
+// compare message IDs and pass or fail for the wrong reason.
+bundle.addResource(new FluentResource(settingsFtl));
 const l10n = new ReactLocalization([bundle]);
 function FluentWrapper({ children }: { children: ReactNode }) {
   return <LocalizationProvider l10n={l10n}>{children}</LocalizationProvider>;
@@ -65,6 +70,40 @@ describe('useRestore', () => {
     mockPrepare.mockReset();
     mockList.mockResolvedValue({ candidates: [] });
     mockStatus.mockResolvedValue({ pending: false });
+    toastSpy.addToast.mockReset();
+  });
+
+  // RESTORE-REFUSAL-BLAMES-THE-NAME-01: every refusal used to toast 'That store name
+  // does not match the backup'. Only ONE bridge error is about the name (the typed
+  // confirmation, restore.rs:209-210); the others are a corrupt candidate, a full disk,
+  // a path outside the store, a lost permission. An operator who copied the name from
+  // the candidate is told to fix the one field that was right, and retries it forever.
+  it('names a disk-space refusal as a refusal, not as a wrong store name', async () => {
+    mockPrepare.mockRejectedValue({
+      kind: 'invalid',
+      message: 'insufficient disk space for restore: 512 bytes available, 4096 bytes required',
+    });
+    const result = setup();
+    await act(async () => { await result.current.submit(); });
+
+    const messages = toastSpy.addToast.mock.calls.map((c) => String((c[0] as { message?: string }).message ?? ''));
+    expect(
+      messages.join(' | '),
+      'a full disk was reported as a store-name mismatch',
+    ).not.toMatch(/does not match/i);
+    expect(messages.join(' | ')).toMatch(/refused/i);
+  });
+
+  it('still blames the name when the name is what the bridge refused', async () => {
+    mockPrepare.mockRejectedValue({
+      kind: 'invalid',
+      message: 'the store name typed does not match the name the candidate carries',
+    });
+    const result = setup();
+    await act(async () => { await result.current.submit(); });
+
+    const messages = toastSpy.addToast.mock.calls.map((c) => String((c[0] as { message?: string }).message ?? ''));
+    expect(messages.join(' | ')).toMatch(/does not match/i);
   });
 
   // A double submit must not write the request TWICE.
