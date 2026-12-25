@@ -255,3 +255,31 @@ async fn send_with_blank_credentials_refuses_before_network() {
         .unwrap_err();
     assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
 }
+
+#[test]
+fn validate_phone_rejects_non_e164_shapes() {
+    // The old check counted digits anywhere in the string, so letters,
+    // spaces and punctuation rode through to the API, a leading-zero
+    // "country code" passed, and length was unbounded (E.164 caps at
+    // 15 digits). Every one of these reached Meta as the recipient.
+    for bad in [
+        "+abc1234567xyz",
+        "+62 812-3456-7890",
+        "+0123456789",
+        "+62812345678901234567890",
+        "+62.812.3456.7890",
+        "++6281234567890",
+        "+6281234567890 ",
+    ] {
+        let err = WhatsAppClient::validate_phone(bad).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidPhoneNumber(_)),
+            "{bad:?} -> {err:?}"
+        );
+        // The error must not echo the recipient: handlers log it.
+        assert!(!err.to_string().contains("812"), "{bad:?} -> {err}");
+    }
+    // Boundary shapes stay valid: 7 and 15 digits.
+    assert!(WhatsAppClient::validate_phone("+1234567").is_ok());
+    assert!(WhatsAppClient::validate_phone("+628123456789012").is_ok());
+}

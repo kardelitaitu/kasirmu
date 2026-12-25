@@ -182,22 +182,10 @@ impl WhatsAppClient {
         Ok(())
     }
 
-    /// Validate that a phone number is in international format.
+    /// Validate that a phone number is strict E.164 (see
+    /// [`crate::validate_phone_number`]).
     fn validate_phone(to: &str) -> NotificationResult<()> {
-        if to.is_empty() || !to.starts_with('+') {
-            return Err(NotificationError::InvalidPhoneNumber(format!(
-                "phone number must be in international format (e.g., +6281234567890): {to}"
-            )));
-        }
-        // Must have at least 7 digits after the + (shortest valid country
-        // numbering plans); the doc comment previously claimed 10.
-        let digits: String = to.chars().filter(|c| c.is_ascii_digit()).collect();
-        if digits.len() < 7 {
-            return Err(NotificationError::InvalidPhoneNumber(format!(
-                "phone number has too few digits: {to}"
-            )));
-        }
-        Ok(())
+        crate::validate_phone_number(to)
     }
 
     /// Build the API URL for sending messages.

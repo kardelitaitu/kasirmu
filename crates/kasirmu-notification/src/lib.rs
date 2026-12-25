@@ -162,6 +162,32 @@ pub struct NotificationStatus {
     pub status: String,
 }
 
+/// Validate a recipient as strict E.164: `+`, a non-zero country-code
+/// digit, then digits only, 7..=15 digits total. The previous check
+/// counted digits anywhere in the string, so `+abc1234567xyz`, spaced/
+/// punctuated numbers, leading-zero "country codes" and unbounded
+/// lengths all reached the API as the recipient. The error never echoes
+/// the number — handlers log errors, and a phone number is PII.
+pub(crate) fn validate_phone_number(to: &str) -> NotificationResult<()> {
+    let Some(digits) = to.strip_prefix('+') else {
+        return Err(NotificationError::InvalidPhoneNumber(
+            "phone number must be in international format (e.g., +6281234567890)".into(),
+        ));
+    };
+    if digits.len() < 7 {
+        return Err(NotificationError::InvalidPhoneNumber(
+            "phone number has too few digits".into(),
+        ));
+    }
+    if digits.len() > 15 || !digits.chars().all(|c| c.is_ascii_digit()) || digits.starts_with('0') {
+        return Err(NotificationError::InvalidPhoneNumber(
+            "phone number must be E.164 (+, non-zero country code, digits only, max 15 digits)"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Trait for notification clients — WhatsApp, mock, and future providers.
 ///
 /// All methods are async and return `NotificationResult<T>`.
