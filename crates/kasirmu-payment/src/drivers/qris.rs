@@ -304,8 +304,10 @@ impl QrisPaymentProcessor {
 
     /// Read `MIDTRANS_SERVER_KEY` from the environment.
     fn server_key_from_env() -> Result<String, PaymentError> {
-        std::env::var("MIDTRANS_SERVER_KEY")
-            .map_err(|_| PaymentError::Network("MIDTRANS_SERVER_KEY not set".into()))
+        crate::processor::require_env_key(
+            "MIDTRANS_SERVER_KEY",
+            std::env::var("MIDTRANS_SERVER_KEY").ok(),
+        )
     }
 
     /// The base URL for API calls.

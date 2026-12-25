@@ -88,8 +88,10 @@ impl PaddlePaymentProcessor {
     ///
     /// Returns [`PaymentError::Network`] if the env var is not set.
     pub fn from_env() -> Result<Self, PaymentError> {
-        let key = std::env::var("PADDLE_API_KEY")
-            .map_err(|_| PaymentError::Network("PADDLE_API_KEY not set".into()))?;
+        let key = crate::processor::require_env_key(
+            "PADDLE_API_KEY",
+            std::env::var("PADDLE_API_KEY").ok(),
+        )?;
         Ok(Self::new(&key))
     }
 }

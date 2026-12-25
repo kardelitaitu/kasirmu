@@ -57,6 +57,19 @@ pub(crate) fn require_positive_amount(
     Ok(())
 }
 
+/// Read a gateway key from the environment, refusing absent or blank.
+///
+/// A blank-but-set variable used to construct a live driver that sent an
+/// empty credential and failed at the gateway as an auth error, far from
+/// the misconfiguration. Every from-env door runs this so the refusal
+/// names the variable at construction time.
+pub(crate) fn require_env_key(name: &str, value: Option<String>) -> Result<String, PaymentError> {
+    match value {
+        Some(key) if !key.trim().is_empty() => Ok(key),
+        _ => Err(PaymentError::Network(format!("{name} not set"))),
+    }
+}
+
 /// A processor that can authorize, capture, refund, and void payments.
 ///
 /// Every method is async so that network calls or hardware I/O never

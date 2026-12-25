@@ -204,8 +204,10 @@ impl StripePaymentProcessor {
 
     /// Read `STRIPE_SECRET_KEY` from the environment.
     fn secret_key_from_env() -> Result<String, PaymentError> {
-        std::env::var("STRIPE_SECRET_KEY")
-            .map_err(|_| PaymentError::Network("STRIPE_SECRET_KEY not set".into()))
+        crate::processor::require_env_key(
+            "STRIPE_SECRET_KEY",
+            std::env::var("STRIPE_SECRET_KEY").ok(),
+        )
     }
 
     /// The payment method type string used for this processor.
