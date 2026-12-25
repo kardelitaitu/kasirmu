@@ -1,0 +1,896 @@
+#[allow(unused_imports)]
+use super::super::user::validate_phc_pin_hash;
+use super::*;
+#[allow(unused_imports)]
+use kasirmu_core::ProductType;
+#[allow(unused_imports)]
+use rusqlite::{Connection, params};
+
+#[test]
+fn update_status_invalid_string() {
+    let result = SaleStatus::from_stored_str("bogus");
+    assert!(result.is_none());
+}
+
+#[test]
+fn update_status_valid_strings() {
+    assert!(SaleStatus::from_stored_str("pending").is_some());
+    assert!(SaleStatus::from_stored_str("active").is_some());
+    assert!(SaleStatus::from_stored_str("completed").is_some());
+    assert!(SaleStatus::from_stored_str("voided").is_some());
+}
+
+// ── Currency parsing for product create ───────────────────────────
+
+#[test]
+fn currency_from_str_valid() {
+    let currency = Currency::from_str("USD").unwrap();
+    assert_eq!(currency, Currency(*b"USD"));
+}
+
+#[test]
+fn currency_from_str_invalid() {
+    let result = Currency::from_str("INVALID");
+    assert!(result.is_err());
+}
+
+// ── Init-db ───────────────────────────────────────────────────────
+
+#[test]
+fn run_init_db_simple_retail() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+    let result = run_init_db(&mut conn, &args);
+    assert!(result.is_ok());
+    let name = kasirmu_core::Settings::get_store_name(&conn).unwrap();
+    assert_eq!(name, Some("My Store".into()));
+}
+
+#[test]
+fn run_init_db_unknown_preset_refuses_without_touching_the_database() {
+    // CLI-INITDB-PRESET-DRIFT-01: a typo used to take the "unknown preset"
+    // arm and exit 0 after seeding a store with ZERO features enabled. The
+    // refusal must land before the transaction, leaving the fresh database
+    // without settings, roles or users.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "unknown-preset".into(),
+    };
+    let err = run_init_db(&mut conn, &args).expect_err("an unknown preset must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("unknown preset 'unknown-preset'"),
+        "the refusal must name the bad slug, got: {msg}"
+    );
+    assert!(
+        msg.contains("simple-retail") && msg.contains("franchise"),
+        "the refusal must list the six known presets, got: {msg}"
+    );
+    let settings: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(settings, 0, "a refused preset must write no settings row");
+}
+
+#[test]
+fn open_for_command_refuses_an_unknown_init_db_preset_before_creating_the_file() {
+    let dir = std::env::temp_dir().join(format!("kasir-initdb-preset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ghost.db");
+    let path_s = path.to_str().unwrap().to_owned();
+    let _ = std::fs::remove_file(&path);
+
+    let command = crate::cli::Command::InitDb(crate::cli::InitDbArgs {
+        preset: "resturant".into(),
+    });
+    let err = crate::commands::open_for_command(&command, &path_s)
+        .expect_err("a mistyped preset must be refused before the database is opened");
+    assert!(format!("{err:#}").contains("unknown preset 'resturant'"));
+    assert!(
+        !path.exists() && !std::path::Path::new(&format!("{path_s}-wal")).exists(),
+        "a refused preset must create no database and no sidecar"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_init_db_accepts_every_slug_its_owner_knows() {
+    // The match in init-db knew only four of core's six presets, so `cafe`
+    // and `franchise` — both offered by the Setup flow — silently seeded zero
+    // features. Every slug `preset_registry` accepts must resolve to that
+    // registry's own feature rows.
+    for slug in [
+        "simple-retail",
+        "restaurant",
+        "full-store",
+        "cafe",
+        "franchise",
+        "custom",
+    ] {
+        let mut conn = kasirmu_core::migrations::fresh_db();
+        let args = InitDbArgs {
+            preset: slug.into(),
+        };
+        run_init_db(&mut conn, &args).unwrap_or_else(|e| panic!("preset {slug} must seed: {e:#}"));
+        let mut expected = kasirmu_core::features::preset_registry(slug)
+            .expect("owner must know the slug")
+            .to_settings_rows();
+        expected.sort();
+        let mut rows: Vec<(String, String)> = conn
+            .prepare("SELECT key, value FROM settings WHERE key LIKE 'feature.%'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.sort();
+        assert_eq!(
+            rows, expected,
+            "init-db --preset {slug} seeded a different feature set than preset_registry"
+        );
+    }
+}
+
+#[test]
+fn run_init_db_full_store() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "full-store".into(),
+    };
+    let result = run_init_db(&mut conn, &args);
+    assert!(result.is_ok());
+}
+
+#[test]
+fn run_init_db_restaurant() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "restaurant".into(),
+    };
+    let result = run_init_db(&mut conn, &args);
+    assert!(result.is_ok());
+}
+
+#[test]
+fn run_init_db_custom() {
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "custom".into(),
+    };
+    let result = run_init_db(&mut conn, &args);
+    assert!(result.is_ok());
+}
+
+#[test]
+fn run_init_db_is_one_transaction() {
+    // `run_init_db` writes settings, feature rows, roles and the admin user as
+    // separate autocommit statements / their own transactions. A failure at the
+    // last write (the admin user insert) therefore left a database that is
+    // marked setup-complete, has seeded roles and currencies, and has NO admin
+    // user to log in with — a first-run lockout from a half-init.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "CREATE TRIGGER init_db_refuse_admin BEFORE INSERT ON users \
+         BEGIN SELECT RAISE(ABORT, 'admin user insert refused'); END;",
+    )
+    .unwrap();
+    let args = InitDbArgs {
+        preset: "simple-retail".into(),
+    };
+
+    let err = run_init_db(&mut conn, &args).expect_err("a refused admin insert must fail init-db");
+    assert!(
+        !format!("{err:#}").is_empty(),
+        "init-db must report the refused write"
+    );
+
+    for table in ["settings", "roles", "users"] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("counting {table}: {e}"));
+        assert_eq!(
+            rows, 0,
+            "{table} kept {rows} row(s) from an init-db that failed — init-db is not atomic"
+        );
+    }
+}
+
+#[test]
+fn run_init_db_seeds_every_builtin_role_preset() {
+    // `db init` used to seed a hand-written three-row role table: only owner,
+    // manager and staff, with grants that already differed from the presets,
+    // and none of admin/auditor/custom. The `role-custom` fallback that
+    // IMPORT-05 relies on (an unknown package role resolves to the zero-grant
+    // built-in) therefore did not exist in a CLI-initialised database. Seed
+    // from ROLE_PRESETS like every other bootstrap path.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    let args = InitDbArgs {
+        preset: "custom".into(),
+    };
+    run_init_db(&mut conn, &args).expect("init-db must seed the roles");
+
+    let store = Store::new(&conn);
+    let roles = store.list_roles().expect("list roles");
+
+    // Oracle: a DB seeded through `Store::seed_default_roles` is the
+    // canonical preset set, so the CLI's init-db rows must match it exactly.
+    let canonical_conn = kasirmu_core::migrations::fresh_db();
+    Store::new(&canonical_conn)
+        .seed_default_roles()
+        .expect("seed canonical presets");
+    let canonical = Store::new(&canonical_conn)
+        .list_roles()
+        .expect("list canonical roles");
+    for preset in &canonical {
+        let role = roles
+            .iter()
+            .find(|r| r.id == preset.id)
+            .unwrap_or_else(|| panic!("init-db did not seed preset role {}", preset.id));
+        assert_eq!(
+            role.permissions, preset.permissions,
+            "init-db wrote stale grants for {}",
+            preset.id
+        );
+    }
+    assert!(roles.iter().any(|r| r.id == "role-custom"));
+}
+
+// ── Migrate ───────────────────────────────────────────────────────
+
+#[test]
+fn run_migrate_on_fresh_db() {
+    let conn = Connection::open_in_memory().unwrap();
+    let result = run_migrate(conn);
+    assert!(result.is_ok());
+}
+
+/// CLI-MIGRATE-UP-TO-DATE-LIE-01: the first migrate over a fresh database
+/// applied every migration and then printed `migrations up to date` — a
+/// no-op message about a run that changed the schema. The outcome line must
+/// name the applied count when there was one and keep the up-to-date wording
+/// only for a genuine no-op.
+#[test]
+fn migrate_outcome_line_distinguishes_applied_from_up_to_date() {
+    assert_eq!(
+        migrate_outcome_line(0, 84),
+        "applied 84 migration(s)",
+        "a first run names what it applied"
+    );
+    assert_eq!(
+        migrate_outcome_line(84, 84),
+        "migrations up to date",
+        "a rerun with nothing pending keeps the up-to-date wording"
+    );
+}
+
+/// The counter the outcome line is built from: on a fresh database
+/// `schema_migrations` does not exist yet (zero applied), and after
+/// `migrations::run` the count equals the registry length.
+#[test]
+fn applied_migration_count_tracks_the_registry_from_zero() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    assert_eq!(
+        applied_migration_count(&conn).unwrap(),
+        0,
+        "no schema_migrations table means zero applied"
+    );
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    let after = applied_migration_count(&conn).unwrap();
+    assert_eq!(
+        after,
+        kasirmu_core::migrations::ALL.len() as i64,
+        "every registered migration is recorded after a fresh run"
+    );
+    assert!(
+        migrate_outcome_line(0, after).starts_with("applied "),
+        "the first pass must not claim it was already up to date"
+    );
+}
+
+/// CLI-MIGRATE-FOREIGN-FILE-01: `migrate` was the last provisioning lane
+/// that ran the whole migration chain into whatever SQLite file `--db`
+/// named. A foreign file with a `settings` table got 84 migrations applied
+/// (safe only by luck), and one with a `products(id, name)` table failed
+/// half-way with `no such column: category_id in CREATE INDEX …` after
+/// leaving partial kasir tables behind. A non-empty file with no ledger and
+/// missing core tables is now refused before anything is applied.
+#[test]
+fn migrate_refuses_a_foreign_sqlite_file_and_writes_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-foreign");
+    let path = dir.path().join("foreign.db");
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products(id TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO products VALUES ('x', 'Foreign');
+             CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO settings VALUES ('store.name', 'Other App');",
+        )
+        .unwrap();
+    }
+
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    let err = run_migrate(conn).expect_err("migrate must refuse a foreign SQLite file");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("not a kasir.mu store") && rendered.contains("missing core table(s)"),
+        "the refusal must name the real problem: {rendered}"
+    );
+    assert!(
+        rendered.contains("foreign.db"),
+        "the refusal must name the file: {rendered}"
+    );
+    assert!(
+        !rendered.contains("category_id") && !rendered.contains("no such column"),
+        "the raw SQL chain must not be what the operator sees: {rendered}"
+    );
+
+    // No migration ran: no schema_migrations ledger was created, the foreign
+    // tables and rows are intact, and no pre-migration snapshot was written.
+    let check = Connection::open(&path).unwrap();
+    let ledger: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ledger, 0, "the refused migrate must create no ledger");
+    let tables: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 2, "the refused migrate must create no table");
+    let name: String = check
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Other App");
+    let product: String = check
+        .query_row("SELECT name FROM products WHERE id = 'x'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(product, "Foreign");
+    assert!(
+        !path.with_file_name("foreign.pre-migration.bak").exists(),
+        "the refused migrate must take no pre-migration snapshot"
+    );
+}
+
+/// A real store mid-upgrade (the ledger has rows, even though core tables may
+/// be incomplete after an interrupted run) must still be resumable by
+/// `migrate`; the foreign-file refusal is only for files with no ledger.
+#[test]
+fn migrate_still_runs_on_a_store_with_a_ledger() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-migrate-resume");
+    let path = dir.path().join("store.db");
+    let conn = Connection::open(&path).unwrap();
+    kasirmu_core::migrations::run(&mut Connection::open(&path).unwrap()).unwrap();
+    drop(conn);
+    let before = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    let conn = super::open_db(path.to_str().unwrap()).unwrap();
+    run_migrate(conn).expect("a migrated store must still run migrate (no-op)");
+    let after = applied_migration_count(&Connection::open(&path).unwrap()).unwrap();
+    assert_eq!(after, before, "a rerun applies nothing new");
+}
+
+// ── CLI-3: PHC pin-hash validation ────────────────────────────────
+
+#[test]
+fn cli3_phc_validation_accepts_real_argon2_hash() {
+    // Produce a genuine argon2id PHC string through the project's own
+    // hashing helper, then confirm the validator accepts it.
+    let hash = kasirmu_core::auth::hash_pin("4321").unwrap();
+    validate_phc_pin_hash(&hash).unwrap();
+}
+
+#[test]
+fn cli3_phc_validation_rejects_placeholder_garbage() {
+    // The old seeded placeholder value must be rejected up front.
+    let err = validate_phc_pin_hash("hashed_pin_placeholder").unwrap_err();
+    assert!(err.to_string().contains("not a valid PHC string"));
+}
+
+#[test]
+fn cli3_phc_validation_rejects_non_argon2_algorithm() {
+    // A well-formed PHC envelope with a foreign algorithm is rejected too.
+    let err = validate_phc_pin_hash("$pbkdf2-sha256$v=19$abc$def").unwrap_err();
+    // Either the PHC parse or the algorithm check rejects it; both name --pin-hash.
+    assert!(err.to_string().contains("--pin-hash"));
+}
+
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: a `$argon2x$…` hash passed the old
+/// prefix check, was stored by `user create`, and could never verify — the
+/// argon2 crate accepts only argon2d/argon2i/argon2id. Each real identifier
+/// still passes; made-up argon2-prefixed names are refused.
+#[test]
+fn cli3_phc_validation_rejects_unknown_argon2_prefixed_algorithm() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    for bogus in ["argon2x", "argon2id2", "argon2"] {
+        let candidate = real.replacen("argon2id", bogus, 1);
+        let err = validate_phc_pin_hash(&candidate).unwrap_err();
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "bogus algorithm '{bogus}' must fail naming --pin-hash: {err}"
+        );
+    }
+    for valid in ["argon2d", "argon2i", "argon2id"] {
+        let candidate = real.replacen("argon2id", valid, 1);
+        validate_phc_pin_hash(&candidate)
+            .unwrap_or_else(|e| panic!("'{valid}' is a real argon2 identifier: {e}"));
+    }
+}
+
+/// CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01: every remaining PHC shape that a
+/// verifier rejects must be refused at creation, because `verify_pin` treats
+/// an unverifiable hash as a clean mismatch (a permanent lockout). Shapes
+/// measured against the CLI: a salt-only string, an unknown version, and
+/// argon2 parameters the verifier refuses.
+#[test]
+fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
+    let real = kasirmu_core::auth::hash_pin("1234").unwrap();
+    let salt_only = format!(
+        "{}$",
+        real.rsplit_once('$')
+            .map(|(head, _)| head)
+            .expect("a real hash has a salt separator")
+    );
+    let cases = [
+        salt_only.trim_end_matches('$').to_string(),
+        real.replacen("$v=19$", "$v=99$", 1),
+        real.replacen(",t=2,p=1", ",t=2,p=99999999", 1),
+    ];
+    for candidate in &cases {
+        let err = validate_phc_pin_hash(candidate)
+            .expect_err(&format!("'{candidate}' must be refused at creation"));
+        assert!(
+            err.to_string().contains("--pin-hash"),
+            "the refusal must name --pin-hash: {err}"
+        );
+    }
+    // A missing version defaults to v=19 at verify time and a missing `m`
+    // falls back to ParamsBuilder's default, so both still verify.
+    for ok in [
+        real.replacen("$v=19$", "$", 1),
+        real.replacen("$m=19456,", "$", 1),
+    ] {
+        validate_phc_pin_hash(&ok).unwrap_or_else(|e| panic!("'{ok}' still verifies: {e}"));
+    }
+}
+
+// ── CLI-4: restore removes WAL sidecars before copy ───────────────
+
+#[test]
+fn restore_refuses_a_connection_without_a_file_on_disk() {
+    // The retired fallback assumed a cwd `kasir.db` when `conn.path()` was
+    // empty (in-memory or temporary database): the restore "succeeded" by
+    // swapping a file the caller never opened, and reported replacement of a
+    // database that stayed untouched in memory.
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-memory");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let conn = Connection::open_in_memory().unwrap();
+    let err = super::run_restore(conn, backup_path.to_str().unwrap())
+        .expect_err("restore must refuse an in-memory database");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("in-memory") || rendered.contains("no file"),
+        "the refusal must explain the connection has no file: {rendered}"
+    );
+    // Nothing may have been written into the working directory either.
+    assert!(!dir.path().join("kasir.db").exists());
+}
+
+#[test]
+fn restore_removes_wal_sidecars_and_replaces_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("backup.db");
+
+    // Seed a live WAL-mode database.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');",
+        )
+        .unwrap();
+    }
+    // Simulate a crashed process: hot sidecars left on disk (a clean
+    // close would have removed them).
+    std::fs::write(db_path.with_extension("db-wal"), b"hot wal frames").unwrap();
+    std::fs::write(db_path.with_extension("db-shm"), b"hot shm").unwrap();
+
+    // A backup with different content.
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+
+    let conn = Connection::open(&db_path).unwrap();
+    super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+
+    // Sidecars are gone.
+    assert!(
+        !db_path.with_extension("db-wal").exists(),
+        "-wal must be removed"
+    );
+    assert!(
+        !db_path.with_extension("db-shm").exists(),
+        "-shm must be removed"
+    );
+
+    // The database content is the backup's.
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "backup");
+    // No explicit cleanup: `dir` is a ScratchDir and removes itself on drop.
+}
+
+/// CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate` accepts
+/// an older/unmigrated snapshot and says migrations bring it forward; the CLI
+/// restore must honour that promise. Before the fix the file was swapped and
+/// the next read lane failed with `no such table: sales`.
+#[test]
+fn restore_migrates_an_unmigrated_candidate_forward() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-unmigrated");
+    let db_path = dir.path().join("live.db");
+    let backup_path = dir.path().join("pre-migration.bak");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+    // A snapshot with no schema_migrations: the pre-chain state.
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('old');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    super::run_restore(conn, backup_path.to_str().unwrap()).unwrap();
+
+    let check = Connection::open(&db_path).unwrap();
+    let applied: i64 = check
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
+        .expect("the restored database must carry its migration ledger");
+    assert!(applied > 0, "restore must bring the candidate forward");
+    let sales: i64 = check
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sales'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        sales, 1,
+        "the restored database must be usable by the read lanes"
+    );
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "old", "the candidate's own data is what remains");
+}
+
+/// CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: `kasir backup --output backups/live.db`
+/// against a missing directory died with `internal error: failed to open
+/// backup temporary file '<path>.tmp-<uuid>': unable to open database file`,
+/// while `--db` and the GUI export already create the missing parent. Both
+/// write lanes now create the output directory first.
+#[test]
+fn backup_and_export_create_a_missing_output_parent_directory() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-output-parent");
+    let db_path = dir.path().join("live.db");
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+
+    // backup: nested parent two levels deep.
+    let backup = dir.path().join("backups").join("2026").join("live.db");
+    assert!(
+        !backup.parent().unwrap().exists(),
+        "precondition: backup parent is absent"
+    );
+    super::run_backup(&conn, backup.to_str().unwrap(), false)
+        .expect("backup must create its output directory");
+    assert!(
+        backup.is_file(),
+        "backup file must exist under the created directory"
+    );
+
+    // export: same shape.
+    let export = dir.path().join("exports").join("pkg.kasirpkg");
+    assert!(
+        !export.parent().unwrap().exists(),
+        "precondition: export parent is absent"
+    );
+    super::run_export_kasirpkg(
+        &conn,
+        export.to_str().unwrap(),
+        "settings",
+        "correct-horse-battery-staple",
+    )
+    .expect("export must create its output directory");
+    assert!(
+        export.is_file(),
+        "package file must exist under the created directory"
+    );
+}
+
+/// CLI-RESTORE-FRESH-SNAPSHOT-01: restoring into a path that did not exist
+/// opens (and so creates) an empty destination first. The pre-restore snapshot
+/// of that empty file used to be kept and announced — `pre-restore snapshot:
+/// <db>.pre-restore.db` — presenting a 4 KiB empty file as an operator's
+/// recovery point. A fresh destination has nothing to preserve, so the empty
+/// snapshot must be removed.
+#[test]
+fn restore_into_a_fresh_destination_leaves_no_empty_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-fresh");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("fresh.db");
+    assert!(!db_path.exists(), "precondition: destination absent");
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    assert!(db_path.exists(), "precondition: open_db created the file");
+
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        destination_was_empty,
+        "the fresh destination had no schema before the swap"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        !snapshot.exists(),
+        "an empty snapshot must not be left behind at {}",
+        snapshot.display()
+    );
+    let check = Connection::open(&db_path).unwrap();
+    let value: String = check
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(value, "backup");
+}
+
+/// The live-destination half of CLI-RESTORE-FRESH-SNAPSHOT-01: a store that
+/// DID hold schema keeps its pre-restore snapshot (the operator recovery
+/// point) and the flag tells the CLI to print its path.
+#[test]
+fn restore_over_a_live_destination_keeps_its_pre_restore_snapshot() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-restore-live");
+    let backup_path = dir.path().join("backup.db");
+    {
+        let conn = Connection::open(&backup_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('backup');")
+            .unwrap();
+    }
+    let db_path = dir.path().join("live.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE marker(x); INSERT INTO marker VALUES ('live');")
+            .unwrap();
+    }
+
+    let conn = super::open_db(db_path.to_str().unwrap()).unwrap();
+    let (_report, destination_was_empty) =
+        super::restore_database(conn, backup_path.to_str().unwrap()).unwrap();
+    assert!(
+        !destination_was_empty,
+        "the live destination held schema and must be treated as live"
+    );
+    let snapshot = kasirmu_core::db::pre_restore_snapshot_path(&db_path);
+    assert!(
+        snapshot.exists(),
+        "the live pre-restore snapshot must survive at {}",
+        snapshot.display()
+    );
+    let snap = Connection::open(&snapshot).unwrap();
+    let value: String = snap
+        .query_row("SELECT x FROM marker", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        value, "live",
+        "the snapshot holds the replaced store's data"
+    );
+}
+
+// ── CLI-READ-GHOST-01: a read lane must not create the database ──────
+
+/// CLI-SEED-DEMO-NO-SLICE-01: a bare `seed-demo` is refused before the
+/// database is opened, so a mistyped --db creates no file and no sidecars.
+#[test]
+fn seed_demo_without_a_slice_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-noslice");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: false,
+        restaurant: false,
+        all: false,
+        days: 1,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("bare seed-demo must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--retail"),
+        "names the slices: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
+/// CLI-SEED-DEMO-ZERO-DAYS-01: `--days 0` is refused before the database is
+/// opened, so a mistyped --db creates no file and no sidecars.
+#[test]
+fn seed_demo_with_zero_days_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-zerodays");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 0,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("seed-demo --days 0 must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--days must be at least 1"),
+        "names the minimum: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
+/// CLI-SEED-DEMO-DAYS-OVERFLOW-01: a `--days` above the cap is refused before
+/// the database is opened, so a mistyped --db creates no file and no sidecars
+/// (the old run migrated the file and then panicked in chrono).
+#[test]
+fn seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_database() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-seed-hugedays");
+    let path = dir.path().join("ghost.db");
+    let command = Command::SeedDemo(SeedDemoArgs {
+        retail: true,
+        restaurant: false,
+        all: false,
+        days: 4_000_000_000,
+    });
+    let err = match super::open_for_command(&command, path.to_str().unwrap()) {
+        Ok(_) => panic!("seed-demo --days 4000000000 must refuse"),
+        Err(e) => e,
+    };
+    assert!(
+        err.to_string().contains("--days must be at most"),
+        "names the cap: {err}"
+    );
+    assert!(!path.exists(), "no database file may be created");
+    for sidecar in ["ghost.db-wal", "ghost.db-shm"] {
+        assert!(
+            !dir.path().join(sidecar).exists(),
+            "no {sidecar} may be created"
+        );
+    }
+}
+
+/// A read/inspection lane pointed at a path that does not exist must refuse
+/// BEFORE opening anything: `open_db` would create a ghost database (and its
+/// sidecars), and the very next statement would report "no such table" about
+/// a file the command itself had just made.
+#[test]
+fn read_lanes_refuse_a_missing_database_and_create_nothing() {
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-cli-read-ghost");
+    let path = dir.path().join("typo.db");
+    assert!(!path.exists(), "precondition: fresh dir has no db");
+
+    let commands: Vec<Command> = vec![
+        Command::Product(ProductArgs {
+            action: ProductAction::List {
+                limit: None,
+                offset: None,
+            },
+        }),
+        Command::Category(CategoryArgs {
+            action: CategoryAction::List {
+                limit: None,
+                offset: None,
+            },
+        }),
+        Command::Inventory(InventoryArgs {
+            action: InventoryAction::Get {
+                sku: "SKU-1".to_string(),
+            },
+        }),
+        Command::Sale(SaleArgs {
+            action: SaleAction::List,
+        }),
+        Command::Customer(CustomerArgs {
+            action: CustomerAction::List {
+                limit: None,
+                offset: None,
+            },
+        }),
+        Command::User(UserArgs {
+            action: UserAction::List {
+                limit: None,
+                offset: None,
+            },
+        }),
+        Command::ExportCsv {
+            kind: "daily-summary".to_string(),
+            from: None,
+            to: None,
+            output: None,
+        },
+        Command::Backup {
+            output: "backup.db".to_string(),
+            verify: false,
+        },
+        Command::Export {
+            output: "pkg.kasirpkg".to_string(),
+            types: "all".to_string(),
+            password: "secret".to_string(),
+        },
+    ];
+
+    for command in &commands {
+        let err = match super::open_for_command(command, path.to_str().unwrap()) {
+            Ok(_) => panic!("{} must refuse a missing database", command_label(command)),
+            Err(e) => e,
+        };
+        let msg = err.to_string();
+        assert!(
+            msg.contains("typo.db"),
+            "{}: refusal must name the path: {msg}",
+            command_label(command)
+        );
+        assert!(
+            msg.contains("never creates one") || msg.contains("would have to create"),
+            "{}: refusal must say the create is the reason: {msg}",
+            command_label(command)
+        );
+        assert!(
+            !path.exists(),
+            "{}: refused call must not create the database",
+            command_label(command)
+        );
+        for sidecar in ["typo.db-wal", "typo.db-shm"] {
+            assert!(
+                !dir.path().join(sidecar).exists(),
+                "{}: no {sidecar} may be created beside a refused path",
+                command_label(command)
+            );
+        }
+    }
+}

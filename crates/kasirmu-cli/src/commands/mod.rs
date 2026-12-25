@@ -10,7 +10,7 @@ next: none | perf: N/A
 //! `catalog`, `product`, `sale`, `customer`, `user`, `kasirpkg`,
 //! `credential_deltas`, `credential_settings`, `stock_variance`, `rekey`); this
 //! module owns database opening, the clap dispatch entry point, and the
-//! re-exports that keep the sibling `commands_tests.rs` family-wide.
+//! re-exports that keep the sibling `commands/tests/` tree family-wide.
 
 #![allow(clippy::items_after_test_module)]
 
@@ -40,7 +40,7 @@ pub(crate) mod settings;
 pub(crate) mod stock_variance;
 pub(crate) mod user;
 
-// Family re-exports: the dispatch below and `commands_tests.rs` (which
+// Family re-exports: the dispatch below and `commands/tests/` (which
 // uses `use super::*`) address handlers through this module. Globs keep
 // every family handler visible without enumerating them here.
 //
@@ -62,7 +62,7 @@ pub(crate) use sale::*;
 pub(crate) use stock_variance::*;
 pub(crate) use user::*;
 
-// Re-exported in turn by the `use super::*` in `commands_tests.rs`.
+// Re-exported in turn by the `use super::*` in `commands/tests/`.
 use kasirmu_core::Currency;
 #[cfg(test)]
 use kasirmu_core::db::Store;
@@ -685,5 +685,4 @@ pub fn run() -> std::result::Result<(), CliError> {
 }
 
 #[cfg(test)]
-#[path = "../commands_tests.rs"]
 mod tests;
