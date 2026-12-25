@@ -505,6 +505,307 @@ fn selection_flag_tracks_the_derived_key() {
     );
 }
 
+// ── H1: a malformed master key fails CLOSED on write, tolerant on read ──
+
+/// The decoded bytes of a VALID resolution.
+fn valid_bytes(state: MasterKeyState) -> [u8; 32] {
+    match state {
+        MasterKeyState::Valid(key) => *key.as_array(),
+        MasterKeyState::Absent => panic!("resolved as absent, expected a valid key"),
+        MasterKeyState::Malformed(err) => {
+            panic!("resolved as malformed, expected a valid key: {err}")
+        }
+    }
+}
+
+/// The variable a MALFORMED resolution names.
+fn malformed_var(state: MasterKeyState) -> &'static str {
+    match state {
+        MasterKeyState::Malformed(MasterKeyError::Malformed { var }) => var,
+        MasterKeyState::Absent => panic!("resolved as absent, expected malformed"),
+        MasterKeyState::Valid(_) => panic!("resolved as valid, expected malformed"),
+    }
+}
+
+/// The whole truth table of the environment read, per the H1 ruling.
+///
+/// Requirement 1 (unset keeps the legacy family) and requirement 3 (a present but
+/// unusable value is an ERROR, never a silent fallback) are the two halves that
+/// used to be the same `None`; this pins them apart. Driven through the pure
+/// resolution, because a `set_var` here would race every other case in this binary.
+#[test]
+fn master_key_state_truth_table() {
+    let valid = "ab".repeat(32);
+    assert_eq!(valid.len(), 64);
+
+    // 1. Exactly 64 hex chars selects the master family. Case is not significant
+    //    and surrounding whitespace is trimmed, exactly as before.
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&valid), None)),
+        [0xabu8; 32],
+        "64 hex chars is the master selection"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&valid.to_uppercase()), None)),
+        [0xabu8; 32],
+        "hex case must stay insignificant"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(Some(&format!("\n {valid} \t")), None)),
+        [0xabu8; 32],
+        "a key pasted with surrounding whitespace trims clean and is VALID"
+    );
+    assert_eq!(
+        valid_bytes(master_key_state_from(None, Some(&valid))),
+        [0xabu8; 32],
+        "the legacy alias is still read"
+    );
+
+    // 2. Absence stays today's behaviour: the legacy family, no key needed.
+    assert!(
+        matches!(master_key_state_from(None, None), MasterKeyState::Absent),
+        "unset must keep the legacy derivation"
+    );
+    assert!(
+        matches!(
+            master_key_state_from(Some(""), None),
+            MasterKeyState::Absent
+        ),
+        "an empty value is the documented absence, not a defect"
+    );
+    assert!(
+        matches!(
+            master_key_state_from(Some("  \t\n "), None),
+            MasterKeyState::Absent
+        ),
+        "whitespace-only trims to empty, which is absence"
+    );
+    // A set-but-EMPTY preferred value does not fall through to a valid alias: the
+    // precedence answer the pre-fix reader gave, preserved deliberately.
+    assert!(
+        matches!(
+            master_key_state_from(Some(""), Some(&valid)),
+            MasterKeyState::Absent
+        ),
+        "the preferred name is judged instead of the alias, as before"
+    );
+
+    // 3. Everything else that is present and non-empty is MALFORMED.
+    let malformed = [
+        (valid[..63].to_string(), "63 hex chars"),
+        (format!("{valid}a"), "65 hex chars"),
+        ("zz".repeat(32), "64 non-hex chars"),
+        (
+            format!("{} {}", &valid[..32], &valid[32..]),
+            "inner whitespace",
+        ),
+        (
+            format!("{}\n{}", &valid[..32], &valid[32..]),
+            "an embedded newline",
+        ),
+        (format!("\"{valid}\""), "a stray quote"),
+    ];
+    for (raw, why) in malformed {
+        assert_eq!(
+            malformed_var(master_key_state_from(Some(&raw), None)),
+            MASTER_KEY_ENV,
+            "{why} must be malformed, not a silent legacy fallback"
+        );
+    }
+    // The alias reports its own name, so the operator is sent to the variable that
+    // actually holds the defect.
+    assert_eq!(
+        malformed_var(master_key_state_from(None, Some("nope"))),
+        MASTER_KEY_ENV_LEGACY
+    );
+}
+
+/// The error must be actionable and must not be a leak: it names the variable and
+/// the expected format, and never echoes the value into a log.
+#[test]
+fn malformed_master_key_names_the_variable_and_format_but_never_the_value() {
+    let raw = format!("{}z", "ab".repeat(31));
+    let MasterKeyState::Malformed(err) = master_key_state_from(Some(&raw), None) else {
+        panic!("a 63-char non-hex value must resolve as malformed");
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains(MASTER_KEY_ENV),
+        "the message must name the variable: {msg}"
+    );
+    assert!(
+        msg.contains("64 hexadecimal characters"),
+        "the message must name the expected format: {msg}"
+    );
+    assert!(
+        !msg.contains(&raw) && !msg.contains("abab"),
+        "the message must never echo the value: {msg}"
+    );
+
+    // `CryptoError::MalformedMasterKey` is transparent, so a caller that only sees
+    // the crate's error channel still gets that text.
+    let wrapped = CryptoError::MalformedMasterKey(err);
+    assert_eq!(wrapped.to_string(), msg);
+    assert!(matches!(wrapped, CryptoError::MalformedMasterKey(_)));
+}
+
+/// The ruling's core: a malformed variable must make SEALING fail, and the legacy
+/// derivation must never be consulted as the fallback.
+#[test]
+fn a_checked_write_refuses_to_seal_under_legacy_when_the_key_is_malformed() {
+    let malformed = master_key_state_from(Some("nope"), None);
+    let touched = std::cell::Cell::new(false);
+    let err = portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &malformed, |d| {
+        touched.set(true);
+        derive_static_key(d)
+    })
+    .expect_err("a malformed master key must refuse the write, not fall back");
+    assert!(
+        !touched.get(),
+        "the legacy derivation must not be consulted at all"
+    );
+    assert!(
+        matches!(err, CryptoError::MalformedMasterKey(_)),
+        "the refusal must be the typed error, not a generic string: {err:?}"
+    );
+    assert!(err.to_string().contains(MASTER_KEY_ENV));
+
+    // Even with an install key available. The install arm is not legacy, so this
+    // is a deliberate choice: a typo must be visible, not masked.
+    let install = [0x07u8; 32];
+    assert!(
+        portable_key_checked_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &malformed,
+            derive_static_key
+        )
+        .is_err(),
+        "a typo in the variable must not be masked by an install key"
+    );
+
+    // And the same state is INVISIBLE to readers, which is why old rows survive.
+    assert_eq!(
+        master_key_from_state(&malformed),
+        None,
+        "reads treat a malformed value as absent so legacy rows still open"
+    );
+
+    // The PRE-FIX behaviour, still reachable for reads: a malformed value answers
+    // `None`, and the tolerant selector then falls through to the derivation
+    // computed from the public constant. That is the defect, pinned here so the
+    // asymmetry (reads may, writes must not) cannot read as an accident.
+    assert_eq!(
+        portable_key_from(
+            SMTP_AT_REST_DOMAIN,
+            None,
+            master_key_from_state(&malformed).as_ref(),
+            derive_static_key
+        ),
+        derive_static_key(SMTP_AT_REST_DOMAIN),
+        "the tolerant selector still yields the public legacy key in this state,          which is exactly what a WRITE must never inherit"
+    );
+}
+
+/// A valid key keeps selecting the master family on the write path, and the
+/// install key keeps winning over it (D1), unchanged.
+#[test]
+fn a_checked_write_uses_the_master_key_and_still_prefers_an_install_key() {
+    let master = [0x42u8; 32];
+    let state = master_key_state_from(Some(&hex::encode(master)), None);
+    let master_key =
+        portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &state, derive_static_key)
+            .expect("a valid key must not refuse the write");
+    assert_eq!(
+        master_key,
+        hmac_key(&master, SMTP_AT_REST_DOMAIN),
+        "a valid key must select the master family, as before"
+    );
+    assert_ne!(master_key, derive_static_key(SMTP_AT_REST_DOMAIN));
+
+    let install = [0x07u8; 32];
+    assert_eq!(
+        portable_key_checked_from(
+            SMTP_AT_REST_DOMAIN,
+            Some(&install),
+            &state,
+            derive_static_key
+        )
+        .unwrap(),
+        install_key(SMTP_AT_REST_DOMAIN, &install),
+        "install > master, unchanged"
+    );
+}
+
+/// Requirements 1 and 4 together: with the variable unset a write is still the
+/// legacy derivation, and every row written before this fix still decrypts.
+#[test]
+fn the_legacy_family_still_writes_and_reads_when_no_key_is_set() {
+    let legacy = derive_static_key(SMTP_AT_REST_DOMAIN);
+    let state = master_key_state_from(None, None);
+    let key = portable_key_checked_from(SMTP_AT_REST_DOMAIN, None, &state, derive_static_key)
+        .expect("an unset variable must not refuse the legacy write");
+    assert_eq!(key, legacy, "unset must keep today's behaviour");
+
+    // A row the pre-fix code wrote: the legacy key, no master candidate at all.
+    let legacy_row = encrypt("written-before-the-fix", &legacy).unwrap();
+    let candidates = candidate_keys_from(SMTP_AT_REST_DOMAIN, None, None, None, derive_static_key);
+    assert_eq!(
+        decrypt_smtp_at_rest_under(&legacy_row, &candidates)
+            .expect("the pre-fix row must still open"),
+        "written-before-the-fix"
+    );
+
+    // The frozen pre-v2 fixture, written under the legacy derivation, still reads.
+    assert_eq!(
+        decrypt_smtp_at_rest(V1_SMTP_FIXTURE).expect("frozen v1 row must still read"),
+        "v1-smtp-secret"
+    );
+
+    // And a row this build writes with no key set round-trips through the reader.
+    let fresh = encrypt_smtp_at_rest("fresh-secret").expect("legacy write");
+    assert_eq!(decrypt_smtp_at_rest(&fresh).unwrap(), "fresh-secret");
+}
+
+/// The process-lifetime copy is not a plain array: it is overwritten in place.
+/// Asserted directly, because a dropped value cannot be inspected afterwards.
+#[test]
+fn the_decoded_master_key_is_overwritten_in_place() {
+    let mut key = MasterKeyBytes([0x5au8; 32]);
+    assert!(key.as_array().iter().all(|b| *b == 0x5a));
+    key.zero_in_place();
+    assert_eq!(
+        key.as_array(),
+        &[0u8; 32],
+        "the decoded bytes must be overwritten, not left in memory"
+    );
+}
+
+/// The checked accessor and the tolerant report must agree on the REAL environment;
+/// the checked one is the only place a malformed value becomes an error. No
+/// `set_var` here — it would race every other case in this binary.
+#[test]
+fn the_checked_accessor_agrees_with_the_tolerant_report() {
+    match master_key_from_env_checked() {
+        Ok(active) => assert_eq!(
+            active,
+            master_key_derivation_active(),
+            "Ok(true)/Ok(false) must be the same answer the derivation report gives"
+        ),
+        Err(err) => {
+            assert!(
+                !master_key_derivation_active(),
+                "a malformed key is not an active derivation"
+            );
+            let msg = err.to_string();
+            assert!(
+                msg.contains(MASTER_KEY_ENV) || msg.contains(MASTER_KEY_ENV_LEGACY),
+                "the error must name the offending variable: {msg}"
+            );
+        }
+    }
+}
+
 // ── The static fallback and C1's release clause (review C1, plan §10) ─
 
 /// The scope's other edge: with NO install key, the static fallback IS still the

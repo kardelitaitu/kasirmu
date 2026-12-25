@@ -29,6 +29,13 @@ next: none — crate is stable and well-tested | perf: N/A
 //! installed, else `OZ_MASTER_KEY`, else legacy. With no key installed the
 //! selection is byte-identical to the pre-S2b-1 behaviour, so this seam alone
 //! changes nothing at runtime.
+//!
+//! Reads stay tolerant of a MALFORMED master key (it is treated as absent, so
+//! legacy rows still open); writes do not. [`portable_key_checked`] refuses to
+//! seal anything when [`MASTER_KEY_ENV`] is present and is not 64 hex
+//! characters, because silently falling back to the legacy derivation is the H1
+//! defect: that key is a compile-time function of the domain, so anyone who can
+//! read this source can recompute it.
 
 // rustdoc::private_intra_doc_links is allowed crate-wide, deliberately.
 //
@@ -70,6 +77,13 @@ pub enum CryptoError {
     /// An internal cryptographic error occurred.
     #[error("crypto error: {0}")]
     Internal(String),
+    /// The at-rest master key is present but unusable, so a WRITE was refused
+    /// rather than sealed under the legacy derivation (H1).
+    ///
+    /// Transparent: the message is [`MasterKeyError`]'s, which names the
+    /// variable and the expected format and never echoes the value.
+    #[error(transparent)]
+    MalformedMasterKey(MasterKeyError),
 }
 
 // ── Key derivation ───────────────────────────────────────────────────
@@ -110,6 +124,8 @@ fn derive_key(domain: &[u8], machine_id: &str) -> [u8; 32] {
 /// only — it is obfuscation, NOT confidentiality. Deployments that
 /// need real at-rest confidentiality set [`MASTER_KEY_ENV`] (`KASIRMU_MASTER_KEY`;
 /// the legacy `OZ_MASTER_KEY` is still read) — see [`derive_static_key`];
+/// a value that is present but is not 64 hex characters is refused by every
+/// write path rather than silently landing here ([`portable_key_checked`]);
 /// a keyring-backed master key was
 /// deliberately NOT adopted because it would break the documented
 /// cross-machine portability of these fields.
@@ -133,30 +149,255 @@ const MASTER_KEY_ENV: &str = "KASIRMU_MASTER_KEY";
 /// The pre-rebrand alias of [`MASTER_KEY_ENV`], honoured while it is set.
 const MASTER_KEY_ENV_LEGACY: &str = "OZ_MASTER_KEY";
 
-/// Pick the master-key value, preferring the new name over the legacy alias.
+/// Pick the master-key value, preferring the new name over the legacy alias, and
+/// report WHICH variable it came from so an error can name it.
 ///
-/// Split out of [`master_key_from_env`] so the precedence is testable without
+/// Split out of [`master_key_state_from`] so the precedence is testable without
 /// mutating the process environment, where a `set_var` would race every other
-/// case in this binary that reads the key.
-fn master_key_raw_from(preferred: Option<String>, legacy: Option<String>) -> Option<String> {
-    preferred.or(legacy)
+/// case in this binary that reads the key. The preferred name is judged
+/// *instead of* the alias whenever it is set at all, so a set-but-empty preferred
+/// value does not fall through to a valid alias — the pre-fix answer, preserved.
+fn master_key_raw_and_var_from<'a>(
+    preferred: Option<&'a str>,
+    legacy: Option<&'a str>,
+) -> Option<(&'a str, &'static str)> {
+    match (preferred, legacy) {
+        (Some(raw), _) => Some((raw, MASTER_KEY_ENV)),
+        (None, Some(raw)) => Some((raw, MASTER_KEY_ENV_LEGACY)),
+        (None, None) => None,
+    }
 }
 
-/// Read the optional at-rest master key (64 hex chars = 32 bytes).
+/// [`master_key_raw_and_var_from`] without the provenance, kept because the
+/// precedence case predates the variable name mattering.
+#[cfg(test)]
+fn master_key_raw_from(preferred: Option<String>, legacy: Option<String>) -> Option<String> {
+    master_key_raw_and_var_from(preferred.as_deref(), legacy.as_deref())
+        .map(|(raw, _)| raw.to_string())
+}
+
+/// Why the at-rest master key read from the environment cannot be used.
+///
+/// The one variant is "present, non-empty, and not a key". **Absence is not an
+/// error**: it is the documented legacy selection (local development must not need
+/// a key), which [`master_key_from_env_checked`] reports as `Ok(false)`.
+///
+/// The message names the variable and the expected format and never the value: an
+/// error string reaches a log, and a log is where key material must not land.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MasterKeyError {
+    /// The variable holds a non-empty value that is not 64 hexadecimal characters.
+    #[error(
+        "{var} is malformed: expected exactly 64 hexadecimal characters (32 bytes) after \
+         trimming whitespace; the value is deliberately not echoed. Sealing new values is \
+         refused while the variable is set but unusable, so a typo cannot silently move \
+         every sealed column onto the key derived from a public constant. Unset the \
+         variable to use the legacy derivation, or set a valid 64-hex-character key."
+    )]
+    Malformed {
+        /// The variable that holds the malformed value.
+        var: &'static str,
+    },
+}
+
+/// The decoded 32-byte master key, zeroed in place when dropped.
+///
+/// This exists so the process-lifetime copy is not a bare `[u8; 32]`: `Drop`
+/// overwrites the bytes. `zeroize` is not a dependency of this crate (it is
+/// neither in `[workspace.dependencies]` nor in this crate's manifest) and adding
+/// one was out of scope for the H1 fix, so this is the dependency-free
+/// equivalent: `fill(0)` plus an opaque `black_box` use of the buffer, which
+/// stops the optimizer deleting a store nothing later reads. A volatile store
+/// would be stronger and is not available here — `#![deny(unsafe_code)]`.
+///
+/// Scope: the DECODED bytes. The hex string they were decoded from is a
+/// `String` from `std::env::var` and is dropped un-zeroized, as before.
+struct MasterKeyBytes([u8; 32]);
+
+impl MasterKeyBytes {
+    /// Borrow the key material.
+    fn as_array(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Overwrite the key material in place.
+    fn zero_in_place(&mut self) {
+        self.0.fill(0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        std::hint::black_box(&self.0);
+    }
+}
+
+impl Drop for MasterKeyBytes {
+    fn drop(&mut self) {
+        self.zero_in_place();
+    }
+}
+
+/// What the environment says about the at-rest master key, resolved once.
+///
+/// Cached as a RESOLUTION rather than as an `Option`, so the malformed answer is
+/// cached too and a reader and a writer in one process can never disagree about
+/// what the variable holds.
+enum MasterKeyState {
+    /// Neither variable is set, or the preferred one holds nothing but whitespace:
+    /// the legacy derivation is the writer, which is the documented dev default.
+    Absent,
+    /// A well-formed key: the master-key HMAC derivation is the writer.
+    Valid(MasterKeyBytes),
+    /// Present and non-empty but not a key. Writes REFUSE; reads ignore it.
+    Malformed(MasterKeyError),
+}
+
+/// Decode exactly 64 hex characters into 32 bytes.
+///
+/// `hex::decode` already rejects a non-hex character, an embedded space or newline
+/// and an odd-length string; `try_into` is the length gate that makes 63 or 65
+/// characters a rejection rather than a short or long key. Case is not
+/// significant, exactly as before.
+fn decode_master_key_hex(trimmed: &str) -> Option<[u8; 32]> {
+    hex::decode(trimmed).ok()?.try_into().ok()
+}
+
+/// Resolve the pair of environment values into a [`MasterKeyState`].
+///
+/// Pure, so the truth table (unset / empty / 63 / 64 / 65 hex chars / non-hex /
+/// inner whitespace / surrounding newline) is testable without `set_var`, which
+/// would race every other case in this binary that reads the same variable.
+fn master_key_state_from(preferred: Option<&str>, legacy: Option<&str>) -> MasterKeyState {
+    let Some((raw, var)) = master_key_raw_and_var_from(preferred, legacy) else {
+        return MasterKeyState::Absent;
+    };
+    // Trim first: a key pasted with a trailing newline is a VALID key, and
+    // "present but blank" is the documented absence rather than a defect.
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return MasterKeyState::Absent;
+    }
+    match decode_master_key_hex(trimmed) {
+        Some(bytes) => MasterKeyState::Valid(MasterKeyBytes(bytes)),
+        None => MasterKeyState::Malformed(MasterKeyError::Malformed { var }),
+    }
+}
+
+/// The resolved master-key state, read once per process.
+static MASTER_KEY_STATE: OnceLock<MasterKeyState> = OnceLock::new();
+
+/// Resolve (once) and borrow the process-wide master-key state.
+fn master_key_state() -> &'static MasterKeyState {
+    MASTER_KEY_STATE.get_or_init(|| {
+        let preferred = std::env::var(MASTER_KEY_ENV).ok();
+        let legacy = std::env::var(MASTER_KEY_ENV_LEGACY).ok();
+        master_key_state_from(preferred.as_deref(), legacy.as_deref())
+    })
+}
+
+/// Read the optional at-rest master key (64 hex chars = 32 bytes), tolerantly.
 ///
 /// Prefers [`MASTER_KEY_ENV`] and falls back to [`MASTER_KEY_ENV_LEGACY`], so an
-/// install configured before the rename keeps decrypting. A malformed value is
-/// treated as unset, exactly as before.
+/// install configured before the rename keeps decrypting.
+///
+/// **This is the READ-side resolution and it is deliberately tolerant:** a
+/// malformed value answers `None`, exactly as it did before the H1 fix, so rows
+/// written under the legacy derivation still open. Nothing that WRITES may use
+/// this: a write that took `None` at face value is the defect H1 records, where a
+/// 63-character key silently sealed every column under a key derived from a
+/// public constant. Writers call [`portable_key_checked`].
+///
+/// The decoded bytes live in a [`MasterKeyBytes`] inside the process-lifetime
+/// [`MASTER_KEY_STATE`]; what is returned here is a transient stack copy.
 fn master_key_from_env() -> Option<[u8; 32]> {
-    static CACHED: OnceLock<Option<[u8; 32]>> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let raw = master_key_raw_from(
-            std::env::var(MASTER_KEY_ENV).ok(),
-            std::env::var(MASTER_KEY_ENV_LEGACY).ok(),
-        )?;
-        let decoded = hex::decode(raw.trim()).ok()?;
-        decoded.try_into().ok()
-    })
+    master_key_from_state(master_key_state())
+}
+
+/// [`master_key_from_env`] with the resolution injected (read-side test seam).
+///
+/// Answers `None` for BOTH `Absent` and `Malformed`, which is the tolerance that
+/// keeps pre-existing rows readable: the legacy derivation is still a candidate, so
+/// only rows that really need the missing master key stay sealed.
+fn master_key_from_state(state: &MasterKeyState) -> Option<[u8; 32]> {
+    match state {
+        MasterKeyState::Valid(key) => Some(*key.as_array()),
+        MasterKeyState::Absent | MasterKeyState::Malformed(_) => None,
+    }
+}
+
+/// Report whether a usable at-rest master key is configured, REFUSING a malformed
+/// one — the shape a boot path, a health probe or a migration check should call.
+///
+/// * `Ok(true)` — a well-formed 64-hex-character key is set: the master-key (HMAC)
+///   derivation is the writer and a read candidate.
+/// * `Ok(false)` — the variable is absent or empty: the legacy derivation is the
+///   writer, which is the documented local-development default.
+/// * `Err(MasterKeyError::Malformed { .. })` — present, non-empty, not 64 hex
+///   characters. Sealing new values refuses in this state; nothing is ever written
+///   under the legacy derivation while it holds, and the error names the variable
+///   and the expected format without echoing the value.
+///
+/// Reading is unaffected in the `Err` case: the `decrypt_*` readers still open
+/// legacy rows, and rows sealed under the real master key stay sealed until the
+/// variable is fixed — the same place the pre-fix behaviour left them, minus the
+/// silent new writes under a public key.
+///
+/// # Errors
+///
+/// [`MasterKeyError::Malformed`] only.
+pub fn master_key_from_env_checked() -> Result<bool, MasterKeyError> {
+    match master_key_state() {
+        MasterKeyState::Valid(_) => Ok(true),
+        MasterKeyState::Absent => Ok(false),
+        MasterKeyState::Malformed(err) => Err(*err),
+    }
+}
+
+/// Derive the portable at-rest key a WRITE must use, refusing a malformed master
+/// key.
+///
+/// Precedence is [`portable_key`]'s — install > master > legacy — with one
+/// difference: when the variable is present and malformed this returns an error
+/// instead of falling through to `legacy`. That fall-through is the H1 defect:
+/// `legacy` is a compile-time function of the domain, so sealing under it hands
+/// the column to anyone who can read this source, silently.
+///
+/// The malformed check comes BEFORE the install arm, deliberately. A typo in the
+/// variable is a misconfiguration whether or not an install key would have masked
+/// it, and masking it is how a typo survives a year in a deployment.
+fn portable_key_checked(
+    domain: &[u8],
+    legacy: impl FnOnce(&[u8]) -> [u8; 32],
+) -> Result<[u8; 32], CryptoError> {
+    portable_key_checked_from(
+        domain,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        legacy,
+    )
+}
+
+/// [`portable_key_checked`] with every key source injected (test seam).
+///
+/// Split out for the same reason [`portable_key_from`] is: the install key lives
+/// in a process global that cannot be un-set, and the master-key state is cached
+/// from an environment no test may mutate without racing its siblings.
+fn portable_key_checked_from(
+    domain: &[u8],
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    legacy: impl FnOnce(&[u8]) -> [u8; 32],
+) -> Result<[u8; 32], CryptoError> {
+    match state {
+        MasterKeyState::Malformed(err) => Err(CryptoError::MalformedMasterKey(*err)),
+        MasterKeyState::Valid(master) => {
+            // Install still wins the write (D1); the master key is never reached
+            // through the legacy arm.
+            Ok(hmac_key(install.unwrap_or(master.as_array()), domain))
+        }
+        MasterKeyState::Absent => Ok(match install {
+            Some(secret) => hmac_key(secret, domain),
+            None => legacy(domain),
+        }),
+    }
 }
 
 /// HMAC-SHA256(master, domain) — the master-key portable derivation.
@@ -185,6 +426,12 @@ fn hmac_key(master: &[u8; 32], domain: &[u8]) -> [u8; 32] {
 ///
 /// With no install key installed this is exactly the pre-S2b-1 selection, so the
 /// seam alone changes no ciphertext.
+///
+/// **This is the tolerant, READ-side selector, and it must not be used to seal.**
+/// A master key that is present but malformed resolves to `None` here, which is
+/// what keeps pre-existing legacy rows readable; a writer that accepted that
+/// `None` would put new rows under the public constant. Every `encrypt_*` and
+/// every rewrap calls [`portable_key_checked`] instead, which refuses.
 fn portable_key(domain: &[u8], legacy: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 32] {
     let install = install_key_from_process();
     let master = master_key_from_env();
@@ -225,7 +472,13 @@ fn portable_key_from(
 ///
 /// Reads the same [`master_key_from_env`] the derivation itself reads, so the
 /// answer cannot drift from the code path it describes: a set-but-malformed value
-/// reports `false` here for exactly the reason it falls back in [`portable_key`].
+/// reports `false` here because no master derivation is usable.
+///
+/// `false` therefore covers two different situations — unset, and set-but-broken —
+/// and this report deliberately does not distinguish them. A caller that must tell
+/// them apart (a boot path, a health probe) calls
+/// [`master_key_from_env_checked`], which returns an error for the malformed case
+/// instead of folding it into "not active".
 ///
 /// # Why publishing presence is safe
 ///
@@ -587,7 +840,7 @@ pub fn decrypt_smtp_password(encrypted_b64: &str, machine_id: &str) -> Result<St
 /// have stored an UNENCRYPTED password that every reader treats as
 /// ciphertext.
 pub fn encrypt_smtp_at_rest(password: &str) -> Result<String, CryptoError> {
-    let key = portable_key(SMTP_AT_REST_DOMAIN, derive_static_key);
+    let key = portable_key_checked(SMTP_AT_REST_DOMAIN, derive_static_key)?;
     encrypt(password, &key)
 }
 
@@ -627,7 +880,7 @@ fn decrypt_smtp_at_rest_under(encrypted: &str, keys: &[[u8; 32]]) -> Result<Stri
 
 /// Encrypt a sync API key for at-rest storage (static key, portable).
 pub fn encrypt_sync_api_key(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(SYNC_API_KEY_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(SYNC_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -641,7 +894,7 @@ pub fn decrypt_sync_api_key(encrypted_b64: &str) -> Result<String, CryptoError> 
 
 /// Encrypt a sync terminal secret for at-rest storage (static key, portable).
 pub fn encrypt_sync_terminal_secret(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(SYNC_TERMINAL_SECRET_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(SYNC_TERMINAL_SECRET_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -655,7 +908,7 @@ pub fn decrypt_sync_terminal_secret(encrypted_b64: &str) -> Result<String, Crypt
 
 /// Encrypt a PG sync password for at-rest storage (static key, portable).
 pub fn encrypt_pg_sync_password(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(PG_SYNC_PASSWORD_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(PG_SYNC_PASSWORD_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -669,7 +922,7 @@ pub fn decrypt_pg_sync_password(encrypted_b64: &str) -> Result<String, CryptoErr
 
 /// Encrypt a rate sync API key for at-rest storage (static key, portable).
 pub fn encrypt_rate_api_key(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(RATE_API_KEY_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(RATE_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -683,7 +936,7 @@ pub fn decrypt_rate_api_key(encrypted_b64: &str) -> Result<String, CryptoError> 
 
 /// Encrypt a LAN server PSK for at-rest storage (static key, portable).
 pub fn encrypt_lan_psk(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(LAN_PSK_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(LAN_PSK_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -704,7 +957,7 @@ pub fn decrypt_lan_psk(encrypted_b64: &str) -> Result<String, CryptoError> {
 /// every token the local REST API mints, and the same value is the operator
 /// `X-Admin-Key`, so one leak is two authorities.
 pub fn encrypt_local_api_secret(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(LOCAL_API_SECRET_DOMAIN, |d| derive_key(d, "static"));
+    let key = portable_key_checked(LOCAL_API_SECRET_DOMAIN, |d| derive_key(d, "static"))?;
     encrypt(plaintext, &key)
 }
 
@@ -730,7 +983,7 @@ pub fn decrypt_local_api_secret(encrypted_b64: &str) -> Result<String, CryptoErr
 
 /// Encrypt a user-profile sensitive field for at-rest storage (static key).
 pub fn encrypt_profile_field(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(PROFILE_AT_REST_DOMAIN, derive_static_key);
+    let key = portable_key_checked(PROFILE_AT_REST_DOMAIN, derive_static_key)?;
     encrypt(plaintext, &key)
 }
 
@@ -755,7 +1008,7 @@ pub fn decrypt_profile_field(encrypted_b64: &str) -> Result<String, CryptoError>
 /// as legacy plaintext and silently accepted, which is the exact hole COR-17/30
 /// records.
 pub fn encrypt_cloud_export_secret(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(CLOUD_EXPORT_AT_REST_DOMAIN, derive_static_key);
+    let key = portable_key_checked(CLOUD_EXPORT_AT_REST_DOMAIN, derive_static_key)?;
     encrypt(plaintext, &key)
 }
 
@@ -779,7 +1032,7 @@ pub fn decrypt_cloud_export_secret(encrypted: &str) -> Result<String, CryptoErro
 
 /// Encrypt payment gateway configuration for at-rest storage (static key, portable).
 pub fn encrypt_payment_gateway_config(plaintext: &str) -> Result<String, CryptoError> {
-    let key = portable_key(PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key);
+    let key = portable_key_checked(PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key)?;
     encrypt(plaintext, &key)
 }
 
@@ -957,21 +1210,19 @@ pub enum RewrapOutcome {
 ///
 /// Only from the encrypt step — an RNG or AEAD failure.
 pub fn rewrap_resumable(family: AtRestFamily, value: &str) -> Result<RewrapOutcome, CryptoError> {
+    let (domain, legacy) = family.derivation();
+    // Resolve the WRITE key before the "already current" shortcut: a sweep on a
+    // process whose master key is malformed must say so at once instead of
+    // reporting a clean no-op over rows it would refuse to seal.
+    let key = portable_key_checked(domain, legacy)?;
     if is_current_envelope(family, value) {
         return Ok(RewrapOutcome::AlreadyCurrent);
     }
-    let (domain, legacy) = family.derivation();
     if let Ok(plaintext) = decrypt_with_candidates(value, &candidate_keys(domain, legacy)) {
-        return Ok(RewrapOutcome::Rewritten(encrypt(
-            &plaintext,
-            &portable_key(domain, legacy),
-        )?));
+        return Ok(RewrapOutcome::Rewritten(encrypt(&plaintext, &key)?));
     }
     if family.accepts_legacy_plaintext(value) {
-        return Ok(RewrapOutcome::Rewritten(encrypt(
-            value,
-            &portable_key(domain, legacy),
-        )?));
+        return Ok(RewrapOutcome::Rewritten(encrypt(value, &key)?));
     }
     Ok(RewrapOutcome::Unreadable)
 }
