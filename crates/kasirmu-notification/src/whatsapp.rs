@@ -68,7 +68,6 @@ fn http_client() -> reqwest::Client {
 ///     Some("id"),
 /// ).await?;
 /// ```
-#[derive(Debug)]
 pub struct WhatsAppClient {
     /// WhatsApp Business phone number ID.
     phone_number_id: String,
@@ -80,6 +79,23 @@ pub struct WhatsAppClient {
     http_client: reqwest::Client,
     /// Base URL for the WhatsApp Cloud API.
     base_url: String,
+}
+
+/// Manual `Debug`: the derived impl printed `access_token` and
+/// `app_secret` verbatim, so any `{:?}` log of the client leaked both
+/// credentials. Only the non-secret routing fields are shown.
+impl std::fmt::Debug for WhatsAppClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhatsAppClient")
+            .field("phone_number_id", &self.phone_number_id)
+            .field("access_token", &"<redacted>")
+            .field(
+                "app_secret",
+                &self.app_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl WhatsAppClient {
@@ -99,15 +115,24 @@ impl WhatsAppClient {
     /// Reads `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, and
     /// optionally `WHATSAPP_APP_SECRET`.
     pub fn from_env() -> NotificationResult<Self> {
-        let phone_number_id = std::env::var("WHATSAPP_PHONE_NUMBER_ID").map_err(|_| {
-            NotificationError::Config(
-                "WHATSAPP_PHONE_NUMBER_ID environment variable not set".into(),
-            )
-        })?;
-        let access_token = std::env::var("WHATSAPP_ACCESS_TOKEN").map_err(|_| {
-            NotificationError::Config("WHATSAPP_ACCESS_TOKEN environment variable not set".into())
-        })?;
-        let app_secret = std::env::var("WHATSAPP_APP_SECRET").ok();
+        // A set-but-blank variable is a misconfiguration, not a
+        // credential: `WHATSAPP_PHONE_NUMBER_ID=" "` used to build a
+        // client that failed every send at the API instead of failing
+        // closed at wiring time.
+        fn required_env(name: &str) -> NotificationResult<String> {
+            match std::env::var(name) {
+                Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
+                _ => Err(NotificationError::Config(format!(
+                    "{name} environment variable not set"
+                ))),
+            }
+        }
+        let phone_number_id = required_env("WHATSAPP_PHONE_NUMBER_ID")?;
+        let access_token = required_env("WHATSAPP_ACCESS_TOKEN")?;
+        let app_secret = std::env::var("WHATSAPP_APP_SECRET")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
 
         Ok(Self {
             phone_number_id,
@@ -120,7 +145,14 @@ impl WhatsAppClient {
 
     /// Set the app secret for webhook signature verification.
     pub fn with_app_secret(mut self, secret: impl Into<String>) -> Self {
-        self.app_secret = Some(secret.into());
+        // A blank secret is "not configured", never a verification key:
+        // HMAC with the empty key is computable by anyone.
+        let secret = secret.into();
+        self.app_secret = if secret.trim().is_empty() {
+            None
+        } else {
+            Some(secret)
+        };
         self
     }
 
@@ -129,6 +161,25 @@ impl WhatsAppClient {
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
         self.http_client = client;
         self
+    }
+
+    /// Refuse to send with blank/non-numeric routing config instead of
+    /// issuing a doomed (or path-mangled) API call. Meta phone-number
+    /// IDs are numeric; anything else in the URL path is misconfig.
+    fn validate_config(&self) -> NotificationResult<()> {
+        if self.phone_number_id.trim().is_empty()
+            || !self.phone_number_id.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err(NotificationError::Config(
+                "WHATSAPP_PHONE_NUMBER_ID must be the numeric phone number id".into(),
+            ));
+        }
+        if self.access_token.trim().is_empty() {
+            return Err(NotificationError::Config(
+                "WHATSAPP_ACCESS_TOKEN not set".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Validate that a phone number is in international format.
@@ -206,6 +257,7 @@ impl NotificationClient for WhatsAppClient {
         parameters: &[TemplateParameter],
         language: Option<&str>,
     ) -> NotificationResult<NotificationStatus> {
+        self.validate_config()?;
         Self::validate_phone(to)?;
 
         let lang_code = language.unwrap_or("id");
@@ -304,6 +356,7 @@ impl NotificationClient for WhatsAppClient {
     }
 
     async fn send_text(&self, to: &str, body: &str) -> NotificationResult<NotificationStatus> {
+        self.validate_config()?;
         Self::validate_phone(to)?;
 
         let payload = serde_json::json!({

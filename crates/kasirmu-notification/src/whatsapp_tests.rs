@@ -187,3 +187,71 @@ fn parse_response_rejects_a_body_with_no_message() {
     assert!(!status.accepted);
     assert_eq!(status.status, "rejected");
 }
+
+#[test]
+fn debug_output_redacts_credentials() {
+    let client = WhatsAppClient::new("123456", "super-secret-token")
+        .with_app_secret("super-secret-app-secret");
+    let rendered = format!("{client:?}");
+    assert!(!rendered.contains("super-secret-token"), "{rendered}");
+    assert!(!rendered.contains("super-secret-app-secret"), "{rendered}");
+    assert!(rendered.contains("123456"), "{rendered}");
+}
+
+#[test]
+fn empty_app_secret_is_not_a_verification_key() {
+    // An empty secret would verify signatures anyone can compute with
+    // the empty key; it must read as "not configured", not as a key.
+    let client = WhatsAppClient::new("123456", "token").with_app_secret("   ");
+    let err = client
+        .verify_webhook_signature(b"payload", "sha256=abc")
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+}
+
+#[test]
+#[serial_test::serial]
+fn from_env_blank_values_are_config_errors() {
+    let saved: Vec<(&str, Option<String>)> = [
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_APP_SECRET",
+    ]
+    .iter()
+    .map(|k| (*k, std::env::var(k).ok()))
+    .collect();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", "  ");
+        std::env::set_var("WHATSAPP_ACCESS_TOKEN", "token");
+        std::env::remove_var("WHATSAPP_APP_SECRET");
+    }
+    let result = WhatsAppClient::from_env();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+    let err = result.unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn send_with_blank_credentials_refuses_before_network() {
+    let client = WhatsAppClient::new("  ", "");
+    let err = client
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+    let client = WhatsAppClient::new("../123", "token");
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+}
