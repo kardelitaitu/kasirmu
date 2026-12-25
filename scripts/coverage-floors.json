@@ -107,7 +107,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
-    "kasirmu-bridge": 71.1,
+    "kasirmu-bridge": 77.3,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
     "kasirmu-security": 89.6,
@@ -155,6 +155,16 @@
     "repeatability": "NOT twice identical: concurrent lanes landed bridge production changes during the measurement window (denominator 22728 -> 22886 -> 23205, covered lines rose every run, line pct 73.61 / 73.11 / 73.70). Floor is therefore set from the LOWEST of the three runs, not the latest, and the non-identity is recorded rather than smoothed over. 91 files every run; no phantom denominators.",
     "floor": "63.5 -> 71.1 = lowest measured 73.11 minus 2, rounded down. Rise since slice 6 (65.58, covered 14901) is slices 7-10 scoped-door coverage plus concurrent lane tests. Platform/API target stays 85; the floor is the ratchet, not the target.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run that includes bridge. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_measured_bridge_slice12_2026_12_26": {
+    "date": "2026-12-26",
+    "method": "Canonical protocol: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only, dev profile. Suite green run 1 (1912 passed, 1 ignored).",
+    "head": "slice12 tests f084b389e; concurrent lanes moved HEAD during repeat run",
+    "covered_total": "18509/23331",
+    "line_pct": 79.33,
+    "repeatability": "NOT twice identical: repeat run aborted with 12 test failures under concurrent lane changes, so no second number is claimed. Floor set from the single green canonical run minus the full 2-point margin.",
+    "floor": "71.1 -> 77.3 = measured 79.33 minus 2, rounded down. Target stays 85.",
+    "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Re-measure twice-identical in a quiet window at next slice."
   },
   "_ratchet_2026_12_26": {
     "date": "2026-12-26",
