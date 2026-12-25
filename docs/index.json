@@ -2867,7 +2867,7 @@
     "22. Do the five CSS sheet-walking guards grade a commit, or the working tree — and what does either result license?",
     "23. Is a directory of four impl SyncStore blocks and two backends with no trait between them a seam or a sprawl — and what would make building a trait worth it?",
     "24. Is a clipped read a read — and what does a checker that cannot see a thing actually license?",
-    "25. The seventeen open boxes in docs/plans/active/todo-review-type.md that are rulings, not work -- collected here (2026-09-15 ~11:45, at tip 36ca7fc6b) so the queue can be retired with a pointer",
+    "25. The seventeen open boxes in docs/records/superseded/todo-review-type.md that are rulings, not work -- collected here (2026-09-15 ~11:45, at tip 36ca7fc6b) so the queue can be retired with a pointer",
     "26. What a gate grades when it borrows another checkout's graph, when its flag selects nothing, and when two rows of one table are read as one sentence (2026-09-15 ~night, at tip 619719595)",
     "27. What a green contract suite certifies when the boundary it names is a mock -- and why a TEXT column read by two builds is an owner decision, not a refactor (2026-09-15 ~night, at tip 7edfd2280)",
     "28. Money-path overflow census, and what the two profile stanzas in Cargo.toml actually say (2026-09-15 ~night, at tip 5280ddbf5)",
@@ -3179,28 +3179,6 @@
     "Experiments and decisions to make later",
     "Success metrics"
    ],
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-review-type.md",
-   "class": "in-flight",
-   "title": "docs/plans/active/todo-review-type.md — Local-First & Frontend Architecture (completed & moot)",
-   "lines": 359,
-   "headings": [
-    "docs/plans/active/todo-review-type.md — Local-First & Frontend Architecture (completed & moot)",
-    "Effort estimate (2026-09-15)",
-    "Item 1 — Lock the seam before anything else",
-    "Item 2 — ADR: the embedded shell (decision, no code)",
-    "Item 3 — Finish the headless seam, then kill DTO drift",
-    "Item 4 — i18n: one source of truth, two bindings",
-    "Item 5 — Offline model: outbox-reconcile, not optimistic-rollback",
-    "Item 6 — List rendering and perf: adopt what exists",
-    "Item 7 — Year 4–5: renderer swap stays cheap",
-    "Definition of done",
-    "Acceptance — the command this queue does not have (2026-09-15, read-only audit at HEAD 2a47052ba1)",
-    "Triage of the 36 open boxes into four kinds (2026-09-15, read-only pass at tip af4b27238 — nothing above edited, nothing ticked, no row moved)"
-   ],
-   "audited": "2026-10-11",
    "token": "todo"
   },
   {
@@ -4530,7 +4508,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 847,
+   "lines": 848,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -16470,6 +16448,29 @@
     "7. Best-Practices Compliance Checklist"
    ],
    "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/todo-review-type.md",
+   "class": "records",
+   "title": "docs/records/superseded/todo-review-type.md — Local-First & Frontend Architecture (completed & moot)",
+   "lines": 375,
+   "headings": [
+    "docs/records/superseded/todo-review-type.md — Local-First & Frontend Architecture (completed & moot)",
+    "Effort estimate (2026-09-15)",
+    "Item 1 — Lock the seam before anything else",
+    "Item 2 — ADR: the embedded shell (decision, no code)",
+    "Item 3 — Finish the headless seam, then kill DTO drift",
+    "Item 4 — i18n: one source of truth, two bindings",
+    "Item 5 — Offline model: outbox-reconcile, not optimistic-rollback",
+    "Item 6 — List rendering and perf: adopt what exists",
+    "Item 7 — Year 4–5: renderer swap stays cheap",
+    "Definition of done",
+    "Acceptance — the command this queue does not have (2026-09-15, read-only audit at HEAD 2a47052ba1)",
+    "Triage of the 36 open boxes into four kinds (2026-09-15, read-only pass at tip af4b27238 — nothing above edited, nothing ticked, no row moved)",
+    "ARCHIVED, NOT EARNED — 2026-12-25"
+   ],
+   "audited": "2026-10-11",
+   "token": "todo"
   },
   {
    "path": "docs/records/superseded/workspace-editor-implementation.md",

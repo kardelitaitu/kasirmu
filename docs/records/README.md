@@ -827,6 +827,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | inventory | [Reporting facade inventory (T5, Phase 1)](superseded/reporting-facade-inventory.md) | — |
 | release | [SQLCipher At-Rest Encryption Migration Plan](superseded/sqlcipher-migration-plan.md) | — |
 | security | [kasir.mu Tauri Security Audit](superseded/tauri-security-audit.md) | — |
+| general | [docs/records/superseded/todo-review-type.md — Local-First & Frontend Architecture (completed & moot)](superseded/todo-review-type.md) | — |
 | general | [Design: Course/Modifier Data Pipeline — POS → KDS](superseded/workspace-editor-implementation.md) | — |
 | general | [Workspace Instance Architecture — Analysis & Recommendation](superseded/workspace-instance-analysis.md) | — |
 

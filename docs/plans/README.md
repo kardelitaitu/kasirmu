@@ -13,7 +13,7 @@ the specs README it names says the same date.)*
 
 | Folder | Meaning | Files |
 |---|---|---|
-| [`_active/`](./_active/) | Being worked right now | 20 |
+| [`_active/`](./_active/) | Being worked right now | 19 |
 | [`_backlog/`](./_backlog/) | Recognised, not started | 8 |
 | [`_done/`](./_done/) | Finished; acceptance command passed | 65 |
 
