@@ -78,7 +78,7 @@ describe('Organization structured data', () => {
 
 describe('heading hierarchy', () => {
   it('pricing plan cards are h2, so the page never jumps h1 → h3', () => {
-    expect(PRICING_GRID).toContain('<h2 className="text-lg font-semibold">{tier.name}</h2>');
+    expect(PRICING_GRID).toContain('<h2 id={`${tier.id}-name`} className="text-lg font-semibold">{tier.name}</h2>');
     expect(PRICING_GRID).not.toContain('<h3');
   });
 
