@@ -114,7 +114,8 @@ export function probePlanFor(origin) {
 /** Status expectation per kind; null when the status is the expected shape. Pure. */
 export function statusProblem(kind, status, headers) {
   if (kind === 'marketing' || kind === 'admin') {
-    return status === 200 ? null : `expected 200, got ${status}`;
+    if (status !== 200) return `expected 200, got ${status}`;
+    return String(headers?.['content-type'] ?? '').includes('text/html') ? null : 'expected text/html content-type';
   }
   if (kind === 'redirect') {
     if (!(status >= 300 && status < 400)) return `expected 3xx redirect to apex, got ${status}`;
@@ -134,6 +135,19 @@ const MARKETING_CSP_DIRECTIVES = [
   "base-uri 'self'", "form-action 'self'", 'https://cdn.paddle.com',
   'https://app.midtrans.com', 'https://static.cloudflareinsights.com',
 ];
+
+function directivesOf(policy) {
+  const map = new Map();
+  for (const seg of String(policy ?? '').split(';')) {
+    const [name, ...tokens] = seg.trim().split(/\s+/).filter(Boolean);
+    if (name) map.set(name, tokens);
+  }
+  return map;
+}
+const SCRIPT_HOSTS = ['https://cdn.paddle.com','https://sandbox-cdn.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com','https://static.cloudflareinsights.com'];
+function scriptTokensOk(tokens, extra = []) {
+  return (tokens ?? []).every((t) => t === "'self'" || t === "'unsafe-inline'" || /^'sha256-[A-Za-z0-9+/=]+'$/.test(t) || SCRIPT_HOSTS.includes(t) || extra.includes(t));
+}
 
 /**
  * Value-level problems for a known kind (presence alone passed a
@@ -156,15 +170,24 @@ export function kindHeaderProblems(kind, status, headers, { promote = false } = 
     for (const d of MARKETING_CSP_DIRECTIVES) {
       if (!csp.includes(d)) problems.push(`content-security-policy lacks ${d}`);
     }
+    const dirs = directivesOf(csp);
+    if (!scriptTokensOk(dirs.get('script-src'))) problems.push(`content-security-policy script-src has widened tokens: ${(dirs.get('script-src') ?? []).join(' ')}`);
+    const connect = dirs.get('connect-src') ?? [];
+    const connectOk = connect.every((t) => ["'self'",'https://*.code.run','https://*.paddle.com','https://*.kasir.mu','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t));
+    if (!connectOk) problems.push(`content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
+    if (pp !== 'camera=(), microphone=(), geolocation=(), payment=(self)') problems.push(`permissions-policy is ${JSON.stringify(pp)}, expected exact marketing value`);
     if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
       problems.push('content-security-policy-report-only lacks report-uri /__oz/csp-report');
     }
   } else if (kind === 'admin') {
     if (get('x-frame-options') !== 'DENY') problems.push(`x-frame-options is ${JSON.stringify(get('x-frame-options'))}, expected "DENY"`);
     if (get('referrer-policy') !== 'no-referrer') problems.push(`referrer-policy is ${JSON.stringify(get('referrer-policy'))}, expected "no-referrer"`);
+    const dirs = directivesOf(get('content-security-policy'));
+    if ((dirs.get('default-src') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy default-src is not 'none'");
+    if ((dirs.get('frame-ancestors') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy frame-ancestors is not 'none'");
     const scriptSrc = scriptSrcOf(get('content-security-policy'));
     if (!scriptSrc) problems.push('content-security-policy script-src missing');
-    else if (scriptSrc.includes("'unsafe-inline'")) problems.push("admin content-security-policy script-src has 'unsafe-inline' (worker policy is stricter)");
+    else if (!scriptTokensOk(dirs.get('script-src')) || scriptSrc.includes("'unsafe-inline'")) problems.push('admin content-security-policy script-src has widened tokens (worker policy is stricter)');
     // Deliberately no hash/promote requirement: admin inline surface is
     // none, its policy needs no allowlist in either mode.
     void promote;
@@ -187,7 +210,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
     'content-type': 'text/html', 'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
     'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
-    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com",
+    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; frame-ancestors 'none'",
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const byUrl = (url) => {
@@ -216,6 +239,19 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         assert(nf.exit === 1 && /expected 200, got 404/.test(nf.stderr), nf.stderr);
         const weak = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { ...marketing, 'x-frame-options': 'ALLOWALL' } } : byUrl(u) });
         assert(weak.exit === 1 && /x-frame-options/.test(weak.stderr), weak.stderr);
+      },
+    },
+    {
+      name: 'WIRING: non-HTML 200 and widened CSP fail known kinds',
+      run: async () => {
+        const json = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { 'content-type': 'application/json' } } : byUrl(u) });
+        assert(json.exit === 1 && /text\/html/.test(json.stderr), json.stderr);
+        const wide = { ...marketing, 'content-security-policy': marketing['content-security-policy'].replace("script-src 'self'", "script-src 'self' * 'unsafe-eval'") };
+        const w = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: wide } : byUrl(u) });
+        assert(w.exit === 1 && /script-src/.test(w.stderr), w.stderr);
+        const adm = { ...admin, 'content-security-policy': "default-src *; script-src 'self' https://evil.example; frame-ancestors *" };
+        const a = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.startsWith('https://admin.') ? { status: 200, headers: adm } : byUrl(u) });
+        assert(a.exit === 1 && /content-security-policy/.test(a.stderr), a.stderr);
       },
     },
     {

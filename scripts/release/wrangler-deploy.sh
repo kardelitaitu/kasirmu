@@ -102,6 +102,11 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
   echo ""
 fi
 
+# Dist gate (unconditional): SKIP_BUILD must not ship a stale dist whose
+# CSP mode/hash set disagrees with the marker/shipped bodies.
+cd "$WEBSITE_DIR"
+node scripts/csp-hashes.mjs --check-dist dist
+
 # ── Deploy ────────────────────────────────────────────────────────────
 echo "☁️   Deploying to Cloudflare Workers…"
 cd "$WEBSITE_DIR"

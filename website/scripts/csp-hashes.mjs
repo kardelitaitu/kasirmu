@@ -157,7 +157,7 @@ export function cspPromoteFromEnv(env = process.env, markerPromote = false) {
  * Report-Only must carry hashes. Catches a stale/hand-built dist
  * (SKIP_BUILD deploy, env-only promotion) before it ships. Pure.
  */
-export function distModeProblems(headersText, promote) {
+export function distModeProblems(headersText, promote, expectedHashes = null) {
   const problems = [];
   const line = (name) => headersText.split('\n').find((l) => new RegExp('^\\s*' + name + ':').test(l)) ?? '';
   const seg = (policy) => { const i = policy.indexOf('script-src'); return i === -1 ? '' : policy.slice(i).split(';')[0]; };
@@ -168,6 +168,13 @@ export function distModeProblems(headersText, promote) {
   if (promote && (!hashed || unsafe)) problems.push('dist enforcing CSP is not promoted but csp-mode.json is promoted (stale dist?)');
   if (!promote && hashed && !unsafe) problems.push('dist enforcing CSP is promoted but csp-mode.json is report-only (env-only promotion would revert on next CI deploy)');
   if (!/'sha256-[A-Za-z0-9+/=]+'/.test(ro)) problems.push('dist Report-Only CSP has no sha256 hash sources (postbuild skipped?)');
+  if (expectedHashes) {
+    const setOf = (segText) => new Set(segText.match(/'sha256-[A-Za-z0-9+/=]+'/g) ?? []);
+    const want = new Set(expectedHashes);
+    const same = (a) => a.size === want.size && [...want].every((h) => a.has(h));
+    if (!same(setOf(ro))) problems.push('dist Report-Only hash set does not match shipped inline bodies (stale dist?)');
+    if (promote && !same(setOf(en))) problems.push('dist enforcing hash set does not match shipped inline bodies (stale dist?)');
+  }
   return problems;
 }
 
@@ -272,6 +279,8 @@ function selfTest() {
   check('dist gate: promoted dist + report-only marker reddens', distModeProblems(pro, false).length === 1);
   check('dist gate: default dist + promoted marker reddens', distModeProblems(def, true).length === 1);
   check('dist gate: matching modes pass both ways', distModeProblems(pro, true).length === 0 && distModeProblems(def, false).length === 0);
+  check('dist gate: bogus/stale hash set reddens', distModeProblems(pro, true, ["'sha256-b='"]).length > 0 && distModeProblems(def, false, ["'sha256-b='"]).length > 0);
+  check('dist gate: exact hash set passes', distModeProblems(pro, true, ["'sha256-a='"]).length === 0);
   const failed = cases.filter(([, ok]) => !ok);
   for (const [name, ok] of cases) console.log(`${ok ? 'ok' : 'FAIL'} ${name}`);
   console.log(`csp-hashes self-test: ${cases.length - failed.length}/${cases.length} passed`);
@@ -289,7 +298,9 @@ if (invokedDirectly) {
           const promote = cspPromote();
           if (process.argv.includes('--check-dist')) {
             const dir = process.argv.find((a, i) => i > 1 && !a.startsWith('--')) || join(process.cwd(), 'dist');
-            const problems = distModeProblems(readFileSync(join(dir, '_headers'), 'utf8'), promote);
+            const bodies = new Set();
+            for (const file of htmlFiles(dir, dir)) for (const body of extractInlineScripts(readFileSync(file, 'utf8'))) bodies.add(hashInlineBody(body));
+            const problems = distModeProblems(readFileSync(join(dir, '_headers'), 'utf8'), promote, [...bodies]);
             for (const pr of problems) console.error(`csp-hashes: ${pr}`);
             if (problems.length === 0) console.log(`csp-hashes: dist mode matches csp-mode.json (${promote ? 'promoted' : 'report-only'})`);
             return problems.length === 0 ? 0 : 1;
