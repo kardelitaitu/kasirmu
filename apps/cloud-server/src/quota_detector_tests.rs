@@ -456,18 +456,22 @@ async fn test_location_quota_alert_cooldown() {
     );
 }
 
-/// PIN (C36), INVERTED by locations-quota slice 2: the locations
-/// quota axis is no longer structurally inert at the vocabulary
-/// layer — `location.created` / `location.updated` /
-/// `location.deleted` are known sync actions with pull appliers, so
-/// location rows can now reach the cloud. This is the interim
-/// live-axis pin: it asserts the vocabulary is present and the tier
-/// caps still bind. The over-cap materialize assertions (a tenant
-/// over its cap actually firing on the cloud path) arrive with the
-/// cloud materialize slice, and the closure slice completes the
-/// final live pin — including renaming this test, whose name is
-/// retained until then because files outside this slice reference
-/// it.
+/// PIN (C36), CLOSED by the locations-quota closure (2026-12-25):
+/// the locations quota axis is live end to end.
+/// `location.created` / `location.updated` / `location.deleted` are
+/// known sync actions with pull appliers (c92d1b60c), the core
+/// producer enqueues them in the mutation transaction (e5e5596d7),
+/// and the cloud materializer upserts them into the cloud
+/// `locations` copy under the authenticated tenant (a23569562), so
+/// `CONDITION_LOCATIONS_OVER_QUOTA` can fire. This final live-axis
+/// pin holds the vocabulary, the device-side firing and the tier
+/// caps; the over-cap cloud proof lives with the materializer and
+/// is not duplicated here: `sqlite_location_push_at_cap_silent_over_cap_fires`
+/// (at-cap silent, over-cap fires),
+/// `pg_integration_location_materialize_quota_axis` (live PG:
+/// 2 over a Free cap of 1 fires, replay does not double-count,
+/// cross-tenant `default` counts separately) and
+/// `sqlite_location_replay_does_not_double_count`.
 ///
 /// Three assertions, each catching a different way the pin could rot:
 ///
@@ -478,7 +482,7 @@ async fn test_location_quota_alert_cooldown() {
 ///    so removing the applier arms fails loudly here.
 /// 3. The tier caps the live axis must enforce are unchanged.
 #[test]
-fn test_locations_axis_is_structurally_inert() {
+fn test_locations_axis_is_live() {
     // ── 1. Device side HAS location rows; the detector fires. ──
     let conn = setup_test_db();
     let tenant = "tenant-40-stores";
@@ -492,8 +496,9 @@ fn test_locations_axis_is_structurally_inert() {
     );
 
     // Free/OneTime/Plus cap is 1, so 40 > 1 fires on the device path.
-    // The cloud path can now receive these rows over sync; whether an
-    // over-cap tenant fires there is the materialize/closure pin.
+    // The cloud path receives these rows over sync; an over-cap
+    // tenant firing there is proven by the materialize tests named
+    // in this pin's doc comment.
     let violations = check_tenant_quota_sqlite(&conn, tenant).expect("the check runs");
     let locations_violations: Vec<_> = violations
         .iter()
@@ -544,10 +549,10 @@ fn test_locations_axis_is_structurally_inert() {
         None,
         "Enterprise is unlimited, so the axis never fires there by design"
     );
-    // The seeded tenant is over every finite cap, so once the cloud
-    // materialize path counts these rows the firing predicate
-    // `count > cap` holds for it — that end-to-end assertion is the
-    // closure slice's final live pin, not this interim one.
+    // The seeded tenant is over every finite cap, and the cloud
+    // materialize path now counts pushed rows, so the firing
+    // predicate `count > cap` holds end to end — asserted on the
+    // cloud path by the materialize tests named above.
     let smallest_cap = SubscriptionTier::Free
         .max_locations()
         .expect("Free tier has a finite locations cap");
@@ -710,12 +715,15 @@ fn a_count_that_could_not_run_fails_the_check_rather_than_reporting_compliance()
     );
 }
 
-/// Integration test (C36): the live PostgreSQL query really does return 0 for a
-/// tenant whose device holds location rows — the executed form of the pin above.
+/// Integration test (C36, closed): the live PostgreSQL count sees a
+/// materialized location row and returns 0 only for a tenant with
+/// none — the executed companion to the pin above. The end-to-end
+/// over-cap firing on pushed rows is
+/// `pg_integration_location_materialize_quota_axis`.
 ///
 /// Self-skips when Postgres is unreachable (the established pattern in this
 /// crate), so it pins nothing in an environment without a database; the
-/// structural assertions in `test_locations_axis_is_structurally_inert` are what
+/// structural assertions in `test_locations_axis_is_live` are what
 /// hold everywhere.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
@@ -746,10 +754,8 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
     let tenant = format!("c36-locations-{}", std::process::id());
 
     // Step 1 — the query itself is CORRECT. Seed a location row directly in
-    // PostgreSQL (the write a production path would perform) and prove the count
-    // sees it. Without this the 0 below would be vacuous: a fresh tenant returns
-    // 0 even if a writer existed. This separates "the query is broken" from
-    // "nothing writes the row", which is the whole point of the pin.
+    // PostgreSQL (the shape the materializer writes) and prove the count
+    // sees it. Without this the 0 below would be vacuous.
     let seeded = client
         .execute(
             "INSERT INTO locations (id, tenant_id, name) VALUES ($1, $2, $3)",
@@ -776,19 +782,19 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
         .expect("count_tenant_locations_pg should succeed against a live schema");
     assert_eq!(
         count_with_row, 1,
-        "the query counts a seeded row — it is not broken, so a production 0 means \
-         nothing wrote the row"
+        "the query counts a seeded row — a production 0 means that tenant \
+         has pushed no locations"
     );
 
-    // Step 2 — the production claim. A tenant with NO synced location row (the
-    // only state any supported path can produce) counts 0.
+    // Step 2 — a tenant with NO synced location row counts 0.
     let absent = format!("{tenant}-absent");
     let count_without = count_tenant_locations_pg(&client, &absent)
         .await
         .expect("count_tenant_locations_pg should succeed against a live schema");
     assert_eq!(
         count_without, 0,
-        "no PG writer exists, so every tenant the cloud sees counts 0 (C36)"
+        "a tenant that pushed no locations counts 0; pushed rows are counted \
+         by the materialize tests (C36 closed)"
     );
 
     // Clean up the probe row so repeated runs stay idempotent.

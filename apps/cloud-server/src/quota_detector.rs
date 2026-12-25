@@ -231,9 +231,10 @@ pub fn count_tenant_staff_sqlite(
 /// Count locations for a tenant on SQLite.
 ///
 /// Returns `Err` when the count could not be read, for the same reason as
-/// [`count_tenant_products_sqlite`]. Note this is the DEVICE path in the C36
-/// sense: the cloud cannot see these rows, but the shared function is still
-/// the one that must not answer `0` for a failed read.
+/// [`count_tenant_products_sqlite`]. Note this is the DEVICE path: the
+/// cloud counts its own materialized copy (see
+/// [`count_tenant_locations_pg`], C36 closed 2026-12-25), and this shared
+/// function must not answer `0` for a failed read either.
 pub fn count_tenant_locations_sqlite(
     conn: &rusqlite::Connection,
     tenant_id: &str,
