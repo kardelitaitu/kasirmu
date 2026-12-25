@@ -20,8 +20,8 @@ enqueue. Those are different numbers:
 > five" framing has consolidated — the enqueue function has **two** production callers today
 > (`crates/kasirmu-bridge/src/settings/core.rs:365` and `apps/mobile-tauri/src/commands/settings.rs:455`; the
 > third hit is the definition itself), because the bridge's three setters now funnel through
-> `run_set_setting_for_user` rather than each enqueuing. The `crates/oz-bridge/src/settings.rs:1230/:1297/:1368`
-> and `crates/oz-core/...` paths in the door table are pre-rename (`kasirmu-bridge`, `kasirmu-core`), and the
+> `run_set_setting_for_user` rather than each enqueuing. The `crates/kasirmu-bridge/src/settings.rs:1230/:1297/:1368`
+> and `crates/kasirmu-core/...` paths in the door table are pre-rename (`kasirmu-bridge`, `kasirmu-core`), and the
 > tablet's three setters are `commands/settings.rs:344/:757/:818` today. The "12 / 14 / UNBOUNDED" table's
 > *shape* — that a trace of the admitted set is not a census of the reachable set — is the argument, and it is
 > unaffected by the numbers. NOT re-verified: the per-name UI literal table below.
@@ -41,14 +41,14 @@ call sites, read back as a census of the reachable set.
 ## The doors (five, and only five)
 
 Every settings.update item on the wire comes from
-Store::enqueue_settings_update_superseding (crates/oz-core/src/db/offline.rs:194),
+Store::enqueue_settings_update_superseding (crates/kasirmu-core/src/db/offline.rs:194),
 which has exactly five callers:
 
 | # | Door | Enqueue site | Key parameter type |
 |---|---|---|---|
-| 1 | desktop set_setting | crates/oz-bridge/src/settings.rs:1230 | String |
-| 2 | desktop set_setting_scoped | crates/oz-bridge/src/settings.rs:1297 | String |
-| 3 | desktop BATCH set_settings_scoped | crates/oz-bridge/src/settings.rs:1368 | HashMap<String, String> |
+| 1 | desktop set_setting | crates/kasirmu-bridge/src/settings.rs:1230 | String |
+| 2 | desktop set_setting_scoped | crates/kasirmu-bridge/src/settings.rs:1297 | String |
+| 3 | desktop BATCH set_settings_scoped | crates/kasirmu-bridge/src/settings.rs:1368 | HashMap<String, String> |
 | 4 | tablet set_setting | apps/mobile-tauri/src/commands/settings.rs:570 | String |
 | 5 | tablet set_setting_scoped | apps/mobile-tauri/src/commands/settings.rs:904 | String |
 
@@ -96,7 +96,7 @@ set come apart.
    set_user_preferences and complete_setup are none of them among the five enqueue
    callers. The store name, receipt footer, printer and currency a manager edits on
    the Settings page never reach a peer, while a raw set_setting(store.name, ...) -
-   reachable from the renderer, and used by crates/oz-bridge/src/settings_tests.rs
+   reachable from the renderer, and used by crates/kasirmu-bridge/src/settings_tests.rs
    as its fixture for an ordinary key - does. So a name replicates or not according
    to which door its screen happened to use, not according to any declared intent.
    This has a direct bearing on the allow-list: the twelve is small partly because
@@ -104,7 +104,7 @@ set come apart.
    the number, so an allow-list written today against the twelve would be stale the
    day someone makes the DTO doors replicate.
 2. THE CREDENTIAL MATCH IS SUFFIX-BLIND, so the admitted set is already larger than
-   the literal set. smtp_config:tenant-a - the scoped form crates/oz-api/src/pg.rs
+   the literal set. smtp_config:tenant-a - the scoped form crates/kasirmu-api/src/pg.rs
    writes through scoped_setting_key, and a KNOWN BLIND SPOT with a recorded owner,
    documented at platform/core/src/settings/keys.rs:354-363 - resolves to no
    credential, so RemoteSync ADMITS it in both directions while bare smtp_config is

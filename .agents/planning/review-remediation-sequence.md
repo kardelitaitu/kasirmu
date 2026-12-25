@@ -75,8 +75,8 @@ a different owner's decision - they may be REMOVING the property this report pub
 ## B. THE SEQUENCE - no code fix before a measurement
 
 **Phase 1 - STOP FURTHER DATA LOSS (60 min, zero edits).**
-- **B-1 (10 s, decides everything else, DONE at 02:40 - CLEAN):** `git ls-tree HEAD -- crates/oz-core/migrations/ | grep
-  idempotency` and `git show HEAD:crates/oz-core/src/migrations.rs | grep idempotency`. Both now yes, in the same commit.
+- **B-1 (10 s, decides everything else, DONE at 02:40 - CLEAN):** `git ls-tree HEAD -- crates/kasirmu-core/migrations/ | grep
+  idempotency` and `git show HEAD:crates/kasirmu-core/src/migrations.rs | grep idempotency`. Both now yes, in the same commit.
   **LOOSE END CLOSED 20 MINUTES LATER, NOT BY ME:** commit `5ebffa391` (02:57) wired it - `pg.rs:1693-1760` now carries
   `claim_sale_idempotency`/`release_sale_idempotency` (7 references), `routes/sales.rs` 7, plus a new `sales_idempotency_tests.rs`
   (313 lines). `git grep -c sale_idempotency HEAD` returning only `migrations.rs` was true at 02:40 and false by 03:00: the tree
@@ -155,8 +155,8 @@ has no way to report this failure"*, not *"sales are being lost"*.
    04:41, and **`offline.rs` 21:40 YESTERDAY, `quota_gate.rs` 21:40, `offline_tests.rs` 21:41** - so `MM` meant *index differs from
    worktree since yesterday morning*, not *being edited this second*. My 'five files mid-edit while I looked' sentence was an
    INFERENCE FROM A GIT STATUS CODE, AND THE MTIMES CONTRADICT IT: *** `MM` IS NOT A LIVENESS SIGNAL AND I READ IT AS ONE. *** What
-   IS live, modified inside the last 8 minutes at 02:44: `crates/oz-api/src/routes/sales.rs`, `crates/oz-api/src/pg.rs`,
-   `crates/oz-core/migrations/20260813_init.pg.sql`, `crates/oz-core/src/migrations.rs`, `platform/sync/src/queue_tests.rs`,
+   IS live, modified inside the last 8 minutes at 02:44: `crates/kasirmu-api/src/routes/sales.rs`, `crates/kasirmu-api/src/pg.rs`,
+   `crates/kasirmu-core/migrations/20260813_init.pg.sql`, `crates/kasirmu-core/src/migrations.rs`, `platform/sync/src/queue_tests.rs`,
    `platform/sync/src/transport_tests.rs`, `apps/license-server/admin_auth_session_test.go`, `web_otp_test.go`,
    `scripts/dev-up.sh`. *** I.E. SOMEONE IS WORKING THE CLOUD/PG + SYNC-QUEUE + LICENSE-SERVER SIDE, WHICH IS EXACTLY WHERE MY TWO
    LOOSE ENDS ARE: THE UNQUERYABLE `sale_idempotency` TABLE (B-1) AND THE SERVER SIDE OF THE `/status` FINDING (Q5). BOTH MAY BE

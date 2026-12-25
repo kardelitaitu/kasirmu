@@ -7,12 +7,12 @@
 > not a permission-check claim.** These classifications came from the registration-gate predicate,
 > whose marker vocabulary is four substrings (`require_permission`, `permissions::`,
 > `has_permission`, `authorize_with`) and whose bridge clause is **file-level**:
-> `text.contains("oz_bridge::") && stems.contains(&module)`, where a stem qualifies if a
+> `text.contains("kasirmu_bridge::") && stems.contains(&module)`, where a stem qualifies if a
 > permission token appears ANYWHERE in that bridge file. Re-measured: **369 of 378 desktop gated
 > names (97.6%) rest on that clause; only 9 carry a marker in the command body itself.** Of ten
 > sampled from the 68 whose forwarded bridge function has no guard even under the widened
 > 15-spelling census, **7 showed none on the first hop** — the `auth` stem qualifies on a single
-> line, `crates/oz-bridge/src/auth.rs:1234` (`OPERATOR_IMPERSONATE`), inside one impersonation
+> line, `crates/kasirmu-bridge/src/auth.rs:1234` (`OPERATOR_IMPERSONATE`), inside one impersonation
 > command. So **a desktop row marked gated here is a claim about a stem match, not a claim about
 > a permission check**, and no deregistration should be briefed off that column without an
 > owner-confirmed gate. Method and full counts: see
@@ -181,7 +181,7 @@ Spot check for other staleness: `stale ledger rows absent from live list: none` 
 
 ## 6. What I did NOT reach
 
-- **No desktop-side permission read.** Tablet `history.rs` and `settings.rs` were verified line by line; for desktop the harness was trusted. Desktop gates may live in `crates/oz-bridge/src/*` (its own header says the bridge is in the parse set), which I never opened. **All 22 desktop class-A rows are harness-measured, not hand-proven.**
+- **No desktop-side permission read.** Tablet `history.rs` and `settings.rs` were verified line by line; for desktop the harness was trusted. Desktop gates may live in `crates/kasirmu-bridge/src/*` (its own header says the bridge is in the parse set), which I never opened. **All 22 desktop class-A rows are harness-measured, not hand-proven.**
 - `security::rotate_encryption_key` (desktop) — the highest-impact name in the list — was not read.
 - **No `ui/src/api` caller grep.** Whether each class-A unscoped name still has a front-end caller is what decides deregister versus gate-in-place. Unanswered; about 34 wrappers.
 - **Neither harness could be executed.** Tablet is truncated at `registration_gate_tests.rs:200` (`cargo check -p oz-pos-tablet --tests` exit **101**). Desktop would not even be reached: `cargo check -p kasirmu-app --tests` exits **0**, but the `#[cfg(test)]` shim is not in HEAD, because I restored `mod.rs` in the previous task — so `cargo test -p kasirmu-app registration` currently matches **no test**. **Re-applying `.agents/orphan-mod-rs.diff` is what makes it runnable**, and that is a `git apply`, not a build.

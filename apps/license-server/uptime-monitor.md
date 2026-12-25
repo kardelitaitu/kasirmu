@@ -83,7 +83,7 @@ curl -s http://127.0.0.1:8090/api/health   # smtp.verified:false — this is the
 
 **Why this works**
 
-- The payload's `midtrans` block is `{"server_key_configured":true,"price_tiers_configured":true,"price_tiers_mappings":6,"error":""}`
+- The payload's `midtrans` block is `{"server_key_configured":true,"price_tiers_configured":true,"price_tiers_mappings":8,"error":""}`
   when the C3.1 billing switch is live — so either `false` string appears only
   when the gate is broken.
 - A rotated/missing `MIDTRANS_SERVER_KEY` flips `server_key_configured`; a
@@ -140,3 +140,5 @@ and `"secret_configured":false` (Paddle) page you if a billing secret is ever
 rotated out from under the running service.
 
 > last audited 11-10-26 by docs-auditor
+
+Paddle in declared disabled mode (`PADDLE_ENABLED=false`, ID-only beta) reports `"paddle":{"enabled":false,...,"error":""}` — that is healthy; do not alert on `secret_configured:false` while `enabled:false`. At enablement, alert on `"enabled":true` with `secret_configured:false`.

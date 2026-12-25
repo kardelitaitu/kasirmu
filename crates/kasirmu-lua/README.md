@@ -75,7 +75,7 @@ auditing this sandbox from the page would have concluded that the raw-comparison
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
-(`mlua` at `Cargo.toml:168`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
+(`mlua` at `Cargo.toml:177`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
 `MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:58`, applied via
 `lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:142`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:54`, applied through

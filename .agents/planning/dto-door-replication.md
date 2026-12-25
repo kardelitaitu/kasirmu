@@ -45,11 +45,11 @@ Method: read-only. No cargo, no git writes, no edits outside `.agents`. Consumer
 | 8 | tablet `set_hardware_settings_scoped` | :841 | the same five (:854-858) | NO | silent |
 | 9 | tablet `set_user_preferences` | :398 | caller-supplied pairs — `Vec<UserPrefEntry>` mapped at :404 — written to the per-USER table, not `settings` | NO | silent, and off-lane (Finding C) |
 | 10 | tablet `set_user_preferences_scoped` | :437 | same, mapped at :450 | NO | silent, off-lane |
-| 11 | desktop `set_receipt_settings_scoped` | apps/desktop-tauri/src/commands/settings.rs:57 → crates/oz-bridge/src/settings.rs:991 `run_set_receipt_settings` | the same 11 (:997-1007) | NO | silent |
-| 12 | desktop `set_store_settings_scoped` | :95 → crates/oz-bridge/src/settings.rs:1015 | the same 6 (:1021-1026) | NO | silent |
-| 13 | desktop `set_credit_settings_scoped` | :121 → crates/oz-bridge/src/settings.rs:1072 | the same 3 (:1088-1090) | NO | silent |
-| 14 | desktop `set_hardware_settings_scoped` | :196 → crates/oz-bridge/src/settings.rs:1128 | **no settings keys at all**: `TerminalProfile` → JSON → `INSERT OR REPLACE INTO hardware_profiles` at :854, in the GLOBAL db — doc at :1125 "The `hardware_profiles` table lives in the global DB (not per-store)" | NO | silent, and structurally off the settings lane (Finding C) |
-| 15 | desktop `set_user_preferences_scoped` | :226 → crates/oz-bridge/src/settings.rs:1188 | caller-supplied pairs (:1201) → `UserPreferences::set_batch(&db, &session.user_id, &pairs)` :1202 | NO | silent, off-lane |
+| 11 | desktop `set_receipt_settings_scoped` | apps/desktop-tauri/src/commands/settings.rs:57 → crates/kasirmu-bridge/src/settings.rs:991 `run_set_receipt_settings` | the same 11 (:997-1007) | NO | silent |
+| 12 | desktop `set_store_settings_scoped` | :95 → crates/kasirmu-bridge/src/settings.rs:1015 | the same 6 (:1021-1026) | NO | silent |
+| 13 | desktop `set_credit_settings_scoped` | :121 → crates/kasirmu-bridge/src/settings.rs:1072 | the same 3 (:1088-1090) | NO | silent |
+| 14 | desktop `set_hardware_settings_scoped` | :196 → crates/kasirmu-bridge/src/settings.rs:1128 | **no settings keys at all**: `TerminalProfile` → JSON → `INSERT OR REPLACE INTO hardware_profiles` at :854, in the GLOBAL db — doc at :1125 "The `hardware_profiles` table lives in the global DB (not per-store)" | NO | silent, and structurally off the settings lane (Finding C) |
+| 15 | desktop `set_user_preferences_scoped` | :226 → crates/kasirmu-bridge/src/settings.rs:1188 | caller-supplied pairs (:1201) → `UserPreferences::set_batch(&db, &session.user_id, &pairs)` :1202 | NO | silent, off-lane |
 | 16 | tablet `complete_setup` | apps/mobile-tauri/src/commands/setup.rs:72 | one composed `feature.*`-style key per feature (:97 `Settings::set(&tx, &key, &value)`), store.preset (:104), store.setup_complete (:107), store.show_setup_wizard (:110) | NO | silent |
 | 17 | desktop `complete_setup` | apps/desktop-tauri/src/commands/setup.rs:42 | same shape (bridge/core writers) | NO | silent |
 | 18 | cloud-server `set_setting_scoped_pg` | apps/cloud-server/src/email_pg.rs:455 (helper `set_setting_pg` :419) | server-side PG config rows | n/a — the server is the hub, not a peer | documented-elsewhere: the egress policy is scoped to the two shells + the bridge (ADR 51/52 lineage); no peer lane exists here |
@@ -57,9 +57,9 @@ Method: read-only. No cargo, no git writes, no edits outside `.agents`. Consumer
 **Query behind every NO:**
 `grep -rn 'enqueue_settings_update' apps crates platform --include=*.rs | grep -v tests` returns
 **15 lines** (44 with test files included), and the only *call sites* of a queue door in them are
-**five**: crates/oz-bridge/src/settings.rs:1230, :1297, :1368 and
+**five**: crates/kasirmu-bridge/src/settings.rs:1230, :1297, :1368 and
 apps/mobile-tauri/src/commands/settings.rs:570, :904 (the rest are the two funnel definitions at
-:632 / :640, their doc comments, and `crates/oz-core/src/db/offline.rs:194` where the queue row is
+:632 / :640, their doc comments, and `crates/kasirmu-core/src/db/offline.rs:194` where the queue row is
 written). **No typed door appears in that set.** Cross-checked per-file:
 `grep -n 'enqueue' apps/desktop-tauri/src/commands/setup.rs apps/mobile-tauri/src/commands/setup.rs` → no hits.
 
@@ -67,7 +67,7 @@ written). **No typed door appears in that set.** Cross-checked per-file:
 
 | # | Door | file:line | Enqueue site | Key parameter | Intent |
 |---|---|---|---|---|---|
-| R1 | desktop/bridge `set_setting` | crates/oz-bridge/src/settings.rs:1210 | :1230 | `String` (arbitrary) | replicate-by-default is stated |
+| R1 | desktop/bridge `set_setting` | crates/kasirmu-bridge/src/settings.rs:1210 | :1230 | `String` (arbitrary) | replicate-by-default is stated |
 | R2 | desktop/bridge `set_setting_scoped` | :1258 | :1297 | `String` | stated |
 | R3 | desktop/bridge BATCH `set_settings_scoped` | :1326 | :1368 | `HashMap<String,String>` | stated; the funnel is "the single egress funnel for all three settings-write commands in this module" (:652) |
 | R4 | tablet `set_setting` | apps/mobile-tauri/src/commands/settings.rs:549 | :570 → helper :640 → :660 | `String` | stated; tenant hard-coded "default" at :660, doc :637 ("global queue (SYNC-10)") |
@@ -75,7 +75,7 @@ written). **No typed door appears in that set.** Cross-checked per-file:
 
 The deliberateness that exists in-tree is all about **which keys are refused**, never about which
 doors are allowed: the egress gate mirrors the ingest gate on purpose
-[Fact: crates/oz-bridge/src/settings.rs:655 "Symmetric with the ingest gate in
+[Fact: crates/kasirmu-bridge/src/settings.rs:655 "Symmetric with the ingest gate in
 `platform_sync::queue`"] and the tablet comment names its own coverage as
 "Both tablet call sites (global and scoped set_setting) funnel through THIS function"
 (:646-648) — **two** call sites, while the ten tablet typed doors sit outside it. That reads as an
@@ -118,7 +118,7 @@ into Table 1.
 * Overlap by **traffic** today: **zero** of the 25 typed keys is also written through a raw door by
   any screen. Overlap by **capability**: **all 25**, and the working tree's own tests demonstrate
   the two most merchant-critical ones: `store.name` and `receipt.footer` are written via the raw
-  batch door and asserted **queued** at crates/oz-bridge/src/settings_tests.rs:1141-1142 → :1173,
+  batch door and asserted **queued** at crates/kasirmu-bridge/src/settings_tests.rs:1141-1142 → :1173,
   :1177; `store.name` + `currency.default` are reused as admitted fixtures at :1204; a single-key
   raw write of `store.name` at :438.
 
@@ -169,7 +169,7 @@ into a global table on the far end.]** Measure it before arming anything.
 
 Direct writers of `sync_server_url`, none of which calls a queue door, and the doc that says so
 [Fact: platform/core/src/settings/keys.rs:333 "The four writers of `sync_server_url`"]:
-crates/oz-bridge/src/sync.rs:71 · apps/mobile-tauri/src/commands/sync.rs:87 ·
+crates/kasirmu-bridge/src/sync.rs:71 · apps/mobile-tauri/src/commands/sync.rs:87 ·
 apps/desktop-tauri/src/sync_bootstrap.rs:83 · platform/sync/src/daemon_tick.rs:83 — all four
 verified on disk as `Settings::set_sync_server_url(...)`. **documented-elsewhere-with-a-cite**:
 the note exists to prove refusing that key "drops no working traffic", not to declare the key

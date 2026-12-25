@@ -489,7 +489,7 @@ kasir.mu/
 │
 ├─ ARCHITECTURE.md    This file
 ├─ AGENTS.md           AI agent configuration
-└─ Cargo.toml          Workspace definition — 42 packages resolve from the glob members (19 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), and 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`) — the counts move whenever a crate lands, which is why the command, not the number, is the contract
+└─ Cargo.toml          Workspace definition — 43 packages resolve from the glob members (20 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`), and 42/19 until `kasirmu-export` was extracted 2026-12-25 — the counts move whenever a crate lands, which is why the command, not the number, is the contract
 ```
 
 ---
@@ -668,8 +668,9 @@ Each app crate has an identical command surface, wired through `platform-startup
 > Win32 mutex is FFI by definition. It is now in both places, and every component's
 > own README is reachable from
 > [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md). The
-> module list (14) and the workspace count (42 packages: 19 crates, 14 modules,
-> 5 platform dirs, `foundation`, 3 apps) were re-derived this pass and are correct.
+> module list (14) and the workspace count (43 packages: 20 crates, 14 modules,
+> 5 platform dirs, `foundation`, 3 apps) were re-derived 2026-12-25 after the
+> `kasirmu-export` extraction and are correct.
 
 ### modules/ (Business Modules)
 14 modules wired via the event bus in `platform-startup`:

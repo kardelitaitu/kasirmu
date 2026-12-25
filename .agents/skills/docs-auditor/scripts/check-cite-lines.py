@@ -19,6 +19,10 @@ WHAT IT GRADES, AND WHAT IT REFUSES TO GUESS
       DRIFTED     symbol is in the file, but not near N (report the real line)
       SYMBOL-GONE symbol appears nowhere in the file
       NO-ANCHOR   the doc line names no symbol -> NOT GRADED, not a pass
+      OUT-OF-RANGE  N (or the range end) is past EOF -> graded finding,
+                    anchor or not (added 2026-12-25: 16 such pins hid in
+                    the ungraded shorthand/bare population; bounds need
+                    no symbol to be certainly wrong)
 
     NO-ANCHOR is counted separately on purpose. Reporting it as clean would be
     the exact failure this file exists to prevent: a green that can not be made
@@ -295,6 +299,10 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
                 results.append((rel, i + 1, target, n, "SUPPRESSED", "", full))
                 continue
             tlines = tp.read_text(encoding="utf-8", errors="replace").split("\n")
+            end = int(m.group(3)) if m.group(3) else n
+            if n > len(tlines) or end > len(tlines):
+                results.append((rel, i + 1, target, n, "OUT-OF-RANGE", len(tlines), full))
+                continue
             own = anchors_on(line, full)
             # A prose citation usually puts the symbol on the NEXT line — or the
             # previous one when the coordinate ends the sentence and the symbol
@@ -391,16 +399,19 @@ def main() -> int:
         okc = "crates/kasirmu-core/src/lib.rs:%d" % ok_line
         cases = [
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line, ok_sym), "OK"),
-            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (nline + 50, ok_sym), "DRIFTED"),
+            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line + 50, ok_sym), "DRIFTED"),
             ("`crates/kasirmu-core/src/lib.rs:1` `zz_no_such_symbol_here`", "SYMBOL-GONE"),
             ("`crates/kasirmu-core/src/lib.rs:1`", "NO-ANCHOR"),
+            # Bounds need no anchor: past-EOF is certainly wrong.
+            ("`crates/kasirmu-core/src/lib.rs:%d`" % (ok_line + 500), "OUT-OF-RANGE"),
+            ("`crates/kasirmu-core/src/lib.rs:1-%d`" % (ok_line + 500), "OUT-OF-RANGE"),
             # A keyword-only anchor must NOT be graded: `pub mod` is not a symbol.
             ("`crates/kasirmu-core/src/lib.rs:%d` `pub mod`" % ok_line, "NO-ANCHOR"),
             # A BARE identifier must NOT anchor. This is the false-OK this tool
             # shipped for one run: prose `attestation` appears early in the file,
             # so a citation naming it on a long line graded "OK" against a line
             # that has nothing to do with it. Backticks only.
-            ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (nline + 50), "NO-ANCHOR"),
+            ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (ok_line + 50), "NO-ANCHOR"),
             # ADJACENT-LINE anchor, the prose shape: the coordinate ends one line
             # and the symbol starts the next. Must grade OK, not NO-ANCHOR.
             ("Replaying a refund (`%s`):\n`%s` is the module that owns it." % (okc, ok_sym), "OK"),
@@ -408,7 +419,7 @@ def main() -> int:
             # line carries `ok_sym` for a wrong line, and a neighbour naming a
             # symbol that happens to sit at that line must not rescue it.
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
-             % (nline + 50, ok_sym, ok_sym), "DRIFTED"),
+             % (ok_line + 50, ok_sym, ok_sym), "DRIFTED"),
             # A symbol in the NEXT SENTENCE of the same line is a different claim.
             # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
             # comment-citation: allow: deliberate worked example of the DRIFTED class
@@ -420,7 +431,7 @@ def main() -> int:
             # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
             # and "drifted" to :74, where `Export` really is.
             ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
-             "- `%s` is the next bullet." % (nline + 50, ok_sym), "NO-ANCHOR"),
+             "- `%s` is the next bullet." % (ok_line + 50, ok_sym), "NO-ANCHOR"),
             # ...but a neighbour that CONTINUES the sentence still anchors, and a
             # same-sentence symbol before a wrapped citation still grades.
             ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
@@ -443,25 +454,27 @@ def main() -> int:
         return 0 if bad == 0 else 1
 
     docs = [root / args.file] if args.file else live_docs(root)
-    counts = {"OK": 0, "DRIFTED": 0, "SYMBOL-GONE": 0, "NO-ANCHOR": 0, "SUPPRESSED": 0}
+    counts = {"OK": 0, "DRIFTED": 0, "SYMBOL-GONE": 0, "NO-ANCHOR": 0, "SUPPRESSED": 0,
+              "OUT-OF-RANGE": 0}
     findings = []
     for doc in docs:
         if not doc.is_file():
             continue
         for row in grade(root, doc, args.verbose):
             counts[row[4]] = counts.get(row[4], 0) + 1
-            if row[4] in ("DRIFTED", "SYMBOL-GONE"):
+            if row[4] in ("DRIFTED", "SYMBOL-GONE", "OUT-OF-RANGE"):
                 findings.append(row)
             if args.list_no_anchor and row[4] == "NO-ANCHOR":
                 findings.append(row)
 
-    graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"]
+    graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"] + counts["OUT-OF-RANGE"]
     print("check-cite-lines: %d live doc(s), %d citation(s)"
           % (len(docs), sum(counts.values())))
     print("  graded      : %d" % graded)
     print("    OK        : %d" % counts["OK"])
     print("    DRIFTED   : %d   <- right file, wrong line" % counts["DRIFTED"])
     print("    SYMBOL-GONE: %d" % counts["SYMBOL-GONE"])
+    print("    OUT-OF-RANGE: %d  <- past EOF, anchor or not" % counts["OUT-OF-RANGE"])
     # TWO DIFFERENT THINGS, and summing them was a reporting error measured 2026-10-25
     # (round 183). NO-ANCHOR is a GAP: the doc line names no backticked symbol, so this
     # tool cannot grade it and a reader should treat the number as a floor. SUPPRESSED is
@@ -480,6 +493,8 @@ def main() -> int:
         for rel, dl, target, n, verdict, hit, full in findings:
             if verdict == "DRIFTED":
                 print("  %s:%d  %s  %s -> actually :%d" % (rel, dl, full, target, hit))
+            elif verdict == "OUT-OF-RANGE":
+                print("  %s:%d  %s  %s has %d lines" % (rel, dl, full, target, hit))
             elif verdict == "NO-ANCHOR":
                 print("  %s:%d  %s  no symbol on the doc line" % (rel, dl, full))
             else:

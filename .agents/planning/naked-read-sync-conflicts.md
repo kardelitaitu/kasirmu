@@ -10,7 +10,7 @@ Evidence gathered by a read-only audit at 00:29:56Z-00:35:00Z UTC, tip `46cbe764
 - its entire authorization surface is [sync.rs:434] `state.resolve_scope(&session_token)?;`
 - depth 2 `AppState::resolve_scope` [state.rs:598-626] = `resolve_session(token)` + `open_store(...)`
 - depth 3 `resolve_session` [state.rs:450-475] = session-store lookup + expiry check + `InvalidSession`
-- **permission markers found in all three: none.** Not a macro, not a router, not a bridge shim (`oz_bridge::` never appears in the body), so the `gated_bridge_stems` escape does not apply.
+- **permission markers found in all three: none.** Not a macro, not a router, not a bridge shim (`kasirmu_bridge::` never appears in the body), so the `gated_bridge_stems` escape does not apply.
 - then it builds an outbound reqwest GET to `{base}/api/sync/conflicts` [:440] and returns `body.conflicts` [:465].
 
 The contrast is in the same file, nine lines away:
@@ -45,7 +45,7 @@ Widening `GUARD_MARKERS` to recognise `resolve_scope`/`resolve_session` as a gua
 `cargo test -p kasirmu-app drift_pin -- --nocapture`
 And `449` is a regex over the `generate_handler! […]` bracket, not `registered_names()`'s parse; they can differ by a name or two if the macro nests a bracket.
 
-Also untracked-dirty in the shared worktree at 00:34:44Z, i.e. your lane is still mid-flight: `ui/src/features/sync/SyncConflictReviewScreen.tsx`, `ui/src/dev-mock/tauri-api.ts`, `platform/sync/src/lib.rs` (staged **and** modified), `crates/oz-core/migrations/20260813_init.pg.sql`.
+Also untracked-dirty in the shared worktree at 00:34:44Z, i.e. your lane is still mid-flight: `ui/src/features/sync/SyncConflictReviewScreen.tsx`, `ui/src/dev-mock/tauri-api.ts`, `platform/sync/src/lib.rs` (staged **and** modified), `crates/kasirmu-core/migrations/20260813_init.pg.sql`.
 
 Nothing in this note edits your files. The ratchet lane holds its pin as it stands.
 

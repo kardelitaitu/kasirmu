@@ -88,8 +88,8 @@ computed from the live tables.
 - `modules/reporting/src/handlers.rs` is still an intentionally empty module: doc comments
   only, no `subscribe` call, no handler type.
 - The replacement really does exist and really does the three things the page credits it with:
-  `daily_revenue` at `crates/kasirmu-core/src/db/reports/revenue.rs:326`, with the
-  `FULL OUTER` sales/refunds join at `crates/kasirmu-core/src/db/reports/revenue.rs:175`.
+  `daily_revenue` at `crates/kasirmu-core/src/db/reports/revenue.rs:252`, with the
+  `FULL OUTER` sales/refunds join at `crates/kasirmu-core/src/db/reports/revenue.rs:101`.
 - `SaleCompletedReporter` no longer appears anywhere outside dated records.
 
 NOT re-measured: the report exports the page's opening sentence mentions.
