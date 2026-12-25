@@ -628,3 +628,17 @@ async fn retry_after_http_date_is_parsed_not_defaulted() {
         "{err:?}"
     );
 }
+
+#[tokio::test]
+async fn unbuildable_http_client_refuses_instead_of_unbounded_fallback() {
+    // Builder failure used to fall back to reqwest::Client::new() —
+    // no timeouts, the exact hang COR-31 bounded — with only a log
+    // line. Sends must refuse as Config instead.
+    let mut client = stub_client("http://127.0.0.1:1/v21.0".into());
+    client.http_client = None;
+    let err = client
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+}

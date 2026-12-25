@@ -40,22 +40,26 @@ type HmacSha256 = Hmac<Sha256>;
 /// 10s connect / 30s total. This is a small JSON POST to a well-known API,
 /// not a bulk transfer, so it follows the 30s convention already used by
 /// `sync_client.rs` rather than the 120s budget the export path needs.
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+fn http_client() -> Option<reqwest::Client> {
+    match reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        // The builder only fails if the TLS backend cannot initialise,
-        // which is fatal for any HTTPS use anyway. Falling back to
-        // Client::new() would quietly restore the unbounded hang, so it is
-        // logged rather than swallowed.
-        .unwrap_or_else(|e| {
+    {
+        Ok(client) => Some(client),
+        Err(e) => {
+            // The builder only fails if the TLS backend cannot
+            // initialise, which is fatal for any HTTPS use anyway.
+            // Falling back to Client::new() would quietly restore the
+            // unbounded hang COR-31 bounded (and may itself panic on
+            // the same TLS failure), so sends refuse as Config.
             tracing::error!(
                 error = %e,
-                "could not build bounded HTTP client for WhatsApp; requests are unbounded"
+                "could not build bounded HTTP client for WhatsApp; sends will refuse"
             );
-            reqwest::Client::new()
-        })
+            None
+        }
+    }
 }
 
 /// WhatsApp Cloud API client for sending messages via the Meta Graph API.
@@ -78,8 +82,9 @@ pub struct WhatsAppClient {
     access_token: String,
     /// App secret for webhook verification (optional).
     app_secret: Option<String>,
-    /// HTTP client for API requests.
-    http_client: reqwest::Client,
+    /// HTTP client for API requests; `None` when the bounded client
+    /// could not be built, in which case sends refuse as Config.
+    http_client: Option<reqwest::Client>,
     /// Base URL for the WhatsApp Cloud API.
     base_url: String,
 }
@@ -225,8 +230,14 @@ impl WhatsAppClient {
     /// Set a custom HTTP client (useful for testing with wiremock).
     #[doc(hidden)]
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
-        self.http_client = client;
+        self.http_client = Some(client);
         self
+    }
+
+    fn http(&self) -> NotificationResult<&reqwest::Client> {
+        self.http_client.as_ref().ok_or_else(|| {
+            NotificationError::Config("could not build bounded HTTP client for WhatsApp".into())
+        })
     }
 
     /// Point the client at a local stub server in tests. Without this
@@ -440,7 +451,7 @@ impl NotificationClient for WhatsAppClient {
         });
 
         let response = self
-            .http_client
+            .http()?
             .post(self.messages_url())
             .bearer_auth(&self.access_token)
             .json(&payload)
@@ -467,7 +478,7 @@ impl NotificationClient for WhatsAppClient {
         });
 
         let response = self
-            .http_client
+            .http()?
             .post(self.messages_url())
             .bearer_auth(&self.access_token)
             .json(&payload)
