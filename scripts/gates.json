@@ -296,6 +296,19 @@
       "_note": "Added 2026-12-25. public/admin/*.js (3,273 lines) is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, strict with noImplicitAny relaxed, rationale in the config) plus the check:admin script type-check it; the dev-ci step is the enforcement. No check.sh runner."
     },
     {
+      "id": "website-e2e",
+      "label": "Website E2E + accessibility smoke (post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website E2E + accessibility smoke"
+        ]
+      },
+      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, and an axe WCAG A/AA scan gating serious/critical on /, /en/pricing/, /en/download/, /id/panduan/. Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in the job for the Mermaid render, so the gate adds no browser download. No check.sh runner: it audits dist/, which is gitignored build output."
+    },
+    {
       "id": "rust-clippy",
       "label": "Clippy",
       "status": "required",

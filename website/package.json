@@ -31,7 +31,8 @@
     "preview": "astro preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:fast": "vitest run --pool threads --reporter verbose"
+    "test:fast": "vitest run --pool threads --reporter verbose",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.2.2",
@@ -48,6 +49,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
+    "@axe-core/playwright": "^4.14.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitest/coverage-v8": "^4.1.10",
