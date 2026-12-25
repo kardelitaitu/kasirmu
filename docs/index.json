@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1026,
+ "count": 1027,
  "docs": [
   {
    "path": "docs/README.md",
@@ -6326,7 +6326,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 861,
+   "lines": 862,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -14503,6 +14503,17 @@
    ],
    "keywords": "called createcategoryscoped fix gap kategori local mock produk server state",
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/root-README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from the root README.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from the root README.md"
+   ],
+   "keywords": "audited body claims match slim verify",
+   "audited": "2026-12-22"
   },
   {
    "path": "docs/records/audits/rust-gates-at-head.md",

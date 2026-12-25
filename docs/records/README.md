@@ -661,6 +661,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [A double-click on Hold issued two hold writes for one sale](audits/retail-hold-double-click-two-writes.md) | — |
 | general | [The optimistic EDIT, not rolled back — the third copy of the same defect](audits/retail-optimistic-edit-not-rolled-back.md) | — |
 | general | [Retail: an optimistic add that was never rolled back, and a category that was never saved](audits/retail-optimistic-writes-not-rolled-back.md) | — |
+| general | [Audit stamps relocated from the root README.md](audits/root-README-audit-stamps.md) | — |
 | general | [Rust-side CI gates, re-verified at HEAD (2026-10-13, round 75)](audits/rust-gates-at-head.md) | — |
 | general | [Round 18's in-flight Rust run: slow, and the first explanation was wrong (round 306)](audits/rust-suite-slow-by-design.md) | — |
 | general | [A failed sale-detail open was a dead tap — the one read settleRead never covered](audits/sale-detail-open-failure-was-silent.md) | — |
