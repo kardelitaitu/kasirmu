@@ -118,6 +118,8 @@
 # docs/records/seo-robots-llms-review-19-09-26.md §2.2 L8.
 /llms.txt
   X-Robots-Tag: noindex
+/llms-full.txt
+  X-Robots-Tag: noindex
 /og-image.png
   Cache-Control: public, max-age=604800
 # Per-article OG cards (dist/og/, generated in postbuild by
