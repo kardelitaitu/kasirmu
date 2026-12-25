@@ -739,3 +739,85 @@ async fn a_receipt_for_another_order_is_refused() {
         "got {err:?}"
     );
 }
+
+// ── Refund response cross-check ───────────────────────────────
+// The refund response was trusted on `status_code == "200"`
+// alone: a body refunding a different amount, naming another
+// order, in another currency, or with a non-200 body verdict
+// still reported success (or a silent success:false) and booked
+// the echoed amount. The status mock also serves the original-
+// transaction lookup the refund ceiling check performs.
+
+async fn qris_refund_response_case(refund_body: &str) -> Result<PaymentResult, PaymentError> {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-refund-x/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-refund-x","order_id":"order-refund-x","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-refund-x/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(refund_body.to_string()))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: 10_000,
+        currency: Currency(*b"IDR"),
+    };
+    processor.refund("order-refund-x", Some(amount), None).await
+}
+
+#[tokio::test]
+async fn qris_refund_response_mismatches_are_invalid_response() {
+    for (label, body) in [
+        (
+            "amount",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"9999.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "other order",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-other","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "currency",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"10000.00","currency":"USD","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "zero amount",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"0.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "empty transaction id",
+            r#"{"transaction_id":"","order_id":"order-refund-x","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+    ] {
+        let err = qris_refund_response_case(body)
+            .await
+            .expect_err(&format!("{label}: mismatched refund response must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn qris_refund_body_verdict_failure_is_not_silent_non_success() {
+    // HTTP 200 with a non-200 body verdict is the gateway refusing
+    // the refund; it must surface as an error, not Ok(success:false)
+    // with a booked amount.
+    let err = qris_refund_response_case(
+        r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"10000.00","currency":"IDR","status_code":"412","status_message":"refund not allowed"}"#,
+    )
+    .await
+    .expect_err("a refused refund body verdict must be an error");
+    assert!(
+        !matches!(err, PaymentError::InvalidResponse(_)) || err.to_string().contains("412"),
+        "got {err:?}"
+    );
+}

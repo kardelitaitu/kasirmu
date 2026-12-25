@@ -518,3 +518,85 @@ async fn stripe_refund_in_another_currency_than_the_charge_is_refused() {
     assert!(result.success);
     assert_eq!(result.amount_charged.minor_units, 1000);
 }
+
+// ── Refund response cross-check ───────────────────────────────
+// The refund response was trusted on `status == "succeeded"` alone:
+// a body refunding a different amount/currency, naming another
+// intent, or carrying an unrecognised status still reported
+// success and booked the echoed amount.
+
+async fn stripe_refund_response_case(refund_body: &str) -> Result<PaymentResult, PaymentError> {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_refund_x"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_refund_x","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(refund_body.to_string()))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let amount = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    proc.refund("pi_refund_x", Some(amount), None).await
+}
+
+#[tokio::test]
+async fn stripe_refund_response_mismatches_are_invalid_response() {
+    for (label, body) in [
+        (
+            "amount",
+            r#"{"id":"re_x","amount":999,"currency":"usd","status":"succeeded","payment_intent":"pi_refund_x"}"#,
+        ),
+        (
+            "currency",
+            r#"{"id":"re_x","amount":1000,"currency":"eur","status":"succeeded","payment_intent":"pi_refund_x"}"#,
+        ),
+        (
+            "other intent",
+            r#"{"id":"re_x","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_other"}"#,
+        ),
+        (
+            "unknown status",
+            r#"{"id":"re_x","amount":1000,"currency":"usd","status":"mystery","payment_intent":"pi_refund_x"}"#,
+        ),
+        (
+            "empty id",
+            r#"{"id":"","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_refund_x"}"#,
+        ),
+        (
+            "zero amount",
+            r#"{"id":"re_x","amount":0,"currency":"usd","status":"succeeded","payment_intent":"pi_refund_x"}"#,
+        ),
+    ] {
+        let err = stripe_refund_response_case(body)
+            .await
+            .expect_err(&format!("{label}: mismatched refund response must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripe_refund_known_non_success_status_is_not_success() {
+    // `failed`/`canceled` are real Stripe refund states: an honest
+    // non-success result, not an InvalidResponse and never success.
+    for status in ["failed", "canceled", "pending", "requires_action"] {
+        let body = format!(
+            r#"{{"id":"re_x","amount":1000,"currency":"usd","status":"{status}","payment_intent":"pi_refund_x"}}"#
+        );
+        let result = stripe_refund_response_case(&body).await.unwrap();
+        assert!(!result.success, "{status} must not report success");
+        assert_eq!(result.amount_charged.minor_units, 1000);
+    }
+}

@@ -101,6 +101,11 @@ struct RefundResponse {
     amount: i64,
     currency: String,
     status: String,
+    /// The intent this refund belongs to, when Stripe echoes it.
+    /// Absent on some refund shapes (charge-based refunds), so it is
+    /// cross-checked only when present.
+    #[serde(default)]
+    payment_intent: Option<String>,
 }
 
 /// Stripe API error response body.
@@ -403,6 +408,59 @@ impl StripePaymentProcessor {
         Ok(())
     }
 
+    /// Cross-check a refund response against the refund requested.
+    ///
+    /// The response used to be trusted on `status == "succeeded"`
+    /// alone: a body refunding a different amount or currency, naming
+    /// another intent, or carrying an unrecognised status still
+    /// reported success and booked the echoed amount. A stated refund
+    /// amount must echo exactly; a full refund (`None`) has no stated
+    /// amount to echo (Stripe refunds the remaining balance), so it
+    /// is checked for a positive amount, a known status, a non-empty
+    /// refund id, and intent linkage when echoed.
+    fn verify_refund(
+        refund: &RefundResponse,
+        transaction_id: &str,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if refund.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no refund id".into(),
+            ));
+        }
+        if let Some(intent) = refund.payment_intent.as_deref() {
+            if intent != transaction_id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund response is for intent {intent}, not {transaction_id}"
+                )));
+            }
+        }
+        match refund.status.as_str() {
+            "succeeded" | "pending" | "failed" | "canceled" | "requires_action" => {}
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund for {transaction_id} is in unexpected state {other:?}"
+                )));
+            }
+        }
+        if refund.amount <= 0 {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} for {transaction_id} is not positive",
+                refund.amount
+            )));
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&refund.currency)?;
+            if refund.amount != expected.minor_units || currency != expected.currency {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund amount {} {} differs from requested {} {}",
+                    refund.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Extract success status and amount from an intent response.
     ///
     /// Success is operation-specific: one shared predicate
@@ -576,14 +634,15 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body)?;
-        let amount = Self::to_money(refund.amount, &refund.currency)?;
+        Self::verify_refund(&refund, transaction_id, amount.as_ref())?;
+        let refunded = Self::to_money(refund.amount, &refund.currency)?;
 
         Ok(PaymentResult {
             success: refund.status == "succeeded",
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(refund.id),
             auth_code: None,
-            amount_charged: amount,
+            amount_charged: refunded,
             message: Some(refund.status),
         })
     }

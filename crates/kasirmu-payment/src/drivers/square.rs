@@ -126,6 +126,10 @@ struct RefundData {
     id: String,
     status: String,
     amount_money: MoneyAmountResponse,
+    /// The payment this refund belongs to, when Square echoes it;
+    /// cross-checked only when present.
+    #[serde(default)]
+    payment_id: Option<String>,
 }
 
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -353,6 +357,54 @@ impl SquarePaymentProcessor {
         })
     }
 
+    /// Cross-check a refund response against the refund requested.
+    ///
+    /// The response used to be trusted on status alone: a body
+    /// refunding a different amount or currency, naming another
+    /// payment, or carrying an unrecognised status still booked as
+    /// success. The requested amount is always known here — a full
+    /// refund resolves the original charge amount first — so the
+    /// echo must match it exactly.
+    fn verify_refund(
+        refund: &RefundData,
+        transaction_id: &str,
+        expected_amount: &Money,
+    ) -> Result<(), PaymentError> {
+        if refund.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no refund id".into(),
+            ));
+        }
+        if let Some(payment_id) = refund.payment_id.as_deref() {
+            if payment_id != transaction_id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund response is for payment {payment_id}, not {transaction_id}"
+                )));
+            }
+        }
+        match refund.status.as_str() {
+            "PENDING" | "COMPLETED" | "APPROVED" | "FAILED" | "REJECTED" => {}
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund for {transaction_id} is in unexpected state {other:?}"
+                )));
+            }
+        }
+        let currency = Self::to_currency(&refund.amount_money.currency)?;
+        if refund.amount_money.amount != expected_amount.minor_units
+            || currency != expected_amount.currency
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} {} differs from requested {} {}",
+                refund.amount_money.amount,
+                currency,
+                expected_amount.minor_units,
+                expected_amount.currency
+            )));
+        }
+        Ok(())
+    }
+
     /// Parse a successful Square response body into a [`RefundData`].
     fn parse_refund(body: &str) -> Result<RefundData, PaymentError> {
         let resp: RefundResponse = serde_json::from_str(body).map_err(|e| {
@@ -564,6 +616,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body_text)?;
+        Self::verify_refund(&refund, transaction_id, &charged_amount)?;
         Self::refund_result(&refund)
     }
 

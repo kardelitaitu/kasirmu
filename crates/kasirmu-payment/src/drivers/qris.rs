@@ -977,6 +977,7 @@ impl PaymentProcessor for QrisPaymentProcessor {
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        let expected_amount = amount.as_ref().map(|m| m.minor_units);
         let refund_amount = match amount {
             None => serde_json::json!(null),
             Some(m) => {
@@ -1018,7 +1019,11 @@ impl PaymentProcessor for QrisPaymentProcessor {
             #[serde(default)]
             transaction_id: String,
             #[serde(default)]
+            order_id: String,
+            #[serde(default)]
             refund_amount: String,
+            #[serde(default)]
+            currency: String,
             #[serde(default)]
             status_code: String,
             #[serde(default)]
@@ -1029,13 +1034,61 @@ impl PaymentProcessor for QrisPaymentProcessor {
             PaymentError::InvalidResponse(format!("failed to parse refund: {e} — body: {text}"))
         })?;
 
+        // Cross-check the response against the refund requested: it
+        // used to be trusted on `status_code == "200"` alone, so a
+        // body refunding a different amount, naming another order,
+        // or in another currency still reported success and booked
+        // the echoed amount — and a non-200 body verdict (the
+        // gateway refusing) surfaced as a silent Ok(success: false).
+        let code = refund.status_code.trim();
+        if code != "200" {
+            return Err(Self::classify_midtrans_status(code, &refund.status_message));
+        }
+        if refund.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no transaction id".into(),
+            ));
+        }
+        // The caller may name the transaction by order id or by
+        // Midtrans transaction id; linkage is proven when either
+        // echoed id matches. When the response names an order that
+        // is neither, it is another transaction's refund.
+        if !refund.order_id.is_empty()
+            && refund.order_id != transaction_id
+            && refund.transaction_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for order {:?}, not {transaction_id}",
+                refund.order_id
+            )));
+        }
+        if !refund.currency.is_empty() && refund.currency != "IDR" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund currency {} is not IDR for {transaction_id}",
+                refund.currency
+            )));
+        }
+        let refunded_minor = Self::parse_amount(&refund.refund_amount)?;
+        if refunded_minor <= 0 {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} for {transaction_id} is not positive"
+            )));
+        }
+        if let Some(expected) = expected_amount {
+            if refunded_minor != expected {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
+                )));
+            }
+        }
+
         Ok(PaymentResult {
-            success: refund.status_code == "200",
+            success: true,
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(refund.transaction_id),
             auth_code: None,
             amount_charged: Money {
-                minor_units: Self::parse_amount(&refund.refund_amount)?,
+                minor_units: refunded_minor,
                 currency: Currency(*b"IDR"),
             },
             message: Some(refund.status_message),
