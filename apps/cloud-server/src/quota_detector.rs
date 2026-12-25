@@ -644,6 +644,9 @@ pub async fn process_violation(
         html_body: format!("<pre>{escaped_body}</pre>"),
     };
 
+    // The operator address is PII: it is the send target only and
+    // must not land in logs (f43aacc9d policy) — the log lines below
+    // name the single recipient by position/count.
     match send_email(
         &smtp_config,
         &report_email,
@@ -654,7 +657,8 @@ pub async fn process_violation(
         Ok(()) => {
             info!(
                 tenant = %v.tenant_id,
-                recipient = %config.admin_email,
+                recipient_position = 1,
+                recipient_count = 1,
                 condition = %condition,
                 "quota_detector: alert email delivered to operator"
             );
@@ -663,7 +667,8 @@ pub async fn process_violation(
         Err(e) => {
             error!(
                 tenant = %v.tenant_id,
-                recipient = %config.admin_email,
+                recipient_position = 1,
+                recipient_count = 1,
                 error = %e,
                 "quota_detector: failed to deliver alert email — cooldown not stamped"
             );

@@ -907,3 +907,29 @@ async fn pg_integration_scan_fails_when_a_tenant_check_could_not_run() {
         result.map(|v| v.len())
     );
 }
+
+/// f43aacc9d policy applied to the quota alert path: the operator
+/// recipient (`config.admin_email`) is PII and must never land in
+/// logs. Both the delivered (info) and failed (error) log lines name
+/// the single recipient by position/count only. Source-scan pin
+/// (the midtrans_ledger_tests pattern): there is no log-capture
+/// harness in this crate, and the coupling under test is exactly
+/// which fields the two log macros carry.
+#[test]
+fn quota_alert_logs_name_recipient_by_position_and_count_only() {
+    const SRC: &str = include_str!("quota_detector.rs");
+    assert!(
+        !SRC.contains("recipient = %config.admin_email"),
+        "quota alert logs must not carry the admin_email address (PII)"
+    );
+    assert_eq!(
+        SRC.matches("recipient_position = 1").count(),
+        2,
+        "both quota alert log lines name the recipient position"
+    );
+    assert_eq!(
+        SRC.matches("recipient_count = 1").count(),
+        2,
+        "both quota alert log lines name the recipient count"
+    );
+}
