@@ -912,3 +912,166 @@ async fn qris_refund_against_unsettled_or_foreign_original_is_refused() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_duplicate_sale_in_a_terminal_state_reports_that_state() {
+    // The landed transaction is this sale, but it already died at the
+    // gateway: resolving the duplicate must surface Declined/Expired, not
+    // a live QR and not the raw duplicate.
+    for (label, body, expect_declined) in [
+        (
+            "deny with message",
+            r#"{"status_code":"200","status_message":"denied by issuer","transaction_id":"tx-d1","order_id":"QRIS-qr-dup-deny","transaction_status":"deny","gross_amount":"50000.00","payment_type":"qris"}"#,
+            true,
+        ),
+        (
+            "failure without message",
+            r#"{"status_code":"200","status_message":"","transaction_id":"tx-d2","order_id":"QRIS-qr-dup-fail","transaction_status":"failure","gross_amount":"50000.00","payment_type":"qris"}"#,
+            true,
+        ),
+        (
+            "expire with message",
+            r#"{"status_code":"200","status_message":"qr expired","transaction_id":"tx-d3","order_id":"QRIS-qr-dup-exp","transaction_status":"expire","gross_amount":"50000.00","payment_type":"qris"}"#,
+            false,
+        ),
+        (
+            "expire without message",
+            r#"{"status_code":"200","status_message":"","transaction_id":"tx-d4","order_id":"QRIS-qr-dup-exp2","transaction_status":"expire","gross_amount":"50000.00","payment_type":"qris"}"#,
+            false,
+        ),
+    ] {
+        let key = match label {
+            "deny with message" => "qr-dup-deny",
+            "failure without message" => "qr-dup-fail",
+            "expire with message" => "qr-dup-exp",
+            _ => "qr-dup-exp2",
+        };
+        let addr = spawn_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err(&format!(
+                "{label}: terminal duplicate must not resolve as success"
+            ));
+        if expect_declined {
+            assert!(matches!(err, PaymentError::Declined(_)), "{label}: {err:?}");
+        } else {
+            assert!(matches!(err, PaymentError::Expired(_)), "{label}: {err:?}");
+        }
+    }
+
+    // An unrecognised landed state, or another order's transaction, proves
+    // nothing about this sale: the duplicate stands.
+    for (key, body) in [
+        (
+            "qr-dup-unknown",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-d5","order_id":"QRIS-qr-dup-unknown","transaction_status":"authorize","gross_amount":"50000.00","payment_type":"qris"}"#,
+        ),
+        (
+            "qr-dup-other",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-d6","order_id":"QRIS-someone-else","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+        ),
+    ] {
+        let addr = spawn_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err("unproven duplicate must stay a duplicate");
+        assert!(matches!(err, PaymentError::Duplicate(_)), "{key}: {err:?}");
+    }
+    assert!(QrisPaymentProcessor::new("k", true).sale_is_keyed());
+}
+
+#[tokio::test]
+async fn capture_poll_terminal_states_surface_immediately() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (label, body, expect_declined) in [
+        (
+            "deny",
+            r#"{"status_code":"200","status_message":"denied","transaction_id":"tx-p1","order_id":"order-poll","transaction_status":"deny","gross_amount":"50000.00"}"#,
+            true,
+        ),
+        (
+            "cancel without message",
+            r#"{"status_code":"200","status_message":"","transaction_id":"tx-p2","order_id":"order-poll","transaction_status":"cancel","gross_amount":"50000.00"}"#,
+            true,
+        ),
+        (
+            "expire",
+            r#"{"status_code":"200","status_message":"expired","transaction_id":"tx-p3","order_id":"order-poll","transaction_status":"expire","gross_amount":"50000.00"}"#,
+            false,
+        ),
+        (
+            "expire without message",
+            r#"{"status_code":"200","status_message":"","transaction_id":"tx-p4","order_id":"order-poll","transaction_status":"expire","gross_amount":"50000.00"}"#,
+            false,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/order-poll/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body.to_string()))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .capture("order-poll")
+            .await
+            .expect_err(&format!("{label}: terminal poll state must error"));
+        if expect_declined {
+            assert!(matches!(err, PaymentError::Declined(_)), "{label}: {err:?}");
+        } else {
+            assert!(matches!(err, PaymentError::Expired(_)), "{label}: {err:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_refund_and_cancel_bodies_are_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Refund: settled original, then a non-JSON refund body.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-mal/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-mal","order_id":"order-mal","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-mal/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-mal/cancel"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: 10_000,
+        currency: Currency(*b"IDR"),
+    };
+    assert!(matches!(
+        processor.refund("order-mal", Some(amount), None).await,
+        Err(PaymentError::InvalidResponse(_))
+    ));
+    assert!(matches!(
+        processor.void("order-mal").await,
+        Err(PaymentError::InvalidResponse(_))
+    ));
+}
+
+#[test]
+fn midtrans_classification_without_a_message_still_names_the_code() {
+    let err = QrisPaymentProcessor::classify_midtrans_status("500", "");
+    assert!(matches!(err, PaymentError::Network(_)));
+    assert!(err.to_string().contains("500"), "{err}");
+}
