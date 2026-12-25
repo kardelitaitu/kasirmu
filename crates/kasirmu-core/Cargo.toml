@@ -35,7 +35,7 @@ rsa = { version = "0.9", features = ["pem", "sha2"] }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 lettre = { workspace = true }
-redis = { version = "0.27", optional = true }
+redis = { version = "1.6", optional = true }
 mdns-sd = { workspace = true, optional = true }
 
 [features]

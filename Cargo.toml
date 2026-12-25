@@ -96,7 +96,7 @@ tauri-build = { version = "2", features = [] }
 # design; do not loosen without regenerating ui/src/api/generated/*.
 specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
 specta-typescript = "0.0.15"
-tauri-specta = { version = "=2.0.0-rc.28", features = ["derive", "typescript"] }
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 # ── Build-graph feature fix, not a runtime dependency ─────────────────
 # `schemars 0.8.22` is pulled in by `tauri-build` with the `preserve_order`
 # feature, which enables its optional `indexmap` v1 dependency. schemars then
@@ -112,28 +112,28 @@ tauri-specta = { version = "=2.0.0-rc.28", features = ["derive", "typescript"] }
 #
 # Do NOT remove. The symptom is a schemars compile error, not an indexmap one,
 # so nothing here will look related to the failure it prevents.
-indexmap = { version = "1", features = ["std"] }
+indexmap = { version = "2", features = ["std"] }
 
 # Ecosystem deps
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
-thiserror = "1"
-toml = "0.8"
+thiserror = "2"
+toml = "1.1"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rusqlite = { version = "0.31", features = ["bundled", "backup"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "net", "io-util", "signal"] }
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 axum = { version = "0.8", features = ["macros"] }
-jsonwebtoken = "9"
-tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip"] }
+jsonwebtoken = "12"
+tower-http = { version = "0.7", features = ["cors", "trace", "compression-gzip"] }
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "2"
 # Promoted from transitive to direct by the tablet file-picker slice: the tablet
@@ -147,19 +147,19 @@ tauri-plugin-window-state = "2"
 tauri-plugin-opener = "2"
 # Android-only JNI bridge for the HAL Bluetooth transport (kasirmu-hal); the
 # version is already resolved in Cargo.lock via tauri's own Android path.
-jni = "0.21"
+jni = "0.22"
 rusb = "0.9"
 serialport = "4"
 argon2 = { version = "0.5", features = ["std", "rand"] }
-aes-gcm = "0.10"
-zstd = { version = "0.13", features = ["zstdmt"] }
-aead = "0.5"
-rand = "0.8"
+aes-gcm = "0.11"
+zstd = { version = "0.14", features = ["zstdmt"] }
+aead = "0.6"
+rand = "0.10"
 tracing-appender = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "gzip", "rustls-tls"] }
-base64 = "0.22"
-hmac = "0.12"
-sha2 = "0.10"
+base64 = "0.23"
+hmac = "0.13"
+sha2 = "0.11"
 snow = "0.10"
 hex = "0.4"
 # Cloud HTTP middleware and test utilities
@@ -169,19 +169,19 @@ lettre = { version = "0.11", default-features = false, features = ["builder", "s
 # Cloud sync Postgres transport — one canonical spec for kasirmu-api,
 # platform-sync, and apps/cloud-server (feature-unified at build time).
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
-deadpool-postgres = { version = "0.14", features = ["serde"] }
-tokio-postgres-rustls = "0.13"
+deadpool-postgres = { version = "0.15", features = ["serde"] }
+tokio-postgres-rustls = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 prometheus = { version = "0.14", features = ["process"] }
-mlua = { version = "0.9", features = ["lua54", "vendored", "send"] }
-notify = { version = "7", features = [] }
+mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
+notify = { version = "9", features = [] }
 # Platform-specific FFI — version-only; per-crate features added at the consumer
-windows-sys = { version = "0.59" }
+windows-sys = { version = "0.101" }
 
 regex = "1"
-mdns-sd = "0.10"
-zip = "2"
+mdns-sd = "0.23"
+zip = "4"
 
 # ── Image ingest (spec 0046b) ─────────────────────────────────────────
 # Desktop-client only: the authoring device transcodes product/menu images
@@ -192,15 +192,15 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 webp = "0.3"
 
 # Benchmarking
-criterion = { version = "0.5", features = ["html_reports"] }
-console-subscriber = "0.4"
+criterion = { version = "0.8", features = ["html_reports"] }
+console-subscriber = "0.5"
 
 # Shared build-dependencies
 embed-resource = "3"
 
 # Shared dev-dependencies (hoisted for single source of truth)
 tempfile = "3"
-serial_test = "3"
+serial_test = "4"
 proptest = "1"
 wiremock = "0.6.5"
 
