@@ -2409,3 +2409,72 @@ async fn http_harness_empty_pull_page_with_cursor_surfaces_stall() {
         "anchor retained for retry"
     );
 }
+
+/// Fail-closed transport construction, both phases: a configured API
+/// key carrying whitespace is not a credential, so `try_new` refuses
+/// and the tick must surface that as the cycle error — never fall
+/// back to an unauthenticated client, never report a clean cycle,
+/// and leave the backlog and the pull anchor exactly where they
+/// were. Runs WITHOUT the scripted override: the production
+/// construction path is the subject. The server URL is unroutable,
+/// so any attempted request would surface as a transport error
+/// instead and fail the error-shape assertion.
+#[tokio::test]
+async fn http_tick_with_unusable_api_key_fails_closed_in_both_phases() {
+    // Push phase (pending item present) and pull-only phase (empty
+    // queue): each constructs its own transport, each must refuse.
+    for with_pending in [true, false] {
+        let conn = seeded_store();
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+        Settings::set_sync_api_key(&conn, "bad key with spaces").unwrap();
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+            .unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        if with_pending {
+            enqueue_local(&db, "local-bad-key-1");
+        }
+        let status = harness_status().await;
+
+        run_tick_with_transport_override(&db, &status, &noop_sink(), None).await;
+
+        let s = status.read().await;
+        let err = s
+            .last_error
+            .as_deref()
+            .expect("construction failure must surface, not report clean");
+        assert!(
+            err.contains("transport construction failed") && err.contains("api_key"),
+            "error names the construction refusal (pending={with_pending}): {err}"
+        );
+        assert_eq!(s.last_pushed, 0, "nothing pushed (pending={with_pending})");
+        assert_eq!(s.last_pulled, 0, "nothing pulled (pending={with_pending})");
+        assert_eq!(
+            s.pending_count,
+            i64::from(with_pending),
+            "backlog untouched (pending={with_pending})"
+        );
+        drop(s);
+        let conn = db.lock().await;
+        assert_eq!(
+            Store::new(&conn)
+                .get_sync_pull_state()
+                .unwrap()
+                .since
+                .as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "anchor retained (pending={with_pending})"
+        );
+        if with_pending {
+            let local_status: String = conn
+                .query_row(
+                    "SELECT status FROM offline_queue WHERE id = 'local-bad-key-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(local_status, "pending", "item stays queued for a fixed key");
+        }
+    }
+}
