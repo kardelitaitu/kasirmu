@@ -53,123 +53,9 @@ pub struct SaleListResponse {
     pub sales_history_capped: bool,
 }
 
-#[command]
-/// List sales.
-///
-/// C1.2: the list is capped to the tier's sales-history window
-/// (`sales_history_days()` — Free = 3 months, Plus = 1 year, Pro = 5 years,
-/// Premium/Enterprise = unlimited).
-pub async fn list_sales(state: State<'_, AppState>) -> Result<SaleListResponse, AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    let sub = TenantSubscription::load(&db, "default")?
-        .ok_or_else(|| AppError::Internal("default tenant subscription not found".into()))?;
-    sub.verify_signature()?;
-    let days = sub.effective_tier().sales_history_days();
-    let (sales, capped) = store.list_sales_with_history_cap(days)?;
-    drop(db);
-    Ok(SaleListResponse {
-        sales: sales
-            .into_iter()
-            .map(|s| SaleListItem {
-                id: s.id,
-                total: s.total,
-                line_count: s.line_count,
-                status: format!("{:?}", s.status),
-                payment_method: s.payment_method,
-                user_id: s.user_id,
-                created_at: s.created_at,
-            })
-            .collect(),
-        sales_history_capped: capped,
-    })
-}
-
 pub use kasirmu_bridge::history::SaleDetail;
 
-#[command]
-/// Get sale.
-pub async fn get_sale(
-    id: String,
-    state: State<'_, AppState>,
-) -> Result<Option<SaleDetail>, AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    let sale = store.get_sale(&id)?;
-    // F2-7: single-row getter on the detail door only (no list N+1).
-    let tax_estimate_note = match &sale {
-        Some(s) => store.sale_tax_estimate_note(&s.id)?,
-        None => None,
-    };
-    let display_code = match &sale {
-        Some(s) => store.sale_display_code(&s.id)?,
-        None => None,
-    };
-    let faktur_pajak = match &sale {
-        Some(s) => store.get_faktur_pajak(&s.id)?,
-        None => None,
-    };
-    let statutory_number = match &sale {
-        Some(s) => store.sale_statutory_number(&s.id)?,
-        None => None,
-    };
-    // REFUND-MODAL-NO-CUMULATIVE-CAP-01: the refund dialog needs the units already
-    // refunded per line; the bridge detail door carries them (history.rs), and this
-    // shell built its own detail by hand, so the field has to be read here too.
-    let refunded_qty_by_line = match &sale {
-        Some(s) => store.refunded_qty_by_sale_line(&s.id)?,
-        None => std::collections::BTreeMap::new(),
-    };
-    drop(db);
-    Ok(sale.map(|s| SaleDetail {
-        id: s.id,
-        total: s.total,
-        subtotal: s.subtotal,
-        tax_total: s.tax_total,
-        line_count: s.line_count,
-        status: format!("{:?}", s.status),
-        payment_method: s.payment_method,
-        tendered_minor: s.tendered_minor,
-        user_id: s.user_id,
-        created_at: s.created_at,
-        lines: s.lines,
-        display_code,
-        tax_estimate_note,
-        faktur_pajak,
-        statutory_number,
-        discount_percent: s.discount_percent,
-        discount_label: s.discount_label,
-        tip_minor: s.tip_minor,
-        service_charge_minor: s.service_charge_minor,
-        refunded_qty_by_line,
-    }))
-}
-
 // ── Dashboard / Export ───────────────────────────────────────────────
-
-#[command]
-/// Export daily summary.
-pub async fn export_daily_summary(
-    state: State<'_, AppState>,
-) -> Result<Vec<DailySummaryRow>, AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    let rows = store.export_daily_summary()?;
-    drop(db);
-    Ok(rows)
-}
-
-#[command]
-/// Export sales by hour.
-pub async fn export_sales_by_hour(
-    state: State<'_, AppState>,
-) -> Result<Vec<SalesByHourRow>, AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    let rows = store.export_sales_by_hour()?;
-    drop(db);
-    Ok(rows)
-}
 
 // ── EOD (End-of-Day) Report ──────────────────────────────────────
 //
@@ -179,17 +65,6 @@ pub async fn export_sales_by_hour(
 // types and call `kasirmu_bridge::history::build_eod_report`, so the tablet
 // sheet cannot disagree with the desktop sheet again.
 pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
-
-/// Fetch the full EOD (End-of-Day) report for today.
-#[command]
-pub async fn export_eod_report(state: State<'_, AppState>) -> Result<EodReport, AppError> {
-    let db = state.db.lock().await;
-    let report = kasirmu_bridge::history::build_eod_report(&db)?;
-    drop(db);
-    Ok(report)
-}
-
-// ── Tests ──────────────────────────────────────────────────────────────
 
 /// Session-scoped variant of `list_sales`.
 ///
