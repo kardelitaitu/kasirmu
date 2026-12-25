@@ -63,6 +63,18 @@ impl MerchantAccountInfo {
             }
         }
 
+        // Sub-tag 00 (provider GUID) is the template's globally unique
+        // identifier — mandatory in EMVCo merchant account templates and
+        // present in every real QRIS slot. Without it the slot cannot be
+        // attributed to an acquirer.
+        if guid.is_empty() {
+            return Err(QrisError::InvalidTagValue {
+                tag,
+                value: guid,
+                reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+            });
+        }
+
         Ok(Self {
             tag,
             guid,

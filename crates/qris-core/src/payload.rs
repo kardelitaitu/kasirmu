@@ -408,15 +408,15 @@ impl QrisPayload {
             _ => return Err(QrisError::MissingTag(TAG_INITIATION_METHOD)),
         };
         let mut merchant_accounts: Vec<MerchantAccountInfo> = Vec::new();
-        let mut merchant_category_code = String::new();
-        let mut currency = String::from("360");
+        let mut merchant_category_code: Option<String> = None;
+        let mut currency: Option<String> = None;
         let mut amount: Option<String> = None;
         let mut tip_indicator: Option<String> = None;
         let mut fee_fixed: Option<String> = None;
         let mut fee_percent: Option<String> = None;
-        let mut country_code = String::from("ID");
-        let mut merchant_name = String::new();
-        let mut merchant_city = String::new();
+        let mut country_code: Option<String> = None;
+        let mut merchant_name: Option<String> = None;
+        let mut merchant_city: Option<String> = None;
         let mut postal_code: Option<String> = None;
         let mut additional_data: Option<AdditionalData> = None;
         let mut extra: Vec<(u8, String)> = Vec::new();
@@ -439,15 +439,15 @@ impl QrisPayload {
                 26..=51 => {
                     merchant_accounts.push(MerchantAccountInfo::from_nested(t.tag, &t.value)?);
                 }
-                TAG_MCC => merchant_category_code = t.value,
-                TAG_CURRENCY => currency = t.value,
+                TAG_MCC => merchant_category_code = Some(t.value),
+                TAG_CURRENCY => currency = Some(t.value),
                 TAG_AMOUNT => amount = Some(t.value),
                 TAG_TIP_INDICATOR => tip_indicator = Some(t.value),
                 TAG_FEE_FIXED => fee_fixed = Some(t.value),
                 TAG_FEE_PERCENT => fee_percent = Some(t.value),
-                TAG_COUNTRY => country_code = t.value,
-                TAG_MERCHANT_NAME => merchant_name = t.value,
-                TAG_MERCHANT_CITY => merchant_city = t.value,
+                TAG_COUNTRY => country_code = Some(t.value),
+                TAG_MERCHANT_NAME => merchant_name = Some(t.value),
+                TAG_MERCHANT_CITY => merchant_city = Some(t.value),
                 TAG_POSTAL_CODE => postal_code = Some(t.value),
                 TAG_ADDITIONAL_DATA => {
                     additional_data = Some(AdditionalData::from_nested(&t.value)?);
@@ -456,6 +456,54 @@ impl QrisPayload {
                 _ => extra.push((t.tag, t.value)),
             }
         }
+
+        // Mandatory tags refuse when absent instead of defaulting: a
+        // missing currency is not assumed IDR (360) and a missing country
+        // is not assumed ID — those defaults invented merchant facts a
+        // payer app would not see. Empty/malformed values refuse too.
+        fn require(
+            value: Option<String>,
+            tag: u8,
+            valid: impl Fn(&str) -> bool,
+            reason: &'static str,
+        ) -> Result<String, QrisError> {
+            let value = value.ok_or(QrisError::MissingTag(tag))?;
+            if valid(&value) {
+                Ok(value)
+            } else {
+                Err(QrisError::InvalidTagValue { tag, value, reason })
+            }
+        }
+        let merchant_category_code = require(
+            merchant_category_code,
+            TAG_MCC,
+            crate::validate::is_valid_mcc,
+            "merchant category code must be four decimal digits",
+        )?;
+        let currency = require(
+            currency,
+            TAG_CURRENCY,
+            crate::validate::is_valid_currency,
+            "currency must be the three-digit ISO 4217 numeric code",
+        )?;
+        let country_code = require(
+            country_code,
+            TAG_COUNTRY,
+            crate::validate::is_valid_country,
+            "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+        )?;
+        let merchant_name = require(
+            merchant_name,
+            TAG_MERCHANT_NAME,
+            |v| !v.is_empty(),
+            "merchant name must not be empty",
+        )?;
+        let merchant_city = require(
+            merchant_city,
+            TAG_MERCHANT_CITY,
+            |v| !v.is_empty(),
+            "merchant city must not be empty",
+        )?;
 
         if merchant_accounts.is_empty() {
             return Err(QrisError::NoMerchantAccount);

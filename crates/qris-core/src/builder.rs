@@ -256,16 +256,59 @@ impl QrisBuilder {
     /// - [`QrisError::MissingTag`] — `merchant_name`, `merchant_city`, or `mcc` not set
     /// - [`QrisError::InvalidAmount`] — amount string is not a valid decimal
     pub fn build(self) -> Result<QrisPayload, QrisError> {
-        let nmid = self.nmid.ok_or(QrisError::MissingNmid)?;
+        // Empty strings are missing values, and malformed MCC/currency/
+        // country would build payloads the strict parser (and scanners)
+        // refuse — refuse them here, where the caller can fix the input.
+        let nmid = self
+            .nmid
+            .filter(|v| !v.is_empty())
+            .ok_or(QrisError::MissingNmid)?;
         let merchant_name = self
             .merchant_name
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_NAME))?;
         let merchant_city = self
             .merchant_city
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_CITY))?;
         let merchant_category_code = self
             .merchant_category_code
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MCC))?;
+        if !crate::validate::is_valid_mcc(&merchant_category_code) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MCC,
+                value: merchant_category_code,
+                reason: "merchant category code must be four decimal digits",
+            });
+        }
+        if let Some(ref c) = self.currency
+            && !crate::validate::is_valid_currency(c)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_CURRENCY,
+                value: c.clone(),
+                reason: "currency must be the three-digit ISO 4217 numeric code",
+            });
+        }
+        if let Some(ref c) = self.country_code
+            && !crate::validate::is_valid_country(c)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_COUNTRY,
+                value: c.clone(),
+                reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+            });
+        }
+        if let Some(ref g) = self.guid
+            && g.is_empty()
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_INFO_START,
+                value: g.clone(),
+                reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+            });
+        }
 
         // Validate amount string if provided
         if let Some(ref a) = self.amount {

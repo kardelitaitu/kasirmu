@@ -112,3 +112,30 @@ fn with_pan_criteria_postal() {
     assert_eq!(reparsed.criteria(), Some("UKE"));
     assert_eq!(reparsed.postal_code.as_deref(), Some("61363"));
 }
+
+#[test]
+fn empty_or_malformed_required_fields_refuse_at_build() {
+    // Builder output must satisfy the strict parser: empty required strings
+    // and malformed MCC/currency/country used to build payloads parse
+    // would now refuse (or that scanners would misread).
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().merchant_name("").build().is_err());
+    assert!(base().merchant_city("").build().is_err());
+    assert!(base().merchant_category_code("").build().is_err());
+    assert!(base().merchant_category_code("581A").build().is_err());
+    assert!(base().nmid("").build().is_err());
+    assert!(base().currency("ABC").build().is_err());
+    assert!(base().currency("").build().is_err());
+    assert!(base().country_code("id").build().is_err());
+    assert!(base().country_code("").build().is_err());
+    assert!(base().guid("").build().is_err());
+    // And the untouched base still builds and round-trips through parse.
+    let raw = base().build().unwrap().to_qris_string().unwrap();
+    assert!(QrisPayload::parse(&raw).is_ok());
+}

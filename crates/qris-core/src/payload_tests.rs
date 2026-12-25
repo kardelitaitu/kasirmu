@@ -244,3 +244,60 @@ fn compute_crc_does_not_double_append_6304() {
         crate::compute_crc(&partial)
     );
 }
+
+#[test]
+fn missing_mandatory_tags_refuse_instead_of_defaulting() {
+    // Currency defaulted to 360 and country to ID, MCC/name/city to empty:
+    // a payload missing them parsed as an IDR Indonesian merchant anyway.
+    let partial = minimal_partial();
+    for (segment, tag) in [
+        ("52045812", TAG_MCC),
+        ("5303360", TAG_CURRENCY),
+        ("5802ID", TAG_COUNTRY),
+        ("5913Test Merchant", TAG_MERCHANT_NAME),
+        ("6007Jakarta", TAG_MERCHANT_CITY),
+    ] {
+        assert!(partial.contains(segment), "fixture must contain {segment}");
+        let forged = reforge(&partial.replace(segment, ""));
+        let err =
+            QrisPayload::parse(&forged).expect_err(&format!("missing tag {tag:02} must refuse"));
+        assert!(
+            matches!(err, QrisError::MissingTag(t) if t == tag),
+            "tag {tag:02}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_or_malformed_mandatory_values_refuse() {
+    let partial = minimal_partial();
+    for (from, to, tag) in [
+        ("5303360", "5300", TAG_CURRENCY),
+        ("5303360", "5303ABC", TAG_CURRENCY),
+        ("5303360", "530236", TAG_CURRENCY),
+        ("5802ID", "5802I1", TAG_COUNTRY),
+        ("5802ID", "5802id", TAG_COUNTRY),
+        ("52045812", "5204581A", TAG_MCC),
+        ("52045812", "5203581", TAG_MCC),
+        ("5913Test Merchant", "5900", TAG_MERCHANT_NAME),
+        ("6007Jakarta", "6000", TAG_MERCHANT_CITY),
+    ] {
+        let forged = reforge(&partial.replace(from, to));
+        let err = QrisPayload::parse(&forged).expect_err(&format!("{to} must refuse"));
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: t, .. } if t == tag),
+            "{to}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn merchant_slot_without_guid_refuses() {
+    let slot = tlv::encode_nested(26, &[(SUB_TAG_NMID, "ID1020001234567")]).unwrap();
+    let partial = format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+    let err = QrisPayload::parse(&reforge(&partial)).expect_err("slot without GUID must refuse");
+    assert!(
+        matches!(err, QrisError::InvalidTagValue { tag: 26, .. }),
+        "got {err:?}"
+    );
+}

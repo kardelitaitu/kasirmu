@@ -2,6 +2,21 @@
 
 use crate::{error::QrisError, payload::QrisPayload, tag::*};
 
+/// MCC (tag 52) wire format: exactly four decimal digits.
+pub(crate) fn is_valid_mcc(s: &str) -> bool {
+    s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Currency (tag 53) wire format: ISO 4217 numeric, exactly three digits.
+pub(crate) fn is_valid_currency(s: &str) -> bool {
+    s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Country (tag 58) wire format: ISO 3166-1 alpha-2, uppercase.
+pub(crate) fn is_valid_country(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -32,12 +47,39 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     }
     if payload.merchant_category_code.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MCC));
+    } else if !is_valid_mcc(&payload.merchant_category_code) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MCC,
+            value: payload.merchant_category_code.clone(),
+            reason: "merchant category code must be four decimal digits",
+        });
     }
     if payload.currency.is_empty() {
         errors.push(QrisError::MissingTag(TAG_CURRENCY));
+    } else if !is_valid_currency(&payload.currency) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_CURRENCY,
+            value: payload.currency.clone(),
+            reason: "currency must be the three-digit ISO 4217 numeric code",
+        });
     }
     if payload.country_code.is_empty() {
         errors.push(QrisError::MissingTag(TAG_COUNTRY));
+    } else if !is_valid_country(&payload.country_code) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_COUNTRY,
+            value: payload.country_code.clone(),
+            reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+        });
+    }
+    for slot in &payload.merchant_accounts {
+        if slot.guid.is_empty() {
+            errors.push(QrisError::InvalidTagValue {
+                tag: slot.tag,
+                value: String::new(),
+                reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+            });
+        }
     }
 
     // Amount must be a valid decimal if present

@@ -55,3 +55,16 @@ fn percentage_tip_scientific_notation_or_nan_fails_validation() {
     });
     assert!(validate(&p).is_ok());
 }
+
+#[test]
+fn malformed_mandatory_formats_fail_validation() {
+    let mut p = valid();
+    p.currency = "ABC".to_string();
+    assert!(validate(&p).is_err(), "non-numeric currency");
+    p = valid();
+    p.country_code = "id".to_string();
+    assert!(validate(&p).is_err(), "lowercase country");
+    p = valid();
+    p.merchant_category_code = "581A".to_string();
+    assert!(validate(&p).is_err(), "non-numeric MCC");
+}
