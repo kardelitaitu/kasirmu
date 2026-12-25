@@ -14,11 +14,11 @@
     "src/components/__tests__/contact-form.test.tsx": 28186,
     "src/components/__tests__/pricing-content-invariants.test.ts": 31366,
     "src/components/__tests__/pricing-grid.test.tsx": 26396,
-    "src/components/__tests__/signup-form.test.tsx": 31551,
+    "src/components/__tests__/signup-form.test.tsx": 35698,
     "src/components/AccountView.tsx": 42704,
     "src/components/AuthForm.tsx": 29657,
     "src/components/Header.astro": 31257,
-    "src/components/SignupForm.tsx": 25059,
+    "src/components/SignupForm.tsx": 27430,
     "worker.ts": 65188
   }
 }

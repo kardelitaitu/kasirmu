@@ -776,3 +776,94 @@ describe('SignupForm — progress + region explainer', () => {
     } finally { act(() => root.unmount()); container.remove(); }
   });
 });
+
+// ── Pre-hijack contract: first inbox proof clears the registered password,
+// so signup must set it again from the verified session or the credential
+// the visitor just chose silently stops working at next password login. ──
+
+describe('SignupForm — set-password after verification', () => {
+  it('sets the chosen password from the verified session before redirecting', async () => {
+    const calls: string[] = [];
+    let setPasswordInit: RequestInit | undefined;
+    mockFetch((url, init) => {
+      calls.push(url);
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-001' });
+      if (url.includes('set-password')) { setPasswordInit = init; return okJson({ status: 'ok' }); }
+      return okJson({ ok: true });
+    });
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      const setIdx = calls.findIndex((u) => u.includes('set-password'));
+      const exchangeIdx = calls.findIndex((u) => u.includes('exchange-issue'));
+      expect(setIdx).toBeGreaterThan(calls.findIndex((u) => u.includes('verify-otp')));
+      if (exchangeIdx !== -1) expect(setIdx).toBeLessThan(exchangeIdx);
+      expect((setPasswordInit?.headers as Record<string, string>)?.Authorization).toBe('Bearer tok-verified-001');
+      expect(JSON.parse(String(setPasswordInit?.body))).toEqual({
+        password: 'Str0ngP@ss',
+        password_confirm: 'Str0ngP@ss',
+      });
+      expect(sessionStorage.getItem('oz_session')).toBe('tok-verified-001');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('on set-password failure keeps the verified session and offers retry or skip', async () => {
+    let setAttempts = 0;
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-002' });
+      if (url.includes('set-password')) {
+        setAttempts += 1;
+        return setAttempts === 1 ? badRequest(500) : okJson({ status: 'ok' });
+      }
+      return okJson({ ok: true });
+    });
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      // Verified session survives; the password step is explicit, not silent.
+      expect(sessionStorage.getItem('oz_session')).toBe('tok-verified-002');
+      assertText(container, "Your email is verified, but we couldn't set your password.");
+      assertText(container, 'Try again');
+      assertText(container, 'Continue without a password');
+      clickButton(container, 'Try again');
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      expect(setAttempts).toBe(2);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('set-password failure step is localized in id', async () => {
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-verified-003' });
+      if (url.includes('set-password')) return badRequest(500);
+      return okJson({ ok: true });
+    });
+    const { container, root } = await renderSignupForm('id');
+    try {
+      setEmail(container, 'budi@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      assertText(container, 'Email Anda sudah terverifikasi, tetapi kata sandi belum dapat diatur.');
+      assertText(container, 'Coba lagi');
+      assertText(container, 'Lanjut tanpa kata sandi');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});

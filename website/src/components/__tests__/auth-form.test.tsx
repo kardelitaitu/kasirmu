@@ -377,6 +377,29 @@ describe('AuthForm — password login', () => {
       container.remove();
     }
   });
+
+  // Pre-hijack contract: password login is refused while unverified with a
+  // generic 401. Even if a server string ever named the unverified state,
+  // the UI must not leak it — same generic sentence as a wrong password.
+  it('never leaks unverified state on password login failure', async () => {
+    mockFetch(() => ({ ok: false, status: 401, json: async () => ({ error: 'email not verified' }) }));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      setEmail(container, 'bob@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      assertText(container, 'Invalid email or password.');
+      expect(container.textContent?.toLowerCase()).not.toContain('not verified');
+      expect(container.textContent?.toLowerCase()).not.toContain('unverified');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });
 
 // ── Forgot password flow ─

@@ -14,9 +14,12 @@ import { useResendCooldown } from '../lib/use-resend-cooldown';
 /**
  * Signup form (website-plan.md §5): password-first registration on /signup,
  * distinct from login's OTP self-signup — register → emailed 6-digit code →
- * verify-otp → session token (+ cached email). The server creates the tenant
- * email_verified=false; verify-otp proves inbox ownership and issues the
- * session. Existing accounts are rejected (409), unlike request-otp's
+ * verify-otp → session token (+ cached email) → set-password. First inbox
+ * proof clears any pre-verification password hash (pre-hijack defence), so
+ * the chosen password only becomes a credential when set again from the
+ * verified session — automatically here (same session proved both), with an
+ * explicit retry/skip step only on failure. Existing accounts are rejected
+ * (409), unlike request-otp's
  * register-or-login. The strength meter mirrors the server policy (≥8 chars,
  * ≥3 of 4 classes) and gates submit. After verify: ?next= or the dashboard.
  * Degrades to "not configured" when PUBLIC_LICENSE_API_URL is unset.
@@ -72,6 +75,10 @@ export const SIGNUP_FORM_LABELS = [
   'signup.regionExplainerIndonesia',
   'signup.stepDetails',
   'signup.stepVerify',
+  'signup.passwordStepFailed',
+  'signup.passwordStepHint',
+  'signup.passwordRetry',
+  'signup.passwordSkip',
   'signup.regionIndonesia',
   'signup.signInLink',
   'signup.title',
@@ -84,7 +91,7 @@ interface Props {
   labels: Labels;
 }
 
-type Step = 'form' | 'code';
+type Step = 'form' | 'code' | 'password';
 
 const INPUT_CLASS =
   'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
@@ -105,7 +112,8 @@ function SignupProgress({ labels, step }: { labels: Labels; step: Step }) {
     { id: 'form', labelKey: 'signup.stepDetails' },
     { id: 'code', labelKey: 'signup.stepVerify' },
   ];
-  const current = steps.findIndex((s) => s.id === step);
+  // The password-retry step sits after both progress steps: both complete.
+  const current = step === 'password' ? steps.length : steps.findIndex((s) => s.id === step);
   return (
     <ol aria-label={t(labels, 'signup.progressLabel')} className="mb-5 flex items-center gap-2">
       {steps.map((s, i) => (
@@ -265,6 +273,36 @@ export default function SignupForm({ locale, labels }: Props) {
     }
   };
 
+  // False on any failure: caller surfaces retry/skip (see header).
+  const setPasswordFromVerifiedSession = async (token: string): Promise<boolean> => {
+    try {
+      const res = await authFetch(`${API}/api/v1/web/set-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ password, password_confirm: confirm }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const retrySetPassword = async () => {
+    setError(''); setServiceFault(false);
+    setLoading(true);
+    try {
+      const token = sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (token && (await setPasswordFromVerifiedSession(token))) {
+        await redirectAfterAuth();
+        return;
+      }
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const verify = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     setError(''); setServiceFault(false);
@@ -290,7 +328,12 @@ export default function SignupForm({ locale, labels }: Props) {
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       // Persist region for pricing and checkout routing.
       setRegion(region);
-      await redirectAfterAuth();
+      // Proof cleared the registered password; set it before leaving.
+      if (await setPasswordFromVerifiedSession(data.token)) {
+        await redirectAfterAuth();
+      } else {
+        setStep('password');
+      }
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));
@@ -315,6 +358,34 @@ export default function SignupForm({ locale, labels }: Props) {
   ) : null;
 
   const inputClass = INPUT_CLASS;
+
+  if (step === 'password') {
+    return (
+      <div className="mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6">
+        <SignupProgress labels={labels} step={step} />
+        <p className="mb-2 text-sm text-ink" role="alert">{t(labels, 'signup.passwordStepFailed')}</p>
+        <p className="mb-4 text-sm text-muted">{t(labels, 'signup.passwordStepHint')}</p>
+        {errorAlert}
+        <button
+          type="button"
+          disabled={loading}
+          aria-busy={loading}
+          onClick={() => void retrySetPassword()}
+          className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
+        >
+          {loading ? t(labels, 'login.loading') : t(labels, 'signup.passwordRetry')}
+        </button>
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() => void redirectAfterAuth()}
+          className="mt-2 flex min-h-11 w-full items-center justify-center text-center text-xs text-link transition hover:underline disabled:opacity-60"
+        >
+          {t(labels, 'signup.passwordSkip')}
+        </button>
+      </div>
+    );
+  }
 
   if (step === 'code') {
     return (

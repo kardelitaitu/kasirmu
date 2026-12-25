@@ -883,6 +883,10 @@
     "progressLabel": "Kemajuan pendaftaran",
     "stepDetails": "Detail akun",
     "stepVerify": "Verifikasi email",
+    "passwordStepFailed": "Email Anda sudah terverifikasi, tetapi kata sandi belum dapat diatur.",
+    "passwordStepHint": "Coba lagi sekarang, atau lanjut dan masuk dengan kode email — kata sandi dapat diatur nanti di akun Anda.",
+    "passwordRetry": "Coba lagi",
+    "passwordSkip": "Lanjut tanpa kata sandi",
     "regionExplainerIndonesia": "Harga dalam rupiah (Rp), dibayar via Midtrans.",
     "regionExplainerGlobal": "Harga dalam dolar AS (USD). Pembayaran online via Paddle belum tersedia."
   },

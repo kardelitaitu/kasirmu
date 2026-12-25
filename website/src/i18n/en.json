@@ -883,6 +883,10 @@
     "progressLabel": "Sign-up progress",
     "stepDetails": "Account details",
     "stepVerify": "Verify email",
+    "passwordStepFailed": "Your email is verified, but we couldn't set your password.",
+    "passwordStepHint": "Try again now, or continue and sign in with an email code — you can set a password later in your account.",
+    "passwordRetry": "Try again",
+    "passwordSkip": "Continue without a password",
     "regionExplainerIndonesia": "Prices in rupiah (Rp), paid via Midtrans.",
     "regionExplainerGlobal": "Prices in US dollars (USD). Online checkout via Paddle isn't available yet."
   },
