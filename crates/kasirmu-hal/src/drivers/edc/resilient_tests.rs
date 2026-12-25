@@ -381,10 +381,10 @@ async fn wait_for_calls(fake: &FakeTerminal, expected: usize) {
 async fn resilient_all_nine_ops_pass_through_on_success() {
     let fake = FakeTerminal::new(vec![]);
     let resilient = ResilientEdcTerminal::with_config(fake.clone(), fast_config(3, 1000, 5000));
-    for op in 0..9 {
+    for (op, &name) in OP_NAMES.iter().enumerate() {
         run_op(&resilient, op)
             .await
-            .unwrap_or_else(|e| panic!("{} must pass through, got {e:?}", OP_NAMES[op]));
+            .unwrap_or_else(|e| panic!("{} must pass through, got {e:?}", name));
     }
     assert_eq!(fake.calls(), 9);
     assert_eq!(resilient.state().await, CircuitState::Closed);
@@ -419,24 +419,24 @@ async fn resilient_error_classification_table_for_all_nine_ops() {
         HalError::PermissionDenied("bluetooth".into()),
     ];
 
-    for op in 0..9 {
+    for (op, &name) in OP_NAMES.iter().enumerate() {
         for err in &transient {
             let fake = FakeTerminal::new(vec![FakeOutcome::Err(err.clone())]);
             let resilient =
                 ResilientEdcTerminal::with_config(fake.clone(), fast_config(1, 60_000, 5000));
             let got = run_op(&resilient, op).await.expect_err("scripted error");
-            assert_eq!(got.kind(), err.kind(), "{} transient {err:?}", OP_NAMES[op]);
+            assert_eq!(got.kind(), err.kind(), "{} transient {err:?}", name);
             assert_eq!(
                 resilient.state().await,
                 CircuitState::Open,
                 "{} with {err:?} must trip a threshold-1 breaker",
-                OP_NAMES[op]
+                name
             );
             let fast = run_op(&resilient, op).await.expect_err("fail fast");
             assert!(
                 matches!(fast, HalError::Timeout(0)),
                 "{} must fail fast while Open, got {fast:?}",
-                OP_NAMES[op]
+                name
             );
             assert_eq!(fake.calls(), 1, "fail-fast must not reach the terminal");
         }
@@ -445,16 +445,16 @@ async fn resilient_error_classification_table_for_all_nine_ops() {
             let resilient =
                 ResilientEdcTerminal::with_config(fake.clone(), fast_config(1, 60_000, 5000));
             let got = run_op(&resilient, op).await.expect_err("scripted error");
-            assert_eq!(got.kind(), err.kind(), "{} answered {err:?}", OP_NAMES[op]);
+            assert_eq!(got.kind(), err.kind(), "{} answered {err:?}", name);
             assert_eq!(
                 resilient.state().await,
                 CircuitState::Closed,
                 "{} with {err:?} is an answer, not a communication failure",
-                OP_NAMES[op]
+                name
             );
-            run_op(&resilient, op).await.unwrap_or_else(|e| {
-                panic!("{} must reach the terminal again: {e:?}", OP_NAMES[op])
-            });
+            run_op(&resilient, op)
+                .await
+                .unwrap_or_else(|e| panic!("{} must reach the terminal again: {e:?}", name));
             assert_eq!(fake.calls(), 2);
         }
     }
