@@ -149,12 +149,12 @@ pub struct AppState {
     /// Plugin-manager slot, present to satisfy `BridgeCtx::plugins`
     /// (`&Mutex<Option<PluginManager>>`).
     ///
-    /// Always `None` on this shell, and the reason is *different from
-    /// desktop's*: there, `None` means "no `plugins/` directory exists or
-    /// loading failed" and a manager can appear later; here it means **this
-    /// shell has no plugin host at all** — nothing ever assigns one. A
-    /// bridge body that needs Lua business rules must treat that as
-    /// unsupported on tablet, not as a load failure to retry.
+    /// Loaded at startup from `<data_dir>/plugins/` via
+    /// `PluginManager::load_or_degraded`, like desktop: a missing or
+    /// empty directory is a healthy no-plugin manager, while a broken
+    /// plugin set yields a degraded manager that fails validation
+    /// closed instead of silently disabling merchant rules. `None`
+    /// remains only in test constructors.
     pub plugins: Mutex<Option<PluginManager>>,
 
     /// Serialises topology Applies within this process, to satisfy
@@ -320,6 +320,11 @@ impl AppState {
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
+        // Load plugins from <data_dir>/plugins/; a failed load is a
+        // degraded manager (validation fails closed), never None.
+        let plugins = Mutex::new(Some(PluginManager::load_or_degraded(
+            &data_dir.join("plugins"),
+        )));
         let db_manager = StoreDatabaseManager::new(data_dir, kasirmu_core::migrations::ALL);
         let registry = Arc::new(DriverRegistry::default());
 
@@ -336,7 +341,7 @@ impl AppState {
             session_ttl_seconds,
             terminal_id: Arc::new(Mutex::new(None)),
             cache: create_cache("", 300),
-            plugins: Mutex::new(None),
+            plugins,
             topology_apply_lock: Mutex::new(()),
             db_manager,
             picker_ticket_secret: uuid::Uuid::new_v4().as_bytes().to_vec(),

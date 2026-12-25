@@ -48,7 +48,7 @@ kasirmu-logging = { workspace = true }
 kasirmu-security = { workspace = true }
 # ADR #49 Slice 0: `AppState::bridge_ctx` has to name `PluginManager` to own the
 # `BridgeCtx::plugins` leg (its type is `&Mutex<Option<PluginManager>>`), so the
-# tablet build needs the crate even though this shell never loads a plugin.
+# tablet build needs the crate; startup loads plugins via load_or_degraded.
 # Same dependency the desktop shell declares at apps/desktop-tauri/Cargo.toml:44.
 kasirmu-plugin = { workspace = true }
 modules-crm = { workspace = true }
