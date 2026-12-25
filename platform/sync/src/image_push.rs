@@ -218,6 +218,26 @@ impl ImagePushScheduler {
         }
 
         // Mirror the transport's construction gate: a configured
+        // server URL that is not an absolute http(s) base URL
+        // (blank, garbage, non-http, credential-bearing,
+        // query/fragment) can never be posted to, so presenting it
+        // to reqwest each cycle only burns a queue attempt toward
+        // dead-letter for a configuration problem. Skip the cycle
+        // like the no-key case instead; a padded/trailing-slash
+        // spelling of a real base URL canonicalises and drains.
+        // The URL is never logged: it may carry credentials.
+        let mut config = config;
+        match crate::transport::validated_base_url(&config.server_url) {
+            Some(base_url) => config.server_url = base_url,
+            None => {
+                tracing::warn!(
+                    "image push: configured sync_server_url is not an absolute http(s) base URL"
+                );
+                return;
+            }
+        }
+
+        // Mirror the transport's construction gate: a configured
         // key carrying whitespace/control characters (blank included)
         // is not a credential. Presenting it as a blank bearer fails
         // against the server and burns a queue attempt toward

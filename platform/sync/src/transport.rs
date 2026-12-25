@@ -901,11 +901,12 @@ fn classify_auth_401(body: &str) -> SyncError {
 /// string is not one: garbage, a relative path, a non-http scheme, a
 /// hostless or credential-bearing authority, or a query/fragment
 /// suffix. A path prefix stays legitimate (reverse-proxy mounts).
-/// Shared by construction (`try_new`, the configured URL) and the
+/// Shared by construction (`try_new`, the configured URL), the
+/// image-push drain (same configured URL, no transport built), and the
 /// migration redirect (`parse_server_migrated`, the persisted URL) so
-/// the two doors cannot drift: both end with the bearer key sent to
+/// the doors cannot drift: all end with the bearer key sent to
 /// whatever the string names.
-fn validated_base_url(raw: &str) -> Option<String> {
+pub(crate) fn validated_base_url(raw: &str) -> Option<String> {
     let target = raw.trim();
     let url = reqwest::Url::parse(target).ok()?;
     let is_base = matches!(url.scheme(), "http" | "https")
