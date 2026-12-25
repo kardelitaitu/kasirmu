@@ -7,7 +7,8 @@ next: none | perf: N/A
 //! Structured logging facade for kasir.mu.
 //!
 //! `kasirmu-logging` wraps the `tracing` ecosystem with context-tagged
-//! record format, file + stdout writers, and log rotation.
+//! record format, a rolling file writer (stdout as fallback), and
+//! log rotation.
 //!
 //! # Initialisers
 //!
@@ -78,6 +79,7 @@ use retention::Retainer;
 pub use retention::{RETENTION_HEARTBEAT, RETENTION_SWEEP_INTERVAL, SweepReport};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 /// One retained file writer: its guard plus the retainer (if any) whose
 /// heartbeat must stop when the writer shuts down.
@@ -307,6 +309,7 @@ pub fn try_init_json() -> Result<(), LoggingError> {
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_ansi(false)
         .json()
         .with_target(false)
         .flatten_event(false)
@@ -440,8 +443,43 @@ fn report_sweep_failures(log_dir: &str, report: &SweepReport) {
     }
 }
 
-/// Initialise human-readable log output to both stdout and a rolling
-/// file writer.
+/// The text subscriber the file initialiser installs, split out so a
+/// test can drive it into a buffer instead of the global subscriber.
+fn text_file_subscriber<W>(filter: EnvFilter, writer: W) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        // A file is not a terminal: ANSI colour codes in every line
+        // make the log an operator opens after an incident unreadable.
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(writer)
+        .finish()
+}
+
+/// The JSON subscriber the file initialiser installs; see
+/// [`text_file_subscriber`].
+fn json_file_subscriber<W>(filter: EnvFilter, writer: W) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .json()
+        .with_target(false)
+        .flatten_event(false)
+        .with_current_span(false)
+        .with_span_list(false)
+        .with_writer(writer)
+        .finish()
+}
+
+/// Initialise human-readable log output to a rolling file writer
+/// (file only -- stdout is [`try_init`], and
+/// [`try_init_with_file_or_stdout`] picks between the two).
 ///
 /// The file appender rotates hourly (default) and uses the given
 /// directory and file prefix for the log files. Logs older than
@@ -523,18 +561,14 @@ pub fn try_init_with_file(
     // still prune.
     install_retention(&non_blocking, retainer.as_ref(), log_dir);
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(non_blocking)
-        .try_init()
+    tracing::subscriber::set_global_default(text_file_subscriber(filter, non_blocking))
         .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
     retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())
 }
 
-/// Initialise JSON log output to both stdout and a rolling file writer.
+/// Initialise JSON log output to a rolling file writer (file only).
 ///
 /// Same as [`init_with_file`] but uses JSON formatting.
 ///
@@ -597,15 +631,7 @@ pub fn try_init_json_with_file(
     // initialiser for why.
     install_retention(&non_blocking, retainer.as_ref(), log_dir);
 
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .json()
-        .with_target(false)
-        .flatten_event(false)
-        .with_current_span(false)
-        .with_span_list(false)
-        .with_writer(non_blocking)
-        .try_init()
+    tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
         .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
     retain_file_log_guard(guard, error_counter, retainer);
 

@@ -596,3 +596,52 @@ fn shutdown_flushes_queued_lines_and_drops_are_counted() {
     // Idempotent: a second shutdown has nothing left to drain.
     assert_eq!(crate::shutdown_file_logging().guards_dropped, 0);
 }
+
+// ── The log file is plain text: no ANSI escapes ─────────────────────
+//
+// The fmt subscriber defaults to ANSI colour, which is right for a
+// terminal and wrong for a file an operator opens after an incident:
+// every line carried ESC[...m codes. Both file subscribers must
+// disable ANSI.
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedWriter {
+    type Writer = SharedWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[test]
+fn text_file_output_contains_no_ansi_escapes() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::text_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("ansi check line");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("ansi check line"),
+        "the line must reach the writer"
+    );
+    assert!(
+        !bytes.contains(&0x1b),
+        "log file output must not contain ESC bytes: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[test]
+fn json_file_output_contains_no_ansi_escapes() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::json_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("ansi check line");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    assert!(String::from_utf8_lossy(&bytes).contains("ansi check line"));
+    assert!(
+        !bytes.contains(&0x1b),
+        "JSON log file output must not contain ESC bytes: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}

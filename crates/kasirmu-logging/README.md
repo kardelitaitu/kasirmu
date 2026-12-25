@@ -14,15 +14,17 @@ wrappers for the cases where a failure to log is a startup failure. **The shells
 |----------|--------|--------|-----------|
 | `try_init()` | Human-readable text | stdout | `Err(LoggingError)` |
 | `try_init_json()` | Newline-delimited JSON | stdout | `Err(LoggingError)` |
-| `try_init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | `Err(LoggingError)` |
-| `try_init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | `Err(LoggingError)` |
-| `try_init_with_file_or_stdout(Option<dir>, prefix, days)` | Human-readable text | stdout + rolling file, **or stdout alone** | `Err` only if stdout itself cannot be set up |
+| `try_init_with_file(dir, prefix, days)` | Human-readable text | rolling file | `Err(LoggingError)` |
+| `try_init_json_with_file(dir, prefix, days)` | JSON | rolling file | `Err(LoggingError)` |
+| `try_init_with_file_or_stdout(Option<dir>, prefix, days)` | Human-readable text | rolling file, **or stdout alone** when the directory is unusable | `Err` only if stdout itself cannot be set up |
 | `init()` | Human-readable text | stdout | panics |
 | `init_json()` | Newline-delimited JSON | stdout | panics |
-| `init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | panics |
-| `init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | panics |
+| `init_with_file(dir, prefix, days)` | Human-readable text | rolling file | panics |
+| `init_json_with_file(dir, prefix, days)` | JSON | rolling file | panics |
 
-The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
+The file initialisers write to the file **only** — there is no stdout tee, and neither shell
+adds its own stdout layer; stdout is the fallback when no usable log directory resolves. File
+output carries no ANSI colour codes. The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
 exist so a `main` can log without threading a `Result` through. Every initialiser reads
 `RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable, which
 warns once on stderr rather than silencing the process.
