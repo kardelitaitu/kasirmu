@@ -794,3 +794,67 @@ fn validate_customer_fields_checks_the_phone_shape() {
         "email and phone are both optional; omitting them must be allowed"
     );
 }
+
+// ── Slice 6: DTO validation sweep through the scoped commands ───────
+
+#[tokio::test]
+async fn slice6_create_customer_scoped_refuses_blank_and_malformed_fields() {
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    let state = TestBridge::new().with_conn(conn);
+    state.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    // Control first: the valid shape lands.
+    create_scoped(&state.ctx(), "owner-token", &create_args("Ada"))
+        .await
+        .expect("valid customer must land");
+
+    let mut cases: Vec<(&str, CreateCustomerScopedArgs)> = Vec::new();
+    cases.push(("blank name", create_args("")));
+    cases.push(("whitespace name", create_args("   ")));
+    let mut a = create_args("Grace");
+    a.email = Some("not-an-email".into());
+    cases.push(("malformed email", a));
+    let mut a = create_args("Grace");
+    a.email = Some(String::new());
+    cases.push(("blank email", a));
+    let mut a = create_args("Grace");
+    a.phone = Some("not a phone".into());
+    cases.push(("malformed phone", a));
+
+    for (label, args) in &cases {
+        let err = create_scoped(&state.ctx(), "owner-token", args)
+            .await
+            .expect_err("invalid customer DTO must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(_)),
+            "{label} must refuse as Invalid, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn slice6_customer_args_deserialize_refuses_wrong_types() {
+    for json in [
+        r#"{"name":42}"#,
+        r#"{"name":null}"#,
+        r#"{"name":"Ada","email":123}"#,
+        r#"{"name":"Ada","phone":true}"#,
+        r#"{}"#,
+    ] {
+        let parsed: Result<CreateCustomerScopedArgs, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+}

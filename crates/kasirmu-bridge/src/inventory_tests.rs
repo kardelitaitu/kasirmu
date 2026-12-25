@@ -1148,3 +1148,27 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
         "empty-location semantics: {ghost_alerts:?}"
     );
 }
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+#[test]
+fn slice6_transaction_line_input_deserialize_refuses_overflow_and_wrong_types() {
+    for json in [
+        r#"{"sku":"S","product_name":"N","qty":9223372036854775808,"delta":0,"barcode_scanned":null}"#,
+        r#"{"sku":"S","product_name":"N","qty":1,"delta":-9223372036854775809,"barcode_scanned":null}"#,
+        r#"{"sku":"S","product_name":"N","qty":1.5,"delta":0,"barcode_scanned":null}"#,
+        r#"{"sku":"S","product_name":"N","qty":"1","delta":0,"barcode_scanned":null}"#,
+        r#"{"sku":42,"product_name":"N","qty":1,"delta":0,"barcode_scanned":null}"#,
+    ] {
+        let parsed: Result<InventoryTransactionLineInput, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+    // Signed delta extremes are legitimate wire values (record-only and
+    // adjustment lines); refusal of impossible movements is the store
+    // door's job, pinned in slice 5.
+    let line: InventoryTransactionLineInput = serde_json::from_str(
+        r#"{"sku":"S","product_name":"N","qty":0,"delta":-9223372036854775808,"barcode_scanned":null}"#,
+    )
+    .expect("i64::MIN delta deserializes");
+    assert_eq!(line.delta, i64::MIN);
+}

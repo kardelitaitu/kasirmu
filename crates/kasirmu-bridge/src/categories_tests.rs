@@ -232,3 +232,101 @@ async fn scoped_category_write_command_targets_only_the_session_store() {
         "store B must not see store A category data"
     );
 }
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+fn slice6_owner_bridge() -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    seed_owner_user(&conn);
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "owner-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    bridge
+}
+
+#[tokio::test]
+async fn slice6_create_category_scoped_refuses_blank_and_bad_colour() {
+    let bridge = slice6_owner_bridge();
+    create_scoped(&bridge.ctx(), "owner-token", &create_args("cat-s6-ok"))
+        .await
+        .expect("valid category must land");
+
+    let mut cases: Vec<(&str, CreateCategoryArgs)> = Vec::new();
+    let mut a = create_args("");
+    a.name = "Blank id".into();
+    cases.push(("blank id", a));
+    let mut a = create_args("cat-s6-blank-name");
+    a.name = "   ".into();
+    cases.push(("blank name", a));
+    for (label, colour) in [
+        ("blank colour", ""),
+        ("named colour", "red"),
+        ("short hex", "#12"),
+        ("non-hex", "#gggggg"),
+    ] {
+        let mut a = create_args(&format!("cat-s6-{label}"));
+        a.colour = colour.into();
+        cases.push((label, a));
+    }
+
+    for (label, args) in &cases {
+        let err = create_scoped(&bridge.ctx(), "owner-token", args)
+            .await
+            .expect_err("invalid category DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+    // None of the refused rows landed.
+    let listed = list_scoped(&bridge.ctx(), "owner-token").await.unwrap();
+    assert_eq!(listed.len(), 1, "only the valid category may exist");
+}
+
+#[tokio::test]
+async fn slice6_update_category_scoped_refuses_blank_and_bad_colour() {
+    let bridge = slice6_owner_bridge();
+    create_scoped(&bridge.ctx(), "owner-token", &create_args("cat-s6-upd"))
+        .await
+        .expect("seed category must land");
+
+    for (label, name, colour) in [
+        ("blank name", "  ", "#06b6d4"),
+        ("blank colour", "Renamed", ""),
+        ("bad colour", "Renamed", "blue"),
+    ] {
+        let err = update_scoped(
+            &bridge.ctx(),
+            "owner-token",
+            &UpdateCategoryArgs {
+                id: "cat-s6-upd".into(),
+                name: name.into(),
+                colour: colour.into(),
+                icon: "coffee".into(),
+            },
+        )
+        .await
+        .expect_err("invalid update DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+}

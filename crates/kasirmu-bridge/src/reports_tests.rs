@@ -574,3 +574,72 @@ async fn owner_customer_split_empty() {
     let result = get_customer_split_scoped(&state.ctx(), "tok", "2026-01-01", "2026-01-31").await;
     assert!(result.is_ok(), "owner should access customer split");
 }
+
+// ── Slice 6: DTO validation sweep through the scoped commands ───────
+
+#[tokio::test]
+async fn slice6_scoped_report_commands_refuse_negative_and_overflow_bounds() {
+    // Validation precedes session resolution on these doors, so a bogus
+    // token still gets the Invalid bound refusal — pinning both the
+    // refusal and the gate order.
+    let state = TestBridge::new();
+    let ctx = state.ctx();
+
+    for limit in [0, -1, i64::MIN, MAX_TOP_PRODUCTS + 1, i64::MAX] {
+        let err = get_top_products_scoped(
+            &ctx,
+            "bogus-token",
+            "2026-07-01",
+            "2026-07-31",
+            limit,
+            "revenue",
+        )
+        .await
+        .expect_err("out-of-bound limit must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("top product limit")),
+            "limit {limit} got {err:?}"
+        );
+    }
+    for order in ["", " ", "quantity", "REVENUE"] {
+        let err =
+            get_top_products_scoped(&ctx, "bogus-token", "2026-07-01", "2026-07-31", 10, order)
+                .await
+                .expect_err("unknown order must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("top product order")),
+            "order {order:?} got {err:?}"
+        );
+    }
+    for top in [0, -1, i64::MIN, MAX_CATEGORY_TOP + 1] {
+        let err = get_category_popularity_scoped(&ctx, "bogus-token", top)
+            .await
+            .expect_err("out-of-bound category top must be refused");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "top {top} got {err:?}"
+        );
+    }
+    for (granularity, top) in [
+        ("", 5),
+        ("hourly", 5),
+        ("daily", 0),
+        ("daily", -1),
+        ("weekly", i64::MAX),
+    ] {
+        let err = get_category_popularity_trend_scoped(
+            &ctx,
+            "bogus-token",
+            "2026-07-01",
+            "2026-07-31",
+            granularity,
+            top,
+        )
+        .await
+        .expect_err("invalid trend args must be refused");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "granularity {granularity:?} top {top} got {err:?}"
+        );
+    }
+}

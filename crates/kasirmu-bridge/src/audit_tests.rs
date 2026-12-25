@@ -625,3 +625,32 @@ async fn security_event_query_bounds_clamp_and_cursor() {
     assert!(failures.items.iter().all(|e| e.outcome == "failure"));
     let _ = ctx;
 }
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+#[test]
+fn slice6_scoped_audit_args_deserialize_refuses_negative_and_overflow_limit() {
+    // The scoped page size is u64: negative, overflow, float and string
+    // limits must fail at the wire, never clamp into a valid page.
+    for json in [
+        r#"{"limit":-1}"#,
+        r#"{"limit":18446744073709551616}"#,
+        r#"{"limit":1.5}"#,
+        r#"{"limit":"50"}"#,
+        r#"{"limit":50,"outcome":42}"#,
+    ] {
+        let parsed: Result<ListAuditLogScopedArgs, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+    // Absent limit defaults; an explicit zero is a clamp case for the
+    // store query ([1, 200]), not a deserialize refusal.
+    let args: ListAuditLogScopedArgs = serde_json::from_str("{}").unwrap();
+    assert_eq!(args.limit, 100);
+    let args: ListAuditLogScopedArgs = serde_json::from_str(r#"{"limit":0}"#).unwrap();
+    assert_eq!(args.limit, 0);
+
+    for json in [r#"{"limit":-5}"#, r#"{"limit":18446744073709551616}"#] {
+        let parsed: Result<ListSecurityEventsScopedArgs, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+}

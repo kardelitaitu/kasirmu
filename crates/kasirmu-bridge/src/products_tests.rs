@@ -932,3 +932,106 @@ async fn adjusting_stock_through_the_scoped_command_lands() {
 
     assert_eq!(new_qty, 15, "10 + 5");
 }
+
+// ── Slice 6: DTO validation sweep (blank / negative / overflow) ─────
+
+#[tokio::test]
+async fn slice6_create_product_scoped_refuses_blank_negative_and_bad_currency() {
+    let bridge = seeded_cost_gate_bridge();
+    // Control: the valid shape lands, so the refusals below are the
+    // field validations firing, not a broken fixture.
+    create_scoped(&bridge.ctx(), "manager-token", &create_args("SKU-S6-OK", 0))
+        .await
+        .expect("valid product must land");
+
+    let mut cases: Vec<(&str, CreateProductScopedArgs)> = Vec::new();
+    cases.push(("blank sku", create_args("", 0)));
+    cases.push(("whitespace sku", create_args("   ", 0)));
+    let mut a = create_args("SKU-S6-BLANKNAME", 0);
+    a.name = " \t".into();
+    cases.push(("blank name", a));
+    let mut a = create_args("SKU-S6-NEGPRICE", 0);
+    a.price_minor = -1;
+    cases.push(("negative price", a));
+    let mut a = create_args("SKU-S6-NEGSTOCK", 0);
+    a.initial_stock = -5;
+    cases.push(("negative initial stock", a));
+    // Negative cost reaches validation only past the edit-cost gate,
+    // hence the manager token for the whole table.
+    cases.push(("negative cost", create_args("SKU-S6-NEGCOST", -1)));
+    for (label, code) in [
+        ("blank currency", ""),
+        ("short currency", "ID"),
+        ("digit currency", "I1R"),
+    ] {
+        let mut a = create_args(&format!("SKU-S6-{label}"), 0);
+        a.currency = code.into();
+        cases.push((label, a));
+    }
+
+    for (label, args) in &cases {
+        let err = create_scoped(&bridge.ctx(), "manager-token", args)
+            .await
+            .expect_err("invalid product DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice6_update_product_scoped_refuses_blank_and_negative() {
+    let bridge = seeded_cost_gate_bridge();
+    create_scoped(
+        &bridge.ctx(),
+        "manager-token",
+        &create_args("SKU-S6-UPD", 0),
+    )
+    .await
+    .expect("seed product must land");
+
+    let mut cases: Vec<(&str, UpdateProductScopedArgs)> = Vec::new();
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.name = String::new();
+    cases.push(("blank name", a));
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.price_minor = -100;
+    cases.push(("negative price", a));
+    cases.push(("negative cost", update_args("SKU-S6-UPD", Some(-1))));
+    let mut a = update_args("SKU-S6-UPD", None);
+    a.currency = "ID".into();
+    cases.push(("bad currency", a));
+
+    for (label, args) in &cases {
+        let err = update_scoped(&bridge.ctx(), "manager-token", args)
+            .await
+            .expect_err("invalid update DTO must be refused");
+        assert!(
+            !matches!(
+                err,
+                BridgeError::PermissionDenied(_) | BridgeError::InvalidSession
+            ),
+            "{label} must refuse on validation, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn slice6_product_args_deserialize_refuses_overflow_and_wrong_types() {
+    // Money/stock fields are i64 on the wire: overflow, floats and
+    // strings must fail deserialization, never truncate or wrap.
+    for json in [
+        r#"{"sku":"S","name":"N","priceMinor":9223372036854775808,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":1.5,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":"100","currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+        r#"{"sku":"S","name":"N","priceMinor":100,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":-9223372036854775809,"taxRateIds":[]}"#,
+        r#"{"sku":42,"name":"N","priceMinor":100,"currency":"IDR","categoryId":null,"barcode":null,"initialStock":0,"taxRateIds":[]}"#,
+    ] {
+        let parsed: Result<CreateProductScopedArgs, _> = serde_json::from_str(json);
+        assert!(parsed.is_err(), "{json} must not deserialize");
+    }
+}

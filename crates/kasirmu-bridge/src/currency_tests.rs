@@ -219,3 +219,66 @@ async fn create_exchange_rate_accepts_valid_input() {
     assert_eq!(dto.to_currency, "IDR");
     assert_eq!(dto.rate_millionths, 920_000);
 }
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+#[test]
+fn slice6_currency_info_refuses_blank_and_malformed_codes() {
+    for code in ["", " ", "US", "USDX", "U1D", " USD"] {
+        let err = currency_info(code).expect_err("malformed code must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("invalid currency code")),
+            "{code:?} must refuse as Invalid, got {err:?}"
+        );
+    }
+    assert_eq!(currency_info("idr").unwrap().code, "IDR");
+}
+
+#[test]
+fn slice6_validate_create_rate_args_refuses_blank_negative_and_overflow() {
+    // Blank/whitespace pair members.
+    for (from, to) in [(" ", "IDR"), ("USD", "\t"), ("", "")] {
+        let err = validate_create_rate_args(&args(from, to, None))
+            .expect_err("blank currency must be refused");
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+    // Negative and extreme-negative rates.
+    for rate in [-1, i64::MIN] {
+        let mut a = args("USD", "IDR", None);
+        a.rate_millionths = rate;
+        let err = validate_create_rate_args(&a).expect_err("negative rate must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("positive")),
+            "rate {rate} got {err:?}"
+        );
+    }
+    // Malformed effective dates, including blank.
+    for date in ["", "2026-13-01", "11/08/2026", "2026-02-30"] {
+        let err = validate_create_rate_args(&args("USD", "IDR", Some(date)))
+            .expect_err("malformed date must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("effective_date")),
+            "date {date:?} got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice6_set_default_currency_scoped_refuses_blank_code_before_session() {
+    // CUR-03 order: code validation precedes session resolution, so even
+    // a bogus token gets the Invalid refusal, never InvalidSession.
+    let bridge = TestBridge::new();
+    for code in ["", " ", "ID", "I1R"] {
+        let err = set_default_currency_scoped(
+            &bridge.ctx(),
+            "bogus-token",
+            &SetDefaultCurrencyArgs { code: code.into() },
+        )
+        .await
+        .expect_err("blank/malformed code must be refused");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg.contains("invalid currency code")),
+            "{code:?} got {err:?}"
+        );
+    }
+}

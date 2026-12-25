@@ -234,3 +234,72 @@ async fn analytics_rejects_invalid_session() {
     .await;
     assert!(matches!(result, Err(BridgeError::InvalidSession)));
 }
+
+// ── Slice 6: DTO validation sweep ───────────────────────────────────
+
+#[tokio::test]
+async fn slice6_analytics_blank_dates_refuse_and_inverted_range_is_empty() {
+    let bridge = analytics_state(|_| ());
+    mint_session(
+        &bridge,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-a",
+    );
+    let ctx = bridge.ctx();
+
+    // Control: the seeded window returns the staff row.
+    let rows = get_staff_analytics_scoped(
+        &ctx,
+        "owner-token",
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+    )
+    .await
+    .expect("valid window must read");
+    assert!(!rows.is_empty(), "seeded window must return rows");
+
+    // Blank/malformed dates refuse as validation; an inverted range
+    // matches nothing — empty, never the unfiltered table.
+    for (label, from, to) in [
+        ("blank from", "", "2026-07-31"),
+        ("blank to", "2026-07-01", ""),
+        ("both blank", "", ""),
+        ("malformed", "31-07-2026", "2026-07-31"),
+    ] {
+        let err = get_staff_analytics_scoped(&ctx, "owner-token", from.into(), to.into())
+            .await
+            .expect_err("blank/malformed date must be refused");
+        assert!(
+            matches!(&err, BridgeError::Core { .. }),
+            "{label} must refuse as a core validation error, got {err:?}"
+        );
+    }
+    let rows = get_staff_analytics_scoped(
+        &ctx,
+        "owner-token",
+        "2026-07-31".into(),
+        "2026-07-01".into(),
+    )
+    .await
+    .expect("inverted range must not error");
+    assert!(rows.is_empty(), "inverted range must return no rows");
+
+    // Daily series: blank user and inverted range are likewise empty.
+    for (label, user, from, to) in [
+        ("blank user", "", "2026-07-01", "2026-07-31"),
+        ("inverted", "user-staff", "2026-07-31", "2026-07-01"),
+    ] {
+        let rows = get_staff_analytics_daily_scoped(
+            &ctx,
+            "owner-token",
+            user.into(),
+            from.into(),
+            to.into(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("daily {label} must not error, got {e:?}"));
+        assert!(rows.is_empty(), "daily {label} must return no rows");
+    }
+}
