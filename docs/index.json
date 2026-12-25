@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 876,
+ "count": 879,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2036,7 +2036,7 @@
    "path": "docs/guides/product/WHITEPAPER.md",
    "class": "claims",
    "title": "Whitepaper: kasir.mu Software Framework",
-   "lines": 158,
+   "lines": 144,
    "headings": [
     "Whitepaper: kasir.mu Software Framework",
     "Introduction",
@@ -2048,8 +2048,7 @@
     "Database Strategy",
     "Benefits",
     "Conclusion"
-   ],
-   "audited": "2026-12-09"
+   ]
   },
   {
    "path": "docs/guides/user/subscription-tiers.md",
@@ -2344,7 +2343,7 @@
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 638,
+   "lines": 634,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -2364,7 +2363,7 @@
     "Security Notes",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-31"
   },
   {
    "path": "docs/operations/freeze-declaration-0.0.41.md",
@@ -8301,6 +8300,16 @@
    ]
   },
   {
+   "path": "docs/records/audits/guides-product-WHITEPAPER-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/product/WHITEPAPER.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/guides/product/WHITEPAPER.md"
+   ],
+   "audited": "2026-12-09"
+  },
+  {
    "path": "docs/records/audits/hardware-load-failure-pinned-save-shut.md",
    "class": "records",
    "title": "A transient hardware-load failure pinned Save shut for the whole session",
@@ -9195,6 +9204,16 @@
     "Verified",
     "What this adds to round 294"
    ]
+  },
+  {
+   "path": "docs/records/audits/operations-docker-deployment-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/docker-deployment.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/operations/docker-deployment.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/payments-f4-latch.md",
@@ -10564,6 +10583,16 @@
     "The defect",
     "The fix"
    ]
+  },
+  {
+   "path": "docs/records/audits/security-INCIDENT_RESPONSE-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/security/INCIDENTRESPONSE.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/security/INCIDENTRESPONSE.md"
+   ],
+   "audited": "2026-12-09"
   },
   {
    "path": "docs/records/audits/security/audit-2026-07-20.md",
@@ -12320,7 +12349,7 @@
    "path": "docs/records/journal/JOURNAL-part-9.md",
    "class": "records",
    "title": "Engineering Journal - part 9",
-   "lines": 14288,
+   "lines": 14300,
    "headings": [
     "Engineering Journal - part 9",
     "Round 209 — the test that proved a queue item found a bug instead",
@@ -13124,7 +13153,7 @@
    "path": "docs/security/INCIDENT_RESPONSE.md",
    "class": "claims",
    "title": "kasir.mu Incident Response Plan",
-   "lines": 568,
+   "lines": 555,
    "headings": [
     "kasir.mu Incident Response Plan",
     "Table of Contents",
@@ -13141,7 +13170,7 @@
     "11. Testing the Plan",
     "Appendices"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/security/PCI-DSS_CHECKLIST.md",
