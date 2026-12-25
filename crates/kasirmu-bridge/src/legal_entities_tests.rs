@@ -43,3 +43,149 @@ fn create_args_deserialize_camel_case_fields() {
     assert_eq!(args.registration_number, "REG-2");
     assert_eq!(args.tax_id, "TAX-2");
 }
+
+// ── Slice 7: scoped doors (0% before; refusal + CRUD) ─────────────
+
+fn slice7_create_args(id: &str) -> CreateLegalEntityArgs {
+    CreateLegalEntityArgs {
+        id: id.into(),
+        name: "Second".into(),
+        legal_name: "Second LLC".into(),
+        registration_number: "REG-2".into(),
+        tax_id: "TAX-2".into(),
+        status: "active".into(),
+    }
+}
+
+#[tokio::test]
+async fn slice7_legal_entity_crud_round_trip() {
+    let bridge = crate::testing::TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+
+    let before = list_legal_entities_scoped(&ctx, &read).await.unwrap();
+    assert!(
+        before.iter().all(|e| e.tenant_id == DEFAULT_TENANT_ID),
+        "list is tenant-scoped"
+    );
+    assert!(
+        get_legal_entity_scoped(&ctx, &read, "ghost")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let made = create_legal_entity_scoped(&ctx, &edit, slice7_create_args("entity-2"))
+        .await
+        .unwrap();
+    assert_eq!(made.id, "entity-2");
+    assert_eq!(made.tenant_id, DEFAULT_TENANT_ID);
+    assert_eq!(made.legal_name, "Second LLC");
+
+    let got = get_legal_entity_scoped(&ctx, &read, "entity-2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.registration_number, "REG-2");
+    assert!(
+        list_legal_entities_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| e.id == "entity-2")
+    );
+
+    let updated = update_legal_entity_scoped(
+        &ctx,
+        &edit,
+        UpdateLegalEntityArgs {
+            id: "entity-2".into(),
+            name: "Renamed".into(),
+            legal_name: "Renamed LLC".into(),
+            registration_number: "REG-3".into(),
+            tax_id: "TAX-3".into(),
+            status: "inactive".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "Renamed");
+    assert_eq!(updated.status, "inactive");
+}
+
+#[tokio::test]
+async fn slice7_legal_entity_refusals() {
+    let bridge = crate::testing::TestBridge::new();
+    let read = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+
+    // Read-only token refuses both write doors.
+    assert!(matches!(
+        create_legal_entity_scoped(&ctx, &read, slice7_create_args("entity-x")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_legal_entity_scoped(
+            &ctx,
+            &read,
+            UpdateLegalEntityArgs {
+                id: "entity-x".into(),
+                name: "X".into(),
+                legal_name: "X LLC".into(),
+                registration_number: "R".into(),
+                tax_id: "T".into(),
+                status: "active".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Duplicate create and unknown update refuse.
+    create_legal_entity_scoped(&ctx, &edit, slice7_create_args("entity-dup"))
+        .await
+        .unwrap();
+    assert!(
+        create_legal_entity_scoped(&ctx, &edit, slice7_create_args("entity-dup"))
+            .await
+            .is_err()
+    );
+    assert!(
+        update_legal_entity_scoped(
+            &ctx,
+            &edit,
+            UpdateLegalEntityArgs {
+                id: "ghost".into(),
+                name: "X".into(),
+                legal_name: "X LLC".into(),
+                registration_number: "R".into(),
+                tax_id: "T".into(),
+                status: "active".into(),
+            },
+        )
+        .await
+        .is_err()
+    );
+    // Invalid session refuses every door.
+    assert!(matches!(
+        list_legal_entities_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_legal_entity_scoped(&ctx, "bogus", "entity-dup").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_legal_entity_scoped(&ctx, "bogus", slice7_create_args("entity-y")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}

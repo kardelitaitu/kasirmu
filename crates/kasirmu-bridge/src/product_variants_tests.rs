@@ -189,3 +189,201 @@ fn update_product_variant_result_serialize() {
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["sku"], "UPD-VAR");
 }
+
+// ── Slice 7: scoped doors (0% before; refusal + CRUD) ─────────────
+
+fn slice7_seed_parent(bridge: &crate::testing::TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    db.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at) \
+         VALUES ('pv-parent', 'TEA', 'Tea', 1000, 'IDR', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+}
+
+fn slice7_create_args() -> CreateProductVariantArgs {
+    CreateProductVariantArgs {
+        parent_sku: "TEA".into(),
+        name: "Green".into(),
+        sku: "TEA-GREEN".into(),
+        price_minor: Some(1500),
+        currency: Some("IDR".into()),
+        barcode: Some("5901234123457".into()),
+        sort_order: Some(2),
+        is_active: Some(true),
+    }
+}
+
+#[tokio::test]
+async fn slice7_variant_crud_round_trip() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let delete = bridge.token_granting(permissions::PRODUCTS_DELETE).await;
+    let ctx = bridge.ctx();
+
+    let made = create_scoped(&ctx, &create, &slice7_create_args())
+        .await
+        .unwrap();
+    assert_eq!(made.sku, "TEA-GREEN");
+
+    let listed = list_scoped(&ctx, "TEA", &read).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Green");
+    assert_eq!(listed[0].price.as_ref().unwrap().minor_units, 1500);
+    assert_eq!(listed[0].price.as_ref().unwrap().currency, "IDR");
+    assert_eq!(listed[0].barcode.as_deref(), Some("5901234123457"));
+    assert_eq!(listed[0].sort_order, 2);
+
+    let got = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    assert_eq!(got.parent_sku, "TEA");
+    assert!(get_scoped(&ctx, "NOPE", &read).await.unwrap().is_none());
+    assert!(list_scoped(&ctx, "OTHER", &read).await.unwrap().is_empty());
+
+    let upd = UpdateProductVariantArgs {
+        sku: "TEA-GREEN".into(),
+        name: Some("Matcha".into()),
+        price_minor: Some(2000),
+        currency: Some("IDR".into()),
+        barcode: Some(String::new()),
+        sort_order: Some(5),
+        is_active: Some(false),
+    };
+    assert_eq!(
+        update_scoped(&ctx, &update, &upd).await.unwrap().sku,
+        "TEA-GREEN"
+    );
+    let after = get_scoped(&ctx, "TEA-GREEN", &read).await.unwrap().unwrap();
+    assert_eq!(after.name, "Matcha");
+    assert_eq!(after.price.unwrap().minor_units, 2000);
+    assert!(after.barcode.is_none(), "empty barcode clears");
+    assert_eq!(after.sort_order, 5);
+    assert!(!after.is_active);
+
+    delete_scoped(&ctx, "TEA-GREEN", &delete).await.unwrap();
+    assert!(
+        get_scoped(&ctx, "TEA-GREEN", &read)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn slice7_variant_refusals() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let ctx = bridge.ctx();
+
+    // Blank identifiers refuse before any write.
+    for blank in ["", "   "] {
+        assert!(matches!(
+            list_scoped(&ctx, blank, &read).await,
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            get_scoped(&ctx, blank, &read).await,
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(matches!(
+            delete_scoped(&ctx, blank, &read).await,
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+    let mut args = slice7_create_args();
+    args.name = " ".into();
+    assert!(matches!(
+        create_scoped(&ctx, &create, &args).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    // Invalid currency and barcode refuse; negative price refuses in core.
+    let mut args = slice7_create_args();
+    args.currency = Some("XX".into());
+    assert!(matches!(
+        create_scoped(&ctx, &create, &args).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut args = slice7_create_args();
+    args.barcode = Some(" ".into());
+    assert!(matches!(
+        create_scoped(&ctx, &create, &args).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    let mut args = slice7_create_args();
+    args.price_minor = Some(-1);
+    assert!(create_scoped(&ctx, &create, &args).await.is_err());
+    // Unknown parent (FK) refuses.
+    let mut args = slice7_create_args();
+    args.parent_sku = "GHOST".into();
+    assert!(create_scoped(&ctx, &create, &args).await.is_err());
+
+    // Read-only token refuses every write door.
+    assert!(matches!(
+        create_scoped(&ctx, &read, &slice7_create_args()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let upd = UpdateProductVariantArgs {
+        sku: "TEA-GREEN".into(),
+        name: None,
+        price_minor: None,
+        currency: None,
+        barcode: None,
+        sort_order: None,
+        is_active: None,
+    };
+    assert!(matches!(
+        update_scoped(&ctx, &read, &upd).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_scoped(&ctx, "TEA-GREEN", &read).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Unknown variant update refuses by name; blank update name refuses.
+    assert!(matches!(
+        update_scoped(&ctx, &update, &upd).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    create_scoped(&ctx, &create, &slice7_create_args())
+        .await
+        .unwrap();
+    let mut bad_name = UpdateProductVariantArgs {
+        sku: "TEA-GREEN".into(),
+        name: Some(" ".into()),
+        price_minor: None,
+        currency: None,
+        barcode: None,
+        sort_order: None,
+        is_active: None,
+    };
+    assert!(matches!(
+        update_scoped(&ctx, &update, &bad_name).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    bad_name.name = None;
+    bad_name.price_minor = Some(100);
+    bad_name.currency = Some("XX".into());
+    assert!(matches!(
+        update_scoped(&ctx, &update, &bad_name).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    bad_name.currency = None;
+    bad_name.price_minor = None;
+    bad_name.barcode = Some(" ".into());
+    assert!(matches!(
+        update_scoped(&ctx, &update, &bad_name).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    // Invalid session refuses reads.
+    assert!(matches!(
+        list_scoped(&ctx, "TEA", "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
