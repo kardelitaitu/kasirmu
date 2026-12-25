@@ -1206,3 +1206,78 @@ fn audit_list_rejects_bad_filters() {
         assert_eq!(error["error"]["field"], field, "{args:?}");
     }
 }
+
+#[test]
+fn export_csv_window_writes_a_file_and_reports_rows() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let report = store.root().join("reports").join("daily.csv");
+
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--from",
+        "2000-01-01",
+        "--to",
+        "2000-01-02",
+        "--output",
+        report.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["kind"], "daily-summary");
+    assert_eq!(value["from"], "2000-01-01");
+    assert_eq!(value["to"], "2000-01-02");
+    assert_eq!(value["rows"], 0);
+
+    let written = std::fs::read_to_string(&report).expect("report file exists");
+    assert_eq!(
+        written, "sale_id,total_minor,currency,line_count,status,created_at\n",
+        "an empty window still writes the header"
+    );
+}
+
+#[test]
+fn export_csv_rejects_bad_windows() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (
+            vec!["export-csv", "daily-summary", "--from", "2026-01-01"],
+            "from",
+        ),
+        (
+            vec![
+                "export-csv",
+                "daily-summary",
+                "--from",
+                "2026-01-02",
+                "--to",
+                "2026-01-01",
+            ],
+            "from",
+        ),
+        (
+            vec![
+                "export-csv",
+                "daily-summary",
+                "--from",
+                "01/02/2026",
+                "--to",
+                "2026-01-03",
+            ],
+            "from",
+        ),
+    ] {
+        let mut argv = args.clone();
+        argv.extend_from_slice(&["--format", "json"]);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["field"], field, "{args:?}");
+    }
+}

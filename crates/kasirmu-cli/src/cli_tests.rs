@@ -380,7 +380,7 @@ fn cli_parse_stock_variance_flags_and_db() {
 fn cli_parse_export_csv() {
     let cli = Cli::try_parse_from(["oz", "export-csv", "daily-summary"]).unwrap();
     match cli.command {
-        Some(Command::ExportCsv { kind }) => assert_eq!(kind, "daily-summary"),
+        Some(Command::ExportCsv { kind, .. }) => assert_eq!(kind, "daily-summary"),
         _ => panic!("expected ExportCsv"),
     }
 }
@@ -455,23 +455,44 @@ fn cli_parse_product_create_accepts_category_and_barcode() {
     }
 }
 
-// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01: the top-level command doc promised
-//    "a CSV report for the given time window", but the command has no
-//    --from/--to window flags and the core query is fixed to the current
-//    store-local day — a promise about a parameter that does not exist.
+// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01 (closed): the command used to
+//    promise no window and take none. It now takes --from/--to/--output, so
+//    the help must document them and the parser must accept them.
 #[test]
-fn export_csv_help_does_not_promise_a_time_window() {
+fn export_csv_help_documents_the_optional_window() {
     use clap::CommandFactory;
-    let mut cmd = Cli::command();
-    let help = cmd.render_long_help().to_string();
+    let help = Cli::command()
+        .find_subcommand_mut("export-csv")
+        .expect("export-csv subcommand exists")
+        .render_long_help()
+        .to_string();
     assert!(
-        help.contains("current store-local day"),
-        "the export-csv help must state the day scope it actually has: {help}"
+        help.contains("--from") && help.contains("--to"),
+        "the export-csv help must document the window flags: {help}"
     );
-    assert!(
-        !help.contains("for the given time window"),
-        "the help must not promise a window the command cannot take: {help}"
-    );
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "export-csv",
+        "daily-summary",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-02",
+        "--output",
+        "report.csv",
+    ])
+    .expect("the window flags parse");
+    match cli.command {
+        Some(Command::ExportCsv {
+            from, to, output, ..
+        }) => {
+            assert_eq!(from.as_deref(), Some("2026-01-01"));
+            assert_eq!(to.as_deref(), Some("2026-01-02"));
+            assert_eq!(output.as_deref(), Some("report.csv"));
+        }
+        other => panic!("expected export-csv, got {other:?}"),
+    }
 }
 
 // ── CLI-PRODUCT-TYPE-01: product create/update accept --product-type.

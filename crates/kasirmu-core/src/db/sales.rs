@@ -457,6 +457,80 @@ impl Store<'_> {
         rows.map(|r| Ok(r?)).collect()
     }
 
+    /// Completed-sale rows for an inclusive store-local date window.
+    ///
+    /// Same shape and `status = 'completed'` filter as
+    /// [`Self::export_daily_summary`], but bounded by `from`/`to` (inclusive
+    /// `YYYY-MM-DD`), so an operator can re-export a past period instead of
+    /// only today. The dates are interpreted in the store's timezone exactly
+    /// like the today-only query; the caller validates the shape (the CLI
+    /// parses them with chrono first).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the query or row mapping fails.
+    pub fn export_daily_summary_between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<DailySummaryRow>, CoreError> {
+        let tz = self.tz_modifier();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT id, total_minor, currency, line_count, status, created_at
+             FROM sales
+             WHERE status = 'completed'
+               AND DATE(created_at, '{tz}') BETWEEN DATE(?1, '{tz}') AND DATE(?2, '{tz}')
+             ORDER BY created_at"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+            Ok(DailySummaryRow {
+                sale_id: row.get("id")?,
+                total_minor: row.get("total_minor")?,
+                currency: row.get("currency")?,
+                line_count: row.get("line_count")?,
+                status: row.get("status")?,
+                created_at: row.get("created_at")?,
+            })
+        })?;
+        rows.map(|r| Ok(r?)).collect()
+    }
+
+    /// Hourly completed-sale buckets for an inclusive store-local date window.
+    ///
+    /// The bounded sibling of [`Self::export_sales_by_hour`], keeping its
+    /// `status = 'completed'` filter and one-row-per-`(hour, currency)`
+    /// contract; only the day restriction changes from "today" to the given
+    /// inclusive window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the query or row mapping fails.
+    pub fn export_sales_by_hour_between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<SalesByHourRow>, CoreError> {
+        let tz = self.tz_modifier();
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT CAST(strftime('%H', created_at, '{tz}') AS INTEGER) AS hour,
+                    currency,
+                    SUM(total_minor) AS total_minor, COUNT(*) AS sale_count
+             FROM sales
+             WHERE status = 'completed'
+               AND DATE(created_at, '{tz}') BETWEEN DATE(?1, '{tz}') AND DATE(?2, '{tz}')
+             GROUP BY hour, currency ORDER BY hour, currency"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params![from, to], |row| {
+            Ok(SalesByHourRow {
+                hour: row.get("hour")?,
+                currency: row.get("currency")?,
+                total_minor: row.get("total_minor")?,
+                sale_count: row.get("sale_count")?,
+            })
+        })?;
+        rows.map(|r| Ok(r?)).collect()
+    }
+
     /// Today's completed-sale aggregation, bucketed by payment method and
     /// currency — the money breakdown printed under an EOD header.
     ///

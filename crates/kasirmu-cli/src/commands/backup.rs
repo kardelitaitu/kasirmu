@@ -91,6 +91,129 @@ pub(crate) fn run_export(conn: &Connection, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write a CSV report for an optional inclusive date window to stdout or a file.
+///
+/// With no window this is the old today-only export unchanged. With a window,
+/// both bounds are required together (a lone `--from` would silently mean "to
+/// today") and the dates are parsed once here; the core queries take the
+/// `YYYY-MM-DD` strings. `--output` writes the file atomically enough for a
+/// report (single `write`, parent created first) and reports the row count in
+/// JSON, because stdout is then empty.
+pub(crate) fn run_export_window(
+    conn: &Connection,
+    kind: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    output: Option<&str>,
+) -> Result<()> {
+    let window = match (from, to) {
+        (None, None) => None,
+        (Some(from), Some(to)) => Some(validate_window(from, to)?),
+        _ => {
+            return Err(crate::error::CliError::Validation {
+                field: "from",
+                message: "--from and --to must be given together (a lone bound would silently mean today)".into(),
+            }
+            .into());
+        }
+    };
+
+    if window.is_none() && output.is_none() {
+        // The historical today-only path, unchanged.
+        return run_export(conn, kind);
+    }
+
+    let (csv, rows) = match &window {
+        Some((from, to)) => render_export_csv_between(conn, kind, from, to)?,
+        None => (render_export_csv(conn, kind)?, 0),
+    };
+
+    match output {
+        Some(output) => {
+            ensure_output_parent(output)?;
+            std::fs::write(output, &csv)
+                .with_context(|| format!("writing the report to {output}"))?;
+            if crate::output::is_json() {
+                crate::output::json(&serde_json::json!({
+                    "ok": true,
+                    "kind": kind,
+                    "from": window.as_ref().map(|(f, _)| f),
+                    "to": window.as_ref().map(|(_, t)| t),
+                    "output": output,
+                    "rows": rows,
+                }))?;
+            } else {
+                println!("wrote {rows} row(s) to {output}");
+            }
+        }
+        None => print!("{csv}"),
+    }
+    Ok(())
+}
+
+/// Parse and order the `--from`/`--to` pair.
+fn validate_window(from: &str, to: &str) -> Result<(String, String)> {
+    let from_date =
+        chrono::NaiveDate::parse_from_str(from.trim(), "%Y-%m-%d").map_err(|error| {
+            crate::error::CliError::Validation {
+                field: "from",
+                message: format!("--from must be YYYY-MM-DD: {error}"),
+            }
+        })?;
+    let to_date = chrono::NaiveDate::parse_from_str(to.trim(), "%Y-%m-%d").map_err(|error| {
+        crate::error::CliError::Validation {
+            field: "to",
+            message: format!("--to must be YYYY-MM-DD: {error}"),
+        }
+    })?;
+    if from_date > to_date {
+        return Err(crate::error::CliError::Validation {
+            field: "from",
+            message: format!("--from {from_date} is after --to {to_date}"),
+        }
+        .into());
+    }
+    Ok((
+        from_date.format("%Y-%m-%d").to_string(),
+        to_date.format("%Y-%m-%d").to_string(),
+    ))
+}
+
+/// Render a report bounded to an inclusive `from`/`to` window, with its row count.
+pub(crate) fn render_export_csv_between(
+    conn: &Connection,
+    kind: &str,
+    from: &str,
+    to: &str,
+) -> Result<(String, usize)> {
+    let store = Store::new(conn);
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    let rows = match kind {
+        "daily-summary" => {
+            let rows = store.export_daily_summary_between(from, to)?;
+            write_report_rows(&mut wtr, &rows, DAILY_SUMMARY_HEADER)?;
+            rows.len()
+        }
+        "sales-by-hour" => {
+            let rows = store.export_sales_by_hour_between(from, to)?;
+            write_report_rows(&mut wtr, &rows, SALES_BY_HOUR_HEADER)?;
+            rows.len()
+        }
+        other => {
+            return Err(crate::error::CliError::Validation {
+                field: "kind",
+                message: format!(
+                    "unknown export kind '{other}'; available kinds: daily-summary, sales-by-hour"
+                ),
+            }
+            .into());
+        }
+    };
+    let bytes = wtr.into_inner().context("reading rendered CSV report")?;
+    let csv = String::from_utf8(bytes).context("rendered CSV report is not valid UTF-8")?;
+    Ok((csv, rows))
+}
+
 /// Render a CSV report to a string for the given kind.
 ///
 /// CLI-EXPORT-CSV-EMPTY-HEADER-01: an empty report used to write ZERO bytes

@@ -6560,3 +6560,39 @@ fn finalize_scales_refunds_onto_the_base_currency_basis() {
         "a tenth refunded in IDR must remove a tenth of the 10,000 USD-minor basis"
     );
 }
+
+#[test]
+fn export_daily_summary_between_bounds_the_window() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    // A window in the far past matches nothing even though the query runs.
+    let empty = s
+        .export_daily_summary_between("2000-01-01", "2000-01-02")
+        .unwrap();
+    assert!(empty.is_empty());
+
+    // The same window as the unbounded query (today twice) sees the same rows.
+    let today = s
+        .export_daily_summary_between("1970-01-01", "2999-12-31")
+        .unwrap();
+    let all = s.export_daily_summary().unwrap();
+    assert_eq!(today.len(), all.len());
+}
+
+#[test]
+fn export_sales_by_hour_between_bounds_the_window() {
+    let conn = fresh();
+    let s = store(&conn);
+    assert!(
+        s.export_sales_by_hour_between("2000-01-01", "2000-01-02")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        s.export_sales_by_hour_between("1970-01-01", "2999-12-31")
+            .unwrap()
+            .len(),
+        s.export_sales_by_hour().unwrap().len()
+    );
+}

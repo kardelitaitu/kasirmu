@@ -1819,6 +1819,9 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
+            from: None,
+            to: None,
+            output: None,
         },
         Command::Backup {
             output: "backup.db".to_string(),
@@ -1930,6 +1933,9 @@ fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
+            from: None,
+            to: None,
+            output: None,
         },
         Command::Backup {
             output: dir.path().join("b.db").to_string_lossy().into_owned(),
@@ -2050,6 +2056,9 @@ fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
         }),
         Command::ExportCsv {
             kind: "daily-summary".to_string(),
+            from: None,
+            to: None,
+            output: None,
         },
         Command::StockVariance(StockVarianceArgs {
             min_difference: 1,
@@ -3495,4 +3504,74 @@ fn audit_list_validates_each_filter() {
             other => panic!("expected validation for {field}, got {other:?}"),
         }
     }
+}
+
+// ── export-csv window ─────────────────────────────────────────────
+
+#[test]
+fn export_csv_window_rejects_lone_and_inverted_bounds() {
+    let conn = setup_in_memory_db();
+
+    let lone = super::run_export_window(&conn, "daily-summary", Some("2026-01-01"), None, None)
+        .expect_err("a lone bound must be refused");
+    let cli = lone.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "from", .. }));
+
+    let inverted = super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("2026-01-02"),
+        Some("2026-01-01"),
+        None,
+    )
+    .expect_err("from after to must be refused");
+    let cli = inverted.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "from", .. }));
+
+    let malformed = super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some("01/02/2026"),
+        Some("2026-01-03"),
+        None,
+    )
+    .expect_err("non-ISO dates must be refused");
+    let cli = malformed.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "from", .. }));
+}
+
+#[test]
+fn export_csv_window_writes_the_requested_file_with_a_header() {
+    let conn = setup_in_memory_db();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-window");
+    let path = dir.path().join("report.csv");
+    let path_text = path.to_str().unwrap();
+
+    super::run_export_window(
+        &conn,
+        "sales-by-hour",
+        Some("2000-01-01"),
+        Some("2000-01-02"),
+        Some(path_text),
+    )
+    .unwrap();
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(written, "hour,currency,total_minor,sale_count\n");
+}
+
+#[test]
+fn export_csv_unknown_kind_is_a_validation_error() {
+    let conn = setup_in_memory_db();
+    let error = super::run_export_window(
+        &conn,
+        "bogus-kind",
+        Some("2026-01-01"),
+        Some("2026-01-02"),
+        None,
+    )
+    .expect_err("an unknown kind must be refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "kind", .. }));
+    assert_eq!(cli.exit_code(), 4);
 }

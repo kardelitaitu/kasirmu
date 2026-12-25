@@ -111,10 +111,19 @@ pub enum Command {
         #[arg(long)]
         verify: bool,
     },
-    /// Write a CSV report for the current store-local day (scaffold; no window flags).
+    /// Write a CSV report (today by default, or an inclusive date window).
     ExportCsv {
-        /// Report kind (e.g. `daily-summary`, `sales-by-hour`).
+        /// Report kind (`daily-summary` or `sales-by-hour`).
         kind: String,
+        /// First day of the window, inclusive (`YYYY-MM-DD`); requires --to.
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day of the window, inclusive (`YYYY-MM-DD`); requires --from.
+        #[arg(long)]
+        to: Option<String>,
+        /// Write the report to this file instead of stdout.
+        #[arg(short, long)]
+        output: Option<String>,
     },
     /// Manage categories (list, get, create, delete).
     Category(CategoryArgs),
