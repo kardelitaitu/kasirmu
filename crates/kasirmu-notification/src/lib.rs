@@ -117,6 +117,11 @@ impl TemplateParameter {
     /// `code` is the ISO-4217 code (e.g. "IDR"); `amount` is in minor
     /// units and is converted to the API's 1/1000 scale (`amount_1000`),
     /// so `currency("IDR", 50_000)` renders a Rp50.000 currency bubble.
+    /// `amount_1000` counts MAJOR units x 1000, so the multiplier from
+    /// minor units is 10^(3-exponent): IDR (exponent 0) x1000, USD (2)
+    /// x10, KWD (3) x1. Multiplying every currency by 1000 rendered a
+    /// $500.00 sale as $50,000 in the widget. Overflow yields `None`
+    /// (the send path refuses) rather than a saturated misstatement.
     /// `fallback_value` keeps a plain-text rendering for clients that do
     /// not support the currency widget — divided by the currency's
     /// ISO-4217 minor-unit exponent, because `50_000` USD minor is
@@ -127,6 +132,12 @@ impl TemplateParameter {
         let cur = code
             .parse::<kasirmu_core::Currency>()
             .unwrap_or(kasirmu_core::Currency(*b"USD"));
+        let factor: i64 = match cur.minor_unit_exponent() {
+            0 => 1000,
+            1 => 100,
+            2 => 10,
+            _ => 1,
+        };
         Self {
             param_type: "currency".into(),
             text: Some(format!(
@@ -135,7 +146,7 @@ impl TemplateParameter {
                 code
             )),
             currency_code: Some(code.to_owned()),
-            amount_1000: Some(amount.saturating_mul(1000)),
+            amount_1000: amount.checked_mul(factor),
         }
     }
 }

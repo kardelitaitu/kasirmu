@@ -38,6 +38,21 @@ fn currency_fallback_uses_the_currency_minor_unit_exponent() {
     assert_eq!(usd.text.as_deref(), Some("500.00 USD"));
     let kwd = TemplateParameter::currency("KWD", 12);
     assert_eq!(kwd.text.as_deref(), Some("0.012 KWD"));
+    // amount_1000 is major units x 1000, so the multiplier from minor
+    // units is 10^(3-exponent): IDR x1000, USD x10, KWD x1. Multiplying
+    // every currency by 1000 rendered a $500.00 sale as $50,000 in the
+    // currency widget while the fallback text said 500.00.
+    assert_eq!(idr.amount_1000, Some(50_000_000));
+    assert_eq!(usd.amount_1000, Some(500_000));
+    assert_eq!(kwd.amount_1000, Some(12));
+}
+
+#[test]
+fn currency_amount_1000_overflow_is_none_not_saturated() {
+    // A saturated amount_1000 silently renders i64::MAX/1000 major units;
+    // None lets the send path refuse instead of misstating the amount.
+    let p = TemplateParameter::currency("IDR", i64::MAX);
+    assert_eq!(p.amount_1000, None);
 }
 
 #[test]
