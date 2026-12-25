@@ -6772,3 +6772,151 @@ fn receipt_consumed_finalize_and_void_still_land_when_sale_arrives_applicable() 
     );
     assert_eq!(sale_status(&store, "sale-owed-void"), "voided");
 }
+
+// ── Conflict matrix: complete_sale same sale, different lines ──
+//
+// The effect key (`sale:<id>:deduct`) suppressed a redelivery
+// carrying different lines with no comparison (~partial cell). The
+// producer mints line_items from the sale's own lines
+// (`enqueue_sale_outbox_in_tx`), so where this terminal holds those
+// lines, a differing payload is divergence: Conflict, first
+// deduction stands. Where it holds no lines (absent sale, or a
+// header-only row), there is nothing to compare — hazard-pinned
+// below for the payload-hash follow-up.
+
+fn seed_sale_with_coffee_line(store: &Store<'_>, sale_id: &str, qty: i64) {
+    seed_sale_row(store, sale_id, "completed");
+    store
+        .conn()
+        .execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, \
+                                     line_position, tax_minor, store_id) \
+             VALUES (?1, ?2, 'COFFEE', ?3, 350, 700, 'USD', 1, 0, NULL)",
+            rusqlite::params![format!("sl-{sale_id}"), sale_id, qty],
+        )
+        .unwrap();
+}
+
+fn complete_sale_item(sale_id: &str, line_items: &str) -> OfflineQueueItem {
+    OfflineQueueItem::new(
+        "complete_sale",
+        format!(r#"{{"sale_id":"{sale_id}","line_items":{line_items}}}"#),
+    )
+}
+
+#[test]
+fn complete_sale_same_sale_different_lines_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_sale_with_coffee_line(&store, "sale-lines-conflict", 2);
+    let queue = SyncQueue::new();
+
+    // Split lines aggregating to the stored line are the same sale.
+    let first = complete_sale_item(
+        "sale-lines-conflict",
+        r#"[{"sku":"COFFEE","qty":1},{"sku":"COFFEE","qty":1}]"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    // Identical redelivery: benign receipt skip.
+    let replay = complete_sale_item("sale-lines-conflict", r#"[{"sku":"COFFEE","qty":2}]"#);
+    assert!(!queue.apply_remote_atomic(&store, &replay).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    // Same sale, different lines: the receipt must not suppress the
+    // comparison.
+    let differing = complete_sale_item("sale-lines-conflict", r#"[{"sku":"COFFEE","qty":3}]"#);
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("same sale with different lines must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap()
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        48,
+        "first deduction stands"
+    );
+
+    // Legacy parity.
+    let err = queue
+        .apply_remote(
+            &store,
+            &complete_sale_item("sale-lines-conflict", r#"[{"sku":"BAGEL","qty":1}]"#),
+        )
+        .expect_err("legacy same-sale different-lines must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "BAGEL"),
+        30,
+        "no deduction on conflict"
+    );
+}
+
+#[test]
+fn complete_sale_differing_from_local_lines_conflicts_before_deducting() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_sale_with_coffee_line(&store, "sale-lines-first", 2);
+    let queue = SyncQueue::new();
+
+    // No receipt yet: the local lines alone convict the payload.
+    let differing = complete_sale_item("sale-lines-first", r#"[{"sku":"COFFEE","qty":5}]"#);
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("payload lines differing from the local sale must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "nothing deducted");
+}
+
+/// HAZARD PIN (payload-hash follow-up): with no local sale lines —
+/// absent sale here — a same-sale redelivery carrying different
+/// lines is suppressed by the effect receipt with nothing to compare
+/// against. Flip to Conflict when the payload hash lands with the
+/// receipt. A header-only sale row (no lines) likewise cannot
+/// convict a payload and applies as today.
+#[test]
+fn complete_sale_different_lines_without_local_lines_is_suppressed_hazard() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = complete_sale_item("sale-lines-absent", r#"[{"sku":"COFFEE","qty":2}]"#);
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    let differing = complete_sale_item("sale-lines-absent", r#"[{"sku":"COFFEE","qty":5}]"#);
+    assert!(
+        !queue.apply_remote_atomic(&store, &differing).unwrap(),
+        "HAZARD: differing lines suppressed by the receipt, no local lines to compare"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        48,
+        "first deduction stands"
+    );
+
+    seed_sale_row(&store, "sale-lines-header-only", "completed");
+    let header_only = complete_sale_item("sale-lines-header-only", r#"[{"sku":"COFFEE","qty":1}]"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &header_only).unwrap(),
+        "a header-only sale cannot convict a payload; it applies as today"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 47);
+}

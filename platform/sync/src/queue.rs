@@ -53,14 +53,14 @@ use appliers::{
     apply_refund_with_sale_in_tx, apply_sale_line_deduction_in_tx,
     apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx, credit_refund_effect_without_sale,
     envelope_deltas, insert_payment_in_tx, payment_already_applied, record_refund_effect,
-    refund_already_applied, refund_effect_already_applied, refuse_conflicting_redelivery,
-    refuse_empty_complete_sale_identity, refuse_empty_payment_identity,
-    refuse_empty_refund_identity, refuse_empty_sale_id, refuse_empty_settings_key,
-    refuse_empty_stock_movement_identity, refuse_mismatched_complete_sale_currency,
-    refuse_stock_movement_delta_overflow, refuse_unparseable_created_at,
-    refuse_unparseable_payment_currency, refuse_unparseable_refund_created_at, remote_effect_key,
-    remote_sync_admits, sale_completed_here_in_tx, stock_movement_already_applied,
-    validated_settings_value,
+    refund_already_applied, refund_effect_already_applied, refuse_conflicting_complete_sale_lines,
+    refuse_conflicting_redelivery, refuse_empty_complete_sale_identity,
+    refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
+    refuse_empty_settings_key, refuse_empty_stock_movement_identity,
+    refuse_mismatched_complete_sale_currency, refuse_stock_movement_delta_overflow,
+    refuse_unparseable_created_at, refuse_unparseable_payment_currency,
+    refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
+    sale_completed_here_in_tx, stock_movement_already_applied, validated_settings_value,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -600,6 +600,7 @@ impl SyncQueue {
                     })?;
                 refuse_empty_complete_sale_identity(&payload)?;
                 refuse_mismatched_complete_sale_currency(tx, &payload)?;
+                refuse_conflicting_complete_sale_lines(tx, &payload)?;
                 // C3 (slice S4) SECONDARY guard: the origin column is absent on
                 // every row written before the schema slice and on any producer
                 // that did not stamp it, so the pre-transaction gate cannot see
@@ -926,6 +927,7 @@ impl SyncQueue {
                     })?;
                 refuse_empty_complete_sale_identity(&payload)?;
                 refuse_mismatched_complete_sale_currency(store.conn(), &payload)?;
+                refuse_conflicting_complete_sale_lines(store.conn(), &payload)?;
                 // Same deduction door as the atomic arm: negating qty
                 // unchecked here CREDITED stock for a negative line, silently
                 // consumed a zero line, and panicked on i64::MIN under the

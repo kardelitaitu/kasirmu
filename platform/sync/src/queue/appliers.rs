@@ -903,6 +903,59 @@ pub(super) fn stock_movement_already_applied(
     }
 }
 
+/// Refuse a `complete_sale` whose lines diverge from the sale lines
+/// this terminal already holds.
+///
+/// The producer mints `line_items` from the sale's own lines
+/// (`enqueue_sale_outbox_in_tx` maps `sale.lines`), so where local
+/// `sale_lines` exist, a payload aggregating to a different
+/// sku -> qty map is divergence, not a replay — the effect key alone
+/// suppressed it silently. Aggregation, not row equality: a payload
+/// may split one sku across lines the stored sale carries as one.
+///
+/// No local lines (absent sale, header-only row) means nothing to
+/// compare: the payload applies as today, and a differing redelivery
+/// stays receipt-suppressed — the payload-hash hazard, pinned in
+/// tests. An absent/empty sale_id is left to the arm's identity gate.
+pub(super) fn refuse_conflicting_complete_sale_lines(
+    conn: &rusqlite::Connection,
+    payload: &SalePayload,
+) -> Result<(), CoreError> {
+    let Some(sale_id) = payload
+        .sale_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let mut stmt = conn.prepare("SELECT sku, qty FROM sale_lines WHERE sale_id = ?1")?;
+    let stored_rows = stmt
+        .query_map(rusqlite::params![sale_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if stored_rows.is_empty() {
+        return Ok(());
+    }
+    let mut stored: std::collections::BTreeMap<&str, i128> = std::collections::BTreeMap::new();
+    for (sku, qty) in &stored_rows {
+        *stored.entry(sku.as_str()).or_default() += i128::from(*qty);
+    }
+    let mut sent: std::collections::BTreeMap<&str, i128> = std::collections::BTreeMap::new();
+    for line in &payload.line_items {
+        *sent.entry(line.sku.as_str()).or_default() += i128::from(line.qty);
+    }
+    if stored == sent {
+        Ok(())
+    } else {
+        Err(CoreError::Conflict {
+            entity: "sale",
+            field: "line_items",
+        })
+    }
+}
+
 /// Refuse a redelivery whose content diverges from the domain row its
 /// identity already landed, BEFORE the effect-receipt skip can
 /// suppress it silently (conflict-matrix same-identity cells).
@@ -963,6 +1016,12 @@ pub(super) fn refuse_conflicting_redelivery(
                 && !payload.id.trim().is_empty()
             {
                 payment_already_applied(conn, &payload)?;
+            }
+            Ok(false)
+        }
+        "complete_sale" => {
+            if let Ok(payload) = serde_json::from_str::<SalePayload>(&item.payload) {
+                refuse_conflicting_complete_sale_lines(conn, &payload)?;
             }
             Ok(false)
         }
