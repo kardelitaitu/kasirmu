@@ -208,6 +208,56 @@ describe('PairView', () => {
     expect(container.textContent).toContain('This pairing code has already been used.');
   });
 
+  it('localizes unknown claim errors instead of leaking raw server text (id)', async () => {
+    sessionStorage.setItem('oz_session', 'mock-token-123');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      if (url.includes('/api/v1/pairing/claim')) return errorJson(500, { error: 'database exploded internally' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).not.toContain('database exploded internally');
+    expect(container.textContent).toContain('Tidak dapat menghubungi server');
+  });
+
+  it('treats claim 401 as expired session and returns to sign-in prompt (id)', async () => {
+    sessionStorage.setItem('oz_session', 'mock-token-123');
+    const calls: string[] = [];
+    mockFetch((url) => {
+      calls.push(url);
+      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      if (url.includes('/api/v1/pairing/claim')) return errorJson(401, { error: 'unauthorized' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain('Sesi Anda telah berakhir');
+    expect(container.textContent).toContain('Masuk untuk melanjutkan');
+    expect(container.textContent).not.toContain('unauthorized');
+    expect(sessionStorage.getItem('oz_session')).toBeNull();
+    expect(calls.some((u) => u.includes('/__oz/logout'))).toBe(true);
+  });
+
+  it('localizes claim 429 instead of raw rate-limit text (id)', async () => {
+    sessionStorage.setItem('oz_session', 'mock-token-123');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return okJson({ token: 'mock-token-123' });
+      if (url.includes('/api/v1/pairing/claim')) return errorJson(429, { error: 'rate limit exceeded, try again later' });
+      return okJson({});
+    });
+    window.history.replaceState({}, '', '/id/pair?code=ABCD-1234');
+    const { container, root } = await renderPairView('id');
+    activeRoot = root;
+    await act(async () => { (container.querySelector('button[type="submit"]') as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain('Terlalu banyak percobaan');
+    expect(container.textContent).not.toContain('rate limit exceeded');
+  });
+
   it('formats input with hyphen when user types', async () => {
     sessionStorage.setItem('oz_session', 'mock-token-123');
     mockFetch((url) => {

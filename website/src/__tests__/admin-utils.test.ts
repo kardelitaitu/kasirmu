@@ -1744,7 +1744,6 @@ describe('admin-utils chart tooltips (#9: chartTipText / nearestChartIndex / bin
     card.appendChild(svg);
     document.body.appendChild(card);
     // jsdom returns a zero rect; the binder treats width===0 as "no chart
-    // yet", so stub a real-ish rect to exercise the show path.
     svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100, x: 0, y: 0 } as DOMRect);
     try {
       utils.bindChartTooltip(svg, [{ month: '2026-01', count: 3 }, { month: '2026-02', count: 5 }], [{ key: 'count', label: 'N' }]);
@@ -1763,10 +1762,6 @@ describe('admin-utils chart tooltips (#9: chartTipText / nearestChartIndex / bin
   });
 
   // Regression (#10 tooltip geometry): on a 12-month bar chart the last bar
-  // (current month) sits at x=585 of a 620-unit viewBox (slots start at x=10,
-  // width (620-20)/12=50). The old linear-ratio mapping snapped that cursor
-  // position to index 10 — the PREVIOUS month. The slot-based mapping must
-  // return index 11 for the current month, and index 0 at the first bar.
   it('bar-chart tooltip maps the current-month slot to the last index (not the previous month)', () => {
     const months = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
     const rows = months.map((month, i) => ({ month, count: i + 1 }));
@@ -1796,8 +1791,6 @@ describe('admin-utils chart tooltips (#9: chartTipText / nearestChartIndex / bin
   });
 
   // Line-chart geometry: points sit at px + (i/(n-1))*pw with px=40, pw=560
-  // for the narrow 600-unit canvas. The old linear ratio also skewed line
-  // charts; the kind:'line' branch maps by point position instead.
   it('line-chart tooltip snaps to the nearest point by viewBox geometry', () => {
     const rows = [
       { month: '2026-01', idr: 10 },
@@ -1828,5 +1821,27 @@ describe('admin-utils chart tooltips (#9: chartTipText / nearestChartIndex / bin
     } finally {
       document.body.removeChild(card);
     }
+  });
+});
+
+
+
+describe('admin-utils non-JSON login bodies', () => {
+  it('readJsonBody degrades non-JSON/non-object to {}', async () => {
+    await expect(utils.readJsonBody({ json: async () => { throw new SyntaxError('x'); } })).resolves.toEqual({});
+    await expect(utils.readJsonBody({ json: async () => 'no' })).resolves.toEqual({});
+    await expect(utils.readJsonBody({ json: async () => ({ retry_after: 12 }) })).resolves.toEqual({ retry_after: 12 });
+  });
+  it('retryAfterSeconds: body, header, default', () => {
+    const r = (h: string | null) => ({ headers: { get: () => h } });
+    expect(utils.retryAfterSeconds(r('90'), { retry_after: 12 })).toBe(12);
+    expect(utils.retryAfterSeconds(r('90'), {})).toBe(90);
+    expect(utils.retryAfterSeconds(r('junk'), { retry_after: 'x' })).toBe(60);
+  });
+  it('login.js uses guarded parsing', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('public/admin/login.js', 'utf8');
+    expect(src).not.toContain('await res.json()');
+    expect(src).toContain('retryAfterSeconds(res, body)');
   });
 });

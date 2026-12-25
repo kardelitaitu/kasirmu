@@ -3,6 +3,7 @@ import { t, type Labels } from '../i18n/labels';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { getSessionToken } from '../lib/session';
+import { expireDeadSession } from '../lib/auth-flow';
 import { timedFetch } from '../lib/timed-fetch';
 
 /**
@@ -26,6 +27,8 @@ export const PAIR_LABELS = [
   'pair.errorUsed',
   'pair.errorInvalid',
   'pair.errorNetwork',
+  'pair.errorSessionExpired',
+  'pair.errorRateLimit',
   'pair.noCode',
   'pair.notConfigured',
 ] as const;
@@ -119,6 +122,7 @@ export default function PairView({ locale, labels }: Props) {
         </div>
         <h2 className="text-lg font-semibold text-ink">{t(labels, 'pair.anonTitle')}</h2>
         <p className="mt-2 text-sm text-muted">{t(labels, 'pair.anonHint')}</p>
+        {errorMsg && <p className="mt-3 text-sm text-red-500" role="alert">{errorMsg}</p>}
         <div className="mt-6">
           <a
             href={loginUrl}
@@ -182,18 +186,26 @@ export default function PairView({ locale, labels }: Props) {
         return;
       }
 
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      const rawErr = (body.error ?? '').toLowerCase();
-
-      if (rawErr.includes('expired')) {
-        setErrorMsg(t(labels, 'pair.errorExpired'));
-      } else if (rawErr.includes('already used')) {
-        setErrorMsg(t(labels, 'pair.errorUsed'));
-      } else if (rawErr.includes('8-character') || rawErr.includes('invalid')) {
-        setErrorMsg(t(labels, 'pair.errorInvalid'));
-      } else {
-        setErrorMsg(body.error || t(labels, 'pair.errorNetwork'));
+      if (res.status === 401) {
+        // Dead session: expire storage+cookie and return to sign-in with
+        // the code preserved in the return URL; never show raw server text.
+        await expireDeadSession();
+        setToken(null);
+        setErrorMsg(t(labels, 'pair.errorSessionExpired'));
+        setState('anon');
+        return;
       }
+      if (res.status === 429) {
+        setErrorMsg(t(labels, 'pair.errorRateLimit'));
+        return;
+      }
+      const body: unknown = await res.json().catch(() => ({}));
+      const raw = body !== null && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+      const rawErr = typeof raw === 'string' ? raw.toLowerCase() : '';
+      if (rawErr.includes('expired')) setErrorMsg(t(labels, 'pair.errorExpired'));
+      else if (rawErr.includes('already used')) setErrorMsg(t(labels, 'pair.errorUsed'));
+      else if (rawErr.includes('8-character') || rawErr.includes('invalid')) setErrorMsg(t(labels, 'pair.errorInvalid'));
+      else setErrorMsg(t(labels, 'pair.errorNetwork')); // unknown: localized, raw never renders
     } catch {
       setErrorMsg(t(labels, 'pair.errorNetwork'));
     } finally {

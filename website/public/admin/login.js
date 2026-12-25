@@ -14,6 +14,10 @@ var exchangeUrlFrom;
 var isLockoutActive;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
+/** @type {(res: Response) => Promise<Record<string, any>>} */
+var readJsonBody;
+/** @type {(res: Response, body: Record<string, any>) => number} */
+var retryAfterSeconds;
 
 // API base: use relative path when hosted on kasir.mu subdomains (Worker API proxy)
 // to eliminate CORS and in-handler origin restrictions. Fall back to direct backend URL locally.
@@ -119,7 +123,7 @@ async function exchangeForCode(token) {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
   }, 15000);
   if (!res.ok) throw new Error('exchange failed');
-  const body = await res.json();
+  const body = await readJsonBody(res);
   // B13 fix: validated via admin-utils.exchangeUrlFrom — the old code
   // navigated to /?code=undefined when the response lacked a code,
   // producing a silent login redirect loop with no error shown.
@@ -161,7 +165,7 @@ async function handleLogin() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email })
           }, 15000);
-          const body = await res.json();
+          const body = await readJsonBody(res);
           if (res.status === 200) {
             otpGroup.classList.remove('hidden');
             /** @type {HTMLElement} */ (document.getElementById('login-btn')).textContent = t('login.verifyCode');
@@ -173,7 +177,7 @@ async function handleLogin() {
             return;
           }
           if (res.status === 429) {
-            showLockoutCountdown(body.retry_after || 60);
+            showLockoutCountdown(retryAfterSeconds(res, body));
             setLoading(false);
             return;
           }
@@ -209,14 +213,14 @@ async function handleLogin() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, code })
         }, 15000);
-        const body = await res.json();
+        const body = await readJsonBody(res);
         if (res.status === 200 && typeof body.token === 'string' && body.token) {
           showSuccess(t('login.codeVerified'));
           await exchangeForCode(body.token);
           return;
         }
         if (res.status === 429) {
-          showLockoutCountdown(body.retry_after || 60);
+          showLockoutCountdown(retryAfterSeconds(res, body));
           setLoading(false);
           return;
         }
@@ -247,15 +251,14 @@ async function handleLogin() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
       }, 15000);
-      const body = await res.json();
+      const body = await readJsonBody(res);
       if (res.status === 200 && typeof body.token === 'string' && body.token) {
         showSuccess(t('login.signingInNow'));
         await exchangeForCode(body.token);
         return;
       }
       if (res.status === 429) {
-        const retryAfter = body.retry_after || 60;
-        showLockoutCountdown(retryAfter);
+        showLockoutCountdown(retryAfterSeconds(res, body));
         setLoading(false);
         return;
       }

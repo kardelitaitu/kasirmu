@@ -932,7 +932,7 @@
         "Works offline: keeps selling when the internet dies"
       ],
       "limitsTitle": "Free plan limits",
-      "limits": "One store, one register, 3-month history. Need more — multi-terminal, warehouses, scheduled reports? See Plus, Pro, and Premium.",
+      "limits": "One store, one register, 3-month history. Need more — multi-terminal or warehouses? See Plus and Pro; scheduled report emails are on Premium and Enterprise.",
       "ctaPricing": "Compare all plans",
       "ctaDownload": "Download free",
       "faq": [
@@ -946,7 +946,7 @@
         },
         {
           "q": "What happens after the 3-month history?",
-          "a": "Older data is archived; upgrade to a paid plan for longer history and scheduled reports."
+          "a": "Free shows the last 3 months of sales history; older sales fall outside that view. Paid plans widen the window — Plus 1 year, Pro 5 years, Premium and Enterprise unlimited."
         },
         {
           "q": "Does the free plan need an account or a card?",
@@ -1383,6 +1383,8 @@
     "errorUsed": "This pairing code has already been used.",
     "errorInvalid": "Invalid pairing code. Please check the code on your tablet.",
     "errorNetwork": "Could not reach the server. Please check your connection and try again.",
+    "errorSessionExpired": "Your session has expired. Sign in again to pair this device.",
+    "errorRateLimit": "Too many attempts. Please wait a moment and try again.",
     "noCode": "No pairing code found. Open this page by scanning the QR code on your tablet.",
     "notConfigured": "Pairing service is currently unavailable."
   }

@@ -1081,21 +1081,27 @@
     };
   }
 
-  // fetchWithTimeout performs a fetch that is guaranteed to settle.
-  // Extracted from admin.js api() so the timeout semantics are testable.
-  // B12 fix: api() awaited two UN-TIMED fetches per call (the session
-  // endpoint and the license API). A hung license-server connection —
-  // half-open TCP, overloaded origin — left renderDashboard/renderTenants/
-  // renderHealth pending forever: skeleton, no retry UI, no console error.
-  // Every admin fetch now carries AbortSignal.timeout; a timeout surfaces
-  // as a rejection the existing catch paths already render as errors.
+  // Non-JSON login bodies (proxy/WAF 429 HTML): res.json() throwing lost
+  // the lockout. Degrade to {} so status handling still runs.
+  /** @param {{json: () => Promise<unknown>}} res @returns {Promise<Record<string, any>>} */
+  async function readJsonBody(res) {
+    try { var b = await res.json(); return b && typeof b === 'object' && !Array.isArray(b) ? b : {}; }
+    catch { return {}; }
+  }
+  // Body retry_after, then Retry-After (seconds/date), else 60.
+  /** @param {{headers?: {get: (n: string) => string|null}}} res @param {Record<string, any>} body @returns {number} */
+  function retryAfterSeconds(res, body) {
+    var n = Number(body && body.retry_after); if (Number.isFinite(n) && n > 0) return n;
+    var h = res && res.headers && res.headers.get ? res.headers.get('Retry-After') : null;
+    n = Number(h); if (Number.isFinite(n) && n > 0) return n;
+    var when = h ? Date.parse(h) : NaN;
+    return Number.isFinite(when) ? Math.max(1, Math.ceil((when - Date.now()) / 1000)) : 60;
+  }
+  // Guaranteed-settle fetch (B12: un-timed admin fetches hung forever).
   /** @param {function(string, {signal?: AbortSignal|null}=): Promise<any>|undefined} fetchImpl @param {string} url @param {RequestInit} [opts] @param {number} [timeoutMs] @returns {Promise<Response>} */
   async function fetchWithTimeout(fetchImpl, url, opts, timeoutMs) {
-    var f = fetchImpl || fetch;
-    var o = opts || {};
-    var sig = timeoutSignal(timeoutMs, 15000);
-    if (sig) o.signal = sig;
-    return f(url, o);
+    var o = opts || {}; var sig = timeoutSignal(timeoutMs, 15000); if (sig) o.signal = sig;
+    return (fetchImpl || fetch)(url, o);
   }
 
   // mountModal wires the shared modal mechanics: backdrop + dialog box,
@@ -1465,8 +1471,6 @@
 
   // ── i18n (H3) ───────────────────────────────────────────────────
   // Key-value string table. English is the default; a future locale just
-  // swaps this object. t(key) returns the localized string (missing keys
-  // fall back to the key itself so the UI never shows a blank label).
   var STRINGS = {
     'dashboard.title': 'Dashboard',
     'section.revenue': 'Revenue',
@@ -1502,8 +1506,6 @@
     'alert.expired_active': 'Expired key active',
     'alert.refund': 'Refund',
     // ADR #57 §2.4. Deliberately distinguishable: a mismatch is positive
-    // evidence of a re-signed APK, while a persistent unknown is unreadable
-    // reporting that may equally be our own bug (§Q4).
     'alert.integrity_mismatch': 'Build tampered',
     'alert.integrity_unknown_persistent': 'Build unreadable',
     'alert.pos_over_quota': 'Over device quota',
@@ -1669,8 +1671,6 @@
     'login.couldNotConnect': 'Could not connect to authentication server',
     'login.exchangeFailed': 'Sign-in succeeded but the session handoff failed. Please try again.',
     // B16: human labels for the server status enum (PocketBase
-    // SelectField values: active/expired/grace_period/revoked/paused,
-    // plus 'unused' for license keys). Unknown values fall back to raw.
     'status.active': 'Active',
     'status.expired': 'Expired',
     'status.grace_period': 'Grace Period',
@@ -1723,10 +1723,6 @@
     'dash.couldNotLoad': 'Could not load the dashboard: ',
     'auth.accessDenied': 'Access denied',
     // P3: auth.signInAgain was previously a single string containing an
-    // <a href="/__oz/logout" style="color:var(--accent)"> tag, injected
-    // via innerHTML — an HTML-in-i18n pattern that is a footgun for future
-    // editors. Split into three text-only keys so the admin.js access-denied
-    // card builds the link via DOM API (el('a', ...)), not innerHTML.
     'auth.signInAgainBefore': 'Your session is not authorized for the admin panel. If you are the admin, please ',
     'auth.signInAgainLink': 'sign in again',
     'auth.signInAgainAfter': '.',
@@ -1779,6 +1775,8 @@
     mountModal: mountModal,
     flashMessage: flashMessage,
     fetchWithTimeout: fetchWithTimeout,
+    readJsonBody: readJsonBody,
+    retryAfterSeconds: retryAfterSeconds,
     exchangeUrlFrom: exchangeUrlFrom,
     isLockoutActive: isLockoutActive,
     setNavActive: setNavActive,

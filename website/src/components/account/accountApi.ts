@@ -1,4 +1,4 @@
-import { clearSession, getSessionToken } from '../../lib/session';
+import { clearSession, getSessionToken, SESSION_STORAGE_KEY } from '../../lib/session';
 import { authFetch, expireDeadSession } from '../../lib/auth-flow';
 import type { Device } from './AccountDevices';
 import type { SignInMethod } from './AccountSignInMethods';
@@ -183,10 +183,16 @@ export async function fetchIdentities(api: string | undefined): Promise<SignInMe
 
 /** Sign out: clear locally first; remote/cookie logout is bounded best-effort. */
 export async function signOut(api: string | undefined, locale: string): Promise<void> {
-  const token = await getSessionToken().catch(() => null);
-  // Local identity must not wait on a hung network. Capture token first for
-  // server revocation, then clear storage before either logout request.
+  // Capture the stored token synchronously; only a cookie-only session
+  // needs the probe, and that probe is raced at 250ms — the 5s session
+  // probe must never gate local clearing or redirect (parked major).
+  let stored: string | null = null;
+  try { stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY); } catch { /* private mode */ }
   clearSession();
+  const token = stored?.trim() ? stored : await Promise.race([
+    getSessionToken().catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 250)),
+  ]);
   const attempts: Promise<unknown>[] = [
     authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, 1_000).catch(() => undefined),
   ];

@@ -932,7 +932,7 @@
         "Tanpa internet: tetap jualan saat internet mati"
       ],
       "limitsTitle": "Batas paket Gratis",
-      "limits": "Satu toko, satu register, riwayat 3 bulan. Butuh lebih — multi-terminal, gudang, laporan terjadwal? Lihat paket Plus, Pro, dan Premium.",
+      "limits": "Satu toko, satu register, riwayat 3 bulan. Butuh lebih — multi-terminal atau gudang? Lihat paket Plus dan Pro; laporan terjadwal via email ada di Premium dan Enterprise.",
       "ctaPricing": "Lihat semua paket",
       "ctaDownload": "Unduh gratis",
       "faq": [
@@ -946,7 +946,7 @@
         },
         {
           "q": "Apa yang terjadi setelah riwayat 3 bulan?",
-          "a": "Data lama diarsipkan; naik ke paket berbayar untuk riwayat lebih panjang dan laporan terjadwal."
+          "a": "Paket Gratis menampilkan riwayat penjualan 3 bulan terakhir; penjualan yang lebih lama berada di luar tampilan itu. Paket berbayar memperlebar jendelanya — Plus 1 tahun, Pro 5 tahun, Premium dan Enterprise tanpa batas."
         },
         {
           "q": "Apakah paket Gratis butuh akun atau kartu?",
@@ -1383,6 +1383,8 @@
     "errorUsed": "Kode penautan ini sudah pernah digunakan.",
     "errorInvalid": "Kode penautan tidak valid. Silakan periksa kembali kode di tablet Anda.",
     "errorNetwork": "Tidak dapat menghubungi server. Periksa koneksi internet Anda dan coba lagi.",
+    "errorSessionExpired": "Sesi Anda telah berakhir. Masuk lagi untuk menautkan perangkat ini.",
+    "errorRateLimit": "Terlalu banyak percobaan. Tunggu sebentar lalu coba lagi.",
     "noCode": "Kode penautan tidak ditemukan. Buka halaman ini dengan memindai kode QR di tablet Anda.",
     "notConfigured": "Layanan penautan perangkat saat ini tidak tersedia."
   }
