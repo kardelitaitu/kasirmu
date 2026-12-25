@@ -109,10 +109,10 @@ use super::LoopbackCodec;
 use super::loopback::{CMD_SALE_RESP, CMD_STATUS_RESP, ETX, STX};
 use crate::error::HalErrorKind;
 
-fn assert_protocol<T: std::fmt::Debug>(result: Result<T, crate::error::HalError>) {
+fn assert_protocol<T>(result: Result<T, crate::error::HalError>) {
     match result {
         Err(e) => assert_eq!(e.kind(), HalErrorKind::Protocol, "wrong kind: {e:?}"),
-        Ok(v) => panic!("expected Protocol error, got Ok({v:?})"),
+        Ok(_) => panic!("expected Protocol error, got Ok"),
     }
 }
 
@@ -222,4 +222,52 @@ fn decode_unknown_command_is_raw_never_an_approval() {
     assert!(matches!(codec.decode(&frame), Ok(ProtocolMessage::Raw(_))));
     let frame = LoopbackCodec::encode_frame(CMD_SALE_RESP, b"51|insufficient");
     assert!(matches!(codec.decode(&frame), Ok(ProtocolMessage::Raw(_))));
+}
+
+/// Encoding must refuse what decoding would reject or misread: a
+/// non-positive amount, a blank identifier, or a field carrying the
+/// delimiter / framing control bytes (delimiter injection shifts every
+/// following field).
+#[test]
+fn encode_rejects_non_positive_amounts_and_injectable_fields() {
+    let codec = LoopbackCodec;
+    assert_protocol(codec.encode_sale(usd(0), "INV-1"));
+    assert_protocol(codec.encode_sale(usd(-500), "INV-1"));
+    assert_protocol(codec.encode_refund(usd(0), "TXN-1"));
+    assert_protocol(codec.encode_refund(usd(-1), "TXN-1"));
+    for bad in ["", "   ", "INV|1", "INV\n1", "INV\u{3}1", "INV\u{2}1"] {
+        assert_protocol(codec.encode_sale(usd(100), bad));
+        assert_protocol(codec.encode_refund(usd(100), bad));
+        assert_protocol(codec.encode_void(bad));
+    }
+    // The well-formed forms still encode.
+    assert!(codec.encode_sale(usd(100), "INV-1").is_ok());
+    assert!(codec.encode_refund(usd(100), "TXN-1").is_ok());
+    assert!(codec.encode_void("TXN-1").is_ok());
+}
+
+/// The length field is u16 over CMD+PAYLOAD+ETX, so a payload over
+/// 65533 bytes cannot be framed. Truncating the length would emit a
+/// corrupt frame the peer misparses; refuse instead, at the boundary.
+#[test]
+fn encode_rejects_payload_beyond_u16_frame_capacity() {
+    let codec = LoopbackCodec;
+    // Payload is "100|" + reference: 4 + 65529 = 65533 is the maximum.
+    let at_capacity = "R".repeat(65_529);
+    let frame = codec
+        .encode_sale(usd(100), &at_capacity)
+        .expect("payload at capacity encodes");
+    assert_eq!(&frame[1..3], &[0xFF, 0xFF], "body length is u16::MAX");
+
+    let over_capacity = "R".repeat(65_530);
+    assert_protocol(codec.encode_sale(usd(100), &over_capacity));
+    assert_protocol(codec.encode_void(&"T".repeat(65_534)));
+}
+
+/// The infallible frame builder used by the simulator helpers must not
+/// silently truncate an oversize payload either.
+#[test]
+#[should_panic(expected = "payload exceeds loopback frame capacity")]
+fn encode_frame_panics_rather_than_truncating_oversize_payload() {
+    let _ = LoopbackCodec::encode_frame(CMD_SALE_RESP, &vec![b'a'; 65_534]);
 }

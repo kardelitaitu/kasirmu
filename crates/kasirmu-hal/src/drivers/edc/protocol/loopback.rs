@@ -71,14 +71,32 @@ impl LoopbackCodec {
         bytes.iter().fold(0u8, |acc, &b| acc ^ b)
     }
 
+    /// Largest payload the u16 body-length field can frame
+    /// (`CMD + PAYLOAD + ETX <= u16::MAX`).
+    pub const MAX_PAYLOAD_LEN: usize = u16::MAX as usize - 2;
+
     /// Construct a complete framed packet with STX, Length, Body (CMD + Payload + ETX), and LRC.
+    ///
+    /// # Panics
+    /// Panics if `payload` exceeds [`Self::MAX_PAYLOAD_LEN`]: truncating
+    /// the length field would emit a corrupt frame the peer misparses,
+    /// which is worse than failing loudly in the simulator helpers that
+    /// use this. The fallible [`ProtocolCodec`] encode methods refuse
+    /// oversize payloads with an error instead.
     #[must_use]
     pub fn encode_frame(cmd: u8, payload: &[u8]) -> Vec<u8> {
+        assert!(
+            payload.len() <= Self::MAX_PAYLOAD_LEN,
+            "payload exceeds loopback frame capacity: {} > {}",
+            payload.len(),
+            Self::MAX_PAYLOAD_LEN
+        );
         let mut body = Vec::with_capacity(1 + payload.len() + 1);
         body.push(cmd);
         body.extend_from_slice(payload);
         body.push(ETX);
 
+        // INVARIANT: the assert above bounds body.len() to u16::MAX.
         let len = body.len() as u16;
         let lrc = Self::calculate_lrc(&body);
 
@@ -129,17 +147,22 @@ impl ProtocolCodec for LoopbackCodec {
     }
 
     fn encode_sale(&self, amount: Money, reference: &str) -> Result<Vec<u8>, HalError> {
+        validate_amount(amount)?;
+        validate_field("reference", reference)?;
         let payload = format!("{}|{}", amount.minor_units, reference);
-        Ok(Self::encode_frame(CMD_SALE_REQ, payload.as_bytes()))
+        encode_checked(CMD_SALE_REQ, payload.as_bytes())
     }
 
     fn encode_refund(&self, amount: Money, transaction_id: &str) -> Result<Vec<u8>, HalError> {
+        validate_amount(amount)?;
+        validate_field("transaction_id", transaction_id)?;
         let payload = format!("{}|{}", amount.minor_units, transaction_id);
-        Ok(Self::encode_frame(CMD_REFUND_REQ, payload.as_bytes()))
+        encode_checked(CMD_REFUND_REQ, payload.as_bytes())
     }
 
     fn encode_void(&self, transaction_id: &str) -> Result<Vec<u8>, HalError> {
-        Ok(Self::encode_frame(CMD_VOID_REQ, transaction_id.as_bytes()))
+        validate_field("transaction_id", transaction_id)?;
+        encode_checked(CMD_VOID_REQ, transaction_id.as_bytes())
     }
 
     fn decode(&self, wire_data: &[u8]) -> Result<ProtocolMessage, HalError> {
@@ -279,4 +302,41 @@ impl ProtocolCodec for LoopbackCodec {
             _ => Ok(ProtocolMessage::Raw(wire_data.to_vec())),
         }
     }
+}
+
+/// Refuse a non-positive amount: a sale/refund of zero or less is a
+/// caller bug, and framing it would let the terminal decide what it means.
+fn validate_amount(amount: Money) -> Result<(), HalError> {
+    if amount.minor_units <= 0 {
+        return Err(HalError::Protocol(format!(
+            "loopback amount must be positive, got {} minor units",
+            amount.minor_units
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a field that decoding would reject or misread: blank, or
+/// carrying the '|' delimiter / framing control bytes, which would shift
+/// every following field (delimiter injection).
+fn validate_field(name: &str, value: &str) -> Result<(), HalError> {
+    if value.trim().is_empty() || value.chars().any(|c| c == '|' || c.is_control()) {
+        return Err(HalError::Protocol(format!(
+            "loopback {name} is blank or contains a delimiter/control character"
+        )));
+    }
+    Ok(())
+}
+
+/// Frame a payload, refusing one the u16 length field cannot describe
+/// instead of truncating the length into a corrupt frame.
+fn encode_checked(cmd: u8, payload: &[u8]) -> Result<Vec<u8>, HalError> {
+    if payload.len() > LoopbackCodec::MAX_PAYLOAD_LEN {
+        return Err(HalError::Protocol(format!(
+            "loopback payload of {} bytes exceeds frame capacity {}",
+            payload.len(),
+            LoopbackCodec::MAX_PAYLOAD_LEN
+        )));
+    }
+    Ok(LoopbackCodec::encode_frame(cmd, payload))
 }
