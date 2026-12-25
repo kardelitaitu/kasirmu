@@ -115,6 +115,9 @@ pub struct CloudServerState {
     pub health_depth_cache: HealthDepthCache,
     /// P5-3: Stripe webhook signing secret (loaded from `STRIPE_WEBHOOK_SECRET` env var).
     pub stripe_webhook_secret: Option<String>,
+    /// Stripe price ids that entitle Pro (`STRIPE_PRO_PRICE_IDS`); empty
+    /// is fail-closed — subscription webhooks grant nothing.
+    pub stripe_pro_price_ids: Vec<String>,
     /// P5-3: Square webhook signature key (loaded from `SQUARE_WEBHOOK_SIGNATURE_KEY` env var).
     pub square_webhook_signature_key: Option<String>,
     /// P5-3: Public Square webhook URL (loaded from `SQUARE_WEBHOOK_URL` env var).
@@ -315,6 +318,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 midtrans_server_key: config.midtrans_server_key.clone(),
                 midtrans_sandbox: config.midtrans_sandbox,
                 midtrans_qris_acquirer: config.midtrans_qris_acquirer.clone(),
+                stripe_pro_price_ids: config.stripe_pro_price_ids.clone(),
             };
             // Start the background prune loop (ADR #6 Q4 / P-1 Ledger Retention).
             prune::start_prune_loop(conn.clone());
@@ -386,6 +390,7 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 midtrans_server_key: config.midtrans_server_key.clone(),
                 midtrans_sandbox: config.midtrans_sandbox,
                 midtrans_qris_acquirer: config.midtrans_qris_acquirer.clone(),
+                stripe_pro_price_ids: config.stripe_pro_price_ids.clone(),
             };
 
             // P8-1: Per-tenant rate limiter state + background cleanup.

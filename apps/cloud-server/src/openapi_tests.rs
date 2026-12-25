@@ -333,6 +333,7 @@ fn test_full_router() -> axum::Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let config = crate::config::CloudServerConfig {
         db_path: ":memory:".into(),
@@ -354,6 +355,7 @@ fn test_full_router() -> axum::Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
         api_secret: Some("test-secret".into()),
         redis_url: None,
         admin_email: "test-admin@kasir.mu".into(),

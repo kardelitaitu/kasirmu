@@ -97,6 +97,14 @@ pub struct CloudServerConfig {
     /// Required for `POST /api/webhooks/stripe` signature verification.
     pub stripe_webhook_secret: Option<String>,
 
+    /// Stripe price ids that entitle a tenant to the Pro sync plan
+    /// (`STRIPE_PRO_PRICE_IDS`, comma-separated `price_...` ids).
+    /// Empty (unset, the default) is fail-closed: subscription webhooks
+    /// still downgrade on cancellation, but nothing grants Pro — a signed
+    /// event for any other price in the same Stripe account (cheap/free
+    /// product, one-off checkout) must never mint entitlement.
+    pub stripe_pro_price_ids: Vec<String>,
+
     /// Square webhook signature key.
     /// Required for `POST /api/webhooks/square` signature verification.
     pub square_webhook_signature_key: Option<String>,
@@ -303,6 +311,7 @@ impl CloudServerConfig {
             redirect_only,
             sync_redirect_url,
             stripe_webhook_secret: lookup("STRIPE_WEBHOOK_SECRET"),
+            stripe_pro_price_ids: parse_price_id_list(lookup("STRIPE_PRO_PRICE_IDS")),
             square_webhook_signature_key: lookup("SQUARE_WEBHOOK_SIGNATURE_KEY"),
             square_webhook_url: lookup("SQUARE_WEBHOOK_URL"),
             midtrans_server_key: lookup("MIDTRANS_SERVER_KEY").filter(|k| !k.is_empty()),
@@ -381,6 +390,19 @@ fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
 ///
 /// Split out from `from_env` so the semantics are unit-testable without
 /// mutating process env.
+/// Parse a comma-separated Stripe price-id allowlist
+/// (`STRIPE_PRO_PRICE_IDS`). Blank/unset yields an empty list, which the
+/// webhook handler treats as fail-closed (no Pro grants).
+fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
+    raw.as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {
     raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }

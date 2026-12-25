@@ -85,6 +85,7 @@ fn test_config() -> config::CloudServerConfig {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
         api_secret: None,
         redis_url: None,
         admin_email: "test-admin@kasir.mu".into(),
@@ -114,6 +115,7 @@ fn test_app() -> Router {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let config = test_config();
     build_router(
@@ -369,6 +371,7 @@ async fn cloud_health_reports_queue_depth() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -424,6 +427,7 @@ async fn an_unreadable_queue_depth_reports_unknown_not_zero() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -461,6 +465,7 @@ async fn an_unreadable_queue_depth_reports_unknown_not_zero() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     {
         let conn = broken.db.lock().await;
@@ -500,6 +505,7 @@ async fn cloud_health_reports_last_sync_at() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state.clone(),
@@ -592,6 +598,7 @@ async fn sync_push_and_pull_roundtrip() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -793,6 +800,7 @@ async fn multi_tenant_tenant_a_push_invisible_to_tenant_b() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -846,6 +854,7 @@ async fn multi_tenant_bidirectional_isolation() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -906,6 +915,7 @@ async fn multi_tenant_status_scoped_per_tenant() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -964,6 +974,7 @@ async fn multi_tenant_default_tenant_isolation() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     let app = build_router(state.clone(), rate_limiter, &test_config(), None);
@@ -1016,6 +1027,7 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let mut config = test_config();
     config.enforce_plans = true;
@@ -1159,6 +1171,7 @@ async fn pg_integration_health_fails_fast_when_pool_exhausted() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = build_router(
         state,

@@ -508,6 +508,7 @@ fn cloud_state_with_acquirer(acquirer: Option<&str>) -> CloudServerState {
         midtrans_server_key: Some("sk-test".into()),
         midtrans_sandbox: true,
         midtrans_qris_acquirer: acquirer.map(str::to_owned),
+        stripe_pro_price_ids: Vec::new(),
     }
 }
 

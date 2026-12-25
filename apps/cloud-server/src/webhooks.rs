@@ -33,6 +33,7 @@ next: none | perf: N/A
 //! | Variable | Required | Description |
 //! |---|---|---|
 //! | `STRIPE_WEBHOOK_SECRET` | For Stripe endpoint | Stripe webhook signing secret |
+//! | `STRIPE_PRO_PRICE_IDS` | For Pro grants | Comma-separated Stripe price ids that entitle Pro; unset = fail-closed, subscription events grant nothing (downgrades still apply) |
 //! | `SQUARE_WEBHOOK_SIGNATURE_KEY` | For Square endpoint | Square webhook signature key |
 //! | `SQUARE_WEBHOOK_URL` | For Square endpoint | Public webhook URL (used in signature verification) |
 //! | `MIDTRANS_SERVER_KEY` | For Midtrans endpoint | Server key; the notification signature is recomputed as SHA512(`order_id + status_code + gross_amount + server_key`) |
@@ -200,17 +201,103 @@ fn stripe_paid_status(event_type: &str) -> Option<&'static str> {
     }
 }
 
-/// The sync plan a subscription event implies, from the subscription status.
+/// The sync plan a subscription status implies, before price binding.
 ///
 /// - `active` / `trialing` / `past_due` → `Pro` (paid or in grace)
 /// - `canceled` / `unpaid` / `incomplete_expired` → `Free` (no access)
 /// - anything else (e.g. `incomplete`) → `None`, meaning "leave the plan
 ///   unchanged" — the tenant keeps its current plan until a clearer state.
+///
+/// A `Pro` result here is only a candidate: [`plan_for_subscription_event`]
+/// additionally requires an allowlisted Pro price on the object.
 fn plan_for_subscription_status(status: Option<&str>) -> Option<kasirmu_core::TenantPlan> {
     match status {
         Some("active" | "trialing" | "past_due") => Some(kasirmu_core::TenantPlan::Pro),
         Some("canceled" | "unpaid" | "incomplete_expired") => Some(kasirmu_core::TenantPlan::Free),
         _ => None,
+    }
+}
+
+/// Whether the event object carries a price id from the configured Pro
+/// allowlist (`STRIPE_PRO_PRICE_IDS`). Subscription objects carry
+/// `items.data[].price.id`; invoices carry `lines.data[].price.id` (older
+/// API) or `lines.data[].pricing.price_details.price` (newer API).
+/// Checkout sessions do not expand line items, so they never match —
+/// the `customer.subscription.*` event that follows a subscription
+/// checkout is the grant path. An empty allowlist matches nothing
+/// (fail-closed).
+fn object_has_pro_price(state: &CloudServerState, object: &serde_json::Value) -> bool {
+    if state.stripe_pro_price_ids.is_empty() {
+        return false;
+    }
+    let price_ids = ["items", "lines"].iter().flat_map(|key| {
+        object
+            .get(key)
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|line| {
+                line.get("price")
+                    .and_then(|price| price.get("id"))
+                    .and_then(|id| id.as_str())
+                    .or_else(|| {
+                        line.get("pricing")
+                            .and_then(|pricing| pricing.get("price_details"))
+                            .and_then(|details| details.get("price"))
+                            .and_then(|id| id.as_str())
+                    })
+            })
+    });
+    price_ids.into_iter().any(|id| {
+        state
+            .stripe_pro_price_ids
+            .iter()
+            .any(|allowed| allowed == id)
+    })
+}
+
+/// The plan a subscription lifecycle event may set, with entitlement
+/// binding: `Pro` is granted only for a paid/active state on an
+/// allowlisted Pro price. Downgrades (`Free`) apply regardless of price —
+/// losing entitlement must never depend on configuration. Anything else
+/// leaves the plan unchanged (`None`).
+///
+/// - `customer.subscription.*`: status decides, Pro needs the price.
+/// - `invoice.paid`: Pro only when the invoice is actually `paid`, for a
+///   positive amount, tied to a subscription, on an allowlisted price.
+///   A zero-amount (trial/coupon) or open invoice grants nothing.
+/// - `checkout.session.completed`: never grants on its own — it also
+///   fires for unpaid/async sessions and one-off payments, and carries
+///   no expanded price. The subscription event that follows grants.
+fn plan_for_subscription_event(
+    state: &CloudServerState,
+    event: &StripeEvent,
+) -> Option<kasirmu_core::TenantPlan> {
+    let object = &event.data.object;
+    match event.r#type.as_str() {
+        "customer.subscription.deleted" => Some(kasirmu_core::TenantPlan::Free),
+        "checkout.session.completed" => None,
+        "invoice.paid" => {
+            let paid = object.get("status").and_then(|v| v.as_str()) == Some("paid");
+            let positive = object
+                .get("amount_paid")
+                .and_then(|v| v.as_i64())
+                .is_some_and(|amount| amount > 0);
+            let subscription = object
+                .get("subscription")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| !id.is_empty());
+            if paid && positive && subscription && object_has_pro_price(state, object) {
+                Some(kasirmu_core::TenantPlan::Pro)
+            } else {
+                None
+            }
+        }
+        _ => match plan_for_subscription_status(object.get("status").and_then(|v| v.as_str())) {
+            Some(kasirmu_core::TenantPlan::Pro) if !object_has_pro_price(state, object) => None,
+            plan => plan,
+        },
     }
 }
 
@@ -406,13 +493,7 @@ async fn handle_subscription_event(
         }
     };
 
-    // checkout.session.completed and invoice.paid imply an active
-    // subscription even though their object carries no status field.
-    let plan = match event.r#type.as_str() {
-        "checkout.session.completed" | "invoice.paid" => Some(kasirmu_core::TenantPlan::Pro),
-        "customer.subscription.deleted" => Some(kasirmu_core::TenantPlan::Free),
-        _ => plan_for_subscription_status(event.data.object.get("status").and_then(|v| v.as_str())),
-    };
+    let plan = plan_for_subscription_event(state, event);
 
     let Some(plan) = plan else {
         tracing::debug!(event_type = %event.r#type, tenant_id, "subscription status leaves plan unchanged");

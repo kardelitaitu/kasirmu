@@ -1510,6 +1510,7 @@ fn test_cloud_config() -> crate::config::CloudServerConfig {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
         api_secret: None,
         redis_url: None,
         admin_email: "test-admin@kasir.mu".into(),
@@ -2029,6 +2030,7 @@ async fn pg_integration_health_reports_the_live_rls_posture() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = crate::build_router(
         state,

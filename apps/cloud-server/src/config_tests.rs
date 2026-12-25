@@ -500,3 +500,15 @@ fn sync_min_app_version_garbage_refuses_startup() {
     assert!(parse_sync_min_app_version(Some("banana".into())).is_err());
     assert!(parse_sync_min_app_version(Some("v0.1".into())).is_err());
 }
+
+#[test]
+fn stripe_pro_price_ids_parse_comma_list_blank_is_empty() {
+    // Empty is the fail-closed default: no price may grant Pro.
+    assert!(parse_price_id_list(None).is_empty());
+    assert!(parse_price_id_list(Some(String::new())).is_empty());
+    assert!(parse_price_id_list(Some("  , ,".into())).is_empty());
+    assert_eq!(
+        parse_price_id_list(Some(" price_a ,price_b ".into())),
+        vec!["price_a".to_string(), "price_b".to_string()]
+    );
+}

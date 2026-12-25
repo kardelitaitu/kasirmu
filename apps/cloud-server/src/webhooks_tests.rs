@@ -26,6 +26,7 @@ fn test_state() -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     }
 }
 
@@ -41,6 +42,7 @@ fn test_state_with_stripe(secret: &str) -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: vec!["price_pro_test".to_owned()],
     }
 }
 
@@ -56,6 +58,7 @@ fn test_state_with_square(secret: &str, url: &str) -> CloudServerState {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     }
 }
 
@@ -622,6 +625,7 @@ async fn subscription_created_upgrades_tenant_to_pro() {
             "customer": "cus_123",
             "status": "active",
             "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         }),
     )
     .await;
@@ -646,6 +650,7 @@ async fn subscription_created_records_customer_mapping() {
             "customer": "cus_123",
             "status": "active",
             "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         }),
     )
     .await;
@@ -686,7 +691,10 @@ async fn subscription_deleted_downgrades_tenant_to_free_via_mapping() {
 }
 
 #[tokio::test]
-async fn checkout_completed_upgrades_tenant_to_pro() {
+async fn checkout_completed_alone_grants_nothing() {
+    // Even a paid subscription checkout carries no expanded price, so it
+    // cannot bind entitlement; the customer.subscription.created event
+    // that follows is the grant path (covered above).
     let state = test_state_with_stripe("whsec_sub_test");
     let (status, json) = post_stripe_subscription(
         &state,
@@ -694,17 +702,16 @@ async fn checkout_completed_upgrades_tenant_to_pro() {
         serde_json::json!({
             "id": "cs_abc",
             "customer": "cus_456",
+            "mode": "subscription",
+            "payment_status": "paid",
             "subscription": "sub_abc",
             "metadata": { "tenant_id": "tenant-b" },
         }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["plan"], "pro");
-    assert_eq!(
-        tenant_plan(&state, "tenant-b"),
-        Some(kasirmu_core::TenantPlan::Pro)
-    );
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(tenant_plan(&state, "tenant-b"), None);
 }
 
 #[tokio::test]
@@ -720,7 +727,11 @@ async fn invoice_paid_renews_pro_via_customer_mapping() {
     let (status, json) = post_stripe_subscription(
         &state,
         "invoice.paid",
-        serde_json::json!({ "id": "in_abc", "customer": "cus_789", "subscription": "sub_abc" }),
+        serde_json::json!({
+            "id": "in_abc", "customer": "cus_789", "subscription": "sub_abc",
+            "status": "paid", "amount_paid": 9900, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -779,6 +790,93 @@ async fn subscription_event_unknown_tenant_is_ignored_with_200() {
         "unresolvable events must 200 so Stripe stops retrying"
     );
     assert_eq!(json["status"], "ignored");
+}
+
+#[tokio::test]
+async fn subscription_active_wrong_price_grants_nothing() {
+    // A signed, active subscription on some other (cheaper/free) price in
+    // the same Stripe account must not mint Pro: entitlement binds to the
+    // configured Pro price allowlist, not to "any active subscription".
+    let state = test_state_with_stripe("whsec_sub_test");
+    let (status, json) = post_stripe_subscription(
+        &state,
+        "customer.subscription.created",
+        serde_json::json!({
+            "id": "sub_cheap",
+            "customer": "cus_cheap",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-cheap" },
+            "items": { "data": [{ "price": { "id": "price_not_pro" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(tenant_plan(&state, "tenant-cheap"), None);
+}
+
+#[tokio::test]
+async fn checkout_unpaid_or_one_off_grants_nothing() {
+    // checkout.session.completed fires for unpaid/async sessions and for
+    // one-off payments too; neither is a paid Pro subscription.
+    let state = test_state_with_stripe("whsec_sub_test");
+    for (tenant, object) in [
+        (
+            "tenant-unpaid",
+            serde_json::json!({
+                "id": "cs_unpaid", "customer": "cus_u", "mode": "subscription",
+                "payment_status": "unpaid", "subscription": "sub_u",
+                "metadata": { "tenant_id": "tenant-unpaid" },
+            }),
+        ),
+        (
+            "tenant-oneoff",
+            serde_json::json!({
+                "id": "cs_oneoff", "customer": "cus_o", "mode": "payment",
+                "payment_status": "paid", "amount_total": 100,
+                "metadata": { "tenant_id": "tenant-oneoff" },
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_subscription(&state, "checkout.session.completed", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json["plan"], "unchanged",
+            "{tenant} must not be granted Pro"
+        );
+        assert_eq!(tenant_plan(&state, tenant), None);
+    }
+}
+
+#[tokio::test]
+async fn invoice_zero_or_unpaid_grants_nothing() {
+    // invoice.paid on a zero-amount invoice (trial/coupon) or an invoice
+    // whose status is not paid must not mint/renew Pro.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        kasirmu_core::Store::new(&conn)
+            .set_stripe_customer("cus_inv", "tenant-inv")
+            .unwrap();
+    }
+    for object in [
+        serde_json::json!({
+            "id": "in_zero", "customer": "cus_inv", "subscription": "sub_i",
+            "status": "paid", "amount_paid": 0, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+        serde_json::json!({
+            "id": "in_open", "customer": "cus_inv", "subscription": "sub_i",
+            "status": "open", "amount_paid": 9900, "currency": "usd",
+            "lines": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    ] {
+        let (status, json) = post_stripe_subscription(&state, "invoice.paid", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["plan"], "unchanged");
+        assert_eq!(tenant_plan(&state, "tenant-inv"), None);
+    }
 }
 
 #[tokio::test]
@@ -924,6 +1022,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let tenant = format!("pg-webhook-{}", uuid::Uuid::now_v7());
     let sale_id = format!("sale-{}", uuid::Uuid::now_v7());
@@ -1036,6 +1135,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
                 "customer": "cus_upgrade",
                 "status": "active",
                 "metadata": { "tenant_id": tenant },
+                "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
             }),
         },
     };
@@ -1299,6 +1399,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
+        stripe_pro_price_ids: Vec::new(),
     };
     let app = webhooks_router(state.clone());
     let secret = "whsec_rls_test";
@@ -1361,7 +1462,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
     // ── Proof 4: subscription event — resolve tenant, update plan, and
     //    record the stripe_customers mapping (all writes as oz_app) ──
     let sub_payload = format!(
-        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}}}}}}}}"#
+        r#"{{"id":"evt_sub_{ns}","type":"customer.subscription.created","data":{{"object":{{"id":"sub_{ns}","customer":"{customer}","status":"active","metadata":{{"tenant_id":"{tenant}"}},"items":{{"data":[{{"price":{{"id":"price_pro_test"}}}}]}}}}}}}}"#
     );
     let signature = stripe_signature(sub_payload.as_bytes(), secret);
     let req = Request::builder()
