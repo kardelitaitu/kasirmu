@@ -259,7 +259,7 @@ jobs:
       - name: Install dependencies
         run: cd website && npm ci --no-audit --no-fund
       - name: Install Playwright (for Mermaid render)
-        run: cd website && npx playwright install --with-deps chromium
+        run: cd website && npx playwright install --with-deps chromium webkit
       - name: Typecheck & Lint
         run: cd website && npm run check
       # No separate unit-test step: prebuild runs vitest, so Build below

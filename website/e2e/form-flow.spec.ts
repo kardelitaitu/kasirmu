@@ -18,6 +18,15 @@ test.describe('form flows', () => {
   test('signup hydrates and shows the invalid-email hint, then clears it', async ({ page }) => {
     await page.goto('/en/signup/');
 
+    // Hydration gate (same as money-flows): inputs are React-
+    // controlled with empty initial state, so a fill landing before
+    // hydration is wiped and the hint never appears. The Google
+    // link is mounted-gated; its appearance proves hydration +
+    // runtime-config arrival.
+    await expect(
+      page.getByRole('link', { name: /continue with google/i }),
+    ).toBeVisible();
+
     const email = page.locator('input[type="email"]');
     await expect(email).toBeVisible();
     await email.fill('not-an-email');

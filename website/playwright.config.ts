@@ -12,9 +12,9 @@ import { defineConfig, devices } from 'playwright/test';
  * caught a 390px horizontal scroll on pricing and a clipped header
  * cluster at 768px; those checks now live here permanently.
  *
- * One Chromium project on purpose: this is a layout/hydration smoke
- * net, not a cross-browser matrix, and CI already installs Chromium
- * for the Mermaid build render, so the gate adds no browser download.
+ * Chromium runs the full suite; WebKit runs only the critical-route
+ * smoke spec (e2e/webkit-smoke.spec.ts) — Safari is real user share,
+ * a full cross-browser matrix is waste. CI installs both browsers.
  */
 const PORT = 4319;
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -57,7 +57,13 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testIgnore: /webkit-smoke\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+    },
+    {
+      name: 'webkit',
+      testMatch: /webkit-smoke\.spec\.ts/,
+      use: { ...devices['Desktop Safari'], viewport: { width: 1280, height: 800 } },
     },
   ],
   webServer: {

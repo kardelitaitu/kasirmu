@@ -132,7 +132,7 @@ jobs:
       # rehype-mermaid renders ```mermaid blocks at BUILD time and needs a
       # browser for it — build-only, never shipped to the client.
       - name: Install Playwright (for Mermaid render)
-        run: cd website && npx playwright install --with-deps chromium
+        run: cd website && npx playwright install --with-deps chromium webkit
       # `npm run check` = astro check behind `precheck` (i18n audit, password
       # policy, vitest). `npm run build` = `prebuild` (sync-dev-files, i18n
       # audit, UI-string audit, password policy, portal import, vitest) then
