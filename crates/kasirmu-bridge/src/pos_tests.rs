@@ -2995,6 +2995,16 @@ async fn publish_course_fired_rejects_unknown_sale_and_empty_course() {
 
 // ── C13: a plugin discount clears the same gate as the manual path ──
 
+/// G8.1: signing is required for non-bundled plugins; these unsigned
+/// fixtures load only under the explicit dev-mode policy.
+fn dev_plugin_manager(path: &std::path::Path) -> kasirmu_plugin::PluginManager {
+    kasirmu_plugin::PluginManager::new_with_signing_policy(
+        path,
+        kasirmu_plugin::SigningPolicy::AllowUnsignedDevMode,
+    )
+    .unwrap()
+}
+
 /// Write a one-plugin directory whose script is `lua` and whose manifest
 /// declares exactly `permissions`. Mirrors kasirmu-plugin's own fixture.
 fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir {
@@ -3189,9 +3199,7 @@ async fn plugin_discount_without_sales_discount_is_refused() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-nodiscount",
@@ -3223,9 +3231,7 @@ async fn plugin_discount_with_sales_discount_succeeds() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-discount",
@@ -3275,9 +3281,7 @@ async fn a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_tar
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-label",
@@ -3352,9 +3356,7 @@ async fn a_second_queued_plugin_discount_is_refused_not_silently_dropped() {
         "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-two",
@@ -3379,9 +3381,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
         "function apply_discount(lines)\n    return { percent = 30, label = \"Legacy\" }\nend\noz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-doors",
@@ -3410,9 +3410,7 @@ async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_
         "oz.apply_discount(\"line:PLUGIN-COFFEE\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-line",
@@ -3437,9 +3435,7 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
         "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    if sku == \"REPLAY-COFFEE\" then\n        return { rate_bps = 500, is_inclusive = false }\n    end\n    return nil\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     // replay_guard_bridge seeds REPLAY-COFFEE at 350 with NO tax rate rows, so
     // an override that never arrived would leave the line's tax at 0.
@@ -3739,9 +3735,7 @@ async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview",
         "user-plugin-preview",
@@ -3810,9 +3804,7 @@ async fn preview_does_not_consume_the_plugin_discount() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview-twice",
         "user-plugin-preview-twice",
@@ -3906,9 +3898,7 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
         "function validate_order(lines, total_minor, currency)\n    return {\"no alcohol before 10:00\"}\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview-validate",
         "user-plugin-preview-validate",
@@ -3972,9 +3962,7 @@ async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 10, label = \"House rule\" }\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-lines-preview",
         "user-plugin-lines-preview",
@@ -4042,9 +4030,7 @@ async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 20, label = \"House rule\" }\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-shortfall",
         "user-plugin-shortfall",
