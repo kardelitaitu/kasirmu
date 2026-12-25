@@ -327,3 +327,52 @@ fn create_request_minimal_json_parses() {
     assert!(req.source.is_empty());
     assert!(req.effective_date.is_none());
 }
+
+/// A broken exchange_rates table is a 500 on every verb — never an
+/// empty history, a 404 pair, or a 201 for a rate that did not land.
+/// Create additionally exercises the duplicate-lookup failure
+/// fall-through: the lookup fails, the INSERT is the backstop, and
+/// its failure is the answer.
+#[tokio::test]
+async fn exchange_db_failure_is_500_on_every_verb() {
+    let s = state();
+    {
+        let db = s.db.lock().await;
+        db.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE exchange_rates")
+            .unwrap();
+    }
+
+    let resp = list_rates(State(s.clone())).await.into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = list_latest_rates(State(s.clone())).await.into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = latest_rate(
+        State(s.clone()),
+        Path(("USD".to_string(), "IDR".to_string())),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = create_rate(
+        State(s.clone()),
+        empty_headers(),
+        admin_claims(),
+        Json(create("USD", "IDR", 16_000_000, Some("2026-08-01"))),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = delete_rate(
+        State(s),
+        empty_headers(),
+        admin_claims(),
+        Path("some-id".to_string()),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}

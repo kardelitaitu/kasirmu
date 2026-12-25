@@ -535,3 +535,28 @@ async fn terminal_credentials_path_is_unaffected_by_the_single_tenant_marker() {
     .into_response();
     assert_eq!(response.status(), StatusCode::OK);
 }
+
+/// A broken sync_terminals table during client-credentials mint is a
+/// 500 — never a 401 (which would tell a healthy terminal its secret
+/// is wrong and send the operator rotating credentials) and never a
+/// token.
+#[tokio::test]
+async fn terminal_verify_db_failure_is_500_not_401() {
+    let state = state_with_admin_key(None);
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE sync_terminals").unwrap();
+    }
+    let resp = create_token_handler(
+        State(state),
+        HeaderMap::new(),
+        None,
+        Json(body_with_credentials("till", "term-1", "device-secret")),
+    )
+    .await
+    .into_response();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "token generation failed");
+}
