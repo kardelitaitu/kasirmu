@@ -47,3 +47,5 @@ In kasir.mu, loyalty accounts attach to customers, points earn automatically on 
 What the software cannot decide is the give-back percentage your margin can carry. Run the table in step 1 against your own average basket first — our [daily business profit guide](/en/guides/calculate-daily-business-profit/) shows how to see that margin clearly — then set the earn rate once, generously but deliberately.
 
 Short-term discounts answer a different question — our [promotions guide](/en/guides/promotions-discounts-small-shop/) sets guardrails so a sale week does not become the price list.
+
+Stored value is the third leg: our [gift cards guide](/en/guides/gift-cards-small-shop/) treats unspent balances as the liability they are.

@@ -47,3 +47,5 @@ Di kasir.mu, akun loyalitas melekat pada pelanggan, poin terkumpul otomatis pada
 Yang tidak bisa diputuskan perangkat lunak adalah persentase pengembalian yang sanggup ditanggung margin Anda. Jalankan tabel langkah 1 terhadap keranjang rata-rata Anda lebih dulu — panduan [cara hitung omzet dan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/) menunjukkan cara melihat margin itu dengan jelas — lalu tetapkan tarifnya sekali, dengan murah hati tetapi disengaja.
 
 Diskon jangka pendek menjawab pertanyaan berbeda — panduan [promo dan diskon toko](/id/panduan/cara-buat-promo-diskon-toko/) memasang pagar agar minggu promo tidak menjadi daftar harga.
+
+Nilai tersimpan adalah kaki ketiga: panduan [gift card](/id/panduan/cara-jual-gift-card-toko/) kami memperlakukan saldo belum terpakai sebagai kewajiban sebagaimana adanya.
