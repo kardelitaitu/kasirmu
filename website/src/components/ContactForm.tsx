@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import { contactEndpoint } from '../lib/runtime-config';
 import { useContactRoute } from '../lib/use-runtime-config';
+import { timedFetch } from '../lib/timed-fetch';
 
 /**
  * Support contact form. Posts { name, email, message } as JSON to the
@@ -161,7 +162,7 @@ export default function ContactForm({ labels }: Props) {
     }
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await timedFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

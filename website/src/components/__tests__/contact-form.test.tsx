@@ -119,6 +119,7 @@ describe('ContactForm', () => {
       expect(container.textContent).toContain('Thanks! Your message is on its way');
       expect(fetchMock).toHaveBeenCalledWith('/api/contact', {
         method: 'POST',
+        signal: expect.any(AbortSignal),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: 'Test User',
@@ -373,6 +374,7 @@ describe('ContactForm', () => {
 
       expect(fetchMock).toHaveBeenCalledWith('/api/contact', {
         method: 'POST',
+        signal: expect.any(AbortSignal),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: 'Padded Name',

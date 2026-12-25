@@ -91,23 +91,23 @@ const noindex = isNonPublic(Astro.url.pathname);
       </form>
 
       <!-- Success state (hidden by default) -->
-      <div id="success-panel" class="hidden mt-8 rounded-xl border border-green-300 bg-green-50 p-6">
-        <h2 class="text-lg font-semibold text-green-800">
+      <div id="success-panel" class="hidden mt-8 rounded-xl border border-ink/10 bg-surface/40 p-6">
+        <h2 id="success-title" tabindex="-1" class="text-lg font-semibold text-ink">
           {t(locale, 'enterpriseTrial.successTitle')}
         </h2>
-        <p class="mt-2 text-sm text-green-700">
+        <p class="mt-2 text-sm text-muted">
           {t(locale, 'enterpriseTrial.successMessage')}
         </p>
-        <div class="mt-4 rounded-lg bg-white border border-green-200 p-4">
+        <div class="mt-4 rounded-lg bg-surface border border-ink/10 p-4">
           <label class="block text-xs font-medium text-muted mb-1">
             {t(locale, 'enterpriseTrial.yourKeyLabel')}
           </label>
           <div class="flex items-center gap-2">
-            <code id="license-key-display" class="flex-1 break-all font-mono text-sm bg-gray-50 rounded px-3 py-2 border border-gray-200"></code>
+            <code id="license-key-display" class="flex-1 break-all font-mono text-sm bg-surface/40 rounded px-3 py-2 border border-ink/10"></code>
             <button
               type="button"
               id="copy-key-btn"
-              class="shrink-0 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-gray-50 transition"
+              class="shrink-0 rounded-lg border border-border px-3 py-2 text-xs font-medium hover:bg-ink/5 transition"
             >
               {t(locale, 'enterpriseTrial.copyButton')}
             </button>
@@ -117,7 +117,7 @@ const noindex = isNonPublic(Astro.url.pathname);
           {t(locale, 'enterpriseTrial.nextSteps')}
         </p>
         <a
-          href={`/${locale}/download`}
+          href={`/${locale}/download/`}
           class="mt-4 inline-block rounded-lg bg-accent px-6 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-accent/90"
         >
           {t(locale, 'enterpriseTrial.downloadButton')}
@@ -164,27 +164,42 @@ const noindex = isNonPublic(Astro.url.pathname);
         submitBtn.textContent = processing ?? '';
 
         try {
-          const res = await fetch(`${apiBase}/api/v1/license/enterprise-trial`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ approval_code: code, email }),
-          });
-
-          const data = await res.json();
-
-          if (!res.ok) {
-            throw new Error(data.error || requestFailed);
+          // Bounded wait + localized failure only: a hung licence origin
+          // must not strand the button, and raw server/parse error text
+          // (English, possibly internal) never renders on either locale.
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15000);
+          let res: Response;
+          try {
+            res = await fetch(`${apiBase}/api/v1/license/enterprise-trial`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ approval_code: code, email }),
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+          const data: unknown = await res.json().catch(() => null);
+          const licenseKey =
+            data && typeof data === 'object' && 'license_key' in data
+              ? (data as { license_key?: unknown }).license_key
+              : undefined;
+          if (!res.ok || typeof licenseKey !== 'string' || !licenseKey) {
+            throw new Error(requestFailed ?? '');
           }
 
-          // Show success
+          // Show success; move focus to its heading so keyboard/screen-
+          // reader users are not stranded on the now-hidden form.
           form.classList.add('hidden');
           successPanel?.classList.remove('hidden');
-          if (keyDisplay) keyDisplay.textContent = data.license_key;
+          if (keyDisplay) keyDisplay.textContent = licenseKey;
+          document.getElementById('success-title')?.focus();
 
           // Copy button
           copyBtn?.addEventListener('click', async () => {
             try {
-              await navigator.clipboard.writeText(data.license_key);
+              await navigator.clipboard.writeText(licenseKey);
               copyBtn.textContent = copiedLabel ?? '';
               setTimeout(() => { copyBtn.textContent = copyLabel ?? ''; }, 2000);
             } catch {
@@ -199,7 +214,7 @@ const noindex = isNonPublic(Astro.url.pathname);
             }
           });
         } catch (err) {
-          errorEl.textContent = err instanceof Error ? err.message : (requestFailed ?? '');
+          errorEl.textContent = requestFailed ?? '';
           errorEl.classList.remove('hidden');
         } finally {
           submitBtn.disabled = false;
