@@ -251,10 +251,58 @@ pub fn role_dto(store: &Store<'_>, role: Role) -> Result<RoleDto, BridgeError> {
     })
 }
 
+/// The role authorization resolves for `user`: the assignment row when
+/// one exists, `users.role_id` for a legacy row without one — the same
+/// resolution `Store::require_permission` uses. An unreadable assignment
+/// loads as `None` here; the caller of the policy handles that arm
+/// separately (see [`enforce_role_assignment_policy`]).
+fn effective_role_id(store: &Store<'_>, user: &User) -> Result<String, BridgeError> {
+    Ok(store
+        .assignment_for_user(&user.id)?
+        .map_or_else(|| user.role_id.clone(), |a| a.role_id))
+}
+
+/// Whether every grant of `role_id` is already held by `caller_role`.
+///
+/// Each target grant is judged through the caller's own RBAC resolver
+/// (`Role::has_permission`), so wildcards compose the way authorization
+/// composes them: a `*` target grant is a subset only of a `*` caller, a
+/// `<domain>:*` target grant only of `*` or the same domain wildcard,
+/// and an exact grant of `*`, its domain wildcard, or itself. That is
+/// what makes authored roles safe to judge by grant set rather than by
+/// id. An unresolvable target role is NOT a subset — its grants cannot
+/// be proven to be within the caller's, so the assignment needs
+/// `staff:manage_roles` and the downstream write still reports the
+/// missing role for a caller who holds it.
+fn role_grants_subset_of_caller(
+    store: &Store<'_>,
+    caller_role: Option<&Role>,
+    role_id: &str,
+) -> Result<bool, BridgeError> {
+    let Some(role) = store.get_role(role_id)? else {
+        return Ok(false);
+    };
+    let grants = role.permission_keys();
+    Ok(match caller_role {
+        Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
+        None => grants.is_empty(),
+    })
+}
+
 /// Enforce role-assignment policy (STAFF-02).
 ///
-/// - Only a caller with `staff:manage_roles` (i.e. the Owner preset, which
-///   carries `*`) may create or promote an account to the Owner role.
+/// - Assigning a role whose grant set is not a subset of the caller's
+///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
+///   the extreme case — a subset only of another `*` caller — and the
+///   Admin preset is the everyday one: a Manager (who holds
+///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
+///   not create an Admin account with a caller-chosen PIN, nor promote
+///   a confederate to Admin, nor assign an authored role carrying keys
+///   the Manager lacks.
+/// - Editing an account whose CURRENT role already exceeds the
+///   caller's grants likewise requires `staff:manage_roles`, even when
+///   the target role is unchanged: resetting that account's PIN is
+///   taking over every grant it holds.
 /// - A caller may not change their own role (no self-promotion).
 /// - The last active Owner may not be deactivated, demoted, or edited away.
 pub fn enforce_role_assignment_policy(
@@ -264,8 +312,57 @@ pub fn enforce_role_assignment_policy(
     target_role_id: &str,
     target_is_active: bool,
 ) -> Result<(), BridgeError> {
-    // Only Owner-level roles may assign the Owner role.
-    if target_role_id == kasirmu_core::builtin_roles::OWNER {
+    // The caller's effective role, resolved as authorization resolves
+    // it. Both command bodies gate on `staff:create`/`staff:update`
+    // before calling here, and that gate refuses an unreadable caller
+    // assignment outright, so the `users.role_id` fallback in
+    // `effective_role_id` only ever means a legacy row with no
+    // assignment. The unreadable check below keeps this function
+    // fail-closed even for a future caller that forgets the gate.
+    let caller_role = match store.get_user(caller_user_id)? {
+        Some(caller) => {
+            let role_id = effective_role_id(store, &caller)?;
+            store.get_role(&role_id)?
+        }
+        None => None,
+    };
+    let caller_role = caller_role.as_ref();
+
+    let mut needs_manage_roles = !role_grants_subset_of_caller(store, caller_role, target_role_id)?;
+
+    if let Some(target_id) = target_user_id
+        && let Some(target) = store.get_user(target_id)?
+    {
+        // Both spellings of the target's current role: the assignment
+        // authorization reads, and `users.role_id`. The writes keep
+        // them in sync, so a divergence is a corrupt-ish row — and a
+        // PIN reset on an account either spelling calls Admin is not
+        // a Manager's to make.
+        let mut current_role_ids = vec![target.role_id.clone()];
+        if let Some(assignment) = store.assignment_for_user(target_id)?
+            && assignment.role_id != target.role_id
+        {
+            current_role_ids.push(assignment.role_id);
+        }
+        for role_id in &current_role_ids {
+            if !role_grants_subset_of_caller(store, caller_role, role_id)? {
+                needs_manage_roles = true;
+            }
+        }
+    }
+
+    // An unreadable assignment row for either party cannot be proven
+    // to sit within the caller's grants (or to BE the caller's grants),
+    // so it takes the same `staff:manage_roles` arm; for the caller
+    // that check then denies on the corrupt row itself.
+    let (_, unreadable) = store.list_assignments_map_with_corrupt()?;
+    if unreadable.iter().any(|id| id == caller_user_id)
+        || target_user_id.is_some_and(|id| unreadable.iter().any(|u| u == id))
+    {
+        needs_manage_roles = true;
+    }
+
+    if needs_manage_roles {
         require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
     }
 
@@ -633,15 +730,15 @@ pub async fn list_role_holders_scoped(
 
 /// Create a staff member. Caller identity is resolved from the session token.
 ///
-/// STAFF-02: enforces the role-assignment hierarchy (only Owner-level
-/// callers may create an Owner account).
+/// STAFF-02: enforces the role-assignment hierarchy (assigning a role
+/// above the caller's own grants requires `staff:manage_roles`).
 ///
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
 /// [`BridgeError::Invalid`] for a blank/short field;
 /// [`BridgeError::PermissionDenied`] without `staff:create` (or
-/// `staff:manage_roles` when assigning the Owner role);
+/// `staff:manage_roles` when assigning a role above the caller's grants);
 /// [`BridgeError::Internal`] when the tenant subscription row is missing;
 /// [`BridgeError::Core`] on store or quota errors.
 pub async fn create_staff_scoped(
@@ -719,8 +816,9 @@ pub async fn create_staff_scoped(
 
 /// Update a staff member. Caller identity is resolved from the session token.
 ///
-/// STAFF-02: enforces the role-assignment hierarchy (Owner-only promotion,
-/// no self-promotion, last-owner protection).
+/// STAFF-02: enforces the role-assignment hierarchy (promotion above
+/// the caller's grants and editing an account already above them both
+/// require `staff:manage_roles`; no self-promotion; last-owner protection).
 /// STAFF-03: optionally rotates the PIN when `args.pin` is a non-empty value.
 /// STAFF-05: the profile update, PIN rotation, and (optional) assignment
 /// scope run as one command inside a single global-DB transaction — any

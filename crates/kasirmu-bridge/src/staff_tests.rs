@@ -630,6 +630,231 @@ async fn scoped_update_staff_denies_manager_promoting_to_owner() {
     );
 }
 
+/// Seed a Manager caller plus the extra users/roles a hierarchy test
+/// names, returning the bridge with a manager session installed.
+fn manager_bridge(extra_sql: &str) -> TestBridge {
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    // Pro headroom: a create that slips past the hierarchy gate must
+    // reach the write, so the quota cannot mask an escalation as a
+    // subscription refusal.
+    seed_subscription_tier(&conn, "pro");
+    conn.execute_batch(&format!(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-manager', 'manager', 'hash', 'Manager', 'role-manager', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         {extra_sql}"
+    ))
+    .unwrap();
+    scoped_state_with_token(
+        conn,
+        "manager-token",
+        "user-manager",
+        "role-manager",
+        "store-a",
+    )
+}
+
+#[tokio::test]
+async fn scoped_create_staff_denies_manager_creating_admin() {
+    // Manager holds staff:create but not staff:manage_roles, and the
+    // Admin preset grants keys Manager lacks (manage_roles, impersonate,
+    // topology). Creating that account with a caller-chosen PIN is a
+    // one-step privilege escalation, so the assignment must be refused.
+    let bridge = manager_bridge("");
+    let ctx = bridge.ctx();
+    let result = create_staff_scoped(
+        "manager-token".into(),
+        CreateStaffScopedArgs {
+            username: "newadmin".into(),
+            pin: "1234".into(),
+            display_name: "New Admin".into(),
+            role_id: "role-admin".into(),
+            profile: complete_profile_args(),
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not create an Admin account, got ok={}",
+        result.is_ok()
+    );
+}
+
+#[tokio::test]
+async fn scoped_update_staff_denies_manager_resetting_admin_pin() {
+    // The target role is unchanged: the escalation is the PIN reset on
+    // an account whose CURRENT grants exceed the caller's. Editing such
+    // an account at all needs staff:manage_roles.
+    let bridge = manager_bridge(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-admin".into(),
+            username: "admin".into(),
+            display_name: "Admin".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: Some("9876".into()),
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not reset an Admin PIN, got ok={}",
+        result.is_ok()
+    );
+    let db = ctx.lock_global().await;
+    let admin = Store::new(&db).get_user("user-admin").unwrap().unwrap();
+    assert_eq!(
+        admin.pin_hash, "hash",
+        "the refused reset must not move the PIN"
+    );
+}
+
+#[tokio::test]
+async fn scoped_update_staff_denies_manager_promoting_to_admin() {
+    let bridge = manager_bridge(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let result = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+        "Manager must not promote a confederate to Admin, got ok={}",
+        result.is_ok()
+    );
+}
+
+#[tokio::test]
+async fn scoped_create_staff_denies_manager_assigning_authored_role_above_own_grants() {
+    // Authored roles are judged by their grant set, not their id: a
+    // custom role carrying staff:manage_roles (or a domain wildcard
+    // covering it) is above Manager even though it is not a preset.
+    for (role_id, grants) in [
+        ("role-authored-boss", "[\"staff:manage_roles\"]"),
+        ("role-authored-wild", "[\"staff:*\"]"),
+    ] {
+        let bridge = manager_bridge(&format!(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('{role_id}', 'Authored', 'Above manager', '{grants}', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');"
+        ));
+        let ctx = bridge.ctx();
+        let result = create_staff_scoped(
+            "manager-token".into(),
+            CreateStaffScopedArgs {
+                username: "newboss".into(),
+                pin: "1234".into(),
+                display_name: "New Boss".into(),
+                role_id: role_id.into(),
+                profile: complete_profile_args(),
+                assignment: None,
+            },
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(BridgeError::PermissionDenied(msg)) if msg.contains("staff:manage_roles")),
+            "Manager must not assign {role_id} ({grants}), got ok={}",
+            result.is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn scoped_update_staff_allows_manager_assigning_authored_subset_role() {
+    // The gate is a subset rule, not a preset allowlist: an authored
+    // role whose grants Manager already holds stays assignable without
+    // staff:manage_roles.
+    let bridge = manager_bridge(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-authored-sub', 'Authored Sub', 'Within manager', '[\"sales:view\",\"staff:read\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-cashier', 'cashier', 'hash', 'Cashier', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    let ctx = bridge.ctx();
+    let dto = update_staff_scoped(
+        "manager-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-cashier".into(),
+            username: "cashier".into(),
+            display_name: "Cashier".into(),
+            role_id: "role-authored-sub".into(),
+            is_active: true,
+            pin: None,
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("a subset authored role must stay assignable by Manager");
+    assert_eq!(dto.role_id, "role-authored-sub");
+}
+
+#[tokio::test]
+async fn scoped_update_staff_allows_admin_resetting_admin_pin() {
+    // Legitimate flow the subset rule must not break: Admin editing a
+    // peer Admin (current and target grants equal the caller's).
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin2', 'admin2', 'hash', 'Admin Two', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge =
+        scoped_state_with_token(conn, "admin-token", "user-admin", "role-admin", "store-a");
+    let ctx = bridge.ctx();
+    let dto = update_staff_scoped(
+        "admin-token".into(),
+        UpdateStaffScopedArgs {
+            id: "user-admin2".into(),
+            username: "admin2".into(),
+            display_name: "Admin Two".into(),
+            role_id: "role-admin".into(),
+            is_active: true,
+            pin: Some("9876".into()),
+            profile: None,
+            assignment: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("Admin must still be able to reset a peer Admin PIN");
+    assert_eq!(dto.role_id, "role-admin");
+    let db = ctx.lock_global().await;
+    let admin2 = Store::new(&db).get_user("user-admin2").unwrap().unwrap();
+    assert_ne!(admin2.pin_hash, "hash");
+}
+
 #[tokio::test]
 async fn scoped_update_staff_denies_self_promotion() {
     let conn = crate::testing::temp_conn();
