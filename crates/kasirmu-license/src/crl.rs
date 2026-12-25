@@ -23,9 +23,9 @@ use rsa::signature::Verifier;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
-use crate::error::CoreError;
+use crate::LicenseError;
 
-use super::{LICENSE_PUBLIC_KEY_PEM, license_server_url, refresh_subscription_status_from_server};
+use super::{LICENSE_PUBLIC_KEY_PEM, license_server_url};
 
 // ── In-Memory Parsed CRL Cache ──────────────────────────────────────
 
@@ -166,8 +166,8 @@ pub struct CrlResponse {
 /// * `signature_base64` - The base64-encoded RSA signature.
 ///
 /// # Returns
-/// `Ok(())` if the signature is valid, or `Err(CoreError::InvalidSubscriptionSignature)`.
-pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result<(), CoreError> {
+/// `Ok(())` if the signature is valid, or `Err(LicenseError::InvalidSubscriptionSignature)`.
+pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result<(), LicenseError> {
     // BOOTSTRAP_FREE is a sentinel for single-store deployments without a license server. It is seeded by
     // the INITIAL SCHEMA, not by a later migration: crates/kasirmu-core/migrations/20260813_init.sql:1514, whose
     // generated PostgreSQL twin repeats it at 20260813_init.pg.sql:2101 — edit the .sql and re-run
@@ -180,7 +180,7 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
     // lives in `TenantSubscription::verify_signature` (subscription.rs), which honours the sentinel in EVERY
     // profile but only for a Free-tier row. A sentinel-signed row claiming a paid tier therefore still falls
     // through to the base64 decode below and is rejected as an invalid symbol 95 at offset 9 — the '_' of
-    // BOOTSTRAP_FREE — surfacing as CoreError::InvalidSubscriptionSignature. Callers that hold nothing but a
+    // BOOTSTRAP_FREE — surfacing as LicenseError::InvalidSubscriptionSignature. Callers that hold nothing but a
     // payload and a signature string (this module's own tests) keep the permissive debug behaviour.
     #[cfg(debug_assertions)]
     if signature_base64 == "BOOTSTRAP_FREE" {
@@ -190,13 +190,13 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_base64)
         .map_err(|e| {
-            CoreError::InvalidSubscriptionSignature(format!(
+            LicenseError::InvalidSubscriptionSignature(format!(
                 "failed to decode base64 signature: {e}"
             ))
         })?;
 
     let signature = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).map_err(|e| {
-        CoreError::InvalidSubscriptionSignature(format!("invalid RSA signature format: {e}"))
+        LicenseError::InvalidSubscriptionSignature(format!("invalid RSA signature format: {e}"))
     })?;
 
     // Use cached VerifyingKey which handles SHA-256 hashing internally (matching SigningKey, O-M09).
@@ -204,7 +204,7 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
     verifying_key
         .verify(payload.as_bytes(), &signature)
         .map_err(|e| {
-            CoreError::InvalidSubscriptionSignature(format!(
+            LicenseError::InvalidSubscriptionSignature(format!(
                 "RSA signature verification failed: {e}"
             ))
         })?;
@@ -217,7 +217,7 @@ pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result
 /// Parsing the PEM and constructing the `VerifyingKey` involves ASN.1 DER decoding
 /// and big-integer modulus/exponent parsing. Caching it in a `OnceLock` eliminates
 /// constant re-parsing on every subscription check and CRL validation (O-M09).
-fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, CoreError> {
+fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, LicenseError> {
     static KEY: std::sync::OnceLock<Result<VerifyingKey<Sha256>, String>> =
         std::sync::OnceLock::new();
     let res = KEY.get_or_init(|| {
@@ -228,13 +228,13 @@ fn get_embedded_verifying_key() -> Result<&'static VerifyingKey<Sha256>, CoreErr
     });
     match res {
         Ok(vk) => Ok(vk),
-        Err(e) => Err(CoreError::InvalidSubscriptionSignature(e.clone())),
+        Err(e) => Err(LicenseError::InvalidSubscriptionSignature(e.clone())),
     }
 }
 
 /// Load the RSA-2048 public key from the embedded PEM, cached via `OnceLock` (O-M09).
 #[allow(dead_code)]
-pub fn load_public_key() -> Result<RsaPublicKey, CoreError> {
+pub fn load_public_key() -> Result<RsaPublicKey, LicenseError> {
     static KEY: std::sync::OnceLock<Result<RsaPublicKey, String>> = std::sync::OnceLock::new();
     let res = KEY.get_or_init(|| {
         use rsa::pkcs8::DecodePublicKey;
@@ -243,7 +243,7 @@ pub fn load_public_key() -> Result<RsaPublicKey, CoreError> {
     });
     match res {
         Ok(pk) => Ok(pk.clone()),
-        Err(e) => Err(CoreError::InvalidSubscriptionSignature(e.clone())),
+        Err(e) => Err(LicenseError::InvalidSubscriptionSignature(e.clone())),
     }
 }
 
@@ -253,7 +253,7 @@ pub fn load_public_key() -> Result<RsaPublicKey, CoreError> {
 pub fn verify_crl_signature(
     payload_json: &str,
     signature_base64: &str,
-) -> Result<CrlPayload, CoreError> {
+) -> Result<CrlPayload, LicenseError> {
     verify_crl_signature_with_pem(payload_json, signature_base64, LICENSE_PUBLIC_KEY_PEM)
 }
 
@@ -262,17 +262,17 @@ pub fn verify_crl_signature_with_pem(
     payload_json: &str,
     signature_base64: &str,
     public_key_pem: &str,
-) -> Result<CrlPayload, CoreError> {
+) -> Result<CrlPayload, LicenseError> {
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_base64)
         .map_err(|e| {
-            CoreError::InvalidSubscriptionSignature(format!(
+            LicenseError::InvalidSubscriptionSignature(format!(
                 "failed to decode CRL base64 signature: {e}"
             ))
         })?;
 
     let signature = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).map_err(|e| {
-        CoreError::InvalidSubscriptionSignature(format!("invalid CRL RSA signature format: {e}"))
+        LicenseError::InvalidSubscriptionSignature(format!("invalid CRL RSA signature format: {e}"))
     })?;
 
     if public_key_pem == LICENSE_PUBLIC_KEY_PEM {
@@ -280,7 +280,7 @@ pub fn verify_crl_signature_with_pem(
         verifying_key
             .verify(payload_json.as_bytes(), &signature)
             .map_err(|e| {
-                CoreError::InvalidSubscriptionSignature(format!(
+                LicenseError::InvalidSubscriptionSignature(format!(
                     "CRL RSA signature verification failed: {e}"
                 ))
             })?;
@@ -288,20 +288,20 @@ pub fn verify_crl_signature_with_pem(
         use rsa::pkcs8::DecodePublicKey;
 
         let public_key = RsaPublicKey::from_public_key_pem(public_key_pem).map_err(|e| {
-            CoreError::InvalidSubscriptionSignature(format!("failed to load public key: {e}"))
+            LicenseError::InvalidSubscriptionSignature(format!("failed to load public key: {e}"))
         })?;
         let verifying_key = VerifyingKey::<Sha256>::new(public_key);
         verifying_key
             .verify(payload_json.as_bytes(), &signature)
             .map_err(|e| {
-                CoreError::InvalidSubscriptionSignature(format!(
+                LicenseError::InvalidSubscriptionSignature(format!(
                     "CRL RSA signature verification failed: {e}"
                 ))
             })?;
     }
 
     let payload: CrlPayload = serde_json::from_str(payload_json).map_err(|e| {
-        CoreError::Internal(format!("failed to parse verified CRL payload JSON: {e}"))
+        LicenseError::Internal(format!("failed to parse verified CRL payload JSON: {e}"))
     })?;
 
     Ok(payload)
@@ -310,19 +310,19 @@ pub fn verify_crl_signature_with_pem(
 /// Fetch the Certificate/Licence Revocation List from the licence server.
 ///
 /// Hits `GET /api/v1/license/crl` unauthenticated with a 15-second timeout.
-pub async fn fetch_license_crl(base_url: Option<&str>) -> Result<CrlResponse, CoreError> {
+pub async fn fetch_license_crl(base_url: Option<&str>) -> Result<CrlResponse, LicenseError> {
     let default_url = license_server_url();
     let base = base_url.unwrap_or(&default_url).trim_end_matches('/');
     let url = format!("{base}/api/v1/license/crl");
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| CoreError::Internal(format!("failed to build HTTP client: {e}")))?;
+        .map_err(|e| LicenseError::Internal(format!("failed to build HTTP client: {e}")))?;
 
     let resp = client.get(&url).send().await.map_err(|e| {
         let msg = format!("license server CRL unreachable: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })?;
 
     if !resp.status().is_success() {
@@ -330,58 +330,14 @@ pub async fn fetch_license_crl(base_url: Option<&str>) -> Result<CrlResponse, Co
         let body = resp.text().await.unwrap_or_default();
         let err = format!("CRL fetch failed ({status}): {body}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     resp.json().await.map_err(|e| {
         let msg = format!("failed to parse CRL response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })
-}
-
-/// Store a verified CRL payload into the local database settings, check if the
-/// current tenant or device is revoked, and apply the revocation locally if so.
-///
-/// Returns `true` if the local tenant or device is revoked.
-pub fn apply_crl_to_cache(
-    conn: &rusqlite::Connection,
-    crl: &CrlPayload,
-    current_tenant_id: Option<&str>,
-    current_license_key: Option<&str>,
-    current_machine_id: Option<&str>,
-) -> Result<bool, CoreError> {
-    let json_str = serde_json::to_string(crl)
-        .map_err(|e| CoreError::Internal(format!("failed to serialize CRL: {e}")))?;
-
-    crate::settings::Settings::set(conn, crate::settings::keys::CRL_CACHE_JSON, &json_str)?;
-    crate::settings::Settings::set(
-        conn,
-        crate::settings::keys::CRL_CHECKED_AT,
-        &chrono::Utc::now().to_rfc3339(),
-    )?;
-
-    let sets = Arc::new(ParsedCrlSets::from(crl));
-    if let Ok(mut write_guard) = PARSED_CRL_CACHE.write() {
-        *write_guard = Some((json_str, Arc::clone(&sets)));
-    }
-
-    let is_revoked = sets.is_revoked(current_license_key, current_tenant_id, current_machine_id);
-    if is_revoked {
-        let tid = current_tenant_id.unwrap_or("default");
-        if let Err(e) = refresh_subscription_status_from_server(conn, tid, "revoked", None) {
-            tracing::warn!("failed to set subscription status to revoked from CRL: {e}");
-        }
-        if let Some(mid) = current_machine_id
-            && sets.revoked_devices.contains(mid)
-            && let Err(e) =
-                crate::settings::Settings::set(conn, crate::settings::keys::DEVICE_REVOKED, "true")
-        {
-            tracing::warn!("failed to set device.revoked to true from CRL: {e}");
-        }
-    }
-
-    Ok(is_revoked)
 }
 
 /// Check whether a given license key, tenant, or machine is revoked in a [`CrlPayload`].
@@ -395,51 +351,19 @@ pub fn is_revoked_in_crl_payload(
     sets.is_revoked(license_key, tenant_id, machine_id)
 }
 
-/// Check whether a given license key, tenant, or machine is revoked according to the local cached CRL.
-pub fn is_revoked_in_cached_crl(
-    conn: &rusqlite::Connection,
-    license_key: Option<&str>,
-    tenant_id: Option<&str>,
-    machine_id: Option<&str>,
-) -> Result<bool, CoreError> {
-    let cached_crl_opt =
-        crate::settings::Settings::get(conn, crate::settings::keys::CRL_CACHE_JSON)?;
-    let Some(crl_json) = cached_crl_opt else {
-        return Ok(false);
-    };
+/// Store pre-indexed CRL sets under their raw JSON, for the core cache lane.
+pub fn store_parsed_crl_cache(json: String, sets: Arc<ParsedCrlSets>) {
+    if let Ok(mut write_guard) = PARSED_CRL_CACHE.write() {
+        *write_guard = Some((json, sets));
+    }
+}
 
-    let parsed = {
-        if let Ok(read_guard) = PARSED_CRL_CACHE.read() {
-            if let Some((ref cached_raw, ref sets)) = *read_guard {
-                if cached_raw == &crl_json {
-                    Some(Arc::clone(sets))
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    };
-
-    let sets = if let Some(p) = parsed {
-        p
-    } else {
-        let crl: CrlPayload = match serde_json::from_str(&crl_json) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("failed to deserialize cached CRL, ignoring: {e}");
-                return Ok(false);
-            }
-        };
-        let sets = Arc::new(ParsedCrlSets::from(&crl));
-        if let Ok(mut write_guard) = PARSED_CRL_CACHE.write() {
-            *write_guard = Some((crl_json, Arc::clone(&sets)));
-        }
-        sets
-    };
-
-    Ok(sets.is_revoked(license_key, tenant_id, machine_id))
+/// The pre-indexed sets for `json`, when the in-memory cache holds that
+/// exact payload.
+pub fn parsed_crl_cache_for(json: &str) -> Option<Arc<ParsedCrlSets>> {
+    let read_guard = PARSED_CRL_CACHE.read().ok()?;
+    match &*read_guard {
+        Some((cached_raw, sets)) if cached_raw == json => Some(Arc::clone(sets)),
+        _ => None,
+    }
 }

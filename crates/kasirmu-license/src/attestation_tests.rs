@@ -131,7 +131,7 @@ fn only_a_transport_fault_or_a_fault_status_advances_the_ladder() {
 
     let rejected = AttestError::Rejected {
         origin: "https://main.example".to_string(),
-        source: Box::new(CoreError::InvalidSubscriptionSignature(
+        source: Box::new(LicenseError::InvalidSubscriptionSignature(
             "bad nonce".to_string(),
         )),
     };

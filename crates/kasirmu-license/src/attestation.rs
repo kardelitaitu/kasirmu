@@ -25,7 +25,7 @@ use sha2::Sha256;
 
 use thiserror::Error;
 
-use crate::error::CoreError;
+use crate::LicenseError;
 use crate::server_origin::{OriginSource, ResolvedServerOrigin, advances_ladder, release_ladder};
 
 /// Path of the attestation endpoint on any candidate origin.
@@ -80,13 +80,13 @@ pub enum AttestError {
         /// The underlying verification failure.
         ///
         /// BOXED so the Ok path of every `probe_origin_with` caller does not
-        /// carry a `CoreError`-sized Err variant. The ladder probe succeeds on
+        /// carry a `LicenseError`-sized Err variant. The ladder probe succeeds on
         /// the common path, so the error is the cold side, and nothing reads
         /// the payload: `origin()` and `advances()` match the variant only.
         ///
         /// A clippy `result_large_err` finding, not a behaviour change.
         #[source]
-        source: Box<CoreError>,
+        source: Box<LicenseError>,
     },
 }
 
@@ -158,23 +158,23 @@ pub fn verify_attestation_signature(
     public_pem: &str,
     nonce: &str,
     signature_base64: &str,
-) -> Result<(), CoreError> {
+) -> Result<(), LicenseError> {
     use rsa::pkcs8::DecodePublicKey;
 
     // No BOOTSTRAP_FREE short-circuit: accepting that sentinel here would make
     // every candidate origin attestable in a debug build.
     let public_key = RsaPublicKey::from_public_key_pem(public_pem).map_err(|e| {
-        CoreError::InvalidSubscriptionSignature(format!("attestation public key: {e}"))
+        LicenseError::InvalidSubscriptionSignature(format!("attestation public key: {e}"))
     })?;
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(signature_base64)
         .map_err(|e| {
-            CoreError::InvalidSubscriptionSignature(format!(
+            LicenseError::InvalidSubscriptionSignature(format!(
                 "attestation signature is not base64: {e}"
             ))
         })?;
     let signature = rsa::pkcs1v15::Signature::try_from(sig_bytes.as_slice()).map_err(|e| {
-        CoreError::InvalidSubscriptionSignature(format!(
+        LicenseError::InvalidSubscriptionSignature(format!(
             "invalid attestation signature format: {e}"
         ))
     })?;
@@ -182,7 +182,7 @@ pub fn verify_attestation_signature(
     verifying_key
         .verify(attestation_payload(nonce).as_bytes(), &signature)
         .map_err(|_| {
-            CoreError::InvalidSubscriptionSignature(
+            LicenseError::InvalidSubscriptionSignature(
                 "attestation signature did not verify".to_string(),
             )
         })
@@ -245,18 +245,18 @@ pub async fn probe_origin_with(
             status: status.as_u16(),
         });
     }
-    let rejected = |source: CoreError| AttestError::Rejected {
+    let rejected = |source: LicenseError| AttestError::Rejected {
         origin: origin.to_string(),
         source: Box::new(source),
     };
     let body: AttestResponse = response
         .json()
         .await
-        .map_err(|e| rejected(CoreError::Internal(format!("attestation response: {e}"))))?;
+        .map_err(|e| rejected(LicenseError::Internal(format!("attestation response: {e}"))))?;
     // The echoed nonce must be the one we sent, or the signature is over a
     // payload we never asked for.
     if body.nonce != nonce {
-        return Err(rejected(CoreError::InvalidSubscriptionSignature(
+        return Err(rejected(LicenseError::InvalidSubscriptionSignature(
             "attestation echoed a different nonce".to_string(),
         )));
     }
@@ -273,21 +273,16 @@ pub async fn attest_origin_with(
     origin: &str,
     nonce: &str,
     public_pem: &str,
-) -> Result<(), CoreError> {
+) -> Result<(), LicenseError> {
     probe_origin_with(origin, nonce, public_pem)
         .await
-        .map_err(|e| CoreError::Internal(e.to_string()))
+        .map_err(|e| LicenseError::Internal(e.to_string()))
 }
 
 /// Ask one origin to attest a nonce, verifying against the embedded key.
 #[cfg(feature = "sync-http")]
-pub async fn attest_origin(origin: &str, nonce: &str) -> Result<(), CoreError> {
-    attest_origin_with(
-        origin,
-        nonce,
-        crate::license_verification::LICENSE_PUBLIC_KEY_PEM,
-    )
-    .await
+pub async fn attest_origin(origin: &str, nonce: &str) -> Result<(), LicenseError> {
+    attest_origin_with(origin, nonce, crate::LICENSE_PUBLIC_KEY_PEM).await
 }
 
 /// The cached attested origin, when the cascade has already resolved one.
@@ -348,13 +343,7 @@ pub async fn resolve_attested_origin_against(
 #[cfg(feature = "sync-http")]
 async fn resolve_against(ladder: &[&str], nonce: &str) -> Option<ResolvedServerOrigin> {
     for (rung, origin) in ladder.iter().copied().enumerate() {
-        match probe_origin_with(
-            origin,
-            nonce,
-            crate::license_verification::LICENSE_PUBLIC_KEY_PEM,
-        )
-        .await
-        {
+        match probe_origin_with(origin, nonce, crate::LICENSE_PUBLIC_KEY_PEM).await {
             Ok(()) => {
                 let resolved = ResolvedServerOrigin {
                     url: origin.to_string(),

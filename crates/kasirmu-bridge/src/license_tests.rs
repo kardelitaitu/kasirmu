@@ -558,7 +558,7 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 //
 // THE TRAP, named so a release failure is never misread as a bad assertion:
 // the only signature a test can seed is the BOOTSTRAP_FREE sentinel, and
-// kasirmu-core/src/license_verification.rs:391-393 accepts it under
+// kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
 // rejects at license.rs:594 and returns InvalidSignature before a single date

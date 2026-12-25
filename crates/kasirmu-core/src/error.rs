@@ -191,6 +191,20 @@ pub enum CoreError {
     RateLimited(String),
 }
 
+impl From<kasirmu_license::LicenseError> for CoreError {
+    fn from(e: kasirmu_license::LicenseError) -> Self {
+        match e {
+            kasirmu_license::LicenseError::Internal(msg) => Self::Internal(msg),
+            kasirmu_license::LicenseError::InvalidSubscriptionSignature(msg) => {
+                Self::InvalidSubscriptionSignature(msg)
+            }
+            // LicenseError is non_exhaustive; future variants land as
+            // Internal with their wire-identical Display preserved.
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
 impl From<platform_core::PlatformError> for CoreError {
     fn from(e: platform_core::PlatformError) -> Self {
         match e {

@@ -57,7 +57,7 @@ pub enum ServiceKind {
 
 impl ServiceKind {
     /// Stable wire key. Snake_case, matching the reason codes in
-    /// [`crate::availability`] rather than the camelCase the ping DTOs use,
+    /// `availability` rather than the camelCase the ping DTOs use,
     /// because this key is meant to be persisted and compared.
     pub fn as_str(self) -> &'static str {
         match self {

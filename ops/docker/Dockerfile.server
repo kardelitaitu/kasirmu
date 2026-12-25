@@ -55,6 +55,7 @@ COPY crates/kasirmu-cli/Cargo.toml crates/kasirmu-cli/
 COPY crates/kasirmu-crypto/Cargo.toml crates/kasirmu-crypto/
 COPY crates/kasirmu-media/Cargo.toml crates/kasirmu-media/
 COPY crates/kasirmu-lan/Cargo.toml crates/kasirmu-lan/
+COPY crates/kasirmu-license/Cargo.toml crates/kasirmu-license/
 COPY crates/kasirmu-local-api/Cargo.toml crates/kasirmu-local-api/
 COPY crates/kasirmu-bridge/Cargo.toml crates/kasirmu-bridge/
 COPY crates/kasirmu-test-support/Cargo.toml crates/kasirmu-test-support/
@@ -107,7 +108,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
              crates/kasirmu-hal/src crates/kasirmu-lua/src crates/kasirmu-notification/src \
              crates/kasirmu-plugin/src crates/kasirmu-security/src crates/kasirmu-payment/src \
              crates/kasirmu-reporting/src crates/kasirmu-cli/src \
-             crates/kasirmu-crypto/src crates/kasirmu-media/src crates/kasirmu-lan/src crates/kasirmu-local-api/src \
+             crates/kasirmu-crypto/src crates/kasirmu-media/src crates/kasirmu-lan/src crates/kasirmu-license/src crates/kasirmu-local-api/src \
              crates/kasirmu-bridge/src \
              crates/kasirmu-test-support/src \
              crates/qris-core/src \
@@ -135,6 +136,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
     && echo "// dummy" > crates/kasirmu-crypto/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-media/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-lan/src/lib.rs \
+    && echo "// dummy" > crates/kasirmu-license/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-local-api/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-bridge/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-test-support/src/lib.rs \

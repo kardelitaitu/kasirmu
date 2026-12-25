@@ -18,21 +18,29 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreError;
+// Tests build signed fixtures through `use super::*`.
+#[cfg(test)]
+pub(crate) use base64::Engine;
+#[cfg(test)]
+pub(crate) use rsa::RsaPublicKey;
+#[cfg(test)]
+pub(crate) use rsa::pkcs1v15::VerifyingKey;
+#[cfg(test)]
+pub(crate) use rsa::signature::Verifier;
+#[cfg(test)]
+pub(crate) use sha2::Sha256;
 
-// `license_verification_tests.rs` builds signed fixtures through `use super::*`,
-// so it needs the RSA/base64 primitives directly; the production users of them
-// moved into `license_verification::crl`, which imports its own copies.
-#[cfg(test)]
-use base64::Engine;
-#[cfg(test)]
-use rsa::RsaPublicKey;
-#[cfg(test)]
-use rsa::pkcs1v15::VerifyingKey;
-#[cfg(test)]
-use rsa::signature::Verifier;
-#[cfg(test)]
-use sha2::Sha256;
+/// Origin attestation — proving a server origin is really kasir.mu.
+pub mod attestation;
+/// Licence revocation list payload, verification and fetch.
+pub mod crl;
+/// Server origin resolution (ADR #55).
+pub mod server_origin;
+/// Service health contracts and the license-server classifier.
+pub mod service_health;
+
+pub use error::LicenseError;
+mod error;
 
 /// The license server URL embedded at build time.
 ///
@@ -398,13 +406,13 @@ pub struct SignedSubscriptionPayload {
     pub is_trial: bool,
     /// When the trial ends, RFC3339, from the signed payload. `None` when
     /// the field is absent or empty (i.e. not a trial, or a pre-Phase-C
-    /// payload). Validated by [`crate::subscription::TenantSubscription`]
+    /// payload). Validated by `TenantSubscription` in kasirmu-core
     /// rather than here: an unparseable value fails closed to `None`.
     #[serde(default)]
     pub trial_ends_at: Option<String>,
     /// Phase D1 (todo-global-saas-2.md): the server's explicit
     /// per-feature instructions, keyed by the canonical
-    /// [`crate::availability::AvailabilityFeature`] wire name (e.g.
+    /// `AvailabilityFeature` wire name (e.g.
     /// `"supports_analytics"`). `Some(false)` withholds where the tier
     /// would allow, `Some(true)` grants beyond tier, and a key that is
     /// simply absent leaves the tier's own answer in place.
@@ -416,10 +424,9 @@ pub struct SignedSubscriptionPayload {
     pub features: HashMap<String, bool>,
 }
 
-pub mod crl;
 pub use crl::{
-    CrlEntry, CrlPayload, CrlResponse, ParsedCrlSets, apply_crl_to_cache, fetch_license_crl,
-    is_revoked_in_cached_crl, is_revoked_in_crl_payload, verify_crl_signature,
+    CrlEntry, CrlPayload, CrlResponse, ParsedCrlSets, fetch_license_crl, is_revoked_in_crl_payload,
+    parsed_crl_cache_for, store_parsed_crl_cache, verify_crl_signature,
     verify_crl_signature_with_pem, verify_license_signature,
 };
 
@@ -437,7 +444,7 @@ pub use crl::{
 /// The activation response containing `signed_payload`, signature, and `api_key`.
 pub async fn activate_license(
     req: &ActivateLicenseRequest,
-) -> Result<ActivateLicenseResponse, CoreError> {
+) -> Result<ActivateLicenseResponse, LicenseError> {
     let url = format!("{}/api/v1/license/activate", license_server_url());
     let client = reqwest::Client::new();
 
@@ -456,7 +463,7 @@ pub async fn activate_license(
         .map_err(|e| {
             let msg = format!("license server unreachable: {e}");
             tracing::warn!("activation: {msg}");
-            CoreError::Internal(msg)
+            LicenseError::Internal(msg)
         })?;
 
     let status = resp.status();
@@ -465,13 +472,13 @@ pub async fn activate_license(
         let msg = extract_server_error(&body);
         let err = format!("activation failed ({status}): {msg}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     let result: ActivateLicenseResponse = resp.json().await.map_err(|e| {
         let msg = format!("failed to parse activation response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })?;
 
     // Verify the returned signature before trusting it.
@@ -486,7 +493,9 @@ pub async fn activate_license(
 /// Renew an existing subscription with the license server.
 ///
 /// POSTs to `/api/v1/license/renew` with the tenant ID and API key.
-pub async fn renew_license(req: &RenewLicenseRequest) -> Result<RenewLicenseResponse, CoreError> {
+pub async fn renew_license(
+    req: &RenewLicenseRequest,
+) -> Result<RenewLicenseResponse, LicenseError> {
     let url = format!("{}/api/v1/license/renew", license_server_url());
     let client = reqwest::Client::new();
 
@@ -500,7 +509,7 @@ pub async fn renew_license(req: &RenewLicenseRequest) -> Result<RenewLicenseResp
         .map_err(|e| {
             let msg = format!("license server unreachable: {e}");
             tracing::warn!("renewal: {msg}");
-            CoreError::Internal(msg)
+            LicenseError::Internal(msg)
         })?;
 
     let status = resp.status();
@@ -509,13 +518,13 @@ pub async fn renew_license(req: &RenewLicenseRequest) -> Result<RenewLicenseResp
         let msg = extract_server_error(&body);
         let err = format!("renewal failed ({status}): {msg}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     let result: RenewLicenseResponse = resp.json().await.map_err(|e| {
         let msg = format!("failed to parse renewal response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })?;
 
     if let Err(e) = verify_license_signature(&result.signed_payload, &result.signature) {
@@ -560,7 +569,7 @@ pub async fn check_license_status(
     build_fingerprint: Option<&str>,
     hardware_fingerprint: Option<&str>,
     hardware_token: Option<&str>,
-) -> Result<LicenseStatusResponse, CoreError> {
+) -> Result<LicenseStatusResponse, LicenseError> {
     let url = format!("{}/api/v1/license/status", license_server_url());
     let client = reqwest::Client::new();
 
@@ -593,7 +602,7 @@ pub async fn check_license_status(
         .map_err(|e| {
             let msg = format!("license server unreachable: {e}");
             tracing::warn!("status check: {msg}");
-            CoreError::Internal(msg)
+            LicenseError::Internal(msg)
         })?;
 
     let status = resp.status();
@@ -602,203 +611,14 @@ pub async fn check_license_status(
         let msg = extract_server_error(&body);
         let err = format!("status check failed ({status}): {msg}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     resp.json().await.map_err(|e| {
         let msg = format!("failed to parse status response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })
-}
-
-/// Apply a server licence verdict to the local cache, and report whether the
-/// tenant is now revoked.
-///
-/// This is the shared body of ADR #58 option C ("ride any authenticated
-/// call"): the same three local effects must happen wherever a server verdict
-/// arrives, and duplicating them per call site is how a revocation path
-/// silently drifts from its sibling.
-///
-/// The effects, in this order and deliberately:
-///
-/// 1. Refresh the local `tenant_subscription` row's server-authoritative
-///    `status`/`expires_at` (`refresh_subscription_status_from_server`).
-/// 2. Cache the per-device verdict in `keys::DEVICE_REVOKED`, so the session
-///    gate can enforce it without a network call (ADR #58 §2.4a.2, §2.7).
-/// 3. Return whether the **tenant** verdict is `revoked`, so the caller can
-///    drop live sessions.
-///
-/// **Why the cache write precedes the return.** The caller sweeps live
-/// sessions on a `revoked` answer. If the sweep ran before the write, a
-/// session created in that window would read the stale `active` row and slip
-/// through; writing first means such a session fails closed on the cached
-/// verdict instead. §2.5 names this ordering explicitly.
-///
-/// **Fail-open on any write failure.** Both writes are logged and swallowed:
-/// the verdict is a *restriction*, and losing it must leave the device
-/// working rather than lock a till (§2.4). A `None` `tenant_id` row is a
-/// no-op, not an error — the caller has already handled the
-/// no-license-activated path before any network call.
-///
-/// # Arguments
-/// * `conn` — global identity database connection.
-/// * `resp` — a signature-unverified status response; this only caches
-///   server-authored *lifecycle* fields, never quota, so no signature is
-///   trusted here (quota still comes from the signed payload).
-///
-/// # Returns
-/// `true` when the tenant-level status is `revoked` — the caller must then
-/// drop every live session. `false` for every other status, including the
-/// device-level verdict, which the caller reads from the cache instead.
-pub fn apply_license_verdict_to_cache(
-    conn: &rusqlite::Connection,
-    resp: &LicenseStatusResponse,
-) -> bool {
-    if let Err(e) = refresh_subscription_status_from_server(
-        conn,
-        "default",
-        &resp.status,
-        resp.expires_at.as_deref(),
-    ) {
-        tracing::warn!("failed to refresh subscription status cache: {e}");
-    }
-
-    // Server-authored only — never written from user input. A failed write
-    // fails open (the device keeps working), which is the direction §2.4
-    // requires for anything that could otherwise lock a till.
-    let device_revoked = resp.device_revoked || resp.hardware_verified == Some(false);
-    if let Err(e) = crate::settings::Settings::set(
-        conn,
-        crate::settings::keys::DEVICE_REVOKED,
-        if device_revoked { "true" } else { "false" },
-    ) {
-        tracing::warn!("failed to persist device_revoked cache: {e}");
-    }
-
-    if resp.hardware_verified == Some(true)
-        && let Err(e) = crate::settings::Settings::set(
-            conn,
-            crate::settings::keys::MACHINE_VERIFIED_AT,
-            &chrono::Utc::now().to_rfc3339(),
-        )
-    {
-        tracing::warn!("failed to persist machine_verified_at cache: {e}");
-    }
-
-    if let Some(ref tok) = resp.hardware_token
-        && let Err(e) =
-            crate::settings::Settings::set(conn, crate::settings::keys::HARDWARE_TOKEN, tok)
-    {
-        tracing::warn!("failed to persist hardware_token cache: {e}");
-    }
-
-    resp.status.eq_ignore_ascii_case("revoked")
-}
-
-/// Store a signed subscription payload in the local `tenant_subscription`
-/// table after an activation or a renewal.
-///
-/// It deliberately does NOT take, or write, the API key. The live key is
-/// sealed once into the machine-bound `license.api_key` settings row by the
-/// bridge lane, which is the only reader of it; a second, unencrypted copy in
-/// this table duplicated the secret for no consumer. The
-/// `tenant_subscription.api_key` column is left out of the INSERT below, so
-/// a row written here gets the column's empty default — but "the column
-/// keeps its empty default" is true only of a FRESH install, and only of a
-/// row this function has just written. Read the writers together:
-///
-/// - the `INSERT OR REPLACE` below DOES clear a legacy value, on activate
-///   and on renew, because the omitted column falls back to its default;
-/// - the only production `UPDATE` of this table,
-///   `refresh_subscription_status_from_server` below, is partial and leaves
-///   the column exactly as it found it;
-/// - pause and resume never touch this table at all —
-///   `crates/kasirmu-bridge/src/license.rs` (`pause_subscription` and
-///   `resume_subscription`) read the sealed settings key and write nothing
-///   locally.
-///
-/// So the window is real: an install that activated BEFORE `5e054714e` and
-/// has not re-activated or renewed since still carries a cleartext API key
-/// in this column, and nothing scrubs it — no code path and no migration.
-/// Closing it is a data mutation, not a doc fix, and is parked together with
-/// dropping the column (dropping would mutate hosted merchant databases, and
-/// `TenantSubscription::load` still selects it, so the field stays on the
-/// struct either way).
-pub fn store_subscription(
-    conn: &rusqlite::Connection,
-    tenant_id: &str,
-    signed_payload: &str,
-    signature: &str,
-) -> Result<(), CoreError> {
-    // Parse the payload to extract tier info. The 1g primary wire name
-    // is `max_locations`, with the legacy `max_stores` still accepted
-    // from pre-rename servers; either lands in the local
-    // `max_locations` column.
-    let payload: SignedSubscriptionPayload = serde_json::from_str(signed_payload)
-        .map_err(|e| CoreError::Internal(format!("failed to parse signed payload: {e}")))?;
-
-    let allowed_types_json =
-        serde_json::to_string(&payload.allowed_types).unwrap_or_else(|_| "[]".into());
-
-    conn.execute(
-        "INSERT OR REPLACE INTO tenant_subscription
-         (tenant_id, tier_key, status, expires_at, max_locations,
-          max_pos_instances, allowed_types_json, signature, signed_payload,
-          updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-        rusqlite::params![
-            tenant_id,
-            payload.tier_key,
-            payload.status,
-            payload.expires_at,
-            payload.effective_max_locations(),
-            payload.max_pos_instances,
-            allowed_types_json,
-            signature,
-            signed_payload,
-        ],
-    )?;
-
-    Ok(())
-}
-
-/// Refresh the local cache from a successful `/api/v1/license/status` response.
-///
-/// The status endpoint returns authoritative `status` and `expires_at` data
-/// but does NOT re-issue a signed payload. We apply a partial UPDATE to the
-/// local `tenant_subscription` row so that the next call to
-/// `get_subscription_capabilities` reads up-to-date lifecycle information
-/// without requiring a full re-activation. The signed payload and signature
-/// remain unchanged (they carry quota data that only changes on
-/// activation/renewal); only the server-authoritative fields are refreshed.
-///
-/// Runs inside a transaction per the DB-write policy. A missing row is a
-/// no-op (the caller already handled the no-license-activated path before
-/// the network call).
-///
-/// # Arguments
-/// * `conn` — global identity database connection.
-/// * `tenant_id` — the tenant key in the row (always `"default"` for now).
-/// * `status` — the raw status string from the server (e.g. `"active"`, `"canceled"`).
-/// * `expires_at` — RFC 3339 expiry timestamp from the server, if present.
-pub fn refresh_subscription_status_from_server(
-    conn: &rusqlite::Connection,
-    tenant_id: &str,
-    status: &str,
-    expires_at: Option<&str>,
-) -> Result<(), CoreError> {
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE tenant_subscription
-         SET status = ?1,
-             expires_at = ?2,
-             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE tenant_id = ?3",
-        rusqlite::params![status, expires_at, tenant_id],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 /// Response from the pause/resume subscription endpoint.
@@ -822,7 +642,7 @@ pub struct PauseResumeResponse {
 pub async fn pause_subscription(
     api_key: &str,
     pause_months: u8,
-) -> Result<PauseResumeResponse, CoreError> {
+) -> Result<PauseResumeResponse, LicenseError> {
     let url = format!("{}/api/v1/license/pause", license_server_url());
     let client = reqwest::Client::new();
     let body = serde_json::json!({ "pause_months": pause_months });
@@ -837,7 +657,7 @@ pub async fn pause_subscription(
         .map_err(|e| {
             let msg = format!("license server unreachable: {e}");
             tracing::warn!("pause: {msg}");
-            CoreError::Internal(msg)
+            LicenseError::Internal(msg)
         })?;
 
     let status = resp.status();
@@ -846,13 +666,13 @@ pub async fn pause_subscription(
         let msg = extract_server_error(&body);
         let err = format!("pause failed ({status}): {msg}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     resp.json().await.map_err(|e| {
         let msg = format!("failed to parse pause response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })
 }
 
@@ -860,7 +680,7 @@ pub async fn pause_subscription(
 ///
 /// Calls `POST /api/v1/license/resume`. The subscription transitions
 /// back to `active` and the pause fields are cleared.
-pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, CoreError> {
+pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, LicenseError> {
     let url = format!("{}/api/v1/license/resume", license_server_url());
     let client = reqwest::Client::new();
 
@@ -873,7 +693,7 @@ pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, C
         .map_err(|e| {
             let msg = format!("license server unreachable: {e}");
             tracing::warn!("resume: {msg}");
-            CoreError::Internal(msg)
+            LicenseError::Internal(msg)
         })?;
 
     let status = resp.status();
@@ -882,13 +702,13 @@ pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, C
         let msg = extract_server_error(&body);
         let err = format!("resume failed ({status}): {msg}");
         tracing::warn!("{err}");
-        return Err(CoreError::Internal(err));
+        return Err(LicenseError::Internal(err));
     }
 
     resp.json().await.map_err(|e| {
         let msg = format!("failed to parse resume response: {e}");
         tracing::warn!("{msg}");
-        CoreError::Internal(msg)
+        LicenseError::Internal(msg)
     })
 }
 

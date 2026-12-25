@@ -1,7 +1,7 @@
 // ── check-server-origins.mjs ───────────────────────────────────────────────
 // Drift guard for the server origin (ADR #55).
 //
-// The compiled origin list lives in crates/kasirmu-core/src/server_origin.rs.
+// The compiled origin list lives in crates/kasirmu-license/src/server_origin.rs.
 // Every other place that names or allows an origin must agree with it, or the
 // app authenticates against one host and syncs to another with nothing
 // detecting it — the failure reads as "cloud sync silently does nothing".
@@ -85,7 +85,7 @@ if (process.argv.includes('--self-test')) {
   process.exit(0);
 }
 
-const SOURCE = 'crates/kasirmu-core/src/server_origin.rs';
+const SOURCE = 'crates/kasirmu-license/src/server_origin.rs';
 const src = read(SOURCE);
 
 function constant(name) {

@@ -3543,6 +3543,7 @@ dependencies = [
  "foundation",
  "hex",
  "kasirmu-crypto",
+ "kasirmu-license",
  "kasirmu-test-support",
  "lettre",
  "mdns-sd",
@@ -3609,6 +3610,24 @@ dependencies = [
  "snow",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "kasirmu-license"
+version = "0.0.43"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "rand 0.8.6",
+ "reqwest 0.12.28",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
