@@ -2302,39 +2302,6 @@ async fn scoped_settings_reads_reach_their_bodies_for_an_owner() {
 // The read-back goes through `get_setting`, the same layer the write targets, so
 // this does not encode any assumption about table or column names.
 
-#[tokio::test]
-async fn set_setting_refuses_the_hard_coded_updater_actor_and_writes_nothing() {
-    let conn = migrations::fresh_db();
-    {
-        Store::new(&conn).seed_default_roles().unwrap();
-    }
-    let state = store_state(conn);
-    let app = tauri::test::mock_builder()
-        .manage(state)
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-
-    let result = set_setting(
-        "updater.dismissed_version".into(),
-        "0.0.39".into(),
-        "system_updater".into(),
-        app.state(),
-    )
-    .await;
-    assert!(
-        result.is_err(),
-        "a hard-coded actor that names no user must not be able to write settings; got {result:?}",
-    );
-
-    let read_back = get_setting("updater.dismissed_version".into(), app.state())
-        .await
-        .expect("get_setting must answer on a fresh store");
-    assert!(
-        read_back.is_none(),
-        "the write was reported refused yet landed in settings: {read_back:?}"
-    );
-}
-
 // ── Divergence pins before settings deletion ─────────────────────────────
 // Each asserts the bridge behaviour the tablet fork lacks; written against
 // the tablet-native bodies first, where they fail.
@@ -2395,28 +2362,13 @@ async fn pin_set_credit_settings_scoped_refuses_a_negative_ceiling() {
     );
 }
 
-#[tokio::test]
-async fn pin_set_setting_refuses_a_spoofed_user_id_without_a_live_session() {
-    // BR-S6: the deprecated unscoped door takes a caller-supplied user_id.
-    // The bridge requires that id to belong to a live session; the tablet
-    // copy checked only the named user's permission, so naming the owner
-    // was enough.
-    let conn = migrations::fresh_db();
-    seed_owner_user(&conn);
-    let app = tauri::test::mock_builder()
-        .manage(store_state(conn))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-    let err = set_setting(
-        "store.name".into(),
-        "Spoofed".into(),
-        "user-owner".into(),
-        app.state(),
-    )
-    .await
-    .unwrap_err();
+/// Security pin: the caller-named-user set_setting door must not be
+/// registered; set_setting_scoped derives the actor from the session.
+#[test]
+fn unscoped_set_setting_is_not_registered() {
+    let builder = include_str!("../app_builder.rs");
     assert!(
-        matches!(err, AppError::InvalidSession),
-        "spoofed user_id without a live session refused as InvalidSession, got {err:?}"
+        !builder.contains("commands::settings::set_setting,"),
+        "set_setting trusts a caller-supplied user_id; use set_setting_scoped"
     );
 }

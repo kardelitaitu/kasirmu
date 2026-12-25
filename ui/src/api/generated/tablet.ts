@@ -673,12 +673,6 @@ export const commands = {
 	 */
 	gatewayStatus: () => __TAURI_INVOKE<GatewayStatusEntry[]>("gateway_status"),
 	/**
-	 *  Deprecated — use `set_setting_scoped` (ADR #7). The named
-	 *  `user_id` must belong to a live session (bridge body); naming a
-	 *  privileged user is not enough.
-	 */
-	setSetting: (key: string, value: string, userId: string) => __TAURI_INVOKE<null>("set_setting", { key, value, userId }),
-	/**
 	 *  Write a single setting value resolved from a session token. ADR #7.
 	 *  The replication item rides the global queue the tablet sync
 	 *  daemon drains (ctx policy; see module doc).

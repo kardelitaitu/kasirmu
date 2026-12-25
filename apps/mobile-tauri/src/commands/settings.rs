@@ -18,8 +18,8 @@
 //! canonical `hardware_profiles` read (the tablet DTO carried five keys
 //! and silently dropped the rest of the renderer's payload, and its
 //! write reset the other profile fields to defaults); the negative
-//! credit-ceiling refusal; the live-session check on the deprecated
-//! `set_setting` door (naming the owner was enough on the tablet copy);
+//! credit-ceiling refusal; the deprecated caller-named
+//! `set_setting` door deleted outright (identity-spoof surface);
 //! actor-attributed audit rows and the named manager label on settings
 //! writes; the `SettingsUpdated` publish on scoped writes. The scoped
 //! enqueue queue rides `BridgeCtx::settings_enqueue`
@@ -387,23 +387,6 @@ pub async fn gateway_status(
 ) -> Result<Vec<GatewayStatusEntry>, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::settings::gateway_status(&ctx)
-        .await
-        .map_err(Into::into)
-}
-
-/// Deprecated — use `set_setting_scoped` (ADR #7). The named
-/// `user_id` must belong to a live session (bridge body); naming a
-/// privileged user is not enough.
-#[command]
-#[specta::specta]
-pub async fn set_setting(
-    key: String,
-    value: String,
-    user_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::set_setting(&ctx, &key, &value, &user_id)
         .await
         .map_err(Into::into)
 }

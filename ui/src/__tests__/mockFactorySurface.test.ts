@@ -297,7 +297,7 @@ const KNOWN_GAPS: Record<string, string[]> = {
   '@/api/settings <- createSettingsApiMock': [
     'getDeploymentInfo', 'getHardwareSettingsScoped',
     'getSetting', 'onSettingsUpdated', 'seedDefaultRolesScoped',
-    'setSetting', 'setSettingsScoped',
+    'setSettingsScoped',
   ],
   // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
   // rewrote its wrapper as `commands.getProductTrackSerialScoped(...)`, which the

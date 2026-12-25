@@ -299,7 +299,10 @@ mod debt;
 // export_eod_report) were deregistered in 92240ba7e; their ledger rows
 // shed with them in the per-function sweep regeneration. A retirement
 // may lower this number, recorded here like every raise.
-const REGISTERED_FLOOR: usize = 434;
+/// The 434 -> 433 step, 2026-12-26: the deprecated caller-named-user
+/// `settings::set_setting` was deregistered and deleted; writers use the
+/// session-derived `set_setting_scoped`.
+const REGISTERED_FLOOR: usize = 433;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.

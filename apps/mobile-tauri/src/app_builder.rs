@@ -249,7 +249,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::settings::get_setting,
             commands::settings::gateway_status,
             commands::settings::get_deployment_info,
-            commands::settings::set_setting,
             commands::setup::get_enabled_features,
             commands::setup::get_preset_features,
             commands::setup::get_first_run_state,

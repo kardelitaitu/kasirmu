@@ -284,26 +284,6 @@ export const getSetting = (key: string): Promise<string | null> =>
   commands.getSetting(key);
 
 /**
- * Write (or overwrite) a single raw setting value. Unscoped, and unscoped
- * here means the GLOBAL IDENTITY DATABASE, not a store database: the
- * `set_setting` command locks the bridge's global identity connection
- * (`ctx.db`). `setSettingScoped` is the store-scoped twin — it resolves the
- * session and writes that store's own database.
- *
- * The two are NOT interchangeable for device-global keys: repointing a call
- * changes which database is read, so what one writes the other never sees.
- * Requires a valid `userId` for the SETTINGS_EDIT permission check.
- * Tablet-only door since the desktop shell deleted its caller-named
- * set_setting; on desktop this rejects as an unregistered command.
- *
- * Prefer `setSettings` (batch) for multiple keys to reduce IPC
- * round-trips. This variant exists for single-key callers.
- */
-export const setSetting = async (key: string, value: string, userId: string): Promise<void> => {
-  await commands.setSetting(key, value, userId);
-};
-
-/**
  * Write (or overwrite) a single raw setting value using the scoped variant (ADR #7).
  *
  * Requires a valid `sessionToken` from `useWorkspace()`. When the token is null
