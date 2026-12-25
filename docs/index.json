@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1011,
+ "count": 1012,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4508,7 +4508,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 848,
+   "lines": 849,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -7224,6 +7224,16 @@
     "Verified"
    ],
    "audited": "2026-10-15"
+  },
+  {
+   "path": "docs/records/audits/AGENTS-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from AGENTS.md",
+   "lines": 141,
+   "headings": [
+    "Audit stamps relocated from AGENTS.md"
+   ],
+   "audited": "2026-09-27"
   },
   {
    "path": "docs/records/audits/README-audit-stamps.md",

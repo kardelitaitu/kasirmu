@@ -461,7 +461,7 @@ CARGO_PKG_RE = re.compile(
 CARGO_REGISTRY_VERBS = ("update", "add", "audit", "publish")
 
 # Single-letter and word-shape names that are SCHEMES for a package, not claims about
-# one. AGENTS.md:48 writes the batching rule as `cargo check -p x && cargo test -p x
+# one. AGENTS.md:34 writes the batching rule as `cargo check -p x && cargo test -p x
 # <name>` -- x is a stand-in, and the second token is caught by PLACEHOLDER. Grading
 # it would put a finding in the file every agent reads first, about a command that is
 # not meant to run verbatim. Kept as an explicit list, not a rule, so the set of
@@ -1095,7 +1095,7 @@ def self_test():
     cases.append(("C72  a placeholder package is not a finding",
                   bad_package_claims("docs/g.md", "cargo check -p <name>", PKGS) == [] and
                   bad_package_claims("docs/g.md", "cargo check -p XXX", PKGS) == [] and
-                  # AGENTS.md:48, verbatim: the batching rule, where x is a stand-in.
+                  # AGENTS.md:34, verbatim: the batching rule, where x is a stand-in.
                   bad_package_claims("AGENTS.md",
                                      "a failure is tolerable): `cargo check -p x && "
                                      "cargo test -p x <name>`. Never one", PKGS) == [] and

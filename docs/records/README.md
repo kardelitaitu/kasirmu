@@ -294,6 +294,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | release | [A stale line cite inside a Rust comment has no checker — 2026-12-10](audits/2026-12/2026-12-10-rust-comment-line-cites-unpoliced.md) | — |
 | general | [Dev-machine audit — macOS, 2026-12-24](audits/2026-12-24-dev-machine.md) | — |
 | general | [49 of the 50 "modified" paths are phantoms, and one is real (round 289)](audits/49-of-50-modified-paths-are-phantoms.md) | — |
+| general | [Audit stamps relocated from AGENTS.md](audits/AGENTS-audit-stamps.md) | — |
 | general | [Audit stamps relocated from docs/README.md](audits/README-audit-stamps.md) | — |
 | theming | [Shadow Banding Audit — Task List](audits/TODO-shadow-audit.md) | — |
 | general | [The acceptance spec's clip rule, validated against a probe that lacked it (round 271)](audits/acceptance-clip-rule-validated.md) | — |
