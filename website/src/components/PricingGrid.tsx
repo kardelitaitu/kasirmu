@@ -351,7 +351,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
               <ul className="mt-6 flex-1 space-y-2 text-sm">
                 {tier.features.map((f) => (
                   <li key={f.label} className={['flex items-center gap-2', f.included ? '' : 'text-muted'].join(' ')}>
-                    <span aria-hidden="true" className={f.included ? 'text-link' : 'text-muted/50'}>
+                    <span aria-hidden="true" className={f.included ? 'text-primary' : 'text-muted/70'}>
                       {f.included ? '✓' : '✗'}
                     </span>
                     <span className="sr-only">

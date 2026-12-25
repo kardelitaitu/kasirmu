@@ -407,7 +407,7 @@
     "resendCode": "Kirim ulang kode",
     "resendCooldown": "Kirim ulang kode dalam",
     "codeResent": "Kode verifikasi baru telah dikirim ke email Anda.",
-    "errorRateLimit": "Terlalu banyak permintaan — silakan tunggu beberapa menit sebelum mencoba lagi.",
+    "errorRateLimit": "Demi keamanan, permintaan kode dibatasi — tunggu beberapa menit sebelum mencoba lagi.",
     "errorCors": "Permintaan diblokir oleh server. Silakan hubungi dukungan.",
     "errorSmtp": "Pengiriman email belum dikonfigurasi pada deployment ini. Silakan hubungi dukungan."
   },
@@ -731,7 +731,7 @@
     "docsTitle": "Dokumentasi & Panduan",
     "pagesTitle": "Halaman & Fitur",
     "shortcutHint": "Tekan ESC untuk tutup, ↑↓ untuk memilih, ENTER untuk buka",
-    "quickSearch": "Pencarian Cepat"
+    "quickSearch": "Pencarian cepat"
   },
   "checkout": {
     "signInToSubscribe": "Masuk untuk berlangganan",
@@ -770,7 +770,7 @@
     "verify": "Verifikasi dan buat akun",
     "errorRegister": "Tidak dapat membuat akun. Silakan coba lagi.",
     "errorPasswordPolicy": "Kata sandi harus minimal 8 karakter dengan setidaknya 3 dari: huruf kecil, huruf besar, angka, simbol.",
-    "errorExists": "Akun dengan email ini sudah ada. Masuk saja.",
+    "errorExists": "Email ini sudah terdaftar. Silakan masuk untuk melanjutkan.",
     "haveAccount": "Sudah punya akun?",
     "signInLink": "Masuk",
     "agreeBefore": "Dengan mendaftar, Anda menyetujui",
@@ -971,9 +971,9 @@
       "Laci Kasir RJ-11"
     ],
     "ctaSecondary": "Unduh gratis",
-    "bundleCta": "Plus + KDS — Paket Restaurant Starter",
+    "bundleCta": "Plus + KDS — Paket Pemula Restoran",
     "kafe": {
-      "label": "Kafe / Coffee shop",
+      "label": "Kafe",
       "title": "Aplikasi Kasir Kafe: Pesanan, Dapur & QRIS Tetap Lancar",
       "tagline": "KDS, analitik jam sibuk, dan multi-terminal untuk kafe Anda — bekerja penuh offline.",
       "tierAnchor": "pro",
@@ -1012,7 +1012,7 @@
       "faq": [
         {
           "q": "Apakah Layar Dapur langganan tambahan?",
-          "a": "Layar Dapur berjalan di browser atau tablet, dan paket Pro sudah termasuk 2 layar. Di paket Plus tersedia lewat bundle Restaurant Starter, dan Premium tanpa batas layar."
+          "a": "Layar Dapur berjalan di browser atau tablet, dan paket Pro sudah termasuk 2 layar. Di paket Plus tersedia lewat Paket Pemula Restoran, dan Premium tanpa batas layar."
         },
         {
           "q": "Bagaimana kalau Wi-Fi kafe mati?",

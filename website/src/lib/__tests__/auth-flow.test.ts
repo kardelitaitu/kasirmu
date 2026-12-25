@@ -9,13 +9,13 @@ describe('localizedServerError', () => {
     expect(localizedServerError(id, 400, 'invalid or expired code', 'login.errorSend')).toBe(
       'Kode tidak valid atau kedaluwarsa. Silakan coba lagi.',
     );
-    expect(localizedServerError(id, 409, 'an account with this email already exists', 'signup.errorRegister')).toContain('sudah ada');
-    expect(localizedServerError(id, 423, 'too many failed attempts — try again in 30 seconds', 'login.errorSend')).toContain('Terlalu banyak');
+    expect(localizedServerError(id, 409, 'an account with this email already exists', 'signup.errorRegister')).toContain('sudah terdaftar');
+    expect(localizedServerError(id, 423, 'too many failed attempts — try again in 30 seconds', 'login.errorSend')).toContain('Demi keamanan');
   });
 
   it('status classes win, unknown text falls back and logs detail', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(localizedServerError(id, 429, 'whatever', 'login.errorSend')).toContain('Terlalu banyak');
+    expect(localizedServerError(id, 429, 'whatever', 'login.errorSend')).toContain('Demi keamanan');
     expect(localizedServerError(id, 500, 'internal melted', 'login.errorSend')).toBe(
       'Tidak dapat mengirim kode. Silakan coba lagi nanti.',
     );

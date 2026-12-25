@@ -74,8 +74,8 @@ const alternatePaths = Object.fromEntries(locales.map((code) => [code, `${segmen
     <ul class="mt-10 flex flex-col gap-6">
       {
         entries.map((entry) => (
-          <li class="rounded-lg border border-ink/10 p-5">
-            <a href={`/${locale}/${segmentFor(locale)}/${entry.slug}/`} class="text-lg font-semibold hover:text-primary">
+          <li class="relative rounded-lg border border-ink/10 p-5 transition-colors hover:border-primary/40">
+            <a href={`/${locale}/${segmentFor(locale)}/${entry.slug}/`} class="text-lg font-semibold after:absolute after:inset-0 hover:text-primary">
               {entry.title}
             </a>
             <p class="mt-2 text-sm text-muted">{entry.description}</p>

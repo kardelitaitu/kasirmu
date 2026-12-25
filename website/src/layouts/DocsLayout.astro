@@ -167,13 +167,13 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
             <div class="mt-4 flex flex-wrap items-center gap-3">
               <a
                 href={downloadHref}
-                class="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-primary transition hover:opacity-90"
+                class="inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-primary transition hover:opacity-90"
               >
                 {t(locale, 'docs.nextStep.download')}
               </a>
               <a
                 href={pricingHref}
-                class="rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
               >
                 {t(locale, 'docs.nextStep.pricing')}
               </a>
@@ -190,14 +190,14 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
               <button
                 type="button"
                 data-doc-feedback-yes
-                class="rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
               >
                 👍 {t(locale, 'docs.feedback.yes')}
               </button>
               <button
                 type="button"
                 data-doc-feedback-no
-                class="rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
               >
                 👎 {t(locale, 'docs.feedback.no')}
               </button>
@@ -220,7 +220,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
                     <a
                       href={`#${h.slug}`}
                       data-toc-link
-                      class="text-muted transition-colors duration-150 hover:text-ink block py-0.5"
+                      class="text-muted transition-colors duration-150 hover:text-ink flex min-h-11 items-center"
                     >
                       {h.text}
                     </a>
