@@ -205,14 +205,26 @@ fn init_module_system_wires_event_handlers() {
         bus.has_handlers("product.created"),
         "product.created should have handlers"
     );
+    // The bridge publishes ProductDeleted on every product delete and
+    // InventorySyncEnqueuer implements its handler, but the topic was
+    // never subscribed at boot, so deletes never reached the sync
+    // outbox and a product deleted on one terminal stayed sellable on
+    // every other.
+    assert!(
+        bus.has_handlers("product.deleted"),
+        "product.deleted should have handlers"
+    );
     assert!(
         bus.has_handlers("stock.adjusted"),
         "stock.adjusted should have handlers"
     );
-    // 5 handlers on sale.completed, 2 on product.created, 2 on stock.adjusted
+    // 3 handlers on sale.completed, 2 on product.created, 1 on
+    // product.deleted, 2 on stock.adjusted, 1 on settings.updated
+    // (WhatsApp handlers, when compiled in and configured, add more).
     assert!(
-        bus.handler_count() >= 5,
-        "expected at least 5 handlers total"
+        bus.handler_count() >= 9,
+        "expected at least 9 handlers total, got {}",
+        bus.handler_count()
     );
 }
 
@@ -270,7 +282,7 @@ fn event_bus_has_correct_handler_topics() {
 
     let k = kernel.blocking_lock();
     let bus = k.event_bus();
-    assert_eq!(bus.topic_count(), 4, "should have 4 event topics");
+    assert_eq!(bus.topic_count(), 5, "should have 5 event topics");
 }
 
 // ── init_pending_sale_reaper / open_reaper_connection ────────────
@@ -645,6 +657,7 @@ fn startup_wiring_capabilities_cover_every_subscribed_topic() {
         caps,
         vec![
             "subscribe:product.created",
+            "subscribe:product.deleted",
             "subscribe:sale.completed",
             "subscribe:settings.updated",
             "subscribe:stock.adjusted",
