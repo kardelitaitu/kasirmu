@@ -1,0 +1,96 @@
+---
+/**
+ * Retail POS mockup — product grid with live stock levels and a low-stock
+ * panel. Same visual language as RestaurantMockup: token cards, Indonesian
+ * app UI text, emoji product marks, no state.
+ */
+const products: Array<[string, string, string, string, boolean]> = [
+  ['Indomie Goreng', '3.500', '🍜', 'Stok 248', false],
+  ['Beras 5 kg', '68.000', '🍚', 'Stok 36', false],
+  ['Minyak Goreng 2L', '42.000', '🫒', 'Stok 8', true],
+  ['Gula Pasir 1 kg', '17.500', '🧂', 'Stok 92', false],
+  ['Telur Ayam 1 kg', '28.000', '🥚', 'Stok 54', false],
+  ['Susu UHT 1L', '19.000', '🥛', 'Stok 5', true],
+  ['Kopi Bubuk 200g', '24.000', '☕', 'Stok 67', false],
+  ['Sabun Cuci', '15.000', '🧼', 'Stok 41', false],
+];
+const lowStock: Array<[string, string]> = [
+  ['Susu UHT 1L', 'sisa 5'],
+  ['Minyak Goreng 2L', 'sisa 8'],
+  ['Tepung Terigu 1 kg', 'sisa 11'],
+];
+---
+
+<div class="grid h-full grid-cols-12 gap-4 overflow-hidden p-6">
+  <!-- Sidebar -->
+  <div class="col-span-2 space-y-3">
+    <div class="rounded-lg border border-ink/5 bg-surface/80 p-3 shadow-sm">
+      <div class="mb-3 flex items-center gap-2">
+        <div class="flex h-8 w-8 items-center justify-center rounded-full bg-accent/20 text-xs font-bold text-accent">B</div>
+        <div>
+          <p class="text-xs font-semibold">Budi</p>
+          <p class="text-[10px] text-muted">Kasir</p>
+        </div>
+      </div>
+      <div class="space-y-1.5">
+        <div class="rounded-md bg-accent/10 px-2 py-1.5 text-[10px] font-medium text-accent">Penjualan</div>
+        <div class="rounded-md px-2 py-1.5 text-[10px] text-muted">Produk</div>
+        <div class="rounded-md px-2 py-1.5 text-[10px] text-muted">Stok</div>
+        <div class="rounded-md px-2 py-1.5 text-[10px] text-muted">Laporan</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Content -->
+  <div class="col-span-7 space-y-4">
+    <!-- Barcode search -->
+    <div class="flex items-center gap-3 rounded-xl border border-ink/10 bg-surface/90 px-4 py-3 shadow-sm">
+      <span aria-hidden="true" class="text-base">▦</span>
+      <p class="text-xs text-muted">Pindai barcode atau cari produk…</p>
+      <span class="ml-auto rounded-md bg-ink/5 px-2 py-1 text-[10px] font-medium text-muted">F2</span>
+    </div>
+
+    <!-- Product Grid with stock -->
+    <div class="grid grid-cols-4 gap-3">
+      {products.map(([name, price, emoji, stock, low]) => (
+        <div class="rounded-xl border border-ink/5 bg-surface/90 p-4 shadow-sm">
+          <div class="mb-2 flex items-start justify-between">
+            <span class="text-2xl">{emoji}</span>
+            <span class={low
+              ? 'rounded-full bg-warning/15 px-2 py-0.5 text-[9px] font-semibold text-warning'
+              : 'rounded-full bg-success/15 px-2 py-0.5 text-[9px] font-semibold text-success'}>{stock}</span>
+          </div>
+          <p class="text-xs font-semibold text-ink/90">{name}</p>
+          <p class="mt-1 text-[11px] font-medium text-accent">Rp {price}</p>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <!-- Stock Panel -->
+  <div class="col-span-3">
+    <div class="flex h-full flex-col rounded-xl border border-ink/5 bg-surface/90 p-4 shadow-sm">
+      <div class="mb-4 flex items-center justify-between">
+        <p class="text-sm font-semibold">Stok Menipis</p>
+        <span class="rounded-full bg-warning/15 px-2 py-1 text-[10px] font-semibold text-warning">3 produk</span>
+      </div>
+      <div class="mb-4 flex-1 space-y-3">
+        {lowStock.map(([item, left]) => (
+          <div class="flex items-start justify-between text-xs">
+            <p class="font-medium">{item}</p>
+            <span class="text-warning">{left}</span>
+          </div>
+        ))}
+      </div>
+      <div class="space-y-3 border-t border-ink/10 pt-3">
+        <div class="flex justify-between text-sm font-bold">
+          <span>Penjualan Hari Ini</span>
+          <span class="text-accent">Rp 4,2 jt</span>
+        </div>
+        <div class="rounded-lg bg-gradient-to-r from-primary to-primary-hover py-3 text-center text-sm font-bold text-on-primary shadow-md">
+          Buat Pesanan Stok
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

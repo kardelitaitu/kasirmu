@@ -20,7 +20,6 @@ const carouselDescriptions = {
   warehouse: t(locale, 'hero.carousel.warehouseDesc'),
   topology: t(locale, 'hero.carousel.topologyDesc'),
 } as const;
-const carouselComingSoon = t(locale, 'hero.carousel.screenshotComingSoon');
 const carouselLabel = t(locale, 'hero.carousel.label');
 // The YC-style badge above the H1 is a joke — it parodies a funding badge to
 // say the opposite. It used to be a hard-coded English string, which on /id/
@@ -63,7 +62,6 @@ const badge = t(locale, 'hero.badge');
     <HeroCarousel
       labels={carouselLabels}
       descriptions={carouselDescriptions}
-      comingSoon={carouselComingSoon}
       carouselLabel={carouselLabel}
     />
   </div>
