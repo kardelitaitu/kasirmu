@@ -329,7 +329,9 @@ impl PgSyncDaemon {
                     // `read_error` channel.
                     let host = Settings::get_pg_sync_host(&conn)
                         .map_err(|e| format!("could not read pg_sync.host: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     // The port keeps its literal default, which is what an absent
                     // or cleared setting already means. A PRESENT value that is
                     // not a usable port is a different fact: it used to reach
@@ -358,10 +360,14 @@ impl PgSyncDaemon {
                     };
                     let dbname = Settings::get_pg_sync_dbname(&conn)
                         .map_err(|e| format!("could not read pg_sync.dbname: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     let user = Settings::get_pg_sync_user(&conn)
                         .map_err(|e| format!("could not read pg_sync.user: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     // A decrypt failure is NOT "no password set". The typed
                     // getter fails closed on a value with ciphertext shape that
                     // decrypts under no derivation; `.unwrap_or_default()`
@@ -425,6 +431,13 @@ impl PgSyncDaemon {
                         .flatten()
                         .filter(|s| !s.is_empty());
 
+                    // The three target fields are trimmed above, as the
+                    // bridge producer trims before storing: a whitespace-only
+                    // stored value is therefore the empty/missing field it
+                    // names, not a blank connection target whose connect
+                    // failure names no setting, and a padded legacy value
+                    // still means the target it names.
+                    //
                     // An ENABLED install with an incomplete target must not
                     // collapse into "disabled": `None` below makes the tick a
                     // clean idle cycle (last_error None, nothing attempted), so

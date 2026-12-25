@@ -3219,3 +3219,64 @@ async fn harness_pg_invalid_stored_port_is_an_error_not_5432() {
     let conn = db.lock().await;
     assert_eq!(status_of(&conn, &local_id), "synced");
 }
+
+/// Whitespace-only target fields are missing fields, not a target:
+/// the bridge producer trims host/dbname/user and stores trimmed, so
+/// a stored `"   "` is legacy/corrupt/direct-written. It used to
+/// pass the `is_empty` missing check and build a transport aimed at
+/// a blank host/database/user, whose connect failure named none of
+/// the settings. Padded valid values are read trimmed, as the
+/// producer's validator read them.
+#[tokio::test]
+async fn harness_pg_whitespace_target_fields_report_as_missing() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "   ").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "\t").unwrap();
+        Settings::set_pg_sync_user(&conn, " \n ").unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-blank is not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        for field in ["pg_sync.host", "pg_sync.dbname", "pg_sync.user"] {
+            assert!(err.contains(field), "the error names {field}: {err:?}");
+        }
+        assert_eq!(s.pending_count, 1);
+    }
+    assert!(script.pushed_ids().is_empty(), "blank target: no push");
+    assert!(script.pull_calls().is_empty(), "blank target: no pull");
+    assert_eq!(script.snapshot_calls(), 0);
+
+    // Padded valid values tick clean (trimmed before the transport).
+    {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, " 127.0.0.1 ").unwrap();
+        Settings::set_pg_sync_dbname(&conn, " ozsync ").unwrap();
+        Settings::set_pg_sync_user(&conn, " ozsync ").unwrap();
+    }
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "padded valid target ticks: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(status_of(&conn, &local_id), "synced");
+}
