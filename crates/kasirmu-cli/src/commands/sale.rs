@@ -19,7 +19,9 @@ pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        SaleAction::List => run_sale_list(&store, crate::output::format().as_str()),
+        SaleAction::List { limit, offset } => {
+            run_sale_list(&store, limit, offset, crate::output::format().as_str())
+        }
         SaleAction::Get { id } => run_sale_get(&store, &id, crate::output::format().as_str()),
         SaleAction::UpdateStatus { id, status } => run_sale_update_status(&store, &id, &status),
     }
@@ -35,9 +37,33 @@ pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
 /// sale headers as one JSON array (empty store: `[]`, never `No sales
 /// found.`), and any other value is refused before touching the store, as
 /// `sale get` does.
-pub(crate) fn run_sale_list(store: &Store<'_>, format: &str) -> Result<()> {
+pub(crate) fn run_sale_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    format: &str,
+) -> Result<()> {
     check_sale_format(format, "list")?;
-    let sales = store.list_sales().context("listing sales")?;
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row for the truncation note instead of a second COUNT.
+    // `limit < 0` keeps the unbounded default. The bounded query always ties
+    // equal `created_at` values by id, so a page is a partition of the order
+    // the unpaged query renders.
+    let (probe, page_offset) = if limit < 0 {
+        (None, None)
+    } else {
+        (Some((limit + 1) as u64), Some(offset as u64))
+    };
+    let (mut sales, _) = store
+        .list_sales_with_history_cap_bounded(None, probe, page_offset)
+        .context("listing sales")?;
+    if limit >= 0 && sales.len() as i64 > limit {
+        sales.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
     println!("{}", render_sale_list(&sales, format)?);
     Ok(())
 }

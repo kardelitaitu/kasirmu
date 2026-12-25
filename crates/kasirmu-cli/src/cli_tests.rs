@@ -84,7 +84,10 @@ fn cli_parse_sale_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -101,7 +104,10 @@ fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats() {
     assert!(matches!(
         cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));

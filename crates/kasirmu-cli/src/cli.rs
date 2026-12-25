@@ -426,8 +426,15 @@ pub struct SaleArgs {
 /// Action taken by `kasir sale`.
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
-    /// List all sales (most recent first).
-    List,
+    /// List sales (most recent first).
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a sale by id.
     Get {
         /// Sale UUID.

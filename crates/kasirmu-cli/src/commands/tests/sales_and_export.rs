@@ -56,7 +56,10 @@ fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
             },
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List {

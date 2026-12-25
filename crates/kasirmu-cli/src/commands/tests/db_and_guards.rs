@@ -68,7 +68,7 @@ fn run_category_list_empty() {
 fn run_sale_list_empty() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
-    let result = run_sale_list(&store, "text");
+    let result = run_sale_list(&store, None, None, "text");
     assert!(result.is_ok());
 }
 

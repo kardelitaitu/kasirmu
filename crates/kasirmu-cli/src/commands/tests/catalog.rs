@@ -833,7 +833,10 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
             },
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List,
+            action: SaleAction::List {
+                limit: None,
+                offset: None,
+            },
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List {

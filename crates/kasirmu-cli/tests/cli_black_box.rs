@@ -1165,6 +1165,8 @@ fn list_paging_validates_the_bounds() {
         (vec!["product", "list", "--limit", "0"], "limit"),
         (vec!["product", "list", "--limit", "1001"], "limit"),
         (vec!["product", "list", "--offset", "-1"], "offset"),
+        (vec!["sale", "list", "--limit", "0"], "limit"),
+        (vec!["sale", "list", "--offset", "-1"], "offset"),
     ] {
         let mut argv = vec!["--format", "json"];
         argv.extend_from_slice(&args);
@@ -1174,6 +1176,61 @@ fn list_paging_validates_the_bounds() {
         assert_eq!(error["error"]["kind"], "validation");
         assert_eq!(error["error"]["field"], field);
     }
+}
+
+/// `sale list` is the one list lane over an append-only table: without a
+/// bound it loads the whole history. Paging is pushed into SQL and the same
+/// stderr truncation note the other lists use.
+#[test]
+fn sale_list_pages_and_notes_truncation() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    for (id, created) in [
+        ("sale-1", "2026-12-24T10:00:00.000Z"),
+        ("sale-2", "2026-12-24T11:00:00.000Z"),
+        ("sale-3", "2026-12-24T12:00:00.000Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![id, created],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["sale-3", "sale-2"]);
+    assert!(
+        stderr(&page).contains("truncated to 2 row(s)"),
+        "stderr: {}",
+        stderr(&page)
+    );
+
+    let tail = store.run(&[
+        "sale", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&tail), 0, "stderr: {}", stderr(&tail));
+    let rows: serde_json::Value = serde_json::from_slice(&tail.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "sale-1");
+
+    let all = store.run(&["sale", "list", "--format", "json"]);
+    assert_eq!(code(&all), 0, "stderr: {}", stderr(&all));
+    let rows: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(!stderr(&all).contains("truncated"));
 }
 
 #[test]
