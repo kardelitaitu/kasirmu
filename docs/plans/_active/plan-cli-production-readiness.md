@@ -1,6 +1,6 @@
 # Plan — kasirmu-cli production readiness
 
-**Status:** IN PROGRESS — Phases 0, 1 (partial) and 2 (partial) have landed; see the ledger.
+**Status:** IN PROGRESS — Phases 0, 1, 2, 3a–3d, 5 landed 2026-12-25; only Phase 4 real tagged release run remains (needs push/tag order). See ledger.
 **Date:** 2026-12-25
 **Branch:** 0.0.43
 **Scope:** all six phases (owner decision, 2026-12-25: "lets do all phase carefully, everything should be tested too").

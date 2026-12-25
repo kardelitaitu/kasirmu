@@ -1,8 +1,14 @@
-# Open-findings decision queue — 11 rulings
+# Open-findings decision queue — 11 rulings (refreshed 2026-12-25)
 
 Written 2026-12-22 (round 60) from the OPEN census of
 `docs/records/findings/audit-open-findings.md` (10 headings; `REPORT-MIXED-CURRENCY-SUMS-01`
 was closed in the same round because every listed surface had already been fixed).
+**Refresh 2026-12-25:** #4 statutory CLOSED (declaration removed), #7 settings
+CLOSED (G3.3), #11 bundle-A CLOSED interim, #10 reprint PARTIAL (ADR-74 D2),
+#1 TOP-PIN PARTIAL (ADR-75 enforcement half), #9 CLI-category FIXED in register.
+Live rulings remaining: #2 TENANT-UNIQUE, #5 cloud-sale re-derive/tender parity,
+#6 report day-bucket zone. Register census now H2 15 open/12 partial.
+
 Each entry below is **measured in the tree**, not re-derived from memory. Freeze rule in force
 until 2026-12-31: critical bug fixes + test hardening only — so entries that need a product or
 money-path ruling are parked for the owner, not guessed.
