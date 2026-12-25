@@ -2848,7 +2848,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 314,
+   "lines": 331,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2869,7 +2869,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "access because bindings cart cashier configured crates declared dev diskon edc environment error every fail function install kasirmu key load loaded log lua minor mode name path pos read refused register required scripts signature time v1 write",
+   "keywords": "apply because bindings cart cashier configured crates declared dev diskon edc error every fail function install kasirmu key load loaded log lua minor mode name never pajak pos read refused register required scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {
