@@ -469,3 +469,94 @@ fn empty_identity_sweep_refuses_instead_of_silent_success() {
         );
     }
 }
+
+/// Mistyped fields must refuse, never coerce: a string/float/bool/null where
+/// the producer sends an integer or string is payload drift. Coercing it to
+/// a plausible default (0, "Unknown", "USD") creates real rows from garbage
+/// and receipts the loss as success. Both dispatchers, every arm shape.
+#[test]
+fn mistyped_pull_fields_refuse_instead_of_coercing() {
+    let cases: Vec<(&str, &str)> = vec![
+        // product.created: manual Value parsing in both arms
+        (
+            "product.created",
+            r#"{"sku":"T1","name":"Cola","price_minor":"100","currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T2","name":"Cola","price_minor":10.5,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T3","name":42,"price_minor":100,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T4","name":"Cola","price_minor":100,"currency":123,"initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T5","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":"5"}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T6","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":1.5}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T7","name":null,"price_minor":100,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T8","name":"Cola","price_minor":true,"currency":"IDR","initial_stock":0}"#,
+        ),
+        // typed arms: serde must reject, not default
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":[{"sku":"COLA","qty":"2"}]}"#,
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":[{"sku":"COLA","qty":1.5}]}"#,
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":{"sku":"COLA","qty":1}}"#,
+        ),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":"5"}"#),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":2.5}"#),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":42,"terminal_id":"t1"}"#,
+        ),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":"x","terminal_id":null}"#,
+        ),
+        ("finalize_sale", r#"{"sale_id":42}"#),
+        ("void_sale", r#"{"sale_id":null}"#),
+    ];
+    for (i, (action, payload)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item(action, payload, &format!("mt{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            assert!(
+                result.is_err(),
+                "{action} mistyped payload must refuse (legacy={legacy}): {payload} -> {result:?}"
+            );
+            assert_eq!(
+                count(&conn, "products"),
+                0,
+                "no product from mistyped payload {payload}"
+            );
+        }
+    }
+}

@@ -890,10 +890,13 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                // Mistyped/missing fields refuse, never coerce to a
+                // plausible product ("Unknown" at 0 USD): same sentinel
+                // shape as the live arm, so downstream guards fire.
                 let sku = payload["sku"].as_str().unwrap_or("");
-                let name = payload["name"].as_str().unwrap_or("Unknown");
-                let price_minor = payload["price_minor"].as_i64().unwrap_or(0);
-                let currency = payload["currency"].as_str().unwrap_or("USD");
+                let name = payload["name"].as_str().unwrap_or("");
+                let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
+                let currency = payload["currency"].as_str().unwrap_or("");
                 let currency_parsed: kasirmu_core::Currency =
                     currency
                         .parse()
@@ -916,8 +919,15 @@ impl SyncQueue {
                     };
                     let category_id = optional_payload_str(&payload, "category_id")?;
                     let barcode = optional_payload_str(&payload, "barcode")?;
-                    let initial_stock = payload["initial_stock"].as_i64().unwrap_or(0);
-                    let product_type = payload["product_type"].as_str().unwrap_or("retail");
+                    let initial_stock =
+                        payload["initial_stock"].as_i64().ok_or_else(|| {
+                            CoreError::Validation {
+                                field: "payload",
+                                message: "invalid pull payload: product.created requires an integer initial_stock"
+                                    .to_string(),
+                            }
+                        })?;
+                    let product_type = optional_payload_str(&payload, "product_type")?;
                     store.create_product(
                         sku,
                         name,
@@ -925,7 +935,7 @@ impl SyncQueue {
                         category_id,
                         barcode,
                         initial_stock,
-                        Some(product_type),
+                        product_type,
                     )?;
                 }
                 Ok(())
