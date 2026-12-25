@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1007,
+ "count": 1011,
  "docs": [
   {
    "path": "docs/README.md",
@@ -70,7 +70,7 @@
    "path": "docs/architecture/module-boot-sequence.md",
    "class": "claims",
    "title": "Module Boot Sequence",
-   "lines": 211,
+   "lines": 212,
    "headings": [
     "Module Boot Sequence",
     "1. The sequence at a glance",
@@ -108,7 +108,7 @@
    "path": "docs/architecture/module-namespace-governance.md",
    "class": "claims",
    "title": "Module Namespace Governance (Phase 1 — now strict)",
-   "lines": 248,
+   "lines": 249,
    "headings": [
     "Module Namespace Governance (Phase 1 — now strict)",
     "1. Why this document exists",
@@ -4529,7 +4529,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 843,
+   "lines": 847,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -7363,6 +7363,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/architecture-module-boot-sequence-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/module-boot-sequence.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/module-boot-sequence.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/architecture-module-namespace-firewall-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/architecture/module-namespace-firewall.md",
@@ -7371,6 +7381,16 @@
     "Audit stamps relocated from docs/architecture/module-namespace-firewall.md"
    ],
    "audited": "2026-10-19"
+  },
+  {
+   "path": "docs/records/audits/architecture-module-namespace-governance-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/module-namespace-governance.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/module-namespace-governance.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/archived-product-screen-still-graded.md",
@@ -8808,6 +8828,16 @@
    "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-10-02-global-kernel-and-region-pack-strategy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-10-02-global-kernel-and-region-pack-strategy.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-10-02-global-kernel-and-region-pack-strategy.md"
    ],
    "audited": "2026-10-11"
   },
@@ -10876,6 +10906,16 @@
     "Audit stamps relocated from docs/operations/docker-deployment.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/operations-freeze-declaration-0.0.41-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/freeze-declaration-0.0.41.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/operations/freeze-declaration-0.0.41.md"
+   ],
+   "audited": "2026-12-08"
   },
   {
    "path": "docs/records/audits/operations-go-live-checklist-audit-stamps.md",

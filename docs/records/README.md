@@ -303,7 +303,9 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | architecture | [Audit stamps relocated from docs/architecture/ARCHITECTURE.md](audits/architecture-ARCHITECTURE-audit-stamps.md) | — |
 | architecture | [Audit stamps relocated from docs/architecture/CRITICAL_PATH_INVARIANTS.md](audits/architecture-CRITICAL_PATH_INVARIANTS-audit-stamps.md) | — |
 | ui | [Audit stamps relocated from docs/architecture/UX_GUIDELINES.md](audits/architecture-UX_GUIDELINES-audit-stamps.md) | — |
+| architecture | [Audit stamps relocated from docs/architecture/module-boot-sequence.md](audits/architecture-module-boot-sequence-audit-stamps.md) | — |
 | architecture | [Audit stamps relocated from docs/architecture/module-namespace-firewall.md](audits/architecture-module-namespace-firewall-audit-stamps.md) | — |
+| architecture | [Audit stamps relocated from docs/architecture/module-namespace-governance.md](audits/architecture-module-namespace-governance-audit-stamps.md) | — |
 | products | [An archived screen still graded by 24 unit tests and 5 E2E tests (round 146)](audits/archived-product-screen-still-graded.md) | — |
 | staff | [Thirteen switches, twenty-seven roles, zero missing attributes (round 180)](audits/aria-role-attribute-sweep.md) | — |
 | general | [The surviving-assertion audit extended past the table screen — and came back clean (round 199)](audits/assertion-audit-beyond-tables.md) | — |
@@ -424,6 +426,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | tax | [Audit stamps relocated from docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md](audits/decisions-2026-09-30-adr62-module-seam-taxonomy-audit-stamps.md) | — |
 | sync | [Audit stamps relocated from docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md](audits/decisions-2026-10-02-adr64-tender-vocabulary-and-offline-tender-state-audit-stamps.md) | — |
 | release | [Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md](audits/decisions-2026-10-02-adr65-compliance-chain-audit-stamps.md) | — |
+| release | [Audit stamps relocated from docs/decisions/2026-10-02-global-kernel-and-region-pack-strategy.md](audits/decisions-2026-10-02-global-kernel-and-region-pack-strategy-audit-stamps.md) | — |
 | release | [Audit stamps relocated from docs/decisions/README.md](audits/decisions-README-audit-stamps.md) | — |
 | subscription | [Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md](audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md) | — |
 | subscription | [Audit stamps relocated from docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md](audits/decisions-archived-2026-07-20-free-trial-lifecycle-and-license-activation-workflow-audit-stamps.md) | — |
@@ -569,6 +572,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Audit stamps relocated from docs/operations/agent-lanes.md](audits/operations-agent-lanes-audit-stamps.md) | — |
 | release | [Audit stamps relocated from docs/operations/ci-pipeline.md](audits/operations-ci-pipeline-audit-stamps.md) | — |
 | release | [Audit stamps relocated from docs/operations/docker-deployment.md](audits/operations-docker-deployment-audit-stamps.md) | — |
+| general | [Audit stamps relocated from docs/operations/freeze-declaration-0.0.41.md](audits/operations-freeze-declaration-0.0.41-audit-stamps.md) | — |
 | general | [Audit stamps relocated from docs/operations/go-live-checklist.md](audits/operations-go-live-checklist-audit-stamps.md) | — |
 | general | [Audit stamps relocated from docs/operations/runbook.md](audits/operations-runbook-audit-stamps.md) | — |
 | general | [Audit stamps relocated from docs/operations/upgrade-and-rollback-procedure.md](audits/operations-upgrade-and-rollback-procedure-audit-stamps.md) | — |
