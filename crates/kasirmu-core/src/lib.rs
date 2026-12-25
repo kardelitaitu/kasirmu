@@ -266,7 +266,10 @@ pub mod location_resolver;
 /// Loyalty program — points, tiers, and redemption.
 pub mod loyalty;
 /// Memo lifecycle — status/delivery state machines, duration, and stop rule.
-pub mod memo;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
+pub use foundation::memo;
 /// SQL migration definitions embedded at compile time.
 pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).

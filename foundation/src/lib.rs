@@ -58,6 +58,7 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
 //! - [`cart`] — [`Cart`], [`CartLine`], [`CartId`], [`CartError`]
@@ -81,6 +82,7 @@ pub mod errors;
 pub mod events;
 pub mod inventory;
 pub mod loyalty;
+pub mod memo;
 pub mod money;
 pub mod percentage;
 pub mod sales;
