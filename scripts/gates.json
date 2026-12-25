@@ -1209,7 +1209,8 @@
           "npm audit website + ui (blocking)",
           "govulncheck license-server (blocking)",
           "Trivy scan cloud image (blocking)",
-          "Trivy scan license image (blocking)"
+          "Trivy scan license image (blocking)",
+          "Audit allowlist self-test"
         ]
       }
     },
