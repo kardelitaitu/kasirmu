@@ -1363,7 +1363,10 @@ pub(super) fn insert_payment_in_tx(
         )
         .optional()?;
     if let Some((sale_total, sale_currency)) = sale {
-        if payload.currency.trim().to_ascii_uppercase() != sale_currency.trim().to_ascii_uppercase()
+        if !payload
+            .currency
+            .trim()
+            .eq_ignore_ascii_case(sale_currency.trim())
         {
             return Err(CoreError::CurrencyMismatch(
                 sale_currency,

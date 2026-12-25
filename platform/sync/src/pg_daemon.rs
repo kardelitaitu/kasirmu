@@ -491,7 +491,7 @@ impl PgSyncDaemon {
             }
         };
 
-        let transport: Option<&PgTransport> = transport_override.or_else(|| pg_transport.as_ref());
+        let transport: Option<&PgTransport> = transport_override.or(pg_transport.as_ref());
 
         if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
