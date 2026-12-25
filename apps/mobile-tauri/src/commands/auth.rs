@@ -69,8 +69,8 @@ fn now_unix_secs() -> Option<i64> {
 // Command bodies stay tablet-native.
 pub use kasirmu_bridge::auth::{
     CheckUsernameArgs, CheckUsernameResult, CreateSessionArgs, CreateSessionResult, HasUsersResult,
-    OrganizationSummary, SessionContextDto, SessionKeepaliveResult, StaffLoginArgs,
-    StaffLoginResult,
+    OrganizationSummary, RefreshPickerTicketResult, SessionContextDto, SessionKeepaliveResult,
+    StaffLoginArgs, StaffLoginResult,
 };
 
 /// The tablet's single security-event sink — the auth paths and the
@@ -1309,7 +1309,7 @@ pub async fn session_keepalive(
 pub async fn refresh_picker_ticket(
     session_token: String,
     state: State<'_, AppState>,
-) -> Result<kasirmu_bridge::auth::RefreshPickerTicketResult, AppError> {
+) -> Result<RefreshPickerTicketResult, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::auth::refresh_picker_ticket(&ctx, &session_token).map_err(Into::into)
 }
