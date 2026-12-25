@@ -25,6 +25,7 @@ use kasirmu_core::{CartId, Currency, Money, PaymentSplitArg};
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
+use super::cart::catalog_unit_price;
 use super::preview::checkout_discount_percent;
 use super::{PaymentKind, resolve_runtime_stock_targets, tax_scope_now};
 
@@ -541,6 +542,49 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         .currency
         .parse()
         .map_err(|_| BridgeError::Invalid(format!("invalid currency code: {}", args.currency)))?;
+
+    // The reconstructed lines and discount are caller-supplied, so they
+    // need the same privileges the cart doors demanded when the basket was
+    // authored: add_line requires SALES_OVERRIDE_PRICE for any price that
+    // differs from the catalog, and set_cart_discount requires
+    // SALES_DISCOUNT. Without this, a SALES_PROCESS-only cashier settles
+    // any catalog item for one minor unit, or at any discount, by taking
+    // this door. An off-catalog price is legitimate only with the override
+    // privilege (a manager override, or a bundle component priced below
+    // catalog — the Staff preset holds the privilege for exactly that);
+    // a SKU the catalog does not know (free-text/service) keeps the
+    // add_line exemption. The replay guard above is deliberately before
+    // this gate: answering a retry with the receipt that already exists
+    // moves no new money. The privilege is decided with the store lock
+    // held and checked after releasing it, as in add_line — the check
+    // reads the global database and awaiting it under the store guard
+    // makes the future non-Send.
+    let needs_override = {
+        let db = conn
+            .lock()
+            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        let mut needs_override = false;
+        for line_data in &args.lines {
+            let unit_price = shortfall_line_unit_price(line_data, currency)?;
+            if let Some(catalog) = catalog_unit_price(&store, &line_data.sku)?
+                && (catalog.currency != unit_price.currency
+                    || catalog.minor_units != unit_price.minor_units)
+            {
+                needs_override = true;
+                break;
+            }
+        }
+        needs_override
+    };
+    if needs_override {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_OVERRIDE_PRICE)
+            .await?;
+    }
+    if checkout_discount_percent(args.discount_percent) > 0 {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+    }
 
     let mut cart = kasirmu_core::Cart::new(currency);
     for line_data in &args.lines {

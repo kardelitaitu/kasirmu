@@ -4031,10 +4031,15 @@ async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation
         &["cart:read"],
     );
     let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
+    // sales:override_price: the 800 line below is under PLUGIN-COFFEE's
+    // 1000 catalog price (chosen to sit under the plugin's 900 limit), and
+    // the shortfall door now demands the override privilege for an
+    // off-catalog price, exactly as add_line does. This test is about the
+    // plugin gates, so the fixture holds the privilege.
     let bridge = plugin_gate_bridge(
         "role-plugin-shortfall",
         "user-plugin-shortfall",
-        &["sales:process", "sales:discount"],
+        &["sales:process", "sales:discount", "sales:override_price"],
     );
     let ctx = ctx_with_plugins(&bridge, &plugins);
 
@@ -4140,5 +4145,123 @@ fn an_unpriceable_cart_is_refused_instead_of_handed_a_zero_total() {
     assert_eq!(
         crate::pos::checkout::cart_total_minor_for_plugins(&ok).unwrap(),
         1000
+    );
+}
+
+// ── Shortfall retry must not trust caller prices/discount ───────────
+
+/// Args for one shortfall-retry submission against the plugin-gate fixture
+/// (PLUGIN-COFFEE, catalog price 1000 minor, ample stock).
+fn shortfall_gate_args(
+    unit_price_minor: i64,
+    discount_percent: i64,
+) -> CompleteSaleWithResolvedShortfallsArgs {
+    CompleteSaleWithResolvedShortfallsArgs {
+        cart_id: CartId::new(),
+        payment_method: "cash".into(),
+        tendered_minor: Some(5000),
+        customer_id: None,
+        payment_splits: None,
+        customer_name: None,
+        serial_numbers: None,
+        lines: vec![CartLineData {
+            sku: "PLUGIN-COFFEE".into(),
+            qty: 1,
+            unit_price_minor,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        }],
+        total_minor: unit_price_minor,
+        currency: "USD".into(),
+        discount_percent,
+        discount_label: None,
+        resolutions: vec![],
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: None,
+        service_charge_minor: None,
+        promotion_ids: None,
+        attempt_id: None,
+    }
+}
+
+#[tokio::test]
+async fn shortfall_retry_below_catalog_price_needs_override_permission() {
+    // The retry door rebuilds its cart from caller-supplied lines under
+    // SALES_PROCESS alone, while add_line demands SALES_OVERRIDE_PRICE for
+    // any price that differs from the catalog. Without the same gate here a
+    // process-only cashier settles a 1000-minor item for 1 minor by taking
+    // the shortfall door instead of the cart door.
+    let bridge = plugin_gate_bridge(
+        "role-shortfall-price",
+        "user-shortfall-price",
+        &["sales:process"],
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(
+        &bridge.ctx(),
+        "plugin-tok",
+        shortfall_gate_args(1, 0),
+    )
+    .await
+    .expect_err("a below-catalog shortfall line must need SALES_OVERRIDE_PRICE");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:override_price"),
+            "the refusal must be the SALES_OVERRIDE_PRICE gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn shortfall_retry_discount_needs_discount_permission() {
+    // Same door, second caller-supplied money field: discount_percent was
+    // applied with no SALES_DISCOUNT check, while set_cart_discount and the
+    // plugin-discount path in this very function both demand it.
+    let bridge = plugin_gate_bridge(
+        "role-shortfall-discount",
+        "user-shortfall-discount",
+        &["sales:process"],
+    );
+    let err = complete_sale_with_resolved_shortfalls_scoped(
+        &bridge.ctx(),
+        "plugin-tok",
+        shortfall_gate_args(1000, 50),
+    )
+    .await
+    .expect_err("a nonzero shortfall discount must need SALES_DISCOUNT");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:discount"),
+            "the refusal must be the SALES_DISCOUNT gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn shortfall_retry_at_catalog_price_without_discount_settles() {
+    // The legitimate retry — catalog price, no discount, shortfall
+    // resolution — is ordinary SALES_PROCESS work and must not be refused
+    // by the gates above.
+    let bridge = plugin_gate_bridge(
+        "role-shortfall-legit",
+        "user-shortfall-legit",
+        &["sales:process"],
+    );
+    let settled = complete_sale_with_resolved_shortfalls_scoped(
+        &bridge.ctx(),
+        "plugin-tok",
+        shortfall_gate_args(1000, 0),
+    )
+    .await
+    .expect("a catalog-price, undiscounted shortfall retry settles");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(1000),
+        "the settled total is the catalog price"
     );
 }
