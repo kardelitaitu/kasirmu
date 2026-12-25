@@ -876,3 +876,159 @@ fn wall_clock_wrappers_agree_with_the_deterministic_core() {
         "daily UTC period {period} must be today's UTC date"
     );
 }
+
+// ── Delivery-ledger / settings error propagation ─────────────────────
+//
+// Every ledger entry point documents that a store error must surface
+// (never read as "undelivered", never swallowed), because each caller
+// decision — send, stop sending, log-and-continue — depends on seeing
+// it. A store that fails every operation proves none of them converts
+// the error into a plausible-looking success value.
+
+struct FailingSettings;
+
+impl SettingsStore for FailingSettings {
+    type Error = ExportError;
+
+    fn get_setting(&self, _key: &str) -> Result<Option<String>, ExportError> {
+        Err(ExportError::Internal("settings read exploded".into()))
+    }
+
+    fn set_setting(&self, _key: &str, _value: &str) -> Result<(), ExportError> {
+        Err(ExportError::Internal("settings write exploded".into()))
+    }
+
+    fn delete_settings_with_prefix_except(
+        &self,
+        _prefix: &str,
+        _keep_prefix: &str,
+    ) -> Result<usize, ExportError> {
+        Err(ExportError::Internal("settings delete exploded".into()))
+    }
+}
+
+#[test]
+fn ledger_lookup_error_is_not_read_as_undelivered() {
+    let err = recipient_delivered(&FailingSettings, "2026-12-25", "owner@example.com")
+        .expect_err("a failed lookup must surface, not read as undelivered");
+    assert!(
+        err.to_string().contains("settings read exploded"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn ledger_record_error_surfaces_to_the_sender() {
+    let err = record_recipient_delivered(&FailingSettings, "2026-12-25", "owner@example.com")
+        .expect_err("a failed ledger write must surface so sending stops");
+    assert!(
+        err.to_string().contains("settings write exploded"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn ledger_prune_error_surfaces_to_the_caller() {
+    let err = prune_stale_deliveries(&FailingSettings, "2026-12-25")
+        .expect_err("a failed prune must surface for log-and-continue");
+    assert!(
+        err.to_string().contains("settings delete exploded"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn sent_timestamp_record_error_surfaces() {
+    let err = record_sent_timestamp(&FailingSettings)
+        .expect_err("a failed sent-timestamp write must surface");
+    assert!(
+        err.to_string().contains("settings write exploded"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn schedule_check_propagates_the_settings_read_error() {
+    let schedule = schedule_at("daily", "08:00", "UTC");
+    let err = should_send_scheduled(&FailingSettings, &schedule, test_offset_resolver)
+        .expect_err("a failed last-sent read must not read as unsent");
+    assert!(
+        err.to_string().contains("settings read exploded"),
+        "got: {err}"
+    );
+}
+
+#[test]
+fn prune_leaves_unrelated_settings_and_current_period_alone() {
+    let store = FakeSettings::default();
+    store.set_setting("store.name", "Corner Shop").unwrap();
+    store
+        .set_setting(LAST_SENT_KEY, "2026-12-25T08:00:00Z")
+        .unwrap();
+    record_recipient_delivered(&store, "2026-12-24", "owner@example.com").unwrap();
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+
+    assert_eq!(prune_stale_deliveries(&store, "2026-12-25").unwrap(), 1);
+    assert_eq!(
+        store.get_setting("store.name").unwrap().as_deref(),
+        Some("Corner Shop"),
+        "prune must only touch ledger rows"
+    );
+    assert!(store.get_setting(LAST_SENT_KEY).unwrap().is_some());
+    assert!(recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap());
+    // A second prune is a no-op, not an error.
+    assert_eq!(prune_stale_deliveries(&store, "2026-12-25").unwrap(), 0);
+}
+
+#[test]
+fn prune_period_prefix_cannot_keep_a_longer_period_by_accident() {
+    // The keep-prefix ends in ':', so pruning for "2026-12-2" must not
+    // keep "2026-12-25" rows (and "2026-W5" must not keep "2026-W50").
+    // Without the colon, a truncated period would pin stale rows forever.
+    let store = FakeSettings::default();
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+    record_recipient_delivered(&store, "2026-W50", "owner@example.com").unwrap();
+
+    assert_eq!(prune_stale_deliveries(&store, "2026-12-2").unwrap(), 2);
+    assert!(store.keys().is_empty());
+}
+
+#[test]
+fn delivery_key_shape_is_prefix_period_and_sha256_hex() {
+    let key = delivery_key("2026-12-25", "owner@example.com");
+    let suffix = key
+        .strip_prefix("report_delivery:2026-12-25:")
+        .expect("key carries prefix and period in clear for pruning");
+    assert_eq!(suffix.len(), 64, "SHA-256 hex digest: {key}");
+    assert!(
+        suffix
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    // Normalisation is part of the key contract (the cloud loop builds
+    // byte-identical rows through this function).
+    assert_eq!(key, delivery_key("2026-12-25", "  Owner@Example.COM\t"));
+    assert_ne!(key, delivery_key("2026-12-26", "owner@example.com"));
+    assert_ne!(key, delivery_key("2026-12-25", "manager@example.com"));
+    // Even an empty recipient hashes to the same shape, never a bare key.
+    assert_eq!(
+        delivery_key("2026-12-25", "").len(),
+        "report_delivery:2026-12-25:".len() + 64
+    );
+}
+
+#[test]
+fn recorded_timestamps_are_parseable_rfc3339() {
+    // The dedup parser reads these back with parse_from_rfc3339; a
+    // format drift here would read as "unparseable stamp" and resend.
+    let store = FakeSettings::default();
+    record_sent_timestamp(&store).unwrap();
+    record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
+    for key in store.keys() {
+        let value = store.get_setting(&key).unwrap().unwrap();
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&value).is_ok(),
+            "{key} value {value:?} must round-trip through the dedup parser"
+        );
+    }
+}
