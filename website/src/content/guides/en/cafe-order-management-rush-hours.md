@@ -83,3 +83,5 @@ Regulars are the cheapest growth a cafe has; our [loyalty points guide](/en/guid
 
 The kitchen side of the rush has its own queue — [setting up a kitchen display](/en/guides/kitchen-display-system-cafe/) covers station routing and ticket discipline.
 > last audited 08-12-26 by docs-auditor
+
+The floor itself needs one state too: our [table management guide](/en/guides/table-management-open-bills-cafe/) keeps open bills attached to the right table.

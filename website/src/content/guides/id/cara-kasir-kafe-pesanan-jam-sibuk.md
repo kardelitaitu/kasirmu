@@ -75,3 +75,5 @@ Pelanggan tetap adalah pertumbuhan termurah bagi kafe; panduan [program poin mem
 
 Sisi dapur saat jam sibuk punya antreannya sendiri — panduan [layar dapur kafe](/id/panduan/cara-pakai-layar-dapur-kafe/) membahas pengarahan stasiun dan disiplin tiket.
 > last audited 08-12-26 by docs-auditor
+
+Lantainya sendiri juga butuh satu status: panduan [kelola meja](/id/panduan/cara-kelola-meja-open-bill-kafe/) kami menjaga open bill tetap terkait meja yang benar.
