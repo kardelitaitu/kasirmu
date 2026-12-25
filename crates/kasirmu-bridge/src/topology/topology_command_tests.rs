@@ -393,3 +393,789 @@ fn backend_warehouse_capacity_rejects_stock_routing_into_full_pro_room() {
         matches!(result, Err(BridgeError::TopologyValidation { code, .. }) if code == "warehouse-at-capacity")
     );
 }
+
+// ── Slice 8: topology command doors (commands.rs was 0% in bridge) ──
+//
+// The desktop suite exercises these bodies through the tauri shim, which
+// bridge-only coverage never sees. These tests drive the bridge doors
+// directly through TestBridge: probe/authorize gates, template CRUD,
+// load (corrupt + legacy-branch), revision pin/list/load, and Apply
+// (success, idempotent replay, conflicts, workspace CRUD).
+
+use crate::topology::commands::{
+    apply_topology_diff, authorize_topology_write, can_save_topology, delete_topology_template,
+    list_topology_revisions, list_topology_templates, load_topology, load_topology_revision,
+    load_topology_template, pin_topology_revision, save_topology_template,
+};
+use crate::workspaces::CreateInstanceRequest;
+
+fn slice8_branch_node(store_id: &str) -> Value {
+    serde_json::json!({
+        "id": "branch-1",
+        "type": "branch-location",
+        "name": "Branch",
+        "store_profile_id": store_id,
+        "x": 0.0,
+        "y": 0.0,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn slice8_apply(
+    ctx: &crate::ctx::BridgeCtx<'_>,
+    token: &str,
+    creations: Vec<CreateInstanceRequest>,
+    updates: Vec<UpdateInstanceRequest>,
+    archives: Vec<String>,
+    nodes: Vec<Value>,
+    branch_id: Option<String>,
+    base_revision: u64,
+    request_id: &str,
+    change_note: Option<String>,
+) -> Result<crate::topology::commands::TopologyApplyResult, BridgeError> {
+    apply_topology_diff(
+        ctx,
+        token.to_owned(),
+        creations,
+        updates,
+        archives,
+        nodes,
+        vec![],
+        branch_id,
+        base_revision,
+        request_id.to_owned(),
+        None,
+        change_note,
+    )
+    .await
+}
+
+async fn slice8_writer(bridge: &crate::testing::TestBridge) -> String {
+    bridge
+        .token_granting(kasirmu_core::permissions::TOPOLOGY_WRITE)
+        .await
+}
+
+async fn slice8_auditor(bridge: &crate::testing::TestBridge) -> String {
+    bridge
+        .token_granting(kasirmu_core::permissions::AUDIT_VIEW)
+        .await
+}
+
+#[tokio::test]
+async fn slice8_probe_and_authorize_gates() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // Unknown session refuses everywhere, before any permission question.
+    assert!(matches!(
+        can_save_topology(&ctx, "ghost".into(), None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        authorize_topology_write(&ctx, "ghost", None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // audit:view is not topology:write — probe and authorize both deny.
+    assert!(matches!(
+        can_save_topology(&ctx, auditor.clone(), None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        authorize_topology_write(&ctx, &auditor, Some("branch-a")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Writer passes; authorize resolves the branch-scoped settings key.
+    assert!(
+        can_save_topology(&ctx, writer.clone(), Some("branch-a".into()))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        authorize_topology_write(&ctx, &writer, Some("branch-a"))
+            .await
+            .unwrap(),
+        format!("{TOPOLOGY_SETTING_KEY}/branch-a")
+    );
+    assert_eq!(
+        authorize_topology_write(&ctx, &writer, None).await.unwrap(),
+        TOPOLOGY_SETTING_KEY
+    );
+    // A branch id that would forge a key segment is refused.
+    assert!(matches!(
+        authorize_topology_write(&ctx, &writer, Some("a/b")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        authorize_topology_write(&ctx, &writer, Some("  ")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice8_template_crud_branch_isolation_and_refusals() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let branch = Some("branch-a".to_owned());
+
+    // Writes need topology:write; reads need only a session.
+    assert!(matches!(
+        save_topology_template(
+            &ctx,
+            auditor.clone(),
+            "Weekend".into(),
+            serde_json::json!({"nodes": []}),
+            branch.clone(),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_topology_template(&ctx, auditor.clone(), "Weekend".into(), branch.clone()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_topology_templates(&ctx, "ghost".into(), branch.clone()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Partial payloads are legitimate templates (no diagram gates here).
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Weekend Setup".into(),
+        serde_json::json!({"nodes": [{"id": "n1"}]}),
+        branch.clone(),
+    )
+    .await
+    .unwrap();
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "apple".into(),
+        serde_json::json!({"nodes": []}),
+        branch.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        list_topology_templates(&ctx, auditor.clone(), branch.clone())
+            .await
+            .unwrap(),
+        vec!["apple".to_owned(), "Weekend Setup".to_owned()],
+        "names list sorted for display"
+    );
+    assert_eq!(
+        load_topology_template(
+            &ctx,
+            auditor.clone(),
+            "Weekend Setup".into(),
+            branch.clone()
+        )
+        .await
+        .unwrap(),
+        Some(serde_json::json!({"nodes": [{"id": "n1"}]}))
+    );
+
+    // Overwrite replaces; another branch sees nothing of branch-a.
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "apple".into(),
+        serde_json::json!({"nodes": [{"id": "n2"}]}),
+        branch.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        load_topology_template(&ctx, writer.clone(), "apple".into(), branch.clone())
+            .await
+            .unwrap()
+            .unwrap()["nodes"][0]["id"],
+        "n2"
+    );
+    assert!(
+        list_topology_templates(&ctx, writer.clone(), Some("branch-b".into()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        load_topology_template(
+            &ctx,
+            writer.clone(),
+            "apple".into(),
+            Some("branch-b".into())
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+
+    // Name validation: blank / separator names refuse on every door.
+    for bad in ["", "  ", "a/b", "a\\b"] {
+        assert!(
+            matches!(
+                save_topology_template(
+                    &ctx,
+                    writer.clone(),
+                    bad.into(),
+                    serde_json::json!({}),
+                    branch.clone(),
+                )
+                .await,
+                Err(BridgeError::Invalid(_))
+            ),
+            "save must refuse template name {bad:?}"
+        );
+        assert!(matches!(
+            load_topology_template(&ctx, writer.clone(), bad.into(), branch.clone()).await,
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+    // Invalid branch refuses before the session is even resolved.
+    assert!(matches!(
+        load_topology_template(&ctx, "ghost".into(), "apple".into(), Some("a/b".into())).await,
+        Err(BridgeError::Invalid(_))
+    ));
+
+    // Delete: ghost is false, real is true, then it is gone.
+    assert!(
+        !delete_topology_template(&ctx, writer.clone(), "ghost".into(), branch.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        delete_topology_template(&ctx, writer.clone(), "apple".into(), branch.clone())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        list_topology_templates(&ctx, writer.clone(), branch)
+            .await
+            .unwrap(),
+        vec!["Weekend Setup".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn slice8_load_topology_refusals_corrupt_and_legacy() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    assert!(matches!(
+        load_topology(&ctx, "ghost".into(), None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        load_topology(&ctx, writer.clone(), Some("a/b".into())).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    // Nothing saved yet: None, scoped or not.
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        load_topology(&ctx, writer.clone(), Some("branch-a".into()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Legacy unscoped diagram naming branch-a: branch-a may read it,
+    // branch-b must not (no cross-branch leak), unscoped reads it raw.
+    let legacy = crate::topology::semantics::topology_envelope_json(
+        &[slice8_branch_node("branch-a")],
+        &[],
+        7,
+        &[],
+    )
+    .unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, &legacy).unwrap();
+    }
+    let seen = load_topology(&ctx, writer.clone(), Some("branch-a".into()))
+        .await
+        .unwrap()
+        .expect("matching branch reads the legacy diagram");
+    assert_eq!(seen["revision"], 7);
+    assert!(
+        load_topology(&ctx, writer.clone(), Some("branch-b".into()))
+            .await
+            .unwrap()
+            .is_none(),
+        "ambiguous legacy geometry is never leaked into another branch"
+    );
+
+    // Corrupt stored JSON is an Internal error, not a silent None.
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(
+            &conn,
+            &format!("{TOPOLOGY_SETTING_KEY}/branch-c"),
+            "{not json",
+        )
+        .unwrap();
+        // Envelope whose node lacks the id the editor keys by: load refuses.
+        let bad_shape = crate::topology::semantics::topology_envelope_json(
+            &[serde_json::json!({"type": "branch-location"})],
+            &[],
+            1,
+            &[],
+        )
+        .unwrap();
+        kasirmu_core::Settings::set(
+            &conn,
+            &format!("{TOPOLOGY_SETTING_KEY}/branch-d"),
+            &bad_shape,
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        load_topology(&ctx, writer.clone(), Some("branch-c".into())).await,
+        Err(BridgeError::Internal(_))
+    ));
+    assert!(matches!(
+        load_topology(&ctx, writer.clone(), Some("branch-d".into())).await,
+        Err(BridgeError::Internal(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice8_apply_success_and_revision_doors() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    let first = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice8-req-1",
+        Some("  opened the register  ".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision, 1);
+
+    // The committed diagram loads back through the read door.
+    let loaded = load_topology(&ctx, auditor.clone(), None)
+        .await
+        .unwrap()
+        .expect("applied diagram is loadable");
+    assert_eq!(loaded["revision"], 1);
+    assert_eq!(loaded["nodes"][0]["store_profile_id"], "default");
+
+    // History reads ride audit:view; the writer alone is denied.
+    assert!(matches!(
+        list_topology_revisions(&ctx, writer.clone(), None, None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        load_topology_revision(&ctx, writer.clone(), None, 1).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_topology_revisions(&ctx, "ghost".into(), None, None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    let history = list_topology_revisions(&ctx, auditor.clone(), None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 1, "limit 0 clamps to 1, not to empty");
+    assert_eq!(history[0].revision, 1);
+    assert_eq!(
+        history[0].change_note, "opened the register",
+        "note is trimmed"
+    );
+    assert!(history[0].restorable);
+    assert!(!history[0].pinned);
+
+    let graph = load_topology_revision(&ctx, auditor.clone(), None, 1)
+        .await
+        .unwrap();
+    assert_eq!(graph.status, "restorable");
+    assert_eq!(graph.change_note, "opened the register");
+    assert!(graph.diagram.is_some());
+    assert!(graph.contract_schema_version.is_some());
+
+    // Unknown revision answers not-found, not an error.
+    let missing = load_topology_revision(&ctx, auditor.clone(), None, 99)
+        .await
+        .unwrap();
+    assert_eq!(missing.status, "not-found");
+    assert!(missing.diagram.is_none());
+
+    // Pinning rides topology:write; the auditor is denied, ghost is
+    // not-found, the real row flips and history reflects it.
+    assert!(matches!(
+        pin_topology_revision(&ctx, auditor.clone(), None, 1, true).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let ghost_pin = pin_topology_revision(&ctx, writer.clone(), None, 99, true)
+        .await
+        .unwrap();
+    assert_eq!(ghost_pin.status, "not-found");
+    assert!(!ghost_pin.restorable);
+    let pinned = pin_topology_revision(&ctx, writer.clone(), None, 1, true)
+        .await
+        .unwrap();
+    assert_eq!(pinned.status, "updated");
+    assert!(pinned.pinned && pinned.restorable && !pinned.pruned_by_next_sweep);
+    assert!(
+        list_topology_revisions(&ctx, auditor.clone(), None, None)
+            .await
+            .unwrap()[0]
+            .pinned
+    );
+    let unpinned = pin_topology_revision(&ctx, writer.clone(), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(unpinned.status, "updated");
+    assert!(!unpinned.pinned);
+
+    // A deflated row keeps its record; a corrupt envelope is Internal.
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = '{bad' WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        load_topology_revision(&ctx, auditor.clone(), None, 1).await,
+        Err(BridgeError::Internal(_))
+    ));
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE topology_revisions SET diagram = NULL WHERE branch_id = '' AND revision = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let deflated = load_topology_revision(&ctx, auditor.clone(), None, 1)
+        .await
+        .unwrap();
+    assert_eq!(deflated.status, "deflated");
+    assert_eq!(deflated.change_note, "opened the register");
+    assert!(deflated.diagram.is_none());
+    assert!(deflated.contract_schema_version.is_none());
+}
+
+#[tokio::test]
+async fn slice8_apply_refusals_before_mutation() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    // Over-long change note refuses first, even for a ghost session.
+    let err = slice8_apply(
+        &ctx,
+        "ghost",
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice8-note",
+        Some("x".repeat(501)),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { ref code, .. }
+            if code == "topology-change-note-too-long"),
+        "got {err:?}"
+    );
+
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            "ghost",
+            vec![],
+            vec![],
+            vec![],
+            nodes.clone(),
+            None,
+            0,
+            "r1",
+            None
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // audit:view cannot Apply.
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            &auditor,
+            vec![],
+            vec![],
+            vec![],
+            nodes.clone(),
+            None,
+            0,
+            "r2",
+            None
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Invalid branch / request ids refuse as Invalid.
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            &writer,
+            vec![],
+            vec![],
+            vec![],
+            nodes.clone(),
+            Some("a/b".into()),
+            0,
+            "r3",
+            None,
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            &writer,
+            vec![],
+            vec![],
+            vec![],
+            nodes.clone(),
+            None,
+            0,
+            "a/b",
+            None
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+    // Branch parameter disagreeing with the diagram's Branch Location.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        Some("other-branch".into()),
+        0,
+        "r4",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { ref code, .. }
+            if code == "branch-id-mismatch"),
+        "got {err:?}"
+    );
+    // Creation compiled to a different store than the Branch Location.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![CreateInstanceRequest {
+            id: "slice8-ws".into(),
+            type_key: "admin".into(),
+            store_id: "elsewhere".into(),
+            name: "Admin".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        }],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        0,
+        "r5",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { ref code, .. }
+            if code == "workspace-store-mismatch"),
+        "got {err:?}"
+    );
+
+    // None of the refusals committed a diagram or a revision.
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_topology_revisions(&ctx, auditor.clone(), None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn slice8_apply_replay_conflict_and_workspace_crud() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    // Create + update + archive ride one Apply.
+    let first = slice8_apply(
+        &ctx,
+        &writer,
+        vec![CreateInstanceRequest {
+            id: "slice8-admin".into(),
+            type_key: "admin".into(),
+            store_id: "default".into(),
+            name: "Slice Admin".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        }],
+        vec![UpdateInstanceRequest {
+            id: "default-admin".into(),
+            name: "Renamed Admin".into(),
+            purpose_key: None,
+        }],
+        vec!["default-kds".into()],
+        nodes.clone(),
+        None,
+        0,
+        "slice8-crud-1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision, 1);
+    {
+        let store = bridge.db_manager().open_store("default").unwrap();
+        let db = store.lock().unwrap();
+        let row = |id: &str| -> (String, String) {
+            db.query_row(
+                "SELECT name, status FROM workspace_instances WHERE id = ?1",
+                rusqlite::params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(row("slice8-admin").0, "Slice Admin");
+        assert_eq!(row("default-admin").0, "Renamed Admin");
+        assert_eq!(row("default-kds").1, "archived");
+    }
+
+    // Exact replay of the same request id + payload returns revision 1
+    // without re-running the CRUD (the create would now collide).
+    let replay = slice8_apply(
+        &ctx,
+        &writer,
+        vec![CreateInstanceRequest {
+            id: "slice8-admin".into(),
+            type_key: "admin".into(),
+            store_id: "default".into(),
+            name: "Slice Admin".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        }],
+        vec![UpdateInstanceRequest {
+            id: "default-admin".into(),
+            name: "Renamed Admin".into(),
+            purpose_key: None,
+        }],
+        vec!["default-kds".into()],
+        nodes.clone(),
+        None,
+        0,
+        "slice8-crud-1",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.revision, 1);
+
+    // Same request id, different payload: refused as a reused id.
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            &writer,
+            vec![],
+            vec![],
+            vec![],
+            vec![slice8_branch_node("default")],
+            None,
+            1,
+            "slice8-crud-1",
+            None,
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+
+    // Fresh request id on a stale base revision: revision conflict.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "slice8-stale",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::TopologyValidation { ref code, .. }
+            if code == "topology-revision-conflict"),
+        "got {err:?}"
+    );
+
+    // A second Apply on the current base advances to revision 2.
+    let second = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        1,
+        "slice8-crud-2",
+        Some("second deploy".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.revision, 2);
+}
