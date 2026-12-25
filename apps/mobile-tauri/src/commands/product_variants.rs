@@ -179,9 +179,9 @@ pub async fn create_product_variant_scoped(
 /// Refused 2026-09-16 on the same ground as
 /// [`create_product_variant_scoped`]: the gate matches (`PRODUCTS_UPDATE`), the
 /// body is otherwise statement-identical, and the one delta is the log text —
-/// `"product variant updated"` here (`:188`) against
+/// `"product variant updated"` here (`:237`) against
 /// `"product variant updated (scoped)"` in the twin
-/// (`crates/kasirmu-bridge/src/product_variants.rs:386`). §4 pins log text
+/// (`crates/kasirmu-bridge/src/product_variants.rs:379`). §4 pins log text
 /// byte-identical.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
