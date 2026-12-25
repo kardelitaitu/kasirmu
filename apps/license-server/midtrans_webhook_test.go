@@ -90,6 +90,7 @@ func TestMidtransWebhook_MintSettledCharge(t *testing.T) {
 	restore := stubReceiptEmail(t, &emailedKey)
 	defer restore()
 
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-001", "plus", "year", "", "1490000", "midbuyer@example.com")
 	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_001", "OZ-PLUS-1755-001",
 		"sub_mt_001", "settlement", "200", "1490000", "plus", "midbuyer@example.com")
 	rec := serveMidtrans(t, se, body)
@@ -138,7 +139,8 @@ func TestMidtransWebhook_MintSettledCharge(t *testing.T) {
 		t.Errorf("minted plus subscription should expire ~+1y, got %v (diff %v)", expiry, diff)
 	}
 
-	// The tenant was created by the webhook from custom_field2.
+	// The tenant is the register-first checkout tenant the intent names
+	// (seeded with the intent, as the Snap endpoint would have).
 	tenant, err := app.FindFirstRecordByData("tenants", "email", "midbuyer@example.com")
 	if err != nil {
 		t.Fatalf("webhook-created tenant not found: %v", err)
@@ -159,6 +161,7 @@ func TestMidtransWebhook_TierAmountCrossCheck(t *testing.T) {
 	defer app.Cleanup()
 
 	// custom_field1 says premium, but 1490000 maps to plus:year.
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-XC1", "plus", "year", "", "1490000", "tamper@example.com")
 	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_xc01", "OZ-PLUS-1755-XC1",
 		"sub_mt_xc01", "settlement", "200", "1490000", "premium", "tamper@example.com")
 	rec := serveMidtrans(t, se, body)
@@ -202,6 +205,7 @@ func TestMidtransWebhook_DuplicateReplay(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-DUP", "plus", "year", "", "1490000", "dup@example.com")
 	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_dup01", "OZ-PLUS-1755-DUP",
 		"sub_mt_dup01", "settlement", "200", "1490000", "plus", "dup@example.com")
 
@@ -238,6 +242,7 @@ func TestMidtransWebhook_RenewalRefreshesSameKey(t *testing.T) {
 	defer restore()
 
 	// ── First charge ──
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-RN1", "plus", "year", "", "1490000", "renew@example.com")
 	rec1 := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_rn01",
 		"OZ-PLUS-1755-RN1", "sub_mt_rn01", "settlement", "200", "1490000", "plus", "renew@example.com"))
 	if rec1.Code != http.StatusOK {
@@ -298,6 +303,7 @@ func TestMidtransWebhook_FailedChargeGrace(t *testing.T) {
 	defer app.Cleanup()
 
 	// Provision first, then a cancel notification on the same subscription.
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-GR1", "plus", "year", "", "1490000", "grace@example.com")
 	rec1 := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_gr01",
 		"OZ-PLUS-1755-GR1", "sub_mt_gr01", "settlement", "200", "1490000", "plus", "grace@example.com"))
 	if rec1.Code != http.StatusOK {
@@ -443,10 +449,10 @@ func midtransSignedBodyPeriod(serverKey, transactionID, orderID, subscriptionID,
 	return strings.Replace(body, "\n}", fmt.Sprintf(",\n  \"custom_field3\": %q\n}", period), 1)
 }
 
-// TestMidtransWebhook_PeriodCrossCheck rejects a renewal whose
-// checkout-embedded period disagrees with the price-map period — a tampered
+// TestMidtransWebhook_PeriodCrossCheck rejects a charge whose
+// checkout-embedded period disagrees with the intent period — a tampered
 // custom_field3 must not drift the expiry cadence (monthly amount charged
-// as yearly, or vice versa). The fixed IDR amount stays authoritative.
+// as yearly, or vice versa). The checkout intent stays authoritative.
 func TestMidtransWebhook_PeriodCrossCheck(t *testing.T) {
 	resetMidtransDedup()
 	resetRateLimiters()
@@ -454,9 +460,10 @@ func TestMidtransWebhook_PeriodCrossCheck(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	// 1490000 maps to plus:year, but custom_field3 claims a monthly
+	// The intent is plus:year, but custom_field3 claims a monthly
 	// cadence — a forged period must not let midtransChargeExpiry extend
 	// by a month instead of a year.
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-PD1", "plus", "year", "", "1490000", "period@example.com")
 	body := midtransSignedBodyPeriod("test-midtrans-server-key", "txn_mt_pd01", "OZ-PLUS-1755-PD1",
 		"sub_mt_pd01", "settlement", "200", "1490000", "plus", "period@example.com", "month")
 	rec := serveMidtrans(t, se, body)
@@ -468,7 +475,8 @@ func TestMidtransWebhook_PeriodCrossCheck(t *testing.T) {
 	}
 
 	// The website's monthly/yearly vocabulary is accepted for the matching
-	// period — 149000 maps to plus:month, and "monthly" normalizes to it.
+	// period — the intent is plus:month, and "monthly" normalizes to it.
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-PD2", "plus", "month", "", "149000", "period@example.com")
 	body2 := midtransSignedBodyPeriod("test-midtrans-server-key", "txn_mt_pd02", "OZ-PLUS-1755-PD2",
 		"sub_mt_pd02", "settlement", "200", "149000", "plus", "period@example.com", "monthly")
 	rec2 := serveMidtrans(t, se, body2)
@@ -527,6 +535,7 @@ func TestMidtransWebhook_BundleMintAndRenew(t *testing.T) {
 	defer restore()
 
 	// ── First charge at the bundle price, custom_field4 labels it ──
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-BND1", "plus", "year", "restaurant_starter", "1740000", "bundlebuyer@example.com")
 	rec1 := serveMidtrans(t, se, midtransSignedBodyBundle("test-midtrans-server-key", "txn_mt_bnd01",
 		"OZ-PLUS-1755-BND1", "sub_mt_bnd01", "settlement", "200", "1740000", "plus", "bundlebuyer@example.com", "restaurant_starter"))
 	if rec1.Code != http.StatusOK {
@@ -580,8 +589,8 @@ func TestMidtransWebhook_BundleMintAndRenew(t *testing.T) {
 	}
 }
 
-// TestMidtransWebhook_BundleTamperRejected pays the PLAIN plus amount but
-// claims a bundle in custom_field4 — the fixed price is authoritative, so
+// TestMidtransWebhook_BundleTamperRejected pays for a PLAIN plus intent
+// but claims a bundle in custom_field4 — the intent is authoritative, so
 // the charge is rejected and no key is minted.
 func TestMidtransWebhook_BundleTamperRejected(t *testing.T) {
 	resetMidtransDedup()
@@ -591,6 +600,7 @@ func TestMidtransWebhook_BundleTamperRejected(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-TMP", "plus", "year", "", "1490000", "tamper@example.com")
 	body := midtransSignedBodyBundle("test-midtrans-server-key", "txn_mt_tmp01",
 		"OZ-PLUS-1755-TMP", "sub_mt_tmp01", "settlement", "200", "1490000", "plus", "tamper@example.com", "restaurant_starter")
 	rec := serveMidtrans(t, se, body)
@@ -800,6 +810,7 @@ func TestMidtransWebhook_FailedProvisioningDoesNotBurnTransactionID(t *testing.T
 
 	// custom_field1 says premium but 1490000 maps to plus:year, so
 	// provisioning fails deterministically.
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-RTY", "plus", "year", "", "1490000", "retry@example.com")
 	body := midtransSignedBody("test-midtrans-server-key", "txn_mt_retry01", "OZ-PLUS-1755-RTY",
 		"sub_mt_retry01", "settlement", "200", "1490000", "premium", "retry@example.com")
 

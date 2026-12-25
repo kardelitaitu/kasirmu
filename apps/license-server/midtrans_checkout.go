@@ -5,10 +5,12 @@ package main
 // /api/v1/midtrans/snap (session-authed, register-first) to build a Snap
 // charge for a tier + billing period; the endpoint returns the snap token
 // the page hands to Snap.js. The tier's fixed IDR gross_amount comes from
-// MIDTRANS_PRICE_TIERS — the SAME map the webhook cross-checks — so a
-// tampered client amount can't mint a higher tier. The buyer email is the
-// session tenant's, embedded in custom_field2, which the webhook reads to
-// upsert the tenant (mirroring Paddle's customData.email).
+// MIDTRANS_PRICE_TIERS, so a tampered client amount can't mint a higher
+// tier. Before calling Snap the endpoint persists a checkout-intent
+// record (tier/period/bundle/amount/tenant keyed by order_id, G4#2) —
+// that record, not the amount, is what the webhook provisions from. The
+// buyer email is the session tenant's, embedded in custom_field2 as an
+// echo the webhook cross-checks against the intent tenant.
 //
 // Env vars:
 //
@@ -261,6 +263,16 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		orderID := midtransOrderID(tier)
+		// G4#2: persist the checkout intent BEFORE Snap. If this fails,
+		// refuse the checkout — a payable order without an intent is an
+		// order the webhook will fail safe on, i.e. a buyer who paid
+		// and got no licence.
+		if err := createMidtransCheckoutIntent(app, orderID, tenant.Id, tier, period, bundle, amount); err != nil {
+			log.Printf("midtrans snap: checkout intent persistence failed for tenant %q order %s: %v", tenant.GetString("email"), orderID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "checkout could not be recorded",
+			})
+		}
 		result, err := createMidtransSnap(midtransSnapCharge{
 			OrderID:     orderID,
 			GrossAmount: amount,

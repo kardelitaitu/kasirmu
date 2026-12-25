@@ -330,6 +330,10 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		if err := ensureFeatureGrantsField(app); err != nil {
 			return err
 		}
+		// G4#2: Midtrans checkout-intent collection (prod boot mirror).
+		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
+			return err
+		}
 
 		se.Router.POST("/api/v1/license/activate", handleActivate(app))
 		// LSE-11 phase A: recovery-code endpoint — mirror production boot.

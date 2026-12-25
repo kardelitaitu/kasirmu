@@ -310,6 +310,14 @@ func main() {
 		if err := ensureTenantMachinesHardwareFingerprint(app); err != nil {
 			return err
 		}
+		// G4#2: Midtrans checkout-intent records. Created programmatically
+		// (see midtrans_checkout_intent.go) so fresh and existing volumes
+		// take the same path; the Snap checkout refuses to charge without
+		// persisting an intent, and the webhook refuses to mint without
+		// one, so a missing collection must fail boot, not first sale.
+		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
+			return err
+		}
 		// Admin identity precondition (admin registration squat guard):
 		// createTenant now refuses self-signup for the admin email on
 		// every registration path, so the admin tenants row is a hard
