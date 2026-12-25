@@ -43,7 +43,7 @@ const { labels, descriptions, carouselLabel } = Astro.props;
     role="group"
     aria-roledescription="carousel"
     aria-label={carouselLabel}
-    class="relative w-full max-w-[1280px] overflow-hidden rounded-2xl shadow-2xl shadow-black/30"
+    class="hero-stage relative w-full max-w-[1280px] overflow-hidden rounded-2xl shadow-2xl shadow-black/30"
     style="aspect-ratio: 1280 / 720;"
   >
     <!-- Continuous horizontal track: all slides sit side-by-side and glide horizontally -->
@@ -57,7 +57,7 @@ const { labels, descriptions, carouselLabel } = Astro.props;
           {/* Mockup is decorative for SR: its fake menu/order text flooded the
               accessibility tree while the slide description (aria-label on a
               generic div) was ignored. Description now names the slide group. */}
-          <div aria-hidden="true" class="h-full w-full">
+          <div aria-hidden="true" class="hero-mockup-scale h-full w-full">
           <SlideWindow title={`kasir.mu — ${labels[id]}`}>
             {id === 'restaurant' && <RestaurantMockup />}
             {id === 'retail' && <RetailMockup />}
@@ -92,3 +92,22 @@ const { labels, descriptions, carouselLabel } = Astro.props;
 
   initHeroCarousels();
 </script>
+
+<style>
+  /* The mockups are fixed-px app UIs designed at 768x432. Below that
+     stage width they used to render at desktop density and the window
+     clipped the right third of every slide (measured at 390px: order
+     panel and prices cut off). Scale the whole mockup to fit, like a
+     screenshot thumbnail; at/above 768px nothing changes. */
+  .hero-stage {
+    container-type: inline-size;
+  }
+  @container (max-width: 767px) {
+    .hero-mockup-scale {
+      width: 768px;
+      height: 432px;
+      transform-origin: top left;
+      transform: scale(tan(atan2(100cqw, 768px)));
+    }
+  }
+</style>

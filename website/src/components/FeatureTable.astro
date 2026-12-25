@@ -53,10 +53,26 @@ interface Props {
   rows: FeatureRow[];
   /** The full tiers, not just their names: header and price row both read prices. */
   columns: PricingTier[];
+  /** Alt-region catalogue, same order: money follows the charged region. */
+  columnsAlt: PricingTier[];
 }
 
-const { rows, columns } = Astro.props;
+const { rows, columns, columnsAlt } = Astro.props;
 const locale = Astro.currentLocale ?? 'en';
+const localeRegion = locale === 'id' ? 'id' : 'global';
+const altRegion = localeRegion === 'id' ? 'global' : 'id';
+// Dual-render classes, same mechanism as PricingGrid's card prices:
+// html[data-region] is set pre-paint, so first paint is already the
+// charged region's money with no hydration swap.
+const localeMoneyClass =
+  localeRegion === 'id'
+    ? 'whitespace-nowrap [[data-region=global]_&]:hidden'
+    : 'whitespace-nowrap [[data-region=id]_&]:hidden';
+const altMoneyClass =
+  localeRegion === 'id'
+    ? 'hidden whitespace-nowrap [[data-region=global]_&]:inline'
+    : 'hidden whitespace-nowrap [[data-region=id]_&]:inline';
+const paired = columns.map((c, i) => ({ c, alt: columnsAlt[i] }));
 const comparisonLabel = t(locale, 'pricingPage.comparison');
 // Tiers with a real price id: the two-month note is a yearly-billing statement
 // and telling it is simply false for the free-forever and quote-only tiers.
@@ -86,7 +102,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
             {t(locale, 'pricingPage.feature')}
           </th>
           {
-            columns.map((c) => (
+            paired.map(({ c, alt }) => (
               <th
                 scope="col"
                 class:list={[
@@ -99,7 +115,14 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
                     already carries that badge. */}
                 <span class="block text-base font-bold text-ink">{c.name}</span>
                 <span class="mt-0.5 block text-xs font-normal text-muted">
-                  {c.prices.yearly.price}
+                  {c.tierKey === 'enterprise' ? (
+                    c.prices.yearly.price
+                  ) : (
+                    <>
+                      <span data-money={localeRegion} class={localeMoneyClass}>{c.prices.yearly.price}</span>
+                      <span data-money={altRegion} class={altMoneyClass}>{alt.prices.yearly.price}</span>
+                    </>
+                  )}
                   {c.prices.yearly.period && ` ${c.prices.yearly.period}`}
                 </span>
               </th>
@@ -164,18 +187,38 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
             {t(locale, 'pricingPage.planPricing')}
           </th>
           {
-            columns.map((c) => (
+            paired.map(({ c, alt }) => (
               <td class:list={['px-5 py-5 align-top', c.highlight ? 'bg-plan-tint' : '']}>
                 <span class="block font-semibold text-ink">
-                  {c.prices.monthly.price}
+                  {c.tierKey === 'enterprise' ? (
+                    c.prices.monthly.price
+                  ) : (
+                    <>
+                      <span data-money={localeRegion} class={localeMoneyClass}>{c.prices.monthly.price}</span>
+                      <span data-money={altRegion} class={altMoneyClass}>{alt.prices.monthly.price}</span>
+                    </>
+                  )}
                   {c.prices.monthly.period && (
                     <span class="text-xs font-normal text-muted"> {c.prices.monthly.period}</span>
                   )}
                 </span>
                 <span class="mt-1 block text-xs text-muted">
-                  {c.currency}
-                  {BILLED_TIERS.has(c.tierKey) &&
-                    ` · ${c.prices.yearly.price}${c.prices.yearly.period} · ${t(locale, 'pricingPage.twoMonthsFree')}`}
+                  {c.tierKey === 'enterprise' ? (
+                    c.currency
+                  ) : (
+                    <>
+                      <span data-money={localeRegion} class={localeMoneyClass}>
+                        {c.currency}
+                        {BILLED_TIERS.has(c.tierKey) &&
+                          ` · ${c.prices.yearly.price}${c.prices.yearly.period} · ${t(locale, 'pricingPage.twoMonthsFree')}`}
+                      </span>
+                      <span data-money={altRegion} class={altMoneyClass}>
+                        {alt.currency}
+                        {BILLED_TIERS.has(c.tierKey) &&
+                          ` · ${alt.prices.yearly.price}${c.prices.yearly.period} · ${t(locale, 'pricingPage.twoMonthsFree')}`}
+                      </span>
+                    </>
+                  )}
                 </span>
               </td>
             ))

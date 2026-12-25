@@ -17,6 +17,13 @@ test.describe('pricing', () => {
     await expect(page.locator('#plus').getByText('Rp 490.000')).toBeVisible();
     await expect(page.locator('#plus').getByText('$49.90')).toBeHidden();
     await expect(page.locator('#pro').getByText('Rp 990.000')).toBeVisible();
+
+    // The comparison table follows the charged region too — it used to
+    // keep locale money, advertising USD under Rp cards.
+    const table = page.locator('table');
+    await expect(table.getByText('Rp 490.000 /year')).toBeVisible();
+    await expect(table.getByText('$49.90 /year')).toBeHidden();
+    await expect(table.getByText('Rp 49.000')).toBeVisible();
   });
 
   test('bundle toggle swaps the Plus price and checkout bundle', async ({ page }) => {

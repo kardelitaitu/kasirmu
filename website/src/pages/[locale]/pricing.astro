@@ -84,7 +84,7 @@ const faq = (dict(locale).pricingPage as { faq: { q: string; a: string }[] }).fa
     </div>
 
     <div class="mt-16">
-      <FeatureTable rows={rows} columns={pricing} />
+      <FeatureTable rows={rows} columns={pricing} columnsAlt={locale === 'id' ? enPricing : idPricing} />
     </div>
 
     <div class="mx-auto mt-16 max-w-3xl">
