@@ -816,6 +816,66 @@ async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
     );
 }
 
+/// CRL fetch error: the status verdict stands, but a failed CRL
+/// download must not restamp the TTL window — restamping would
+/// suppress the revocation list for a full poll interval after a
+/// transient network failure, exactly when a revocation may be
+/// waiting. Cache and stamp stay as seeded, so the next tick
+/// polls again.
+#[tokio::test]
+async fn licence_ride_along_crl_fetch_error_restamps_nothing() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let stale = "2026-01-01T00:00:00+00:00";
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::CRL_CHECKED_AT, stale).unwrap();
+        Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+        Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Err(kasirmu_core::CoreError::Internal(
+            "crl download failed".into(),
+        ))],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some(stale),
+        "a failed CRL fetch must not restamp: the poll stays due"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "a failed CRL fetch leaves the cached list alone"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "the active status verdict stands"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "active", "the subscription row is untouched");
+}
+
 // ── CRL changed payload (fixture-signed, test-only key) ───────
 //
 // The unchanged-payload restamp above never reaches signature
