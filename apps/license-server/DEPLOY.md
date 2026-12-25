@@ -5,7 +5,7 @@
      REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.
      REPAIRED — §7.2, the wrangler cite: `LICENSE_API_URL` is bound at `website/wrangler.toml:67`; :31 is inside the routes comment block.
      VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:102` and never queues a message.
-     VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:436`), so the alias is deliberate and was left alone.
+     VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:583-584`), so the alias is deliberate and was left alone.
      VERIFIED — the healthcheck tuning names this file tells operators NOT to set are read by the shell (`max_smtp_fails="${OZ_HEALTH_SMTP_MAX_FAILS:-3}"` at `apps/unified/healthcheck.sh:62`, and the Paddle counterpart at `:100`), which is why their absence from the Go service is correct and not a gap.
      NOT RE-MEASURED — no licence-server deploy was run, so the map values are checked against the pricing content and the tier table, not against a live Midtrans charge. -->
 
