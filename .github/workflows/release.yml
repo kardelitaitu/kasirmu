@@ -769,6 +769,15 @@ jobs:
           else
             cargo build -p kasirmu-cli --release --locked
           fi
+      - name: Smoke-test the built binary
+        env:
+          BIN_PATH: ${{ matrix.bin }}
+        run: |
+          # A binary that cannot execute is not a release artifact: a broken
+          # universal lipo, a missing shared library, or a mis-set target dir
+          # would otherwise be archived and published with a valid checksum.
+          "$BIN_PATH" --version
+          "$BIN_PATH" --help > /dev/null
       - name: Package the archive
         env:
           ARCHIVE_EXT: ${{ matrix.archive }}
