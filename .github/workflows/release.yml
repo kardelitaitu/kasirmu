@@ -794,7 +794,17 @@ jobs:
             ZIP_OUT="$PWD/$NAME.zip"
             STAGE="$(mktemp -d)"
             cp "$BIN_PATH" "$STAGE/"
-            ( cd "$STAGE" && 7z a "$ZIP_OUT" "$(basename "$BIN_PATH")" )
+            # Git-bash on Windows hands MSYS paths (`/d/a/...`, `/tmp/...`) to
+            # native 7z.exe, which reads `/d` as a directory on the CURRENT
+            # drive — the archive lands somewhere unexpected and the checksum
+            # step then fails on a missing file. cygpath exists only under
+            # Git-bash/MSYS, so macOS/Linux keep the POSIX path.
+            if command -v cygpath >/dev/null 2>&1; then
+              ZIP_ARG="$(cygpath -w "$ZIP_OUT")"
+            else
+              ZIP_ARG="$ZIP_OUT"
+            fi
+            ( cd "$STAGE" && 7z a "$ZIP_ARG" "$(basename "$BIN_PATH")" )
             rm -rf "$STAGE"
             ARCHIVE="$NAME.zip"
           else
