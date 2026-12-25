@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 889,
+ "count": 904,
  "docs": [
   {
    "path": "docs/README.md",
@@ -135,7 +135,7 @@
    "path": "docs/decisions/2026-01-15-module-system-design.md",
    "class": "claims",
    "title": "ADR #1: Module System Design",
-   "lines": 218,
+   "lines": 204,
    "headings": [
     "ADR #1: Module System Design",
     "Context",
@@ -144,7 +144,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-01-15"
   },
   {
    "path": "docs/decisions/2026-02-01-event-bus-design.md",
@@ -380,7 +380,7 @@
    "path": "docs/decisions/2026-07-18-shadow-banding-css-dither.md",
    "class": "claims",
    "title": "ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering",
-   "lines": 258,
+   "lines": 243,
    "headings": [
     "ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering",
     "Context",
@@ -390,7 +390,7 @@
     "Implementation Plan",
     "Related Files"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-18"
   },
   {
    "path": "docs/decisions/2026-07-19-payment-capture-ordering.md",
@@ -526,7 +526,7 @@
    "path": "docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md",
    "class": "claims",
    "title": "ADR #21: Sync Conflict Resolution Strategy",
-   "lines": 731,
+   "lines": 721,
    "headings": [
     "ADR #21: Sync Conflict Resolution Strategy",
     "Context",
@@ -553,7 +553,7 @@
     "The tablet's conflict commands use a bounded client too (COR-31 residual, fixed 2026-10-04)",
     "The desktop conflict commands are bounded too, closing COR-31's last known sweep site (fixed 2026-10-04)"
    ],
-   "audited": "2026-08-08"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-20-voice-controlled-checkout-research.md",
@@ -629,14 +629,14 @@
    "path": "docs/decisions/2026-08-03-panic-policy.md",
    "class": "claims",
    "title": "ADR #33: Panic Policy & Production unwrap/expect Enforcement",
-   "lines": 262,
+   "lines": 252,
    "headings": [
     "ADR #33: Panic Policy & Production unwrap/expect Enforcement",
     "Context",
     "Decision",
     "Status"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-03"
   },
   {
    "path": "docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
@@ -762,7 +762,7 @@
    "path": "docs/decisions/2026-08-09-sync-plan-gating.md",
    "class": "claims",
    "title": "ADR: Gate cloud sync behind a paid plan",
-   "lines": 121,
+   "lines": 114,
    "headings": [
     "ADR: Gate cloud sync behind a paid plan",
     "Problem",
@@ -772,7 +772,7 @@
     "Follow-ups",
     "Completed follow-up: Stripe subscription webhook wiring"
    ],
-   "audited": "2026-10-11",
+   "audited": "2026-08-09",
    "token": "plan"
   },
   {
@@ -900,7 +900,7 @@
    "path": "docs/decisions/2026-08-09-topology-phase9-stock-routing.md",
    "class": "claims",
    "title": "ADR: Topology Phase 9 — Stock Routing Consumer",
-   "lines": 44,
+   "lines": 37,
    "headings": [
     "ADR: Topology Phase 9 — Stock Routing Consumer",
     "Problem",
@@ -908,7 +908,7 @@
     "Deliberate limitation",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md",
@@ -931,7 +931,7 @@
    "path": "docs/decisions/2026-08-11-adr36-retail-product-attributes.md",
    "class": "claims",
    "title": "ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns",
-   "lines": 362,
+   "lines": 354,
    "headings": [
     "ADR #36: Retail POS Product Attributes — Cost, Brand, Rack, Notes + Configurable Columns",
     "Context",
@@ -943,7 +943,7 @@
     "An attribute that cannot be READ is not an attribute that was never set (appended 2026-10-04)",
     "The sweep that closed the family, and the one that mattered most (2026-10-04, 9c2c8dddf)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-11"
   },
   {
    "path": "docs/decisions/2026-08-11-adr37-product-popularity-index.md",
@@ -1059,7 +1059,7 @@
    "path": "docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
    "class": "claims",
    "title": "ADR #45: Topology Semantic Contract v2",
-   "lines": 1248,
+   "lines": 1240,
    "headings": [
     "ADR #45: Topology Semantic Contract v2",
     "Context",
@@ -1076,7 +1076,7 @@
     "Third whole-suite sweep (2026-09-02, closing rounds 38–43)",
     "Related decisions"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-02"
   },
   {
    "path": "docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md",
@@ -1181,7 +1181,7 @@
    "path": "docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md",
    "class": "claims",
    "title": "ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials",
-   "lines": 176,
+   "lines": 168,
    "headings": [
     "ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials",
     "Context",
@@ -1192,7 +1192,7 @@
     "Amendment — the delta ledger, decision review 2026-09-12",
     "Amendment — COR-17/30, the cloud-export credential fields are sealed (2026-10-04)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-12"
   },
   {
    "path": "docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md",
@@ -1286,7 +1286,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1396,
+   "lines": 1388,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -1297,7 +1297,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "audited": "2026-09-22"
+   "audited": "2026-09-21"
   },
   {
    "path": "docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md",
@@ -1335,7 +1335,7 @@
    "path": "docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md",
    "class": "claims",
    "title": "ADR-61: Architecture Boundary Rule Tiers",
-   "lines": 169,
+   "lines": 156,
    "headings": [
     "ADR-61: Architecture Boundary Rule Tiers",
     "Context",
@@ -1343,7 +1343,7 @@
     "Consequences",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-28"
   },
   {
    "path": "docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md",
@@ -1752,7 +1752,7 @@
    "path": "docs/guides/developer/dev-checklist.md",
    "class": "claims",
    "title": "Development Checklist — kasir.mu Desktop",
-   "lines": 193,
+   "lines": 192,
    "headings": [
     "Development Checklist — kasir.mu Desktop",
     "1. First-Run Bootstrap Flow",
@@ -1777,7 +1777,7 @@
     "- Rate limiter locks after 3 failed attempts",
     "- Session creates and workspace selection works"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/developer/plugin-guide.md",
@@ -1804,7 +1804,7 @@
    "path": "docs/guides/developer/server_performance_analysis.md",
    "class": "claims",
    "title": "Server Performance Analysis",
-   "lines": 558,
+   "lines": 551,
    "headings": [
     "Server Performance Analysis",
     "1. Executive Summary",
@@ -1823,7 +1823,7 @@
     "14. Future Considerations",
     "Appendix: Source Code References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/platform/android-install-test.md",
@@ -1860,7 +1860,7 @@
     "5. Keystore Rotation",
     "Security Notes"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/platform/ios-build-guide.md",
@@ -1955,7 +1955,7 @@
    "path": "docs/guides/product/BUSINESS_PLAN.md",
    "class": "claims",
    "title": "Business Plan: kasir.mu Platform",
-   "lines": 248,
+   "lines": 240,
    "headings": [
     "Business Plan: kasir.mu Platform",
     "1. Executive Summary",
@@ -1965,8 +1965,7 @@
     "5. Financial Projections (Conservative 5-Year Forecast)",
     "6. Cost and Margin Analysis (OpEx vs. Edge Processing)",
     "7. Regulatory and Security Compliance (Indonesian Market)"
-   ],
-   "audited": "2026-12-08"
+   ]
   },
   {
    "path": "docs/guides/product/INDONESIA_POS_ECOSYSTEM_RESEARCH.md",
@@ -7622,6 +7621,16 @@
    ]
   },
   {
+   "path": "docs/records/audits/decisions-2026-01-15-module-system-design-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-01-15-module-system-design.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-01-15-module-system-design.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-02-01-event-bus-design-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-02-01-event-bus-design.md",
@@ -7642,6 +7651,26 @@
    "audited": "2026-12-08"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-18-shadow-banding-css-dither-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-18-shadow-banding-css-dither.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-18-shadow-banding-css-dither.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-sync-conflict-resolution-strategy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md"
+   ],
+   "audited": "2026-08-08"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-25-db-extraction-and-platform-split-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md",
@@ -7652,12 +7681,63 @@
    "audited": "2026-12-08"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-03-panic-policy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-03-panic-policy.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-03-panic-policy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-07-adr34-business-logic-topology-builder-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
    "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-sync-plan-gating-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md"
+   ],
+   "audited": "2026-10-11",
+   "token": "plan"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase9-stock-routing-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase9-stock-routing.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase9-stock-routing.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-11-adr36-retail-product-attributes-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7672,6 +7752,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-15-adr53-ui-vocabulary-boundary-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md",
@@ -7682,12 +7772,32 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-09-21-adr58-online-licence-heartbeat-and-revocation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md"
+   ],
+   "audited": "2026-09-22"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-21-adr60-orientation-and-adaptive-layout-strategy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md",
    "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-28-adr61-architecture-boundary-rule-tiers-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md"
    ],
    "audited": "2026-10-11"
   },
@@ -8377,6 +8487,46 @@
     "Audit stamps relocated from docs/guides/developer/admin-guide.md"
    ],
    "audited": "2026-10-19"
+  },
+  {
+   "path": "docs/records/audits/guides-developer-dev-checklist-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/dev-checklist.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/dev-checklist.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-developer-server_performance_analysis-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-platform-android-keystore-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md",
+   "lines": 10,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-product-BUSINESS_PLAN-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/product/BUSINESSPLAN.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/guides/product/BUSINESSPLAN.md"
+   ],
+   "audited": "2026-12-08"
   },
   {
    "path": "docs/records/audits/guides-product-WHITEPAPER-audit-stamps.md",
