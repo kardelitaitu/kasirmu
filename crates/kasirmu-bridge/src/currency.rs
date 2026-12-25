@@ -24,7 +24,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Currency info returned to the front-end for formatting.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CurrencyInfo {
     /// ISO-4217 alpha-3 code, e.g. "USD".
     pub code: String,
@@ -33,7 +33,7 @@ pub struct CurrencyInfo {
 }
 
 /// Arguments for setting the default currency.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct SetDefaultCurrencyArgs {
     /// Code.
     pub code: String,

@@ -91,6 +91,11 @@ platform-instance-guard = { path = "platform/instance-guard" }
 platform-sync = { path = "platform/sync" }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
+# Specta IPC pilot (2026-12-25, plan-specta-ipc-pilot): RC pins are exact by
+# design; do not loosen without regenerating ui/src/api/generated/*.
+specta = { version = "=2.0.0-rc.28", features = ["derive", "function"] }
+specta-typescript = "0.0.15"
+tauri-specta = { version = "=2.0.0-rc.28", features = ["derive", "typescript"] }
 # ── Build-graph feature fix, not a runtime dependency ─────────────────
 # `schemars 0.8.22` is pulled in by `tauri-build` with the `preserve_order`
 # feature, which enables its optional `indexmap` v1 dependency. schemars then

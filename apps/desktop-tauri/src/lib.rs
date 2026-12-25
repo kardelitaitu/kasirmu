@@ -35,6 +35,7 @@ pub mod error;
 /// Image push scheduler daemon (spec 0046b §3.6) — drains the local
 /// `image_push_queue` to the cloud batch endpoint on a jittered cadence.
 mod image_push;
+pub mod ipc_specta;
 /// LAN event forwarding for multi-terminal setups.
 ///
 /// Multi-terminal: each POS terminal runs its own process with its own

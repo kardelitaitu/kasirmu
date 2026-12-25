@@ -17,7 +17,7 @@ use thiserror::Error;
 ///
 /// Mirrored on the front-end as `AppError.subKind` so UI code can branch
 /// on the specific flavour of core error without parsing the message string.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CoreErrorKind {
     /// A database operation failed.

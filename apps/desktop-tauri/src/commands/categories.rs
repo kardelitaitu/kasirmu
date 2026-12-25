@@ -38,6 +38,7 @@ pub use kasirmu_bridge::categories::{
 
 /// Fetch all categories for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_categories_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -67,6 +68,7 @@ fn run_list_categories(conn: &rusqlite::Connection) -> Result<Vec<CategoryDto>, 
 /// `products:create` on the session user — mirroring the scoped product
 /// commands. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_category_scoped(
     session_token: String,
     args: CreateCategoryArgs,
@@ -84,6 +86,7 @@ pub async fn create_category_scoped(
 ///
 /// Enforces `products:update` on the session user. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_category_scoped(
     session_token: String,
     args: UpdateCategoryArgs,
@@ -104,6 +107,7 @@ pub async fn update_category_scoped(
 /// set to `category_id = NULL` in the same transaction, and the number of
 /// unlinked products is returned to the UI. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_category_scoped(
     session_token: String,
     args: DeleteCategoryArgs,

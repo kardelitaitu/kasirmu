@@ -93,7 +93,7 @@ pub async fn list_categories(state: State<'_, AppState>) -> Result<Vec<CategoryD
 
 // ── Create category ──────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Createcategoryargs.
 pub struct CreateCategoryArgs {
     /// Unique category id (e.g. "cat-drinks", "cat-bakery").
@@ -106,7 +106,7 @@ pub struct CreateCategoryArgs {
     pub icon: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Createcategoryresult.
 pub struct CreateCategoryResult {
     /// Unique identifier.
@@ -130,6 +130,7 @@ pub struct CreateCategoryResult {
 /// `delete_category_scoped`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn create_category_scoped(
     session_token: String,
     args: CreateCategoryArgs,
@@ -153,7 +154,7 @@ pub async fn create_category_scoped(
 // ── Update category ──────────────────────────────────────────────────
 
 /// Arguments for updating an existing category.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateCategoryArgs {
     /// Existing category id (immutable).
     pub id: String,
@@ -165,7 +166,7 @@ pub struct UpdateCategoryArgs {
     pub icon: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Updatecategoryresult.
 pub struct UpdateCategoryResult {
     /// Unique identifier.
@@ -183,6 +184,7 @@ pub struct UpdateCategoryResult {
 /// (`crates/kasirmu-bridge/src/categories.rs:218-220`), and §4 pins that order.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn update_category_scoped(
     session_token: String,
     args: UpdateCategoryArgs,
@@ -203,7 +205,7 @@ pub async fn update_category_scoped(
 
 // ── Delete category ──────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Deletecategoryargs.
 pub struct DeleteCategoryArgs {
     /// Unique identifier.
@@ -211,7 +213,7 @@ pub struct DeleteCategoryArgs {
 }
 
 /// Result of deleting a category (CAT-02).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct DeleteCategoryResult {
     /// Number of products unlinked from the deleted category.
     pub affected_products: i64,
@@ -231,6 +233,7 @@ pub struct DeleteCategoryResult {
 /// (`crates/kasirmu-bridge/src/categories.rs:248-250`), and §4 pins that order.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn delete_category_scoped(
     session_token: String,
     args: DeleteCategoryArgs,
@@ -278,6 +281,7 @@ pub async fn delete_category_scoped(
 /// `RESOLVES_SESSION_NAMES_NO_PERMISSION`, both decremented).
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
+#[specta::specta]
 pub async fn list_categories_scoped(
     session_token: String,
     state: State<'_, AppState>,

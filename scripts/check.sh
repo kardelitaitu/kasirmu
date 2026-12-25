@@ -260,6 +260,12 @@ step "ipc parity" "$PYTHON scripts/verify/verify-ipc-parity.py" "$PYTHON" script
 step "shell registration" "$PYTHON scripts/verify/verify-shell-registration.py" "$PYTHON" scripts/verify/verify-shell-registration.py
 step "shell registration self-test" "$PYTHON scripts/verify/verify-shell-registration.py --self-test" "$PYTHON" scripts/verify/verify-shell-registration.py --self-test
 
+# Specta pilot bindings: committed generated TS must route through
+# loggedInvoke, never raw Tauri invoke; regen byte-diff runs in CI
+# cargo-check (needs Rust). Gate: scripts/gates.json -> "ipc-bindings".
+step "ipc bindings" "$PYTHON scripts/verify/verify-ipc-bindings.py" "$PYTHON" scripts/verify/verify-ipc-bindings.py
+step "ipc bindings self-test" "$PYTHON scripts/verify/verify-ipc-bindings.py --self-test" "$PYTHON" scripts/verify/verify-ipc-bindings.py --self-test
+
 # Classifies the scoped-reads finding list by whether the flagged module runs at all.
 #
 # --strict since 2026-10-25 (round 156): the tree reached DEAD=0 when round 155 mounted

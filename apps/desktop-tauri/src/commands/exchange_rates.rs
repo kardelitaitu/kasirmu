@@ -74,6 +74,7 @@ pub async fn create_exchange_rate(
 /// CUR-03: resolves the store from the session and enforces
 /// `SETTINGS_READ` on the backend.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_exchange_rates_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -91,6 +92,7 @@ pub async fn list_exchange_rates_scoped(
 /// currency pair (newest effective date), so rate-overview consumers
 /// never ship the full history over IPC. Same `SETTINGS_READ` gate.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_latest_exchange_rates_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -107,6 +109,7 @@ pub async fn list_latest_exchange_rates_scoped(
 /// `SETTINGS_EDIT` on the backend. CUR-05 validation is shared with the
 /// legacy path.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_exchange_rate_scoped(
     session_token: String,
     args: CreateExchangeRateArgs,
@@ -123,6 +126,7 @@ pub async fn create_exchange_rate_scoped(
 /// CUR-03: resolves the store from the session and enforces
 /// `SETTINGS_EDIT` on the backend.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_exchange_rate_scoped(
     session_token: String,
     id: String,
@@ -141,6 +145,7 @@ pub async fn delete_exchange_rate_scoped(
 /// `find()`-ing the full history list, so a rate is selected by effective
 /// date rather than arbitrary list order.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_latest_exchange_rate_scoped(
     session_token: String,
     from_currency: String,

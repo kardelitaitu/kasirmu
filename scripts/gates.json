@@ -2923,6 +2923,26 @@
         "job": "website"
       },
       "_note": "The parser split out of check-seo.mjs; its cases need no build. CI runs it in 'Website checker self-tests'."
+    },
+    {
+      "id": "ipc-bindings",
+      "label": "IPC Specta bindings drift",
+      "status": "required",
+      "_note": "Added 2026-12-25 (Specta pilot, plan-specta-ipc-pilot). scripts/verify/verify-ipc-bindings.py grades committed ui/src/api/generated/{desktop,tablet}.ts: loggedInvoke routing (never raw Tauri invoke), pilot command presence, per-shell subset, money as TS number. --regen byte-diffs against regeneration via scripts/dev/gen-ipc-bindings.sh and runs in dev-ci cargo-check job (needs Rust); invariants + planted-drift self-test run in static-gates and check.sh.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "IPC Specta bindings",
+          "IPC Specta bindings self-test"
+        ]
+      },
+      "runners": {
+        "check.sh": [
+          "ipc bindings",
+          "ipc bindings self-test"
+        ]
+      }
     }
   ],
   "classified_check_sh_steps": {

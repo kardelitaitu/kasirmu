@@ -28,6 +28,7 @@ kasirmu-core = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
+specta = { workspace = true }
 tokio = { workspace = true }
 rusb = { workspace = true }
 serialport = { workspace = true }

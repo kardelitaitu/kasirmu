@@ -67,6 +67,9 @@ platform-instance-guard = { workspace = true }
 platform-sync = { workspace = true }
 kasirmu-notification = { workspace = true }
 tauri = { workspace = true, features = ["protocol-asset"] }
+specta = { workspace = true }
+specta-typescript = { workspace = true }
+tauri-specta = { workspace = true }
 tauri-plugin-updater = { workspace = true }
 tauri-plugin-dialog = { workspace = true }
 tauri-plugin-clipboard-manager = { workspace = true }

@@ -356,6 +356,8 @@ jobs:
           touch ui/dist/index.html ui/dist-mobile/index.html ui/dist-desktop/index.html
       - name: Cargo check workspace
         run: cargo check --workspace --all-targets --all-features
+      - name: IPC Specta bindings regen drift
+        run: python3 scripts/verify/verify-ipc-bindings.py --regen
 
   # ── 2a2. Migration smoke + idempotency: the gate CI never ran ────────
   #
@@ -2028,6 +2030,10 @@ jobs:
         run: python3 scripts/verify/verify-sync-serde-default-budget.py
       - name: Sync serde-default budget self-test
         run: python3 scripts/verify/verify-sync-serde-default-budget.py --self-test
+      - name: IPC Specta bindings
+        run: python3 scripts/verify/verify-ipc-bindings.py
+      - name: IPC Specta bindings self-test
+        run: python3 scripts/verify/verify-ipc-bindings.py --self-test
       - name: Licence server route carve-outs
         run: node scripts/checks/check-unified-routes.mjs
       # A shell pipeline exits with its LAST command's status, so `if s=$(... | tail -1)`

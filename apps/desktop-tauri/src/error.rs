@@ -75,6 +75,51 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Specta mirror of the `AppError` wire shape (the manual `Serialize`
+/// impl below is the runtime truth; this derived DTO exists so generated
+/// bindings name the exact serialized fields). Keep variants in lockstep.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[allow(dead_code)]
+enum AppErrorDto {
+    Core {
+        #[serde(rename = "subKind")]
+        sub_kind: CoreErrorKind,
+        message: String,
+    },
+    Hardware {
+        #[serde(rename = "subKind")]
+        sub_kind: HalErrorKind,
+        message: String,
+    },
+    Invalid {
+        message: String,
+    },
+    PermissionDenied {
+        message: String,
+    },
+    InvalidSession,
+    TopologyValidation {
+        code: String,
+        #[serde(rename = "nodeId")]
+        node_id: Option<String>,
+        #[serde(rename = "wireId")]
+        wire_id: Option<String>,
+        #[serde(rename = "portId")]
+        port_id: Option<String>,
+        message: String,
+    },
+    Internal {
+        message: String,
+    },
+}
+
+impl specta::Type for AppError {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        AppErrorDto::definition(types)
+    }
+}
+
 impl From<modules_currency::CurrencyError> for AppError {
     fn from(e: modules_currency::CurrencyError) -> Self {
         let core: kasirmu_core::CoreError = e.into();

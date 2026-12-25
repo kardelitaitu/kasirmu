@@ -27,12 +27,14 @@ use crate::state::AppState;
 pub use kasirmu_bridge::currency::{CurrencyInfo, SetDefaultCurrencyArgs};
 
 #[command]
+#[specta::specta]
 /// Currency info.
 pub async fn currency_info(code: String) -> Result<CurrencyInfo, AppError> {
     kasirmu_bridge::currency::currency_info(&code).map_err(Into::into)
 }
 
 #[command]
+#[specta::specta]
 /// List currencies resolved from a session token. ADR #7.
 pub async fn list_currencies_scoped(
     session_token: String,
@@ -45,6 +47,7 @@ pub async fn list_currencies_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Get default currency.
 pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<String>, AppError> {
     let ctx = state.bridge_ctx();
@@ -54,6 +57,7 @@ pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<S
 }
 
 #[command]
+#[specta::specta]
 /// Get the default currency in the store resolved from a session token. ADR #7.
 pub async fn get_default_currency_scoped(
     session_token: String,
@@ -66,6 +70,7 @@ pub async fn get_default_currency_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Set the default currency in the store resolved from a session token. ADR #7.
 pub async fn set_default_currency_scoped(
     session_token: String,

@@ -15,6 +15,7 @@ workspace = true
 foundation = { workspace = true }
 platform-core = { workspace = true }
 serde = { workspace = true }
+specta = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }

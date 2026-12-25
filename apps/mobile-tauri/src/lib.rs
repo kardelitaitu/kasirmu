@@ -20,6 +20,7 @@ mod app_builder;
 /// Setup phases: logging through hardware/attestation, then the daemons.
 #[cfg(not(test))]
 mod app_setup;
+pub mod ipc_specta;
 /// Long-lived background daemons (session, memo, audit, sync).
 #[cfg(not(test))]
 mod setup_daemons;
