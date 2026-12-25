@@ -153,6 +153,9 @@ CRATE_PREFIXES = {
     # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-license": "crates/kasirmu-license/",
+    # Media floor added 2026-12-26 (see _ratchet_crypto_media_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-media": "crates/kasirmu-media/",
 }
 
 

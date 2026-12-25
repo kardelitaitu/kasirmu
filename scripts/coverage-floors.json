@@ -101,7 +101,7 @@
     "platform-sync": 87.7,
     "kasirmu-payment": 92.6,
     "qris-core": 91.0,
-    "kasirmu-crypto": 91.7,
+    "kasirmu-crypto": 92.8,
     "modules-sales": 89.7,
     "modules-tax": 91.5,
     "modules-currency": 94.3,
@@ -120,7 +120,8 @@
     "modules-reporting": 85.5,
     "modules-staff": 91.5,
     "modules-terminal": 91.2,
-    "kasirmu-license": 92.9
+    "kasirmu-license": 92.9,
+    "kasirmu-media": 96.4
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -230,6 +231,16 @@
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figure supplied by the measuring lane.",
     "measured": {
       "kasirmu-license": { "line_pct": 94.98, "floor": "none -> 92.9 (new floor, Critical target 90)" }
+    },
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_crypto_media_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise kasirmu-crypto floor 91.7 -> 92.8 and floor kasirmu-media for the first time at 96.4, each at the proposed measured-minus-2 value. Targets unchanged: kasirmu-crypto Critical 90, kasirmu-media Modules/support 80; both floors sit above target, so they freeze that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figures supplied by the measuring lane.",
+    "floors": {
+      "kasirmu-crypto": "91.7 -> 92.8 (Critical target 90)",
+      "kasirmu-media": "none -> 96.4 (new floor, Modules/support target 80)"
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
