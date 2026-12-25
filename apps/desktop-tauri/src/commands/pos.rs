@@ -64,6 +64,7 @@ fn run_override_line_price_unchecked(
 
 /// Set a cart discount within the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn set_cart_discount_scoped(
     session_token: String,
     args: SetCartDiscountScopedArgs,
@@ -78,6 +79,7 @@ pub async fn set_cart_discount_scoped(
 /// Start a new sale in the store resolved from a session token (ADR #7).
 /// Resolves and locks the primary deduction location on the cart at start.
 #[tauri::command]
+#[specta::specta]
 pub async fn start_sale_scoped(
     session_token: String,
     args: StartSaleArgs,
@@ -92,6 +94,7 @@ pub async fn start_sale_scoped(
 /// Add a line to an active cart in the store resolved from a session token (ADR #7).
 /// Rejects carts without a deduction-location lock (ADR-19 §5.1).
 #[tauri::command]
+#[specta::specta]
 pub async fn add_line_scoped(
     session_token: String,
     args: AddLineArgs,
@@ -105,6 +108,7 @@ pub async fn add_line_scoped(
 
 /// Override a line price within the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn override_line_price_scoped(
     session_token: String,
     args: OverrideLinePriceScopedArgs,
@@ -119,6 +123,7 @@ pub async fn override_line_price_scoped(
 /// Assign (or clear) the restaurant course on an active cart line (ADR #7).
 /// Dedicated command because the UI assigns course after the line exists.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_line_course_scoped(
     session_token: String,
     args: SetLineCourseArgs,
@@ -134,6 +139,7 @@ pub async fn set_line_course_scoped(
 /// Called at checkout after the KDS fan-out, once per course whose lines the
 /// waiter fired. Carries the real sale id and the ticket display number.
 #[tauri::command]
+#[specta::specta]
 pub async fn publish_course_fired_scoped(
     session_token: String,
     args: PublishCourseFiredArgs,
@@ -148,6 +154,7 @@ pub async fn publish_course_fired_scoped(
 /// Override the deduction location lock on an active cart (ADR-19 §17).
 /// Records the manager override timestamp; the locked location itself is unchanged.
 #[tauri::command]
+#[specta::specta]
 pub async fn override_cart_deduction_location_scoped(
     session_token: String,
     cart_id: CartId,
@@ -161,6 +168,7 @@ pub async fn override_cart_deduction_location_scoped(
 
 /// Compute cart tax for the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn compute_cart_tax_scoped(
     session_token: String,
     lines: Vec<kasirmu_core::db::CartLineTaxInput>,
@@ -175,6 +183,7 @@ pub async fn compute_cart_tax_scoped(
 
 /// Hold a cart in the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn hold_cart_scoped(
     session_token: String,
     args: HoldCartArgs,
@@ -188,6 +197,7 @@ pub async fn hold_cart_scoped(
 
 /// List held carts for the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_held_carts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -200,6 +210,7 @@ pub async fn list_held_carts_scoped(
 
 /// List open bills for the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_open_bills_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -212,6 +223,7 @@ pub async fn list_open_bills_scoped(
 
 /// Get a held cart from the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_held_cart_scoped(
     session_token: String,
     id: String,
@@ -225,6 +237,7 @@ pub async fn get_held_cart_scoped(
 
 /// Delete a held cart in the store resolved from a session token (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_held_cart_scoped(
     session_token: String,
     id: String,
@@ -238,6 +251,7 @@ pub async fn delete_held_cart_scoped(
 
 /// Read the deduction-location info for a cart in the store resolved from a session token.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_cart_deduction_location_scoped(
     cart_id: CartId,
     session_token: String,
@@ -259,6 +273,7 @@ pub async fn get_cart_deduction_location_scoped(
 /// computation still happens inside the checkout call, which re-validates
 /// the splits against the freshly computed total.
 #[tauri::command]
+#[specta::specta]
 pub async fn preview_promoted_total_scoped(
     session_token: String,
     args: PreviewPromotedTotalArgs,
@@ -281,6 +296,7 @@ pub async fn preview_promoted_total_scoped(
 /// computation still happens inside the checkout call, which re-validates
 /// the splits against the freshly computed total.
 #[tauri::command]
+#[specta::specta]
 pub async fn preview_promoted_total_from_lines_scoped(
     session_token: String,
     args: PreviewPromotedTotalFromLinesArgs,
@@ -302,6 +318,7 @@ pub async fn preview_promoted_total_from_lines_scoped(
 /// The front-end passes cart line data since the original cart was deleted
 /// in the first `complete_sale_scoped` call.
 #[tauri::command]
+#[specta::specta]
 pub async fn complete_sale_with_resolved_shortfalls_scoped(
     session_token: String,
     args: CompleteSaleWithResolvedShortfallsArgs,
@@ -336,6 +353,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
 /// with two sequential locks (cart removal then sale creation) while
 /// plugin hooks and event publishing run without holding any DB lock.
 #[tauri::command]
+#[specta::specta]
 pub async fn complete_sale_scoped(
     session_token: String,
     args: CompleteSaleScopedArgs,

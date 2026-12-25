@@ -367,7 +367,7 @@ function reviseMockMemo(args: unknown): MockMemo {
   'stop_memo_scoped': stopMockMemo,
   'revise_memo_scoped': reviseMockMemo,
 
-  'get_cart_deduction_location': () => ({ locationId: 'loc-1', locationName: 'Main Store' }),
+  'get_cart_deduction_location_scoped': () => ({ locationId: 'loc-1', locationName: 'Main Store' }),
   'override_cart_deduction_location_scoped': () => null,
   };
 }

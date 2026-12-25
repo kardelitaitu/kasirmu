@@ -68,7 +68,7 @@ pub fn is_restaurant_pos_workspace(session: &kasirmu_core::session::SessionConte
     kasirmu_core::workspace_type::is_restaurant_pos_type(&session.type_key)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Holdcartargs.
 pub struct HoldCartArgs {
@@ -103,7 +103,7 @@ pub fn default_bill_type() -> String {
     "hold".to_string()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 /// Holdcartresult.
 pub struct HoldCartResult {
     /// Unique identifier.

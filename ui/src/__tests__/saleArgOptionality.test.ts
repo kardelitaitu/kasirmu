@@ -14,8 +14,14 @@
 // pass, whichever struct it came from. So this file resolves each TS interface to its
 // own Rust struct BY NAME and reads the field only there.
 //
-// The three structs below are the ones the POS checkout path touches. Each row pairs
-// a TS interface with the Rust struct it is the wire shape of.
+// The structs below are the ones the POS checkout path touches. Each row pairs
+// a TS shape with the Rust struct it is the wire shape of. Since the Specta POS
+// slice (2026-12-26) the checkout arg shapes are generated
+// (`CompleteSaleScopedArgs_Deserialize` /
+// `CompleteSaleWithResolvedShortfallsArgs_Deserialize` in generated/tablet.ts),
+// so those rows read the generated type; SaleDetail is still a hand interface
+// in sales.ts. The guard stays: it now also pins that generation did not
+// flatten Option fields into required ones.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -23,6 +29,7 @@ import { resolve } from 'node:path';
 
 const REPO = resolve(__dirname, '../../..');
 const TS = readFileSync(resolve(REPO, 'ui/src/api/sales.ts'), 'utf-8');
+const GENERATED = readFileSync(resolve(REPO, 'ui/src/api/generated/tablet.ts'), 'utf-8');
 const HISTORY = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/history.rs'), 'utf-8');
 const CHECKOUT = readFileSync(resolve(REPO, 'crates/kasirmu-bridge/src/pos/checkout.rs'), 'utf-8');
 
@@ -41,11 +48,16 @@ function rustStruct(src: string, name: string): string {
   throw new Error('unbalanced braces in ' + name);
 }
 
-/** The body of a TS interface. */
+/** The body of a TS shape: hand interface in sales.ts, or the generated
+ *  `_Deserialize` type in generated/tablet.ts (Specta POS slice). */
 function tsInterface(name: string): string {
-  const m = TS.match(new RegExp('export interface ' + name + ' \\{[\\s\\S]*?\\n\\}'));
-  expect(m, 'no TS interface ' + name + ' — repoint this guard').not.toBeNull();
-  return m![0];
+  const hand = TS.match(new RegExp('export interface ' + name + ' \\{[\\s\\S]*?\\n\\}'));
+  if (hand) return hand[0];
+  const gen = GENERATED.match(
+    new RegExp('export type ' + name + '_Deserialize = \\{[\\s\\S]*?\\n\\};'),
+  );
+  expect(gen, 'no TS shape ' + name + ' — repoint this guard').not.toBeNull();
+  return gen![0];
 }
 
 /**
@@ -72,8 +84,8 @@ const CONTRACTS: Array<{
     ],
   },
   {
-    ts: 'CompleteSaleArgs',
-    rust: 'CompleteSaleArgs',
+    ts: 'CompleteSaleScopedArgs',
+    rust: 'CompleteSaleScopedArgs',
     src: CHECKOUT,
     // Option<i64>: genuinely nullable, so optional AND | null in TS.
     fields: [
@@ -112,7 +124,7 @@ describe('each TS field matches the Rust struct it maps to', () => {
       const rust = rustStruct(src, rustName);
       const ts = tsInterface(tsName);
       const rustDecl = rust.match(new RegExp('pub ' + rustField + ': ([^,\\n]+)'))![1]!;
-      const tsDecl = ts.match(new RegExp('\\b' + tsField + '(\\??): ([^;\\n]+)'))!;
+      const tsDecl = ts.match(new RegExp('\\b' + tsField + '(\\??): ([^;,\\n]+)'))!;
       const rustOptional = /Option</.test(rustDecl);
       const tsOptional = tsDecl[1] === '?';
       const tsNullable = /null/.test(tsDecl[2]!);

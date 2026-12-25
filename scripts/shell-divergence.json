@@ -389,10 +389,6 @@
       "shell": "tablet",
       "reason": "Device-only: Android update handling (APK download/install), the hardware settings panel, the memory-pressure callback and the scale reader. No desktop counterpart exists."
     },
-    "get_cart_deduction_location": {
-      "shell": "tablet",
-      "reason": "Device-only: Android update handling (APK download/install), the hardware settings panel, the memory-pressure callback and the scale reader. No desktop counterpart exists."
-    },
     "get_hardware_settings": {
       "shell": "tablet",
       "reason": "Device-only: Android update handling (APK download/install), the hardware settings panel, the memory-pressure callback and the scale reader. No desktop counterpart exists."

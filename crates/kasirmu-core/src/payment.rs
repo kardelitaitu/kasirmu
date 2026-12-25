@@ -66,7 +66,7 @@ pub struct Payment {
 /// Argument used to describe a payment split when completing a sale.
 ///
 /// This is the serialisation boundary type used in IPC commands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentSplitArg {
     /// Payment method ("cash", "card", "other", etc.).

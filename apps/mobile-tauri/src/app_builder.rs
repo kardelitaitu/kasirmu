@@ -224,7 +224,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::pos::set_cart_discount_scoped,
             commands::pos::override_line_price_scoped,
             commands::pos::override_cart_deduction_location_scoped,
-            commands::pos::get_cart_deduction_location,
             commands::pos::get_cart_deduction_location_scoped,
             commands::pos::hold_cart_scoped,
             commands::pos::list_held_carts_scoped,

@@ -55,7 +55,6 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     getHeldCart: vi.fn(() => Promise.resolve(null)),
     deleteHeldCart: vi.fn(() => Promise.resolve()),
     startSale: vi.fn(() => Promise.resolve({ cartId: 'cart-1' })),
-    getCartDeductionLocation: vi.fn(() => Promise.resolve(null)),
     addLine: vi.fn(() => Promise.resolve({ lineId: 'line-added-1', lineTotal: null })),
     setCartDiscount: vi.fn(() => Promise.resolve()),
     completeSale: vi.fn(() => Promise.resolve({ saleId: 'sale-1', total: { minor_units: 3500, currency: 'IDR' }, lineCount: 1 })),
@@ -87,9 +86,10 @@ export function createSalesApiMock(overrides: SalesApiOverrides = {}) {
     // silently changes the contract at the moment a test starts depending on it. Every other
     // *Scoped entry in this block mirrors its ambient twin; this was the lone divergence.
     listSalesScoped: vi.fn((_token: string) => Promise.resolve({ sales: [], salesHistoryCapped: false })),
-    // Twin of the ambient getCartDeductionLocation. PosScreen reads deduction-location metadata
-    // through this once it holds a session token; without an entry here the call resolves the
-    // factory's proxy-less undefined and the screen's fallback masks the omission.
+    // PosScreen reads deduction-location metadata through this scoped
+    // door (the ambient twin is retired); without an entry here the call
+    // resolves the factory's proxy-less undefined and the screen's
+    // fallback masks the omission.
     getCartDeductionLocationScoped: vi.fn((_token: string, _cartId: string) => Promise.resolve(null)),
     // Restaurant coursing (set_line_course_scoped). PosScreen's course picker calls this
     // on every assignment; without an entry the factory's proxy-less undefined threw at

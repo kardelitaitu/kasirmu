@@ -198,7 +198,7 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
   // the ambient name, so on desktop it threw, the outer catch toasted "Failed to create sale cart"
   // for a cart that had already been created, and returned null while setCartId had already run.
   describe('ADR #7: deduction-location lookup is session-scoped', () => {
-    it('reads the location through the scoped wrapper, not the ambient one', async () => {
+    it('reads the location through the scoped wrapper', async () => {
       vi.mocked(salesApi.startSaleScoped).mockResolvedValue({
         cartId: 'cart-1' as CartId,
         deductionLocationId: 'loc-store-inventory',
@@ -236,11 +236,10 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
         expect(screen.getByTestId('deduction-location-badge')).toBeInTheDocument();
       }, FAST_WAIT);
       expect(salesApi.getCartDeductionLocationScoped).toHaveBeenCalledWith('mock-session-token', 'cart-1');
-      expect(salesApi.getCartDeductionLocation).not.toHaveBeenCalled();
       expect(screen.getByTestId('deduction-location-badge').textContent).toContain('Store Inventory');
     });
 
-    it('never calls the tablet-only ambient wrapper when there is no session token', async () => {
+    it('uses the scoped wrapper when there is no session token', async () => {
       // The branch this case exists for was silently broken and no test covered it.
       // `sessionToken` is `rawToken || ''` (PosScreen.tsx:157), so "no session" is the
       // EMPTY STRING; the screen chose its wrapper with `sessionToken ? ... : ...`, so the
@@ -262,7 +261,6 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
           locationId: 'loc-store-inventory',
           locationName: 'Store Inventory',
         });
-        vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue(null);
 
         await renderWithProviders(<PosScreen />, salesFtl, productsFtl, inventoryFtl, settingsFtl);
         await waitFor(() => {
@@ -288,8 +286,7 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
           expect(screen.getByTestId('deduction-location-badge')).toBeInTheDocument();
         }, FAST_WAIT);
 
-        expect(salesApi.getCartDeductionLocation).not.toHaveBeenCalled();
-        expect(salesApi.getCartDeductionLocationScoped).toHaveBeenCalled();
+          expect(salesApi.getCartDeductionLocationScoped).toHaveBeenCalled();
       } finally {
         spy.mockRestore();
       }
@@ -309,9 +306,6 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
       // only the wrapper the screen actually calls matters -- but stubbing both means a revert to
       // the ambient call still reaches a rejecting lookup instead of silently resolving null.
       // Without this, the case would pass against the buggy code it exists to catch.
-      vi.mocked(salesApi.getCartDeductionLocation).mockRejectedValue(
-        new Error('Command get_cart_deduction_location not found'),
-      );
 
       await renderWithProviders(<PosScreen />, salesFtl, productsFtl, inventoryFtl, settingsFtl);
       await waitFor(() => {
@@ -349,7 +343,6 @@ describe('PosScreen – ADR-19 §17 deduction location', () => {
     vi.mocked(salesApi.startSaleScoped).mockResolvedValue({
       cartId: 'cart-1' as CartId,
     } as unknown as Awaited<ReturnType<typeof salesApi.startSaleScoped>>);
-    vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue(null);
 
     await renderWithProviders(<PosScreen />, salesFtl, productsFtl, inventoryFtl, settingsFtl);
 

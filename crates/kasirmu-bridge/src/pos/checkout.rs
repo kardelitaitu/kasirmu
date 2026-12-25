@@ -29,7 +29,7 @@ use super::cart::catalog_unit_price;
 use super::preview::checkout_discount_percent;
 use super::{PaymentKind, resolve_runtime_stock_targets, tax_scope_now};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Serialnumberarg.
 pub struct SerialNumberArg {
@@ -82,7 +82,7 @@ pub struct CompleteSaleArgs {
     pub document_kind: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 /// Completesalescopedargs.
 ///
 /// `deny_unknown_fields` is deliberate hardening, ported from the tablet
@@ -139,7 +139,7 @@ pub struct CompleteSaleScopedArgs {
     pub document_kind: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Completesaleresult.
 pub struct CompleteSaleResult {
@@ -218,7 +218,7 @@ pub fn cart_total_minor_for_plugins(cart: &kasirmu_core::Cart) -> Result<i64, Br
 }
 
 /// A single cart line reconstructed by the frontend for the second command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CartLineData {
     /// SKU identifier.
@@ -275,7 +275,7 @@ pub fn shortfall_line_unit_price(
 /// the stock-shortfall dialog. Ported from the
 /// tablet shell's copy (Phase 3.3 T4) so every shell fails loudly on an
 /// unknown key.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompleteSaleWithResolvedShortfallsArgs {
     /// ID of the original cart (informational).
@@ -481,9 +481,13 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // §B: when the offline grace window has fully lapsed, the register
         // is read-only — new sales are rejected until the subscription is
         // verified online. Active/in-grace registers pass untouched.
-        let sub = kasirmu_core::TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
-        sub.verify_signature()?;
+        // ADR-81 D3: a missing or unverifiable licence degrades to the FREE
+        // entitlement and keeps selling; a verified one keeps the read-only
+        // gate above. A DB read error still propagates from `load`, so a
+        // transient fault cannot become a grant.
+        let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
+            kasirmu_core::TenantSubscription::load(&global_db, "default")?,
+        );
         sub.enforce_pos_writable()?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };
@@ -841,9 +845,13 @@ pub async fn complete_sale_scoped(
     let stock_target_instance_ids = {
         let global_db = ctx.lock_global().await;
         // §B read-only lock (see complete_sale_with_resolved_shortfalls_scoped).
-        let sub = kasirmu_core::TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
-        sub.verify_signature()?;
+        // ADR-81 D3: a missing or unverifiable licence degrades to the FREE
+        // entitlement and keeps selling; a verified one keeps the read-only
+        // gate above. A DB read error still propagates from `load`, so a
+        // transient fault cannot become a grant.
+        let sub = kasirmu_core::TenantSubscription::pos_entitlement_or_free(
+            kasirmu_core::TenantSubscription::load(&global_db, "default")?,
+        );
         sub.enforce_pos_writable()?;
         resolve_runtime_stock_targets(&global_db, &session.store_id, &session.instance_id)?
     };

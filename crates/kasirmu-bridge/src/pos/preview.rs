@@ -22,7 +22,7 @@ use super::checkout::{lua_calc_line_overrides, resolve_plugin_discount, validate
 use super::tax_scope_now;
 
 /// Arguments for previewing the promotion-reduced payable of a cart.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPromotedTotalArgs {
     /// ID of the associated cart.
@@ -43,7 +43,7 @@ pub struct PreviewPromotedTotalArgs {
 }
 
 /// One promotion's discount in the preview result.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPromotionDiscount {
     /// Promotion that was applied.
@@ -55,7 +55,7 @@ pub struct PreviewPromotionDiscount {
 }
 
 /// Result of previewing the promotion-reduced payable.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPromotedTotalResult {
     /// Cart total after cart discount + tax, before promotions.
@@ -210,7 +210,7 @@ pub async fn preview_promoted_total_scoped(
 }
 
 /// One cart line for the lines-based promotion preview.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewLineArgs {
     /// Product SKU.
@@ -224,7 +224,7 @@ pub struct PreviewLineArgs {
 }
 
 /// Arguments for previewing the promotion-reduced payable from raw lines.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewPromotedTotalFromLinesArgs {
     /// Cart lines, in cart order (already in cart currency).

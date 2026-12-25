@@ -37,7 +37,7 @@ pub struct SetCartDiscountArgs {
 }
 
 /// Args for `set_cart_discount_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCartDiscountScopedArgs {
     /// ID of the associated cart.
@@ -91,7 +91,7 @@ pub async fn set_cart_discount_scoped(
 
 // ── Start Sale ───────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Startsaleargs.
 pub struct StartSaleArgs {
@@ -100,7 +100,8 @@ pub struct StartSaleArgs {
     pub currency: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 /// Startsaleresult.
 pub struct StartSaleResult {
     /// ID of the associated cart.
@@ -191,7 +192,7 @@ pub async fn start_sale_scoped(
 
 // ── Add Line ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Addlineargs.
 pub struct AddLineArgs {
@@ -221,7 +222,8 @@ pub struct AddLineArgs {
     pub note: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 /// Addlineresult.
 pub struct AddLineResult {
     /// ID of the associated line.
@@ -389,7 +391,7 @@ pub struct OverrideLinePriceArgs {
 }
 
 /// Args for `override_line_price_scoped` — without `user_id`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideLinePriceScopedArgs {
     /// ID of the associated cart.
@@ -459,7 +461,7 @@ pub fn run_override_line_price_unchecked(
 
 // ── Set Line Course ────────────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Setlinecourseargs.
 pub struct SetLineCourseArgs {
@@ -548,7 +550,7 @@ pub fn run_set_line_course_unchecked(
 
 // ── Publish Course Fired ───────────────────────────────────────────
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Publishcoursefiredargs.
 pub struct PublishCourseFiredArgs {
@@ -564,7 +566,7 @@ pub struct PublishCourseFiredArgs {
     pub items: Vec<PublishCourseFiredItem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// A single item within a fired course (mirrors `CourseItem`).
 pub struct PublishCourseFiredItem {
@@ -635,7 +637,7 @@ pub async fn publish_course_fired_scoped(
 
 // ── Get Cart Deduction Location ───────────────────────────────────────
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 /// Info about the deduction location locked on an active cart. ADR-19 §17.
 pub struct DeductionLocationInfo {

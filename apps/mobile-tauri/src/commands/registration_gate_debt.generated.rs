@@ -76,7 +76,10 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("health::record_crash_report", "no_session_resolution"),
     ("health::notify_memory_pressure", "no_session_resolution"),
     ("health::get_build_fingerprint", "no_session_resolution"),
-    ("pos::get_cart_deduction_location", "no_session_resolution"),
+    (
+        "pos::get_cart_deduction_location_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("settings::get_hardware_settings", "no_session_resolution"),
     (
         "settings::get_user_preferences_scoped",
@@ -284,7 +287,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 23-09-26: 342, with the floor raised to it in the same pass that absorbed the
 /// three `desktop_link` email sign-in commands — 92 debt rows, up from 89. The floor, this
 /// total and `DEBT_CEILING` all move together; the generator writes only this number.
-pub const REGISTERED_TOTAL: usize = 433;
+pub const REGISTERED_TOTAL: usize = 432;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -399,7 +402,7 @@ pub const REGISTERED_TOTAL: usize = 433;
 /// kept their rows, which is the point of the fix. No permission was
 /// removed; the rise in class 2 below records existing doors, it does
 /// not approve new ones.
-pub const DEBT_CEILING: usize = 92;
+pub const DEBT_CEILING: usize = 91;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -438,7 +441,7 @@ pub const DEBT_CEILING: usize = 92;
 /// does not recompute, so it moves by hand in the same pass as the ceiling: `48 + 44 = 92`.
 /// 48 -> 50 with `health::get_storage_health` and `health::record_crash_report` (50 + 44 = 94).
 /// 50 -> 51 with `health::notify_memory_pressure` (51 + 44 = 95).
-pub const NO_SESSION_RESOLUTION: usize = 51;
+pub const NO_SESSION_RESOLUTION: usize = 43;
 
 /// Authenticate-then-assume: a session is resolved and no permission asked.
 /// 45 + 44 = 89 = `DEBT_CEILING`, as the class counts must sum to the ledger.
@@ -460,7 +463,13 @@ pub const NO_SESSION_RESOLUTION: usize = 51;
 /// class-2 rows are 31 + 17 surfaced - 1 (health::export_diagnostics)
 /// = 47; class 1 fell to 45 measured under its 51 pin when the history
 /// doors were deregistered. See DEBT_CEILING above.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 47;
+/// 47 -> 48 with the ambient POS door retirement (2026-12-26):
+/// `pos::get_cart_deduction_location` (class 1) was deleted and its
+/// scoped twin, already registered, surfaces here as class 2 (session
+/// resolved, no permission named -- the bridge door is ungated-ok, a
+/// read of the caller's own cart). Class 1 measured 43 and the pins
+/// ratchet to the measured counts: 43 + 48 = 91 = DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 48;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

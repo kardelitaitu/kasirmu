@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub const CANONICAL_DEFAULT_LOCATION_UUID: &str = "01926b3a-0000-7000-8000-000000000001";
 
 /// Strongly-typed identifier for an inventory location.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct LocationId(pub String);
 
 impl LocationId {

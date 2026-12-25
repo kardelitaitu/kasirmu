@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
 /// A monetary amount in the smallest unit of a currency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct Money {
     /// Amount in the smallest currency unit (e.g., cents for USD).
     pub minor_units: i64,
@@ -150,6 +150,15 @@ impl FromStr for Currency {
             out[i] = b.to_ascii_uppercase();
         }
         Ok(Self(out))
+    }
+}
+
+/// Specta shape for `Currency`: the wire is the ISO code string (see the
+/// manual `Serialize` below), not the `[u8; 3]` storage — a derive would
+/// generate a number tuple and lie about every Money crossing IPC.
+impl specta::Type for Currency {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        String::definition(types)
     }
 }
 

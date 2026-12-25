@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/consistent-type-imports --
    tauri-specta emits its event-helper boilerplate with `any`; the file is generated, never edited. */
 // Specta: currency + categories + audit + customers + products + analytics + inventory + reports +
-// edc + qris + local-payment + topology (desktop-only) + settings
+// edc + qris + local-payment + topology (desktop-only) + settings + pos
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -651,6 +651,97 @@ export const commands = {
 	 *  session and checks `settings:read` inline (category 2 unscoped command).
 	 */
 	getDeploymentInfo: (sessionToken: string) => __TAURI_INVOKE<DeploymentInfo>("get_deployment_info", { sessionToken }),
+	/**  Set a cart discount within the store resolved from a session token (ADR #7). */
+	setCartDiscountScoped: (sessionToken: string, args: SetCartDiscountScopedArgs_Deserialize) => __TAURI_INVOKE<null>("set_cart_discount_scoped", { sessionToken, args }),
+	/**
+	 *  Start a new sale in the store resolved from a session token (ADR #7).
+	 *  Resolves and locks the primary deduction location on the cart at start.
+	 */
+	startSaleScoped: (sessionToken: string, args: StartSaleArgs_Deserialize) => __TAURI_INVOKE<StartSaleResult_Serialize>("start_sale_scoped", { sessionToken, args }),
+	/**
+	 *  Add a line to an active cart in the store resolved from a session token (ADR #7).
+	 *  Rejects carts without a deduction-location lock (ADR-19 §5.1).
+	 */
+	addLineScoped: (sessionToken: string, args: AddLineArgs_Deserialize) => __TAURI_INVOKE<AddLineResult_Serialize>("add_line_scoped", { sessionToken, args }),
+	/**  Override a line price within the store resolved from a session token (ADR #7). */
+	overrideLinePriceScoped: (sessionToken: string, args: OverrideLinePriceScopedArgs) => __TAURI_INVOKE<null>("override_line_price_scoped", { sessionToken, args }),
+	/**
+	 *  Assign (or clear) the restaurant course on an active cart line (ADR #7).
+	 *  Dedicated command because the UI assigns course after the line exists.
+	 */
+	setLineCourseScoped: (sessionToken: string, args: SetLineCourseArgs_Deserialize) => __TAURI_INVOKE<null>("set_line_course_scoped", { sessionToken, args }),
+	/**
+	 *  Publish one fired course for a completed sale (ADR #7).
+	 *  Called at checkout after the KDS fan-out, once per course whose lines the
+	 *  waiter fired. Carries the real sale id and the ticket display number.
+	 */
+	publishCourseFiredScoped: (sessionToken: string, args: PublishCourseFiredArgs_Deserialize) => __TAURI_INVOKE<null>("publish_course_fired_scoped", { sessionToken, args }),
+	/**
+	 *  Override the deduction location lock on an active cart (ADR-19 §17).
+	 *  Records the manager override timestamp; the locked location itself is unchanged.
+	 */
+	overrideCartDeductionLocationScoped: (sessionToken: string, cartId: string) => __TAURI_INVOKE<null>("override_cart_deduction_location_scoped", { sessionToken, cartId }),
+	/**  Read the deduction-location info for a cart in the store resolved from a session token. */
+	getCartDeductionLocationScoped: (cartId: string, sessionToken: string) => __TAURI_INVOKE<DeductionLocationInfo_Serialize | null>("get_cart_deduction_location_scoped", { cartId, sessionToken }),
+	/**  Compute cart tax for the store resolved from a session token (ADR #7). */
+	computeCartTaxScoped: (sessionToken: string, lines: CartLineTaxInput[], currency: string) => __TAURI_INVOKE<CartTaxResult>("compute_cart_tax_scoped", { sessionToken, lines, currency }),
+	/**  Hold a cart in the store resolved from a session token (ADR #7). */
+	holdCartScoped: (sessionToken: string, args: HoldCartArgs_Deserialize) => __TAURI_INVOKE<HoldCartResult>("hold_cart_scoped", { sessionToken, args }),
+	/**  List held carts for the store resolved from a session token (ADR #7). */
+	listHeldCartsScoped: (sessionToken: string) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_held_carts_scoped", { sessionToken }),
+	/**  List open bills for the store resolved from a session token (ADR #7). */
+	listOpenBillsScoped: (sessionToken: string) => __TAURI_INVOKE<HeldCartRow_Serialize[]>("list_open_bills_scoped", { sessionToken }),
+	/**  Get a held cart from the store resolved from a session token (ADR #7). */
+	getHeldCartScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<HeldCartFull_Serialize | null>("get_held_cart_scoped", { sessionToken, id }),
+	/**  Delete a held cart in the store resolved from a session token (ADR #7). */
+	deleteHeldCartScoped: (sessionToken: string, id: string) => __TAURI_INVOKE<null>("delete_held_cart_scoped", { sessionToken, id }),
+	/**
+	 *  Preview the promotion-reduced payable for a cart without mutating it.
+	 * 
+	 *  PROMO-3 checkout integration: the client needs the promoted total
+	 *  BEFORE constructing payment splits (the checkout call validates splits
+	 *  against the reduced total). This runs the same cart → sale → tax →
+	 *  engine sequence as [`complete_sale_scoped`] — including plugin tax
+	 *  overrides — but consumes no cart and writes no rows; the authoritative
+	 *  computation still happens inside the checkout call, which re-validates
+	 *  the splits against the freshly computed total.
+	 */
+	previewPromotedTotalScoped: (sessionToken: string, args: PreviewPromotedTotalArgs_Deserialize) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_scoped", { sessionToken, args }),
+	/**
+	 *  Preview the promotion-reduced payable from raw cart lines.
+	 * 
+	 *  PROMO-3 checkout integration: the client materializes its backend cart
+	 *  only at the confirm step, but needs the engine-exact payable BEFORE
+	 *  then — to show the promoted total and let split payments be entered
+	 *  against it. Runs cart → sale → tax → engine on an in-memory cart built
+	 *  from the caller's lines (plugin tax overrides included, so the number
+	 *  matches what the checkout call will charge); the authoritative
+	 *  computation still happens inside the checkout call, which re-validates
+	 *  the splits against the freshly computed total.
+	 */
+	previewPromotedTotalFromLinesScoped: (sessionToken: string, args: PreviewPromotedTotalFromLinesArgs_Deserialize) => __TAURI_INVOKE<PreviewPromotedTotalResult>("preview_promoted_total_from_lines_scoped", { sessionToken, args }),
+	/**
+	 *  Complete a sale with cashier-resolved shortfalls (split fulfillment).
+	 * 
+	 *  This is the second command in the two-command flow (ADR-19 §6b).
+	 *  After `complete_sale_scoped` returns a `PartialStockResult` error,
+	 *  the cashier resolves shortfalls via the Stock Shortfall dialog.
+	 *  This command re-checks stock at the resolved locations and deducts
+	 *  accordingly — using [`Store::complete_sale_with_resolved_shortfalls`].
+	 *  The front-end passes cart line data since the original cart was deleted
+	 *  in the first `complete_sale_scoped` call.
+	 */
+	completeSaleWithResolvedShortfallsScoped: (sessionToken: string, args: CompleteSaleWithResolvedShortfallsArgs_Deserialize) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_with_resolved_shortfalls_scoped", { sessionToken, args }),
+	/**
+	 *  Complete a sale within the store resolved from a session token.
+	 * 
+	 *  ADR #7: Scoped variant of `complete_sale`. The `user_id` for
+	 *  permission checks, the sale audit trail, and plugin hooks is read
+	 *  from the resolved `SessionContext`. Uses the store-scoped database
+	 *  with two sequential locks (cart removal then sale creation) while
+	 *  plugin hooks and event publishing run without holding any DB lock.
+	 */
+	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }),
 };
 
 /** Events */
@@ -660,6 +751,86 @@ export const events = {
 };
 
 /* Types */
+/**  Addlineargs. */
+export type AddLineArgs = AddLineArgs_Serialize | AddLineArgs_Deserialize;
+
+/**  Addlineargs. */
+export type AddLineArgs_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Stock-keeping unit identifier. */
+	sku: Sku,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Price Minor. */
+	unitPriceMinor: number,
+	/**
+	 *  FRONTEND-03: ISO-4217 code of the currency the line is priced in.
+	 *  When present the command builds the line in this currency and
+	 *  `Cart::add_line` enforces it matches the cart's currency; when
+	 *  absent (legacy callers) the cart currency is stamped as before.
+	 */
+	unitPriceCurrency?: string | null,
+	/**
+	 *  Restaurant course assignment at add time (e.g. "appetizer", "main").
+	 *  Normalized through `foundation::cart::normalize_course` (legacy
+	 *  "drinks" → "beverage"); `None` leaves the line unassigned.
+	 */
+	course?: string | null,
+	/**  Modifier choices serialized as JSON string array. */
+	modifiersJson?: string | null,
+	/**  Optional customer / kitchen note for this line. */
+	note?: string | null,
+};
+
+/**  Addlineargs. */
+export type AddLineArgs_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Stock-keeping unit identifier. */
+	sku: Sku,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit Price Minor. */
+	unitPriceMinor: number,
+	/**
+	 *  FRONTEND-03: ISO-4217 code of the currency the line is priced in.
+	 *  When present the command builds the line in this currency and
+	 *  `Cart::add_line` enforces it matches the cart's currency; when
+	 *  absent (legacy callers) the cart currency is stamped as before.
+	 */
+	unitPriceCurrency: string | null,
+	/**
+	 *  Restaurant course assignment at add time (e.g. "appetizer", "main").
+	 *  Normalized through `foundation::cart::normalize_course` (legacy
+	 *  "drinks" → "beverage"); `None` leaves the line unassigned.
+	 */
+	course: string | null,
+	/**  Modifier choices serialized as JSON string array. */
+	modifiersJson: string | null,
+	/**  Optional customer / kitchen note for this line. */
+	note: string | null,
+};
+
+/**  Addlineresult. */
+export type AddLineResult = AddLineResult_Serialize | AddLineResult_Deserialize;
+
+/**  Addlineresult. */
+export type AddLineResult_Deserialize = {
+	/**  ID of the associated line. */
+	lineId: string,
+	/**  Line Total. */
+	lineTotal?: Money | null,
+};
+
+/**  Addlineresult. */
+export type AddLineResult_Serialize = {
+	/**  ID of the associated line. */
+	lineId: string,
+	/**  Line Total. */
+	lineTotal: Money | null,
+};
+
 /**  Arguments for a stock adjustment. */
 export type AdjustStockArgs = {
 	/**  SKU of the product to adjust. */
@@ -930,6 +1101,89 @@ export type BasketTrendRow = {
 	avg_line_count: number | null,
 };
 
+/**  A single cart line reconstructed by the frontend for the second command. */
+export type CartLineData = CartLineData_Serialize | CartLineData_Deserialize;
+
+/**  A single cart line reconstructed by the frontend for the second command. */
+export type CartLineData_Deserialize = {
+	/**  SKU identifier. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit price in minor units. */
+	unitPriceMinor: number,
+	/**
+	 *  FRONTEND-03 follow-up: ISO-4217 code the line is priced in. When
+	 *  present the reconstruction builds the line in this currency and
+	 *  `Cart::add_line` enforces it matches the sale currency; absent
+	 *  (legacy callers) falls back to the sale currency as before.
+	 */
+	unitPriceCurrency?: string | null,
+	/**
+	 *  Restaurant course assignment, carried on the shortfall-retry
+	 *  reconstruction so the retried sale keeps the first submission's
+	 *  course. Normalized through `foundation::cart::normalize_course`.
+	 */
+	course?: string | null,
+	/**  Modifier choices serialized as JSON string array. */
+	modifiersJson?: string | null,
+	/**  Optional customer / kitchen note for this line. */
+	note?: string | null,
+};
+
+/**  A single cart line reconstructed by the frontend for the second command. */
+export type CartLineData_Serialize = {
+	/**  SKU identifier. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit price in minor units. */
+	unitPriceMinor: number,
+	/**
+	 *  FRONTEND-03 follow-up: ISO-4217 code the line is priced in. When
+	 *  present the reconstruction builds the line in this currency and
+	 *  `Cart::add_line` enforces it matches the sale currency; absent
+	 *  (legacy callers) falls back to the sale currency as before.
+	 */
+	unitPriceCurrency: string | null,
+	/**
+	 *  Restaurant course assignment, carried on the shortfall-retry
+	 *  reconstruction so the retried sale keeps the first submission's
+	 *  course. Normalized through `foundation::cart::normalize_course`.
+	 */
+	course: string | null,
+	/**  Modifier choices serialized as JSON string array. */
+	modifiersJson: string | null,
+	/**  Optional customer / kitchen note for this line. */
+	note: string | null,
+};
+
+/**  Input for cart-level tax computation (used by IPC command). */
+export type CartLineTaxInput = {
+	/**  Product SKU for rate lookup. */
+	sku: string,
+	/**  Quantity in this line. */
+	qty: number,
+	/**  Unit price in minor units. */
+	unit_price_minor: number,
+};
+
+/**
+ *  Result of cart-level tax computation, including whether any EXCLUSIVE
+ *  rate applied. The frontend must add `tax_minor` to the payable total
+ *  ONLY when `has_exclusive` is true — inclusive tax is already embedded
+ *  in the displayed price, so adding it again would double-charge.
+ */
+export type CartTaxResult = {
+	/**  Total tax across all lines/rates, in minor units. */
+	taxMinor: number,
+	/**
+	 *  True when at least one applied rate is exclusive (tax added on top
+	 *  of the price). When false, all rates were inclusive or none applied.
+	 */
+	hasExclusive: boolean,
+};
+
 /**  Category sales breakdown. */
 export type CategoryBreakdownRow = CategoryBreakdownRow_Serialize | CategoryBreakdownRow_Deserialize;
 
@@ -1133,6 +1387,337 @@ export type CategoryTrendPoint_Serialize = {
 	searches: number,
 	/**  Edit events in the period. */
 	edits: number,
+};
+
+/**  Completesaleresult. */
+export type CompleteSaleResult = CompleteSaleResult_Serialize | CompleteSaleResult_Deserialize;
+
+/**  Completesaleresult. */
+export type CompleteSaleResult_Deserialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Total amount in minor currency units. */
+	total?: Money | null,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Receipt Number / display code. */
+	receiptNumber?: string | null,
+	/**  The statutory document number (e.g. invoice or receipt sequence). */
+	statutoryNumber?: string | null,
+	/**
+	 *  Non-empty when one or more sale lines had insufficient stock at the
+	 *  primary location. The sale still completes — this field is
+	 *  informational only (shown as a warning toast in the cashier UI).
+	 */
+	stockWarnings?: StockWarning[],
+};
+
+/**  Completesaleresult. */
+export type CompleteSaleResult_Serialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Total amount in minor currency units. */
+	total: Money | null,
+	/**  Line Count. */
+	lineCount: number,
+	/**  Receipt Number / display code. */
+	receiptNumber: string | null,
+	/**  The statutory document number (e.g. invoice or receipt sequence). */
+	statutoryNumber: string | null,
+	/**
+	 *  Non-empty when one or more sale lines had insufficient stock at the
+	 *  primary location. The sale still completes — this field is
+	 *  informational only (shown as a warning toast in the cashier UI).
+	 */
+	stockWarnings: StockWarning[],
+};
+
+/**
+ *  Completesalescopedargs.
+ * 
+ *  `deny_unknown_fields` is deliberate hardening, ported from the tablet
+ *  shell's copy (Phase 3.3 T4): the absence of it is what let the shipped
+ *  UI's `attemptId` vanish silently on the tablet while looking guarded.
+ *  Every field the wire can carry is listed field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleScopedArgs` (16 fields) and both
+ *  senders in the payment modal (the main path and
+ *  the QRIS path, whose extra spread is `tenderSnapshot` — tip, service
+ *  charge and the three CUR-02 fields, all present below). An unknown key
+ *  now fails loudly instead of being dropped — on every shell.
+ */
+export type CompleteSaleScopedArgs = CompleteSaleScopedArgs_Serialize | CompleteSaleScopedArgs_Deserialize;
+
+/**
+ *  Completesalescopedargs.
+ * 
+ *  `deny_unknown_fields` is deliberate hardening, ported from the tablet
+ *  shell's copy (Phase 3.3 T4): the absence of it is what let the shipped
+ *  UI's `attemptId` vanish silently on the tablet while looking guarded.
+ *  Every field the wire can carry is listed field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleScopedArgs` (16 fields) and both
+ *  senders in the payment modal (the main path and
+ *  the QRIS path, whose extra spread is `tenderSnapshot` — tip, service
+ *  charge and the three CUR-02 fields, all present below). An unknown key
+ *  now fails loudly instead of being dropped — on every shell.
+ */
+export type CompleteSaleScopedArgs_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Payment Method. */
+	paymentMethod: string,
+	/**  Tendered Minor. */
+	tenderedMinor?: number | null,
+	/**  ID of the associated customer. */
+	customerId?: string | null,
+	/**  Payment Splits. */
+	paymentSplits?: PaymentSplitArg_Deserialize[] | null,
+	/**  Customer Name. */
+	customerName?: string | null,
+	/**  Serial Numbers. */
+	serialNumbers?: SerialNumberArg[] | null,
+	/**  CUR-02: original sale currency when multi-currency checkout is used. */
+	baseCurrency?: string | null,
+	/**  CUR-02: original sale total in `base_currency` minor units. */
+	baseTotalMinor?: number | null,
+	/**  CUR-02: fixed-point rate (millionths) `base_currency → sale currency`. */
+	tenderRateMillionths?: number | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor?: number | null,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor?: number | null,
+	/**
+	 *  PROMO-3 checkout integration: promotions to engine-apply against
+	 *  the post-tax sale (see `CompleteSaleArgs::promotion_ids`).
+	 */
+	promotionIds?: string[] | null,
+	/**
+	 *  COR-7: identifies one checkout attempt. Every submission of the same
+	 *  attempt (first tap, shortfall retry, re-tap after a lost response)
+	 *  carries the same value, so a replay returns the receipt that already
+	 *  exists instead of ringing up a second sale. Absent means no guard.
+	 */
+	attemptId?: string | null,
+	/**
+	 *  F2-6: the client's claim that the displayed tax was an ESTIMATE (tax
+	 *  cache stale/unknown at checkout). Core verifies by computing the tax
+	 *  itself and stamps claim + computed tax into `sales.tax_estimate_note`
+	 *  (D61 ruling 4: flag for recompute, never silent). Absent/false is
+	 *  the zero-change default: no stamp.
+	 */
+	taxEstimated?: boolean | null,
+	/**
+	 *  Document kind for statutory numbering: "receipt" (default) or "invoice"
+	 *  for formal B2B Tax Invoicing.
+	 */
+	documentKind?: string | null,
+};
+
+/**
+ *  Completesalescopedargs.
+ * 
+ *  `deny_unknown_fields` is deliberate hardening, ported from the tablet
+ *  shell's copy (Phase 3.3 T4): the absence of it is what let the shipped
+ *  UI's `attemptId` vanish silently on the tablet while looking guarded.
+ *  Every field the wire can carry is listed field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleScopedArgs` (16 fields) and both
+ *  senders in the payment modal (the main path and
+ *  the QRIS path, whose extra spread is `tenderSnapshot` — tip, service
+ *  charge and the three CUR-02 fields, all present below). An unknown key
+ *  now fails loudly instead of being dropped — on every shell.
+ */
+export type CompleteSaleScopedArgs_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Payment Method. */
+	paymentMethod: string,
+	/**  Tendered Minor. */
+	tenderedMinor: number | null,
+	/**  ID of the associated customer. */
+	customerId: string | null,
+	/**  Payment Splits. */
+	paymentSplits: PaymentSplitArg_Serialize[] | null,
+	/**  Customer Name. */
+	customerName: string | null,
+	/**  Serial Numbers. */
+	serialNumbers: SerialNumberArg[] | null,
+	/**  CUR-02: original sale currency when multi-currency checkout is used. */
+	baseCurrency: string | null,
+	/**  CUR-02: original sale total in `base_currency` minor units. */
+	baseTotalMinor: number | null,
+	/**  CUR-02: fixed-point rate (millionths) `base_currency → sale currency`. */
+	tenderRateMillionths: number | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor: number | null,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor: number | null,
+	/**
+	 *  PROMO-3 checkout integration: promotions to engine-apply against
+	 *  the post-tax sale (see `CompleteSaleArgs::promotion_ids`).
+	 */
+	promotionIds: string[] | null,
+	/**
+	 *  COR-7: identifies one checkout attempt. Every submission of the same
+	 *  attempt (first tap, shortfall retry, re-tap after a lost response)
+	 *  carries the same value, so a replay returns the receipt that already
+	 *  exists instead of ringing up a second sale. Absent means no guard.
+	 */
+	attemptId: string | null,
+	/**
+	 *  F2-6: the client's claim that the displayed tax was an ESTIMATE (tax
+	 *  cache stale/unknown at checkout). Core verifies by computing the tax
+	 *  itself and stamps claim + computed tax into `sales.tax_estimate_note`
+	 *  (D61 ruling 4: flag for recompute, never silent). Absent/false is
+	 *  the zero-change default: no stamp.
+	 */
+	taxEstimated: boolean | null,
+	/**
+	 *  Document kind for statutory numbering: "receipt" (default) or "invoice"
+	 *  for formal B2B Tax Invoicing.
+	 */
+	documentKind: string | null,
+};
+
+/**
+ *  Arguments for completing a sale with resolved shortfalls (split fulfillment).
+ * 
+ *  `deny_unknown_fields` for the same reason as
+ *  [`CompleteSaleScopedArgs`]: enumerated field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleWithResolvedShortfallsArgs`
+ *  (20 fields), whose only sender is
+ *  the stock-shortfall dialog. Ported from the
+ *  tablet shell's copy (Phase 3.3 T4) so every shell fails loudly on an
+ *  unknown key.
+ */
+export type CompleteSaleWithResolvedShortfallsArgs = CompleteSaleWithResolvedShortfallsArgs_Serialize | CompleteSaleWithResolvedShortfallsArgs_Deserialize;
+
+/**
+ *  Arguments for completing a sale with resolved shortfalls (split fulfillment).
+ * 
+ *  `deny_unknown_fields` for the same reason as
+ *  [`CompleteSaleScopedArgs`]: enumerated field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleWithResolvedShortfallsArgs`
+ *  (20 fields), whose only sender is
+ *  the stock-shortfall dialog. Ported from the
+ *  tablet shell's copy (Phase 3.3 T4) so every shell fails loudly on an
+ *  unknown key.
+ */
+export type CompleteSaleWithResolvedShortfallsArgs_Deserialize = {
+	/**  ID of the original cart (informational). */
+	cartId: string,
+	/**  Payment method label. */
+	paymentMethod: string,
+	/**  Tendered amount in minor units. */
+	tenderedMinor?: number | null,
+	/**  Optional customer id. */
+	customerId?: string | null,
+	/**  Optional payment splits. */
+	paymentSplits?: PaymentSplitArg_Deserialize[] | null,
+	/**  Customer name (for credit sales). */
+	customerName?: string | null,
+	/**  Optional serial numbers. */
+	serialNumbers?: SerialNumberArg[] | null,
+	/**
+	 *  Cart line data reconstructed by the frontend (needed because the
+	 *  original cart was deleted in the first `complete_sale_scoped` call).
+	 */
+	lines: CartLineData_Deserialize[],
+	/**  Total sale amount in minor units. */
+	totalMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Discount percentage (0-100). */
+	discountPercent: number,
+	/**  Optional discount label. */
+	discountLabel?: string | null,
+	/**  Cashier-resolved shortfalls: per-SKU allocation to specific locations. */
+	resolutions: ResolvedShortfall[],
+	/**  CUR-02: original sale currency when multi-currency checkout is used. */
+	baseCurrency?: string | null,
+	/**  CUR-02: original sale total in `base_currency` minor units. */
+	baseTotalMinor?: number | null,
+	/**  CUR-02: fixed-point rate (millionths) `base_currency → sale currency`. */
+	tenderRateMillionths?: number | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor?: number | null,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor?: number | null,
+	/**
+	 *  PROMO-3 checkout integration: promotions to engine-apply against
+	 *  the post-tax sale (see `CompleteSaleArgs::promotion_ids`).
+	 */
+	promotionIds?: string[] | null,
+	/**
+	 *  COR-7: identifies one checkout attempt. Every submission of the same
+	 *  attempt (first tap, shortfall retry, re-tap after a lost response)
+	 *  carries the same value, so a replay returns the receipt that already
+	 *  exists instead of ringing up a second sale. Absent means no guard.
+	 */
+	attemptId?: string | null,
+};
+
+/**
+ *  Arguments for completing a sale with resolved shortfalls (split fulfillment).
+ * 
+ *  `deny_unknown_fields` for the same reason as
+ *  [`CompleteSaleScopedArgs`]: enumerated field-for-field against
+ *  `ui/src/api/sales.ts::CompleteSaleWithResolvedShortfallsArgs`
+ *  (20 fields), whose only sender is
+ *  the stock-shortfall dialog. Ported from the
+ *  tablet shell's copy (Phase 3.3 T4) so every shell fails loudly on an
+ *  unknown key.
+ */
+export type CompleteSaleWithResolvedShortfallsArgs_Serialize = {
+	/**  ID of the original cart (informational). */
+	cartId: string,
+	/**  Payment method label. */
+	paymentMethod: string,
+	/**  Tendered amount in minor units. */
+	tenderedMinor: number | null,
+	/**  Optional customer id. */
+	customerId: string | null,
+	/**  Optional payment splits. */
+	paymentSplits: PaymentSplitArg_Serialize[] | null,
+	/**  Customer name (for credit sales). */
+	customerName: string | null,
+	/**  Optional serial numbers. */
+	serialNumbers: SerialNumberArg[] | null,
+	/**
+	 *  Cart line data reconstructed by the frontend (needed because the
+	 *  original cart was deleted in the first `complete_sale_scoped` call).
+	 */
+	lines: CartLineData_Serialize[],
+	/**  Total sale amount in minor units. */
+	totalMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Discount percentage (0-100). */
+	discountPercent: number,
+	/**  Optional discount label. */
+	discountLabel: string | null,
+	/**  Cashier-resolved shortfalls: per-SKU allocation to specific locations. */
+	resolutions: ResolvedShortfall[],
+	/**  CUR-02: original sale currency when multi-currency checkout is used. */
+	baseCurrency: string | null,
+	/**  CUR-02: original sale total in `base_currency` minor units. */
+	baseTotalMinor: number | null,
+	/**  CUR-02: fixed-point rate (millionths) `base_currency → sale currency`. */
+	tenderRateMillionths: number | null,
+	/**  Tip amount in minor units collected at checkout (default 0). */
+	tipMinor: number | null,
+	/**  Service-charge amount in minor units collected at checkout (default 0). */
+	serviceChargeMinor: number | null,
+	/**
+	 *  PROMO-3 checkout integration: promotions to engine-apply against
+	 *  the post-tax sale (see `CompleteSaleArgs::promotion_ids`).
+	 */
+	promotionIds: string[] | null,
+	/**
+	 *  COR-7: identifies one checkout attempt. Every submission of the same
+	 *  attempt (first tap, shortfall retry, re-tap after a lost response)
+	 *  carries the same value, so a replay returns the receipt that already
+	 *  exists instead of ringing up a second sale. Absent means no guard.
+	 */
+	attemptId: string | null,
 };
 
 /**
@@ -1860,6 +2445,29 @@ export type DailyRevenueRow = {
 	net_revenue_minor: number,
 };
 
+/**  Info about the deduction location locked on an active cart. ADR-19 §17. */
+export type DeductionLocationInfo = DeductionLocationInfo_Serialize | DeductionLocationInfo_Deserialize;
+
+/**  Info about the deduction location locked on an active cart. ADR-19 §17. */
+export type DeductionLocationInfo_Deserialize = {
+	/**  The location UUID. */
+	locationId: string,
+	/**  Human-readable location name. */
+	locationName: string,
+	/**  ISO-8601 timestamp of the last manager override, or `None`. */
+	overriddenAt?: string | null,
+};
+
+/**  Info about the deduction location locked on an active cart. ADR-19 §17. */
+export type DeductionLocationInfo_Serialize = {
+	/**  The location UUID. */
+	locationId: string,
+	/**  Human-readable location name. */
+	locationName: string,
+	/**  ISO-8601 timestamp of the last manager override, or `None`. */
+	overriddenAt: string | null,
+};
+
 /**  Arguments for deleting a category. */
 export type DeleteCategoryArgs = {
 	/**  Unique identifier. */
@@ -2256,6 +2864,191 @@ export type HardwareSettingsDto_Serialize = {
 	schemaVersion: number,
 	/**  Scale auto-zero after each transaction. */
 	scaleAutoZero: boolean,
+};
+
+/**  Full held cart data including the JSON cart_data blob. */
+export type HeldCartFull = HeldCartFull_Serialize | HeldCartFull_Deserialize;
+
+/**  Full held cart data including the JSON cart_data blob. */
+export type HeldCartFull_Deserialize = {
+	/**  Held cart unique identifier. */
+	id: string,
+	/**  User-assigned label for the cart. */
+	label: string,
+	/**  JSON-encoded cart state (line items, discounts, etc.). */
+	cart_data: string,
+	/**  Number of line items in the cart. */
+	item_count: number,
+	/**  Cart total in minor units. */
+	total_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  RFC-3339 timestamp of when the cart was parked. */
+	created_at: string,
+	/**  Type of cart: 'hold' or 'open_bill'. */
+	bill_type: string,
+	/**  Customer name (set when bill_type = 'open_bill'). */
+	customer_name?: string | null,
+	/**
+	 *  ADR-19 §6.3: deduction location UUID locked at cart-start time.
+	 *  `None` for pre-095 held carts or legacy single-location deployments.
+	 */
+	deduction_location_id?: string | null,
+};
+
+/**  Full held cart data including the JSON cart_data blob. */
+export type HeldCartFull_Serialize = {
+	/**  Held cart unique identifier. */
+	id: string,
+	/**  User-assigned label for the cart. */
+	label: string,
+	/**  JSON-encoded cart state (line items, discounts, etc.). */
+	cart_data: string,
+	/**  Number of line items in the cart. */
+	item_count: number,
+	/**  Cart total in minor units. */
+	total_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  RFC-3339 timestamp of when the cart was parked. */
+	created_at: string,
+	/**  Type of cart: 'hold' or 'open_bill'. */
+	bill_type: string,
+	/**  Customer name (set when bill_type = 'open_bill'). */
+	customer_name: string | null,
+	/**
+	 *  ADR-19 §6.3: deduction location UUID locked at cart-start time.
+	 *  `None` for pre-095 held carts or legacy single-location deployments.
+	 */
+	deduction_location_id: string | null,
+};
+
+/**  Summary row for a held (parked) cart. */
+export type HeldCartRow = HeldCartRow_Serialize | HeldCartRow_Deserialize;
+
+/**  Summary row for a held (parked) cart. */
+export type HeldCartRow_Deserialize = {
+	/**  Held cart unique identifier. */
+	id: string,
+	/**  User-assigned label for the cart. */
+	label: string,
+	/**  Number of line items in the cart. */
+	item_count: number,
+	/**  Cart total in minor units. */
+	total_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  RFC-3339 timestamp of when the cart was parked. */
+	created_at: string,
+	/**  Type of cart: 'hold' or 'open_bill'. */
+	bill_type: string,
+	/**  Customer name (set when bill_type = 'open_bill'). */
+	customer_name?: string | null,
+};
+
+/**  Summary row for a held (parked) cart. */
+export type HeldCartRow_Serialize = {
+	/**  Held cart unique identifier. */
+	id: string,
+	/**  User-assigned label for the cart. */
+	label: string,
+	/**  Number of line items in the cart. */
+	item_count: number,
+	/**  Cart total in minor units. */
+	total_minor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  RFC-3339 timestamp of when the cart was parked. */
+	created_at: string,
+	/**  Type of cart: 'hold' or 'open_bill'. */
+	bill_type: string,
+	/**  Customer name (set when bill_type = 'open_bill'). */
+	customer_name: string | null,
+};
+
+/**  Holdcartargs. */
+export type HoldCartArgs = HoldCartArgs_Serialize | HoldCartArgs_Deserialize;
+
+/**  Holdcartargs. */
+export type HoldCartArgs_Deserialize = {
+	/**  Label. */
+	label: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+} & ((({
+	/**  Cart Data. */
+	cartData: string,
+} & {
+	/**  Cart Data. */
+	cart_data: string,
+}) extends infer T extends object ? { [K in keyof T]: { [P in keyof T as P extends K ? P : never]: T[P] } & { [P in keyof T as P extends K ? never : P]?: never } }[keyof T] & object : never)) & ((({
+	/**  Item Count. */
+	itemCount: number,
+} & {
+	/**  Item Count. */
+	item_count: number,
+}) extends infer T extends object ? { [K in keyof T]: { [P in keyof T as P extends K ? P : never]: T[P] } & { [P in keyof T as P extends K ? never : P]?: never } }[keyof T] & object : never)) & ((({
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+} & {
+	/**  Total amount in minor currency units. */
+	total_minor: number,
+}) extends infer T extends object ? { [K in keyof T]: { [P in keyof T as P extends K ? P : never]: T[P] } & { [P in keyof T as P extends K ? never : P]?: never } }[keyof T] & object : never)) & ({
+	/**  Bill Type. */
+	billType?: string,
+} & {
+	/**  Bill Type. */
+	bill_type?: string,
+}) & ({
+	/**  Customer Name. */
+	customerName?: string | null,
+} & {
+	/**  Customer Name. */
+	customer_name?: string | null,
+}) & ({
+	/**
+	 *  ADR-19 §6.3: deduction location UUID locked at cart-start time.
+	 *  When restoring a held cart, the caller should pass the same
+	 *  `deduction_location_id` that was stored when the cart was held.
+	 */
+	deductionLocationId?: string | null,
+} & {
+	/**
+	 *  ADR-19 §6.3: deduction location UUID locked at cart-start time.
+	 *  When restoring a held cart, the caller should pass the same
+	 *  `deduction_location_id` that was stored when the cart was held.
+	 */
+	deduction_location_id?: string | null,
+});
+
+/**  Holdcartargs. */
+export type HoldCartArgs_Serialize = {
+	/**  Label. */
+	label: string,
+	/**  Cart Data. */
+	cartData: string,
+	/**  Item Count. */
+	itemCount: number,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Bill Type. */
+	billType: string,
+	/**  Customer Name. */
+	customerName: string | null,
+	/**
+	 *  ADR-19 §6.3: deduction location UUID locked at cart-start time.
+	 *  When restoring a held cart, the caller should pass the same
+	 *  `deduction_location_id` that was stored when the cart was held.
+	 */
+	deductionLocationId: string | null,
+};
+
+/**  Holdcartresult. */
+export type HoldCartResult = {
+	/**  Unique identifier. */
+	id: string,
 };
 
 /**  Hourly sales heatmap entry. */
@@ -2787,6 +3580,17 @@ export type LocalPaymentRailArgs_Serialize = {
 	parameters: string,
 };
 
+/**  A per-location quantity allocation chosen by the cashier for split fulfillment. */
+export type LocationAllocation = {
+	/**  Which inventory location to deduct from. */
+	locationId: LocationId,
+	/**  How many units to deduct from this location (must be ≥ 0). */
+	qty: number,
+};
+
+/**  Strongly-typed identifier for an inventory location. */
+export type LocationId = string;
+
 /**  Low-stock alert. */
 export type LowStockAlert = {
 	/**  Product unique identifier. */
@@ -2902,6 +3706,14 @@ export type MenuEngineeringRow = {
 	currency: string,
 };
 
+/**  A monetary amount in the smallest unit of a currency. */
+export type Money = {
+	/**  Amount in the smallest currency unit (e.g., cents for USD). */
+	minor_units: number,
+	/**  ISO-4217 currency code, e.g. "USD", "IDR", "EUR". */
+	currency: string,
+};
+
 /**
  *  Flat serialisable money — snake_case keys matching the front-end
  *  `Money` type; `minorUnits` accepted as a deserialize alias for the
@@ -2964,6 +3776,16 @@ export type MonthlyRevenueRow = {
 	net_revenue_minor: number,
 };
 
+/**  Args for `override_line_price_scoped` — without `user_id`. */
+export type OverrideLinePriceScopedArgs = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  ID of the associated line. */
+	lineId: string,
+	/**  New Price Minor. */
+	newPriceMinor: number,
+};
+
 /**  A payment gateway configuration row (from `payment_gateways`). */
 export type PaymentGatewayConfig = {
 	/**  UUID v7. */
@@ -2998,6 +3820,65 @@ export type PaymentMethodRow = {
 	sale_count: number,
 };
 
+/**
+ *  Argument used to describe a payment split when completing a sale.
+ * 
+ *  This is the serialisation boundary type used in IPC commands.
+ */
+export type PaymentSplitArg = PaymentSplitArg_Serialize | PaymentSplitArg_Deserialize;
+
+/**
+ *  Argument used to describe a payment split when completing a sale.
+ * 
+ *  This is the serialisation boundary type used in IPC commands.
+ */
+export type PaymentSplitArg_Deserialize = {
+	/**  Payment method ("cash", "card", "other", etc.). */
+	method: string,
+	/**  Amount in minor units. */
+	amountMinor: number,
+	/**  Optional transaction reference returned by the payment gateway. */
+	gatewayReference?: string | null,
+	/**
+	 *  Optional tender state; the same ADR-64 D4 closed set documented on
+	 *  `Payment::gateway_status`.
+	 */
+	gatewayStatus?: string | null,
+	/**  Optional raw response returned by the payment gateway. */
+	gatewayResponse?: string | null,
+	/**
+	 *  Idempotency key (UUIDv7) used for the payment gateway request.
+	 *  Prevents duplicate charges on retry when the same key is reused.
+	 */
+	idempotencyKey?: string | null,
+};
+
+/**
+ *  Argument used to describe a payment split when completing a sale.
+ * 
+ *  This is the serialisation boundary type used in IPC commands.
+ */
+export type PaymentSplitArg_Serialize = {
+	/**  Payment method ("cash", "card", "other", etc.). */
+	method: string,
+	/**  Amount in minor units. */
+	amountMinor: number,
+	/**  Optional transaction reference returned by the payment gateway. */
+	gatewayReference: string | null,
+	/**
+	 *  Optional tender state; the same ADR-64 D4 closed set documented on
+	 *  `Payment::gateway_status`.
+	 */
+	gatewayStatus: string | null,
+	/**  Optional raw response returned by the payment gateway. */
+	gatewayResponse: string | null,
+	/**
+	 *  Idempotency key (UUIDv7) used for the payment gateway request.
+	 *  Prevents duplicate charges on retry when the same key is reused.
+	 */
+	idempotencyKey: string | null,
+};
+
 /**  One tender's takings from receivable repayments in a date range. */
 export type PiutangCollectionRow = {
 	/**  ISO-4217 currency code (REP-06: one row per tender AND currency). */
@@ -3008,6 +3889,110 @@ export type PiutangCollectionRow = {
 	total_minor: number,
 	/**  Number of repayments recorded this way. */
 	payment_count: number,
+};
+
+/**  One cart line for the lines-based promotion preview. */
+export type PreviewLineArgs = {
+	/**  Product SKU. */
+	sku: string,
+	/**  Quantity. */
+	qty: number,
+	/**  Unit price in minor units. */
+	unitPriceMinor: number,
+	/**  ISO-4217 code of the unit price currency. */
+	unitPriceCurrency: string,
+};
+
+/**  Arguments for previewing the promotion-reduced payable of a cart. */
+export type PreviewPromotedTotalArgs = PreviewPromotedTotalArgs_Serialize | PreviewPromotedTotalArgs_Deserialize;
+
+/**  Arguments for previewing the promotion-reduced payable of a cart. */
+export type PreviewPromotedTotalArgs_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Promotions to preview, in application order (they stack). */
+	promotionIds: string[],
+	/**
+	 *  Tip the customer is about to leave, in minor units.
+	 * 
+	 *  PREVIEW-OMITS-TIP-AND-SERVICE-01: checkout adds tip + service to the
+	 *  collectible total (`db/sales_tax.rs:377-386`), and the preview omitted them,
+	 *  so the payable the operator confirmed was short by exactly the charges. They
+	 *  are now part of the previewed total; promotions still price the goods only.
+	 */
+	tipMinor?: number | null,
+	/**  Service charge applied to the bill, in minor units. */
+	serviceChargeMinor?: number | null,
+};
+
+/**  Arguments for previewing the promotion-reduced payable of a cart. */
+export type PreviewPromotedTotalArgs_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Promotions to preview, in application order (they stack). */
+	promotionIds: string[],
+	/**
+	 *  Tip the customer is about to leave, in minor units.
+	 * 
+	 *  PREVIEW-OMITS-TIP-AND-SERVICE-01: checkout adds tip + service to the
+	 *  collectible total (`db/sales_tax.rs:377-386`), and the preview omitted them,
+	 *  so the payable the operator confirmed was short by exactly the charges. They
+	 *  are now part of the previewed total; promotions still price the goods only.
+	 */
+	tipMinor: number | null,
+	/**  Service charge applied to the bill, in minor units. */
+	serviceChargeMinor: number | null,
+};
+
+/**  Arguments for previewing the promotion-reduced payable from raw lines. */
+export type PreviewPromotedTotalFromLinesArgs = PreviewPromotedTotalFromLinesArgs_Serialize | PreviewPromotedTotalFromLinesArgs_Deserialize;
+
+/**  Arguments for previewing the promotion-reduced payable from raw lines. */
+export type PreviewPromotedTotalFromLinesArgs_Deserialize = {
+	/**  Cart lines, in cart order (already in cart currency). */
+	lines: PreviewLineArgs[],
+	/**  Cart discount percent already applied client-side (0-100). */
+	discountPercent: number,
+	/**  Promotions to preview, in application order (they stack). */
+	promotionIds: string[],
+	/**  Tip the customer is about to leave, in minor units. */
+	tipMinor?: number | null,
+	/**  Service charge applied to the bill, in minor units. */
+	serviceChargeMinor?: number | null,
+};
+
+/**  Arguments for previewing the promotion-reduced payable from raw lines. */
+export type PreviewPromotedTotalFromLinesArgs_Serialize = {
+	/**  Cart lines, in cart order (already in cart currency). */
+	lines: PreviewLineArgs[],
+	/**  Cart discount percent already applied client-side (0-100). */
+	discountPercent: number,
+	/**  Promotions to preview, in application order (they stack). */
+	promotionIds: string[],
+	/**  Tip the customer is about to leave, in minor units. */
+	tipMinor: number | null,
+	/**  Service charge applied to the bill, in minor units. */
+	serviceChargeMinor: number | null,
+};
+
+/**  Result of previewing the promotion-reduced payable. */
+export type PreviewPromotedTotalResult = {
+	/**  Cart total after cart discount + tax, before promotions. */
+	baseTotalMinor: number,
+	/**  Final payable after promotions — what payment splits must cover. */
+	totalMinor: number,
+	/**  Per-promotion discounts in application order. */
+	discounts: PreviewPromotionDiscount[],
+};
+
+/**  One promotion's discount in the preview result. */
+export type PreviewPromotionDiscount = {
+	/**  Promotion that was applied. */
+	promotionId: string,
+	/**  Discount in minor units. */
+	discountMinor: number,
+	/**  Human-readable description (name + amount). */
+	description: string,
 };
 
 /**  A product DTO for the front-end, mapped from `ProductWithDetails`. */
@@ -3125,6 +4110,49 @@ export type ProductImageDto = {
 	hash: string,
 	/**  Display order of alternatives (0-based). */
 	position: number,
+};
+
+/**  Publishcoursefiredargs. */
+export type PublishCourseFiredArgs = PublishCourseFiredArgs_Serialize | PublishCourseFiredArgs_Deserialize;
+
+/**  Publishcoursefiredargs. */
+export type PublishCourseFiredArgs_Deserialize = {
+	/**  ID of the completed sale this course belongs to. */
+	saleId: string,
+	/**
+	 *  Restaurant course that was fired (e.g. "appetizer", "main").
+	 *  Normalized through `foundation::cart::normalize_course`.
+	 */
+	courseId: string,
+	/**  Display number shown on the ticket (from the KDS fan-out), if any. */
+	displayNumber?: number | null,
+	/**  Items in this course. */
+	items: PublishCourseFiredItem[],
+};
+
+/**  Publishcoursefiredargs. */
+export type PublishCourseFiredArgs_Serialize = {
+	/**  ID of the completed sale this course belongs to. */
+	saleId: string,
+	/**
+	 *  Restaurant course that was fired (e.g. "appetizer", "main").
+	 *  Normalized through `foundation::cart::normalize_course`.
+	 */
+	courseId: string,
+	/**  Display number shown on the ticket (from the KDS fan-out), if any. */
+	displayNumber: number | null,
+	/**  Items in this course. */
+	items: PublishCourseFiredItem[],
+};
+
+/**  A single item within a fired course (mirrors `CourseItem`). */
+export type PublishCourseFiredItem = {
+	/**  Stock-keeping unit. */
+	sku: string,
+	/**  Quantity fired. */
+	qty: number,
+	/**  Human-readable item name. */
+	name: string,
 };
 
 /**  Arguments for [`qris_auto_charge_scoped`]. */
@@ -3386,6 +4414,23 @@ export type RecipeItemDto = {
 	costMinor: number,
 };
 
+/**
+ *  A cashier's resolution for a single shortfall — which location(s) to
+ *  draw from to fulfill the deficit.
+ * 
+ *  Sent by the front-end Stock Shortfall dialog after the cashier picks
+ *  alternative locations or enters split-fulfillment quantities.
+ */
+export type ResolvedShortfall = {
+	/**  SKU that was short (must match a Shortfall from PartialStockResult). */
+	sku: string,
+	/**
+	 *  Per-location allocation of the quantity to deduct from each location.
+	 *  Sum of `qty` across all entries MUST equal the original `requested_qty`.
+	 */
+	allocations: LocationAllocation[],
+};
+
 /**  A persisted server-side review checkpoint (AUD-04). */
 export type ReviewCheckpointDto = {
 	/**  UUID v7 identifier. */
@@ -3456,6 +4501,14 @@ export type SaleLineMargin = {
 	margin_percent: number | null,
 };
 
+/**  Serialnumberarg. */
+export type SerialNumberArg = {
+	/**  Stock-keeping unit identifier. */
+	sku: string,
+	/**  Serial. */
+	serial: string,
+};
+
 /**  A single serial-tracking flag keyed by SKU (batch response row). */
 export type SerialTrackRow = {
 	/**  Stock-keeping unit. */
@@ -3464,10 +4517,78 @@ export type SerialTrackRow = {
 	track_serial: boolean,
 };
 
+/**  Args for `set_cart_discount_scoped` — without `user_id`. */
+export type SetCartDiscountScopedArgs = SetCartDiscountScopedArgs_Serialize | SetCartDiscountScopedArgs_Deserialize;
+
+/**  Args for `set_cart_discount_scoped` — without `user_id`. */
+export type SetCartDiscountScopedArgs_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Percent. */
+	percent: number,
+	/**  Label. */
+	label?: string | null,
+};
+
+/**  Args for `set_cart_discount_scoped` — without `user_id`. */
+export type SetCartDiscountScopedArgs_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  Percent. */
+	percent: number,
+	/**  Label. */
+	label: string | null,
+};
+
 /**  Arguments for setting the default currency. */
 export type SetDefaultCurrencyArgs = {
 	/**  Code. */
 	code: string,
+};
+
+/**  Setlinecourseargs. */
+export type SetLineCourseArgs = SetLineCourseArgs_Serialize | SetLineCourseArgs_Deserialize;
+
+/**  Setlinecourseargs. */
+export type SetLineCourseArgs_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  ID of the associated line. */
+	lineId: string,
+	/**
+	 *  Restaurant course to assign (e.g. "appetizer", "main"); empty or
+	 *  absent clears the assignment. Normalized through
+	 *  `foundation::cart::normalize_course` (legacy "drinks" → "beverage").
+	 */
+	course?: string | null,
+	/**
+	 *  Optional restaurant coursing status (e.g. "hold", "fired"). (ADR-68)
+	 *  When specified, updates the line's coursing status. When None and a
+	 *  course is being assigned, defaults to "hold" if previously unset.
+	 *  When course is cleared, coursing status is cleared.
+	 */
+	coursingStatus?: string | null,
+};
+
+/**  Setlinecourseargs. */
+export type SetLineCourseArgs_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  ID of the associated line. */
+	lineId: string,
+	/**
+	 *  Restaurant course to assign (e.g. "appetizer", "main"); empty or
+	 *  absent clears the assignment. Normalized through
+	 *  `foundation::cart::normalize_course` (legacy "drinks" → "beverage").
+	 */
+	course: string | null,
+	/**
+	 *  Optional restaurant coursing status (e.g. "hold", "fired"). (ADR-68)
+	 *  When specified, updates the line's coursing status. When None and a
+	 *  course is being assigned, defaults to "hold" if previously unset.
+	 *  When course is cleared, coursing status is cleared.
+	 */
+	coursingStatus: string | null,
 };
 
 /**  DTO for saving/updating a payment gateway configuration. */
@@ -3539,6 +4660,9 @@ export type SimulateQrisNotificationArgs_Serialize = {
 	timestampMs: number | null,
 };
 
+/**  A SKU string. Trimmed, must be non-empty. */
+export type Sku = string;
+
 /**  Per-day series row for one staff member. */
 export type StaffAnalyticsDailyDto = {
 	/**  `YYYY-MM-DD`. */
@@ -3574,6 +4698,40 @@ export type StaffAnalyticsDto = {
 	 *  currency, so a single sum across currencies would be a unit error.
 	 */
 	sale_totals_by_currency: SaleCurrencyTotalDto[],
+};
+
+/**  Startsaleargs. */
+export type StartSaleArgs = StartSaleArgs_Serialize | StartSaleArgs_Deserialize;
+
+/**  Startsaleargs. */
+export type StartSaleArgs_Deserialize = {
+	/**  ISO-4217 currency code for the new cart. */
+	currency?: string,
+};
+
+/**  Startsaleargs. */
+export type StartSaleArgs_Serialize = {
+	/**  ISO-4217 currency code for the new cart. */
+	currency: string,
+};
+
+/**  Startsaleresult. */
+export type StartSaleResult = StartSaleResult_Serialize | StartSaleResult_Deserialize;
+
+/**  Startsaleresult. */
+export type StartSaleResult_Deserialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  ADR-19 §5.1: the deduction location locked at cart-start time. */
+	deductionLocationId?: string | null,
+};
+
+/**  Startsaleresult. */
+export type StartSaleResult_Serialize = {
+	/**  ID of the associated cart. */
+	cartId: string,
+	/**  ADR-19 §5.1: the deduction location locked at cart-start time. */
+	deductionLocationId: string | null,
 };
 
 /**  A row from the `stock_alert_events` table (ADR-18 §9e). */
@@ -3676,6 +4834,26 @@ export type StockThreshold_Serialize = {
 	created_at: string,
 	/**  ISO-8601 update timestamp. */
 	updated_at: string,
+};
+
+/**
+ *  A slim stock warning for a sale line that had insufficient stock at the
+ *  primary location. The sale still proceeds — stock is deducted up to the
+ *  available quantity and any deficit is noted here for the cashier UI.
+ * 
+ *  Carried in [`CompleteSaleResult::stock_warnings`]. Never blocks a sale.
+ */
+export type StockWarning = {
+	/**  Product SKU that had insufficient stock. */
+	sku: string,
+	/**  Product display name (denormalised from the cart line / BOM ingredient). */
+	productName: string,
+	/**  Quantity the customer requested (or the full BOM requirement). */
+	requestedQty: number,
+	/**  Quantity actually available at the primary location at checkout time. */
+	qtyAvailable: number,
+	/**  Shortfall = requested_qty − qty_available (≥ 1). */
+	deficit: number,
 };
 
 /**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */

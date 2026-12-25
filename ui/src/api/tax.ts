@@ -1,6 +1,11 @@
 // ── Tax Rates ──────────────────────────────────────────────────────
 
 import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  CartLineTaxInput as GeneratedCartLineTaxInput,
+  CartTaxResult as GeneratedCartTaxResult,
+} from './generated/tablet';
 
 /** A tax rate definition in basis points. */
 export interface TaxRateDto {
@@ -114,24 +119,13 @@ export interface TaxRateDependencyCounts {
   sale_lines: number;
 }
 
-/** A cart line for computing tax in a live preview. */
-export interface CartLineTaxInput {
-  sku: string;
-  qty: number;
-  unit_price_minor: number;
-}
+/** A cart line for computing tax in a live preview (generated). */
+export type CartLineTaxInput = GeneratedCartLineTaxInput;
 
-/** Result of a cart-level tax preview. */
-export interface CartTaxResult {
-  /** Total tax across all lines/rates, in minor units. */
-  taxMinor: number;
-  /** True when at least one applied rate is exclusive (tax added on top
-   *  of the price). When false, all rates were inclusive or none applied.
-   *  The frontend must add `taxMinor` to the payable total ONLY when
-   *  `hasExclusive` is true — inclusive tax is already embedded in the
-   *  displayed price, so adding it again would double-charge. */
-  hasExclusive: boolean;
-}
+/** Result of a cart-level tax preview (generated). The frontend must
+ *  add `taxMinor` to the payable total ONLY when `hasExclusive` is
+ *  true — inclusive tax is already embedded in the displayed price. */
+export type CartTaxResult = GeneratedCartTaxResult;
 
 /** The rejection message when computeCartTax is called without a session
  *  token. F2-2 closes the third silent-zero door (D64 c): a null token
@@ -156,7 +150,7 @@ export const computeCartTax = (
   currency: string,
 ): Promise<CartTaxResult> =>
   sessionToken
-    ? loggedInvoke<CartTaxResult>('compute_cart_tax_scoped', { sessionToken, lines, currency })
+    ? commands.computeCartTaxScoped(sessionToken, lines, currency)
     : Promise.reject(new Error(CART_TAX_NO_SESSION_MESSAGE));
 
 /** The statutory rounding directive of a rate row (E1-5), verbatim from

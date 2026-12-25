@@ -459,7 +459,7 @@ async function renderPosScreenWithShift(openedAt?: Date) {
     cartId: 'test-cart-1' as CartId,
     deductionLocationId: 'loc-store-inventory',
   });
-  vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue({
+  vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
     locationId: 'loc-store-inventory',
     locationName: 'Store Inventory',
   });
@@ -2631,7 +2631,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       cartId: 'test-cart-1' as CartId,
       deductionLocationId: 'loc-store-inventory',
     });
-    vi.mocked(salesApi.getCartDeductionLocation).mockResolvedValue({
+    vi.mocked(salesApi.getCartDeductionLocationScoped).mockResolvedValue({
       locationId: 'loc-store-inventory',
       locationName: 'Store Inventory',
     });
