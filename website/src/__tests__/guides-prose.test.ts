@@ -55,6 +55,18 @@ describe('guides prose styling', () => {
     expect(GUIDE_SLUG_SRC).toContain('href={`#${h.slug}`}');
   });
 
+  it('reserves expanded guide TOC geometry in CSS at desktop widths', () => {
+    // The deferred docs-features script opens the TOC at >=1024px;
+    // without CSS expanding it from first paint that flip pushed
+    // .docs-content down (CLS 0.0544, e2e/cls.spec.ts guide 1280px).
+    const tocRule = GLOBAL_CSS.match(
+      /@media \(min-width: 1024px\) \{[\s\S]*?\[data-guide-toc\]::details-content \{[^}]*\}/,
+    )?.[0];
+    expect(tocRule).toBeDefined();
+    expect(tocRule).toMatch(/content-visibility:\s*visible/);
+    expect(GLOBAL_CSS).toMatch(/\[data-guide-toc\] > nav \{\s*display: block;/);
+  });
+
   it('shows a visible breadcrumb matching the BreadcrumbList schema', () => {
     for (const src of [GUIDE_SLUG_SRC, GUIDE_HUB_SRC]) {
       expect(src).toContain("t(locale, 'guides.breadcrumb')");

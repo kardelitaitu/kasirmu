@@ -102,7 +102,10 @@ export function setupDocsFeatures(strings: DocsFeatureStrings): void {
   }
 }
 
-/** Guide TOC starts collapsed on small screens, open where there is room. */
+/** Guide TOC starts collapsed on small screens, open where there is room.
+ * Geometry at >=1024px is already expanded by CSS (global.css
+ * [data-guide-toc] rule) so this only syncs the `open` state —
+ * flipping it after load must never move layout (CLS pin). */
 export function applyGuideToc(): void {
   const toc = document.querySelector<HTMLDetailsElement>('[data-guide-toc]');
   if (toc) toc.open = window.matchMedia('(min-width: 1024px)').matches;

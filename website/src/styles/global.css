@@ -279,6 +279,26 @@ body {
 .docs-content {
   scroll-margin-top: 6rem;
 }
+
+/* Guide TOC geometry is decided by CSS, not by the deferred
+   docs-features script: at >=1024px the TOC renders expanded from the
+   first paint even while <details> is still closed in the HTML, so
+   applyGuideToc() flipping `open` after load moves nothing. Without
+   this, the externalised (CSP) script opened the TOC post-paint and
+   pushed .docs-content down — CLS 0.0544 on every guide at 1280px
+   (e2e/cls.spec.ts, CI run 51755677615). Below 1024px the details
+   stays collapsed until the reader opens it, as before. The
+   ::details-content override covers Chromium's content-visibility
+   hiding; the nav display rule covers engines that hide closed
+   details children with a UA display:none instead. */
+@media (min-width: 1024px) {
+  [data-guide-toc]::details-content {
+    content-visibility: visible;
+  }
+  [data-guide-toc] > nav {
+    display: block;
+  }
+}
 .docs-content :is(h1, h2, h3, h4) {
   font-weight: 600;
   color: var(--color-ink);
