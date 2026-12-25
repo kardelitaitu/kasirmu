@@ -450,7 +450,7 @@ result in the progress ledger below in the same commit.
 
 | Phase | Status | Acceptance command | Result |
 |---|---|---|---|
-| 0 Guardrails | not started | `cargo test -p kasirmu-cli` | — |
+| 0 Guardrails | done 2026-12-25 (`7541e805f`, `1ea5d58b1`) | `cargo test -p kasirmu-cli` | 295 lib + 7 black-box + 2 compile tests pass; stale-name grep leaves only the real `oz-pos/at-rest-key.v1*` ids |
 | 1 Contract | not started | see §6 Phase 1 | — |
 | 2 Diagnostics | not started | see §6 Phase 2 | — |
 | 3a Settings | not started | see §6 Phase 3 | — |
