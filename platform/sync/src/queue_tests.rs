@@ -6920,3 +6920,73 @@ fn complete_sale_different_lines_without_local_lines_is_suppressed_hazard() {
     );
     assert_eq!(inventory_qty(&store, "COFFEE"), 47);
 }
+
+/// HAZARD PIN (tombstone design decision needed): `product.deleted`
+/// is keyed `product:<sku>:delete` in the effect ledger, so a delete
+/// lands ONCE EVER per sku on this terminal. Delete -> recreate ->
+/// delete again: the second, legitimate delete is suppressed by the
+/// first delete's receipt and the recreated product stays sellable.
+/// The mirror hazard is already pinned
+/// (`out_of_order_delete_and_update_before_create_pin_contract`:
+/// delete-before-create resurrects, no tombstone distinguishes a
+/// stale delete from a recreate).
+///
+/// Neither direction is fixable in this arm alone: the producer
+/// emits `{"sku": …}` with no version (platform/startup
+/// InventorySyncEnqueuer), there is no tombstone table, and simply
+/// dropping the effect key would let a stale delete redelivery kill
+/// a legitimate recreate. The decision needed (architecture lane):
+/// versioned delete payload + tombstone/version comparison at
+/// ingest — the conflict resolver already does version-LWW and a
+/// versioned payload already applies on both arms
+/// (`a_versioned_product_deleted_payload_applies_on_both_arms`).
+/// Flip this pin when that lands; do not delete it.
+#[test]
+fn product_delete_recreate_delete_second_delete_is_suppressed_hazard() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let create = || {
+        OfflineQueueItem::new(
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":500,"currency":"USD","initial_stock":3}"#,
+        )
+    };
+    let delete = || OfflineQueueItem::new("product.deleted", r#"{"sku":"TEA"}"#);
+
+    assert!(queue.apply_remote_atomic(&store, &create()).unwrap());
+    assert!(store.get_product("TEA").unwrap().is_some());
+    assert!(queue.apply_remote_atomic(&store, &delete()).unwrap());
+    assert!(store.get_product("TEA").unwrap().is_none());
+
+    // Recreate under the same sku is suppressed too: the create
+    // effect key (`product:TEA:create`) was claimed by the first
+    // create, so a remote recreate never lands either.
+    assert!(
+        !queue.apply_remote_atomic(&store, &create()).unwrap(),
+        "HAZARD: remote recreate suppressed by the first create's receipt"
+    );
+    assert!(store.get_product("TEA").unwrap().is_none());
+
+    // The recreate therefore only exists if re-added locally, which
+    // is the state a second remote delete then names.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) \
+             VALUES ('prod-tea-2', 'TEA', 'Tea', 500, 'USD', \
+                     '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    assert!(store.get_product("TEA").unwrap().is_some());
+
+    assert!(
+        !queue.apply_remote_atomic(&store, &delete()).unwrap(),
+        "HAZARD: second delete suppressed by the first delete's effect receipt"
+    );
+    assert!(
+        store.get_product("TEA").unwrap().is_some(),
+        "HAZARD: recreated product stays sellable; no tombstone/version distinguishes it"
+    );
+}
