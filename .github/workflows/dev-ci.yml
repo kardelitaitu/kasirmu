@@ -268,7 +268,7 @@ jobs:
         run: cd website && npm run build
       - name: Internal link check
         run: cd website && npm run check:links
-      # The three self-tests the census requires beside the helpers they grade: the
+      # The self-tests the census requires beside the helpers they grade: the
       # budgets checker grades dist/, the sizes checker is the file-size ratchet,
       # and the SEO parser's cases need no build at all.
       - name: Website checker self-tests
@@ -276,6 +276,17 @@ jobs:
           node website/scripts/check-budgets.mjs --self-test
           node website/scripts/check-file-sizes.mjs --self-test
           node website/scripts/check-seo-parse.mjs --self-test
+          # The rest of the website checker self-tests (2026-12-25): each
+          # existed and passed locally but no CI step invoked it, so a
+          # checker regression could merge green. Explicit lines, not the
+          # check:self-tests aggregate, so the wiring census sees each one.
+          cd website && npm run check:i18n:self-test
+          npm run check:strings:self-test
+          npm run check:seo:self-test
+          node scripts/check-links.mjs --self-test
+          npm run check:csp-hashes:self-test
+          npm run check:strip-dev:self-test
+          node scripts/verify-deploy.mjs --self-test
       # The rendered <head> is the one thing a crawler actually reads, and the
       # only surface the unit suite cannot check: `npm test` runs BEFORE
       # `npm run build` in this job, so a test that read dist/** would fail on a

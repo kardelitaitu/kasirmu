@@ -155,19 +155,11 @@ describe('tier shape invariants', () => {
   });
 
   it('free plan advertises dynamic QRIS and keeps data local (card and table agree)', () => {
-    // The home page Free card and the full pricing comparison table must
-    // agree. Two claims are pinned, one per surface: the card carries the
-    // dynamic-QRIS bullet, the table carries the gates, and cloud sync is the
-    // paid-tier differentiator on both. Drift between the tier.features list and
-    // featureRows previously showed ✓ on the home card while the table said ✗
-    // (and vice versa), contradicting itself.
-    //
-    // WHAT IS NO LONGER HERE: the card used to be pinned as listing static
-    // (printed) QRIS at the counter. That bullet was removed — it spent a row on
-    // something every plan includes, and the dynamic-QRIS bullet below carries
-    // the payment story. Static QRIS stays ungated (asserted at the end of this
-    // test), so its absence from the CARD is a presentation choice now, not an
-    // entitlement claim, and the one-directional assertion is the honest one.
+    // Home Free card and comparison table must agree: card carries the
+    // dynamic-QRIS bullet, table carries the gates, cloud sync is the paid
+    // differentiator on both (tier.features/featureRows drift contradicted
+    // itself before). Static QRIS is ungated (asserted below); its absence
+    // from the card is presentation, not an entitlement claim.
     for (const locale of LOCALES) {
       const pricing = locale === 'en' ? enPricing : idPricing;
       const rows = featureRowsFor(locale);
@@ -304,20 +296,11 @@ describe('tier shape invariants', () => {
   });
 
   it('spells e-wallet the hyphenated way on every surface, both locales', () => {
-    // Same rule as whitelabel above, opposite winner, wider net: the pricing
-    // table glossed the Midtrans row as "eWallet" while the plan cards, both
-    // dictionaries' prose and the in-app docs all wrote "e-wallet". One token,
-    // one spelling — the hyphenated form wins because it is the one readers meet
-    // everywhere else; the table was the only holdout. The row label is also the
-    // `*` legend's subject, so it is quoted word-for-word in the payment-rails
-    // test above and in the note under the table: all three move together.
-    //
-    // What "surface" means: every plan-card bullet and comparison-row label in
-    // BOTH locales, plus every string leaf of both dictionaries — prose, FAQ
-    // answers and headings alike, so a heading's "E-Wallets" counts as the same
-    // spelling (the match is case-insensitive). OUT OF SCOPE on purpose:
-    // src/lib/search-index.ts carries "ewallet" as a query keyword rather than a
-    // shipping label, and the admin bundle under public/ is a separate build.
+    // One spelling: "e-wallet" (cards, dictionaries, docs) over the table's
+    // old "eWallet"; the row label is quoted in the payment-rails test and
+    // table note, so all three move together. "Surface" = card bullets +
+    // row labels both locales + every dictionary string leaf (case-insensitive).
+    // Out of scope: search-index query keyword, admin bundle (separate build).
     const surfaces = [
       ...[...enPricing, ...idPricing].flatMap((tier) => tier.features.map((feature) => feature.label)),
       ...[...featureRowsFor('en'), ...featureRowsFor('id')].map((row) => row.label),

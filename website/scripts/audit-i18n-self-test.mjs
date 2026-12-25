@@ -28,6 +28,8 @@ const fn = (name) => {
 const arrayLengthProblems = fn('arrayLengthProblems');
 const numericParityProblems = fn('numericParityProblems');
 const claimProblems = fn('claimProblems');
+const extractReferencedKeys = fn('extractReferencedKeys');
+const dictChains = fn('dictChains');
 
 // --- Array-length parity -------------------------------------------------
 want('equal arrays pass', arrayLengthProblems({ a: [1, 2] }, { a: ['x', 'y'] }, []), []);
@@ -162,6 +164,13 @@ want(
   ), 'sinkronisasi instan'),
   true,
 );
+
+// --- Referenced-key extraction ------------------------------------------------
+want('t(locale) key extracted', [...extractReferencedKeys("t(locale, 'a.b')").referenced], ['a.b']);
+want('t(labels) island key extracted', [...extractReferencedKeys("t(labels, 'account.devices')").referenced], ['account.devices']);
+want('ternary keys extracted', [...extractReferencedKeys("t(locale, c ? 'a.b' : 'c.d')").referenced].sort(), ['a.b', 'c.d']);
+want('template prefix extracted', [...extractReferencedKeys('t(locale, `docs.categories.${x}`)').tplPrefixes], ['docs.categories']);
+want('dict chain kept whole', dictChains('dict(locale).features.items'), [['features', 'items']]);
 
 for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
 const failed = rows.filter((r) => !r.ok).length;

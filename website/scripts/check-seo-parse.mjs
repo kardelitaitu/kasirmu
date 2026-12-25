@@ -10,7 +10,12 @@ import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 // ── Head parsing ────────────────────────────────────────────────────────────
-export const attr = (tag, name) => tag.match(new RegExp(`${name}="([^"]*)"`))?.[1];
+// Attribute reader: double- OR single-quoted values, and the name must not
+// be the tail of a longer attribute (data-href must not answer for href).
+// The old double-quote-only, unanchored form made a single-quoted canonical
+// invisible and let data-* attributes shadow the real one.
+export const attr = (tag, name) =>
+  tag.match(new RegExp(`(?<![-\\w])${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined);
 export const all = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
 
 export const decode = (text) =>
@@ -79,12 +84,14 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
     // "SEO/HEAD OK" at exit 0, while this file's own header claims titles are
     // "unique site-wide". A non-global match cannot see a duplicate, and a gate whose
     // header claims an invariant it cannot observe is worse than one that omits it.
-    title: html.match(/<title>([^<]*)<\/title>/)?.[1] ?? '',
-    titles: [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => decode(m[1])),
+    title: html.match(/<title[^>]*>([^<]*)<\/title>/)?.[1] ?? '',
+    titles: [...html.matchAll(/<title[^>]*>([^<]*)<\/title>/g)].map((m) => decode(m[1])),
     description: attr(metas.find((t) => attr(t, 'name') === 'description') ?? '', 'content') ?? '',
-    ld: [...html.matchAll(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/g)].map(
-      (m) => m[1],
-    ),
+    // Any attribute order/quoting: a script whose type is ld+json, however
+    // the tag is written — the old prefix form missed id-before-type.
+    ld: [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
+      .filter((m) => attr(`<script${m[1]}>`, 'type') === 'application/ld+json')
+      .map((m) => m[2]),
     faqItems: (html.match(/class="faq-item/g) ?? []).length,
     headings,
     body,
@@ -152,6 +159,8 @@ function selfTest() {
 
   want('attr reads a quoted value', attr('<meta property="og:title" content="A &amp; B">', 'content'), 'A &amp; B');
   want('attr on a missing name is undefined', attr('<meta name="x">', 'property'), undefined);
+  want('attr reads single-quoted values', attr("<link rel='canonical' href='/x/'>", 'href'), '/x/');
+  want('attr is not shadowed by data-* tail', attr('<link data-href="/wrong/" href="/right/">', 'href'), '/right/');
   want('all keeps whole matches', all('<a id="1"></a><a id="2"></a>', /<a\b[^>]*>/g), ['<a id="1">', '<a id="2">']);
   want('decode unescapes the four entities', decode('&amp;&lt;&gt;&quot;'), '&<>"');
   want('collapse flattens runs of whitespace', collapse('  a \n  b\t c '), 'a b c');
@@ -189,6 +198,16 @@ function selfTest() {
   })('/tmp/fake.html');
   want('parsePage carries the classified kind', page.rec && page.rec.kind, 'home');
   want('parsePage exposes the body text', page.body, 'Hi');
+  const page2 = createParsePage({
+    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      "<html><head><title lang='en'>T</title><link rel='canonical' href='/y/'>" +
+      '<script id="ld" type=\'application/ld+json\'>{"@type":"Thing"}</script></head><body>x</body></html>',
+  })('/tmp/fake2.html');
+  want('single-quoted canonical is seen', page2.canonical, ['/y/']);
+  want('title with attributes is seen', page2.titles, ['T']);
+  want('ld+json with id before type is seen', page2.ld, ['{"@type":"Thing"}']);
 
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;

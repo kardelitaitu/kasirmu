@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from 'playwright/test';
-import { signedIn } from './helpers';
+import { seedStorage, signedIn } from './helpers';
 
 /**
  * Axe scan of the key surfaces: zero violations at ANY impact
@@ -134,3 +134,49 @@ test('axe: /en/account/ signed in has no violations at any impact', async ({ pag
   await expect(page.getByText('POS-ONE')).toBeVisible();
   await expectNoAxeViolations(page, '/en/account/ (signed in)');
 });
+
+// Mobile + dark: the route scan above grades desktop light only. Contrast
+// and target-size failures live in the other two quadrants (dark tokens,
+// 390px chrome), so a representative subset grades there too — same
+// all-impact bar, baseline stays empty.
+const MOBILE_ROUTES = ['/', '/en/pricing/', '/en/download/', '/en/guides/offline-pos-app/'];
+for (const route of MOBILE_ROUTES) {
+  test(`axe mobile: ${route} has no violations at any impact`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(route);
+    await page.waitForLoadState('load');
+    await expectNoAxeViolations(page, `${route} (mobile)`);
+  });
+}
+
+const DARK_ROUTES = ['/', '/en/pricing/', '/en/docs/', '/id/panduan/'];
+for (const route of DARK_ROUTES) {
+  test(`axe dark: ${route} has no violations at any impact`, async ({ page }) => {
+    await seedStorage(page, { kasirmu_theme: 'dark' });
+    await page.goto(route);
+    await page.waitForLoadState('load');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expectNoAxeViolations(page, `${route} (dark)`);
+  });
+}
+
+// Authenticated in the two ungraded quadrants: signed-in account at
+// mobile width and in dark — deferred sections included, as above.
+for (const variant of ['mobile', 'dark'] as const) {
+  test(`axe: /en/account/ signed in (${variant}) has no violations`, async ({ page }) => {
+    if (variant === 'mobile') await page.setViewportSize({ width: 390, height: 844 });
+    else await seedStorage(page, { kasirmu_theme: 'dark' });
+    await signedIn(page);
+    await page.goto('/en/account/');
+    await expect(page.getByText('owner@example.com').first()).toBeVisible();
+    await page.evaluate(async () => {
+      for (let y = 0; y <= document.body.scrollHeight; y += 600) {
+        window.scrollTo(0, y);
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      window.scrollTo(0, 0);
+    });
+    await expect(page.getByText('POS-ONE')).toBeVisible();
+    await expectNoAxeViolations(page, `/en/account/ (signed in, ${variant})`);
+  });
+}
