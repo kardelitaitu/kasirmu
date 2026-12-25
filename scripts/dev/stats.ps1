@@ -179,17 +179,19 @@ Get-ChildItem -Path $projectRoot -File -Recurse | Sort-Object FullName | ForEach
 # badge is a shields.io endpoint and `en-ID` on the dev host formats the same
 # number as `12.263,4k`, which the README's `1,584.8k`-style prose does not.
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
-$messageStr = [string]::Format($invariant, "{0:N0} lines", $totalLines)
-if ($totalLines -ge 1000) {
-    $messageStr = [string]::Format($invariant, "{0:N1}k lines", ($totalLines / 1000))
+$messageStr = [string]::Format($invariant, "{0:N0}", $totalLines)
+if ($totalLines -ge 1000000) {
+    $messageStr = [string]::Format($invariant, "{0:N1}M", ($totalLines / 1000000))
+} elseif ($totalLines -ge 1000) {
+    $messageStr = [string]::Format($invariant, "{0:N1}k", ($totalLines / 1000))
 }
 
 # Create shields.io endpoint structure + detailed stats
 $report = [ordered]@{
     schemaVersion = 1
-    label         = "code size"
+    label         = "lines of code"
     message       = $messageStr
-    color         = "blue"
+    color         = "147EFB"
     stats         = [ordered]@{
         totalLines = $totalLines
         totalFiles = $totalFiles

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "label": "code size",
-  "message": "1,584.8k lines",
-  "color": "blue",
+  "label": "lines of code",
+  "message": "1.6M",
+  "color": "147EFB",
   "stats": {
     "totalLines": 1584769,
     "totalFiles": 5062,
