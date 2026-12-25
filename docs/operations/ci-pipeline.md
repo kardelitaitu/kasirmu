@@ -141,7 +141,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-179 gates in `scripts/gates.json`: 150 required, 13 advisory, 16 retired. 147 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
+180 gates in `scripts/gates.json`: 151 required, 13 advisory, 16 retired. 148 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -324,6 +324,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `website-seo-parse-selftest` — Website SEO parser self-test | `website` (dev-ci.yml) | Required | `check.sh` (website seo parser self-test) |
 | `ipc-bindings` — IPC Specta bindings drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc bindings; ipc bindings self-test) |
 | `ci-gate-matrix` — CI gate matrix freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci gate matrix freshness; ci gate matrix self-test) |
+| `shell-shims` — Shell shim generation drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell shims; shell shims self-test) |
 
 <!-- END GENERATED gate matrix -->
 

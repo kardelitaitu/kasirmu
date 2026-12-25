@@ -3871,7 +3871,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 559,
+   "lines": 560,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3887,7 +3887,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm opname parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm opname parity path push read records release required restored retired row run rust self shell static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {
