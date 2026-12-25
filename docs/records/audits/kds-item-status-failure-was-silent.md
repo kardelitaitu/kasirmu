@@ -96,4 +96,9 @@ paths where one reported and the other was mute. Two rounds have now turned up t
 shape in different features, which is the argument for the class-level sweeps rather than
 more file-by-file reading.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Both screens report; structural guard test exists; Kds tests 65. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

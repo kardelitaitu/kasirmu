@@ -79,4 +79,9 @@ sentence, which is a much cheaper test than a backend audit of each one.
 - `reserve-table-double-submit-two-open-bills.md` (61) — second instance, where the button
   was already guarded and the form path was the only gap.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+submittingRef guard EdcTerminalsCard.tsx:185-186; dedicated tests exist. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

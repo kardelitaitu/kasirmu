@@ -75,4 +75,9 @@ record that only lists defects would suggest this path was never examined.
 documented behaviour and the operator-visible contract is one toast; what matters is that
 "nothing" is reported honestly, which the new test pins.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Promise.all batch shape remains, zero allSettled; tests 56. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

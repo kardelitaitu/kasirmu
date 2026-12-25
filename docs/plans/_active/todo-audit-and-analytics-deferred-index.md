@@ -1889,3 +1889,30 @@ not rulings, remain there.
   22 shell-size lines attributed not offset) — evidence in
   `plan-specta-ipc-pilot.md` acceptance addendum. Archive-as-earned awaits
   maintainer ratification of the expanded scope or a successor plan.
+
+## 50. Coverage floors decision brief (2026-12-26, doc-audit)
+
+State: 34 target-tier crates, 13 floored, 21 unfloored
+(`scripts/coverage-floors.json`, graded by CI workspace nextest;
+policy floor = measured - 2). Phantom-loose floors: platform-sync
+56.6 vs 89.73 measured, kasirmu-payment 57.9 vs 88.03, qris-core
+68.3 vs 83.85 — the gate cannot fire on real regressions there.
+Above-target unfloored with numbers: platform-startup 96.34,
+modules-settings 90.57, kasirmu-hal 90.22, instance-guard 88.46,
+kasirmu-lan 87.90, kasirmu-logging 80.81. Bridge 63.5 at 65.58
+measured. Every figure predates the latest test landings.
+
+Options: A ratchet now from journal numbers (fast, bakes in stale
+per-crate-method numbers; a CI red on method delta forces a recorded
+lowering). B one canonical re-measure batch (quiet window, clean,
+twice-identical, per-crate plus workspace run matching the CI
+grader), then one recorded floor commit incl. CRATE_PREFIXES and
+superseded markers. C tier-by-tier.
+
+Recommendation: B executed in C's order — Critical phantom-loose
+ratchets plus the six above-target floors in one measured commit;
+kernel/local-api/modules/media/export/security/api stay unfloored
+until the same batch gives them numbers. Do not ratchet inventory
+or foundation on per-crate diagnostics. Ruling and measurement are
+the coverage lane's; this brief only records the decision shape.
+Gates manifest re-count 2026-12-26: 182 rows (section 39 said 179).

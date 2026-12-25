@@ -81,4 +81,9 @@ this round cost three attempts to get right, which is why they are not claimed h
 - `hardware-load-failure-pinned-save-shut.md` (46) — the same file family; that round's
   guard opened on one path only.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Enter guard ShiftModals.tsx:152. The three formerly-open siblings are now ref-guarded (settlingIdsInFlight, voidPendingRef, issueInvoicePendingRef) — that open list is closed. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

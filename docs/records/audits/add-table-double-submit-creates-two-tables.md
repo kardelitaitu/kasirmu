@@ -73,4 +73,9 @@ next sweep; this round fixed the one confirmed by test.
   mechanism, there on an overlay handler rather than a form.
 - `void-double-fire-refused-server-side.md` (59) — the triage rule: create vs set.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+Fix evolved state to ref guard (savePendingRef TableManagementScreen.tsx:518,522, round-173 same-tick proof); handler :520; tests 86 cases. State guard is no longer current. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

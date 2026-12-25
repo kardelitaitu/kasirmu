@@ -708,3 +708,39 @@ extends that freeze. Items parked past 2026-12-31 under the prior
 declaration remain parked until separately ruled on."
 
 Ruling owed by the maintainer; this brief frames it, it does not decide.
+
+## Brief finalisation 2026-12-26 (doc-audit, for the ruling)
+
+Gaps in the brief above, closed here so the ruling can be taken on a
+complete text; the ruling itself remains the maintainer's, before
+2026-12-31.
+
+- **Interim disposition:** Option A should state explicitly what governed
+  2026-12-25 (v0.0.43 merge) to signing: recommended wording is that the
+  0.0.42 declaration's invariants and P0-P3 triage are deemed to have
+  continued in force over the merged tree for that interval, correction-
+  forward, with G6.1 schema freeze unaffected throughout.
+- **Branch/commit pin:** the successor declaration must name the branch
+  and a baseline commit at signing (version alone does not freeze a
+  moving tree; the 0.0.43 branch was dozens of commits ahead of origin
+  when this was written).
+- **Pilot entry defined:** recommended criterion is the first pilot
+  merchant install on a signed build, with a review/sunset date named in
+  the declaration and an explicit UTC effective timestamp (the 0.0.42
+  window end 2026-12-31T23:59:59Z is 2027-01-01 06:59 WIB).
+- **Dispositions named, not generic:** O-M68, O-M69 and section 11CR stay
+  parked with owners named; the quiet-tree check.sh criterion (not met
+  at window close) is either carried as an explicit successor criterion
+  or formally dropped; declaration section 4 exceptions (E2E tablet
+  hand-step, toolchain prerequisites, Windows artifacts) are restated or
+  retired one by one. ARCH-01 was since ruled in ADR-79.
+- **Invariant text corrected:** invariant 4's command is
+  `scripts/verify/verify-ipc-parity.py` (the path in the 0.0.42
+  declaration does not exist); permitted-work scope, invariant
+  definitions and P0-P3 SLAs must be restated, not carried by label.
+- **Evidence table owed at signing:** fresh figures with commands
+  (matrix steps, E2E, IPC parity, census, version parity, deployment,
+  coverage, website), not promised figures.
+- **Sign-off apparatus:** declared date, DECLARED status, 0.0.42
+  declaration marked HISTORICAL (0.0.41 precedent), audit stamp, and a
+  successor plan or an explicit statement that this plan closes.

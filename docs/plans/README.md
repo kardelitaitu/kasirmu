@@ -42,7 +42,7 @@ So a plan is **renamed in place**, keeping its token:
 Two consequences worth knowing:
 
 1. **A plan in `_done/` without a `done-` prefix is a bug**, not a variant. It means the rename was
-   skipped or the acceptance never ran. *Checked 2026-12-08: all 61 files in `_done/` carry the
+   skipped or the acceptance never ran. *Checked 2026-12-08 (61 files then; 75 at 2026-12-26): all files in `_done/` carry the
    prefix, so there are zero live violations of this rule.*
 2. **The token is what exempts a plan from `check-dead-refs.py`** — a plan is allowed to name files
    that do not exist yet, because a plan names what it *intends* to create. Renaming a plan to

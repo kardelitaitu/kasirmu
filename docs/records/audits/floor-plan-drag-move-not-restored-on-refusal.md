@@ -80,4 +80,9 @@ zero result means anything.
   contract, in the retail grid.
 - `mockfactory-gap-list-as-coverage-map.md` (round 53) — why no drag test existed at all.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+dragOriginPos + tablesRef restore live; drag handler :1272. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

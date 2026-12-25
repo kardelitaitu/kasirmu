@@ -102,4 +102,9 @@ the gate shut (`setSettingScoped` not called). That test guards the hazard this 
 re-open, and it stayed green throughout — which is the check that this change widened the
 gate rather than removed it.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+unavailableLoadedRef 6 sites RestaurantMenu.tsx; tests still 61, matching record. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

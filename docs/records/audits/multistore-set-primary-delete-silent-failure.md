@@ -81,4 +81,9 @@ confirms those fixes held.
 - `barcode-lookup-failure-was-silent.md` (48), `kds-item-status-failure-was-silent.md` (47)
   — the same "operator told nothing" family.
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+actionError reporting both handlers MultiStoreDashboardScreen.tsx:86-113. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

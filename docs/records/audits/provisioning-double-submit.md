@@ -78,4 +78,9 @@ produced the finding.
 - `add-table-double-submit-creates-two-tables.md` (60),
   `reserve-table-double-submit-two-open-bills.md` (61).
 
-> last audited 11-10-26 by docs-auditor
+
+## Re-audit 2026-12-26
+
+busy guard :577, handler :565, form :662; state guard, same-tick proof not claimed. Dated body/pins above stay as written.
+
+> last audited 26-12-26 by docs-auditor

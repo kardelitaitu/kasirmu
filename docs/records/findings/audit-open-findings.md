@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 17 partial H2, 3 open + 12 partial H3; 0 H2 / 22 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=17 h2-closed=515 h2-other=36 h2-unmarked=0 h3-open=3 h3-partial=12 h3-closed=78 h3-other=9 h3-unmarked=22 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 19 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=19 h2-closed=515 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -1013,7 +1013,7 @@ glob is at `:272`, not `:277`). Two more corrections land in the ADR rather than
 Legend: **[PBD]** = preserved by design (ADR #49). Cites are `path:line` at this HEAD; a
 sibling lane may shift them, so re-grep the symbol before trusting a number.
 
-### Security / authz-shaped
+### Security / authz-shaped — PARTIAL
 
 - **BR-S1** — **[PBD]** the ungated backup pair takes no session at all and writes a
   `.backup.db` beside the live db: `apps/desktop-tauri/src/commands/data.rs:33`
@@ -1282,7 +1282,7 @@ data::` -> **50 passed, 0 failed**.
   `model_tests.rs` is mounted internally as a sibling module. Pinned by `cargo test -p kasirmu-bridge --lib topology`
   (333 passed, 0 failed).
 
-### Tooling gaps found while building the gates
+### Tooling gaps found while building the gates — PARTIAL
 
 - ~~**BR-T1** — `scripts/verify-ipc-parity.py` gate-balance scan non-recursive glob~~ —
   **CLOSED 2026-11-06** (`scripts/verify-ipc-parity.py:2639`). The scanner now uses `cmd_dir.rglob("*.rs")`,
@@ -1746,7 +1746,7 @@ was corrected here". GI-1's note half is therefore 3 defects → 0.
 repair (13:52 +07), because it tests that a `_note` exists rather than that its content matches the
 tree. That is GI-2's point and this correction does not touch it.
 
-### Dated refresh (2026-11-06, 19:45 +07) — GI-1, GI-2, GI-3, GI-5, GI-6 live status census
+### Dated refresh (2026-11-06, 19:45 +07) — GI-1, GI-2, GI-3, GI-5, GI-6 live status census — PARTIAL
 
 Re-measured each finding against the current tree (tip `0b11d9246`, 149 gates in `scripts/gates.json`,
 51 tracked `scripts/verify-*` checkers, live runners `.github/workflows/dev-ci.yml`,
@@ -1987,7 +1987,7 @@ Settled this round (register notes now stale against the code, recorded so the n
   under `GH-CLEAN-01`) — both other subjects. So the scope half is measured and the numeric half
   stays unconfirmed, and that is how it is filed above.
 
-## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`, — OPEN
+## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`, — PARTIAL
   OPEN, added 2026-09-13 13:14 +07, tip `c5a42a33a`)
 
 **Status:** ONE OPEN finding — handed over as "F TWO" with "F ONE" attached, reproduced here
@@ -2282,7 +2282,7 @@ Any of the three is consistent; a blocking step called informational is the only
 `AllowlistUndecodable` case closed in `verify-scoped-reads.py` by `dd4888194` is open here. Recorded
 as left-on-purpose: a committed defect is a different animal from a transient race.
 
-### Dated correction (2026-09-14, 00:53) — the guard classifier errs in BOTH directions, and I briefed the wrong one
+### Dated correction (2026-09-14, 00:53) — the guard classifier errs in BOTH directions, and I briefed the wrong one — CLOSED
 
 A researcher I had to interrupt at 30 minutes came back in 12 with the load-bearing measurement, and my framing was inverted. I had
 briefed the `??` bug as producing FALSE POSITIVES: `sessionToken ?? null` read as a token test, so guarded-looking code gets cleared...
@@ -2316,7 +2316,7 @@ satisfy a classifier that accepts a nullish default as a token check is complian
 all night, not new damage. Filed as the fourteenth item; the 17 are queued behind it as product work, in `ui/`, where a lane must prove
 the finding still exists before it "fixes" it.
 
-### Dated correction (2026-09-14, 00:16) — gate thirteen: the pattern was the whole gap, and 17 real findings were hiding behind it
+### Dated correction (2026-09-14, 00:16) — gate thirteen: the pattern was the whole gap, and 17 real findings were hiding behind it — PARTIAL
 
 `73afbf0b65` (163/8), `scripts/verify-scoped-reads.py`, verified by me at 00:15: default now prints
 `27 of 27`, CI form `180 of 181` with **`FAIL: 129 unguarded`**, self-test 37 cases exit 0, mirrors 0,
@@ -2355,7 +2355,7 @@ each would silently drop the ratio again and every command it loses becomes unfi
 
 now the canary; it is informational by contract, so a human has to read line 2.
 
-### Dated correction (2026-09-14, 02:23) — the 105 are a shell gap
+### Dated correction (2026-09-14, 02:23) — the 105 are a shell gap — OPEN
 
 **The premise under the entry above is false, and two lanes disproved it.** That entry counted `17`
 newly-visible sites, and the 00:53 entry queued them as product work in `ui/`, both on the reading that
@@ -2453,7 +2453,7 @@ with per-name lines naming
 component tickets would double-book 64 gaps that are already known, against an owner that is not the
 reporting component — and the 00:53 entry's queue of 17 pointed "in `ui/`" is aimed at the wrong tree.
 
-### Dated corrections (2026-09-14, 00:10) — gates ten, eleven and twelve, and a premise of mine corrected by the lane holding the fence
+### Dated corrections (2026-09-14, 00:10) — gates ten, eleven and twelve, and a premise of mine corrected by the lane holding the fence — PARTIAL
 
 **Gate 10, `a6998faef0`** (316/4), `scripts/verify-migration-column-types.py`. Verified by me 23:57: a typo
 in a bare positional root, `crates/oz-core/migratios`, went exit 0 printing a clean full scan of 59
@@ -2559,7 +2559,7 @@ non-empty, so a real command resolving to nothing still grades clean (the lane\x
 reproduction). Closing it needs a threshold — per shell? per name? which names must have wrappers at all?
 — and that is the allowlist contract owner\x27s policy, not a number to guess. Recorded as **PARKED** below.
 
-### Dated correction (2026-09-13, 22:35) — a number I invented, and an inference of mine that was a harness artifact
+### Dated correction (2026-09-13, 22:35) — a number I invented, and an inference of mine that was a harness artifact — OBSERVATION
 
 Two of my own errors, both surfaced by a worker *measuring* rather than by me checking. Written here because
 they are the kind that survive into other documents if only the fix is recorded.
@@ -2607,7 +2607,7 @@ code looked like success. An exit 2 that names nothing is no evidence at all; I 
 reading the `error:` text instead of the status. A refusal must be identified by the sentence it
 prints, not by the code it returns.
 
-### Dated correction (2026-09-13, 22:05) — the seventh gate, and a residual that turned out smaller than reported
+### Dated correction (2026-09-13, 22:05) — the seventh gate, and a residual that turned out smaller than reported — PARTIAL
 
 `551f2a38eb` (111/29), `scripts/verify-scoped-reads.py` only — the *other* reader of the same shared
 `scripts/ipc-parity-allowlist.json`, which the `e931220d9a` guard did not cover. Verified by me at
@@ -2639,7 +2639,7 @@ refuses unless all four are stated lists — so a `{desktop, tablet}` file is *g
 *refused* by the other. Honest per role, but nothing outside either file polices that they keep
 agreeing; the next edit to that allowlist format needs both gates open in front of whoever makes it.
 
-### Dated correction (2026-09-13, 21:35) — the sixth gate: ipc-parity refused a malformed allowlist, and did not rewrite it
+### Dated correction (2026-09-13, 21:35) — the sixth gate: ipc-parity refused a malformed allowlist, and did not rewrite it — PARTIAL
 
 `e931220d9a` (253/18) + `21da42e70f` (8/0), `scripts/verify-ipc-parity.py` only, both one file. This was
 the highest-blast file left because it *writes* `scripts/ipc-parity-allowlist.json`: an unreadable or
@@ -2712,7 +2712,7 @@ verdict to stdout *before* its own honest exit-1 refusal — print ordering, and
 change healthy-path output. And an unreadable `.githooks/commit-msg` is still a `FileNotFoundError`
 traceback rather than a refusal: same family, different read.
 
-### Dated correction (2026-10-26, 13:05) — the 34 lingering ` M` entries are STALE INDEX STAT, not CRLF
+### Dated correction (2026-10-26, 13:05) — the 34 lingering ` M` entries are STALE INDEX STAT, not CRLF — OBSERVATION
 
 **The misdiagnosis being corrected, and it lasted sixteen rounds.** `git status --porcelain`
 in this checkout has read "34 modified" for most of a working session. The standing explanation
@@ -4654,7 +4654,7 @@ it, then flip its status in this file.
 > (`ded4686776`, `ded468677`) — both verified again here.
 
 
-### Dated correction (2026-12-08) — GI-2's census re-measured, and the `shell-registration` note has rotted a second time
+### Dated correction (2026-12-08) — GI-2's census re-measured, and the `shell-registration` note has rotted a second time — CLOSED
 
 GI-2 is the finding that prose numbers rot. It is also, unavoidably, a finding about itself: every
 census in this register is prose with a number in it. So this entry does what the 2026-11-06 refresh
@@ -4725,7 +4725,7 @@ are byte-identical slices and the map at the foot of this file is what makes the
 > New rounds still append HERE as '### Dated correction'; a later retention sweep (P3) moves
 > accumulated rounds into a new part. The stream files carry no added bytes, so any
 > audit-open-findings.md:NNNN citation at or above the stream start resolves through this map.
-### Dated correction (2026-12-09) — four code drifts the documentation audit could not repair from the docs side
+### Dated correction (2026-12-09) — four code drifts the documentation audit could not repair from the docs side — PARTIAL
 
 The 2026-12-08/09 documentation pass repaired the DOCUMENTS and left the CODE alone, per the
 docs-auditor rule that code is the source of truth for a doc claim. Four of its findings are
@@ -10930,7 +10930,7 @@ generated debt ledger lost their rows: 91 → 87 rows, `DEBT_CEILING` 97 → 93,
 This is the ratchet working in the paying direction — the names left the ledger because they
 stopped being debt, not because the ledger was edited by hand.
 
-### Remaining work
+### Remaining work — CLOSED
 
 None for this entry. The census command above should now print nothing for these four; re-run it
 after any new command port.
@@ -12498,7 +12498,7 @@ corrupt stored default still falls back so a shift can always be closed).
 Red: `an_edc_settlement_slip_uses_the_store_currency` — absent currency resolved to `IDR` on a USD
 store. Green: USD, with the malformed case refused. Verified: bridge **1658**. Commit `857922da4`.
 
-## Recorded OPEN (design-level, from the local-API audit `m08907`): the HTTP sale route bypasses checkout
+## Recorded PARTIAL (design-level, from the local-API audit `m08907`): the HTTP sale route bypasses checkout
 
 `crates/kasirmu-local-api` is a thin forwarder over `kasirmu_api::router_with_openapi`
 (`lib.rs:504-508`), so the money surface is the SHARED router. Ranked findings, each with a

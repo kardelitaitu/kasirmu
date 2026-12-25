@@ -4336,7 +4336,7 @@
    "path": "docs/plans/_active/plan-freeze-window-0.0.42.md",
    "class": "in-flight",
    "title": "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
-   "lines": 711,
+   "lines": 747,
    "headings": [
     "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
     "1. What the freeze permits, in one paragraph",
@@ -4346,7 +4346,8 @@
     "5. Success criteria at window close (2026-12-31)",
     "6. Acceptance command for this plan",
     "7. Log",
-    "Freeze-successor decision brief (2026-12-26, doc auditor)"
+    "Freeze-successor decision brief (2026-12-26, doc auditor)",
+    "Brief finalisation 2026-12-26 (doc-audit, for the ruling)"
    ],
    "keywords": "cargo check exit gate green jeda kasirmu lane lanjutkan npm pass passed pause refund resume retur row run scripts step test v1 verify",
    "token": "plan"
@@ -4370,7 +4371,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1892,
+   "lines": 1919,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4524,7 +4525,8 @@
     "46. R7 superseded for the Specta pilot scope only (filed as §43 on 2026-12-25; renumbered 2026-12-25 doc audit — §43 is reduced-motion) (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record",
     "47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record",
     "48. Specta registry after analytics/inventory/reports (2026-12-25) — correction forward; §47 stands as the earlier record",
-    "49. Specta criterion-7 acceptance (2026-12-25) — correction forward; §48 stands as the 93/92 record"
+    "49. Specta criterion-7 acceptance (2026-12-25) — correction forward; §48 stands as the 93/92 record",
+    "50. Coverage floors decision brief (2026-12-26, doc-audit)"
    ],
    "keywords": "bindings both bridge cabang cadangan call core crates every files grep jeda karyawan kasirmu kategori lane lanjutkan licence lisensi loyalitas never opname outlet pajak pause pelanggan produk question rather refund resume retur rule stok toko tsx v2 v7 verify",
    "audited": "2026-10-11",
@@ -9240,7 +9242,7 @@
    "path": "docs/records/audits/TODO-shadow-audit.md",
    "class": "records",
    "title": "Shadow Banding Audit — Task List",
-   "lines": 71,
+   "lines": 76,
    "headings": [
     "Shadow Banding Audit — Task List",
     "Noise overlay coverage gaps",
@@ -9248,9 +9250,10 @@
     "🟡 Phase 2 — MEDIUM risk (--shadow-lg)",
     "🟢 Phase 3 — LOW risk (--shadow-md / --shadow-sm)",
     "Approach",
-    "Verified working state (current commit)"
+    "Verified working state (current commit)",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "add already component css custom modal selector uses",
+   "keywords": "add card component css custom modal selector uses",
    "audited": "2026-09-29"
   },
   {
@@ -9305,17 +9308,18 @@
    "path": "docs/records/audits/add-table-double-submit-creates-two-tables.md",
    "class": "records",
    "title": "A double submit on Add Table created two tables with the same name",
-   "lines": 77,
+   "lines": 82,
    "headings": [
     "A double submit on Add Table created two tables with the same name",
     "The defect",
     "Fix",
     "Evidence",
     "How this was found, and what it says about the sweep",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "against button call create enter handler round tablemodalsaving",
-   "audited": "2026-10-11"
+   "keywords": "against button create enter handler round tablemodalsaving tsx",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/architecture-ARCHITECTURE-audit-stamps.md",
@@ -9469,7 +9473,7 @@
    "path": "docs/records/audits/barcode-lookup-failure-was-silent.md",
    "class": "records",
    "title": "A failed barcode lookup was silently dropped at the till",
-   "lines": 100,
+   "lines": 105,
    "headings": [
     "A failed barcode lookup was silently dropped at the till",
     "The handler and its three outcomes",
@@ -9477,10 +9481,11 @@
     "Fix",
     "Evidence",
     "Two things worth recording",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "cashier finding kasir pos round scan scanner suite test toast",
-   "audited": "2026-10-11"
+   "keywords": "cashier finding kasir pos round scan scanner test toast tsx",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/barcode-scanner-slot-race.md",
@@ -9720,7 +9725,7 @@
    "path": "docs/records/audits/close-shift-enter-during-in-flight-close.md",
    "class": "records",
    "title": "Enter during an in-flight shift close issued a SECOND close",
-   "lines": 85,
+   "lines": 90,
    "headings": [
     "Enter during an in-flight shift close issued a SECOND close",
     "The defect",
@@ -9728,10 +9733,11 @@
     "Evidence",
     "The test nearly shipped vacuous — and a probe caught it",
     "How this was found",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "bindings button closingshift confirm disabled guard overlay round tsx",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/closure-after-await-hunt.md",
@@ -11264,7 +11270,7 @@
    "path": "docs/records/audits/edc-terminal-form-double-submit.md",
    "class": "records",
    "title": "A double submit on the EDC terminal form configured two terminals",
-   "lines": 83,
+   "lines": 88,
    "headings": [
     "A double submit on the EDC terminal form configured two terminals",
     "How this was found",
@@ -11272,10 +11278,11 @@
     "Fix",
     "Evidence",
     "The generalisation, now with three instances",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "backend button disabled guarded handler onsubmit round test",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/edc-terminal-picker.md",
@@ -11346,7 +11353,7 @@
    "path": "docs/records/audits/eighty-six-persistence-disarmed-by-one-failed-read.md",
    "class": "records",
    "title": "86 persistence silently disarmed for the life of the mount by one failed read",
-   "lines": 106,
+   "lines": 111,
    "headings": [
     "86 persistence silently disarmed for the life of the mount by one failed read",
     "The workflow this breaks",
@@ -11355,10 +11362,11 @@
     "Fix",
     "Evidence",
     "Comment drift fixed in the same commit",
-    "The opposite direction is already pinned"
+    "The opposite direction is already pinned",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "both dish empty gate list poll server terminal",
-   "audited": "2026-10-11"
+   "keywords": "dish empty gate list poll server terminal test",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/empty-section-covered.md",
@@ -11466,17 +11474,18 @@
    "path": "docs/records/audits/floor-plan-drag-move-not-restored-on-refusal.md",
    "class": "records",
    "title": "A refused floor-plan move left the table where the operator dropped it",
-   "lines": 84,
+   "lines": 89,
    "headings": [
     "A refused floor-plan move left the table where the operator dropped it",
     "The defect",
     "Fix",
     "Evidence",
     "Two notes worth keeping",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "both optimistic passed position round tables test try",
-   "audited": "2026-10-11"
+   "keywords": "both optimistic position round tables tablesref test try",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/followup-guards-kill-tested.md",
@@ -11659,7 +11668,7 @@
    "path": "docs/records/audits/gateway-loyalty-redeem-silent-copy.md",
    "class": "records",
    "title": "The gateway tender path had a second, silent copy of an already-fixed loyalty bug",
-   "lines": 87,
+   "lines": 92,
    "headings": [
     "The gateway tender path had a second, silent copy of an already-fixed loyalty bug",
     "How this was found",
@@ -11667,10 +11676,11 @@
     "Fix",
     "Evidence",
     "Two things worth recording",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "catch direct loyalitas payment pembayaran points qris redemption round test",
-   "audited": "2026-10-11"
+   "keywords": "catch loyalitas payment pembayaran points qris redemption report round test",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/guard-authoring-practice.md",
@@ -11912,7 +11922,7 @@
    "path": "docs/records/audits/hardware-load-failure-pinned-save-shut.md",
    "class": "records",
    "title": "A transient hardware-load failure pinned Save shut for the whole session",
-   "lines": 96,
+   "lines": 101,
    "headings": [
     "A transient hardware-load failure pinned Save shut for the whole session",
     "How this was found",
@@ -11920,10 +11930,11 @@
     "Fix",
     "Evidence",
     "Two things worth recording for the next sweep",
-    "Class sweep result"
+    "Class sweep result",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "banner gate path read retry screen test tsx",
-   "audited": "2026-10-11"
+   "keywords": "banner gate loadfailed read retry screen test tsx",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/held-cart-replacement-whole-class.md",
@@ -12092,7 +12103,7 @@
    "path": "docs/records/audits/kds-item-status-failure-was-silent.md",
    "class": "records",
    "title": "A failed per-item KDS write was silently dropped, one line from a path that reported it",
-   "lines": 100,
+   "lines": 105,
    "headings": [
     "A failed per-item KDS write was silently dropped, one line from a path that reported it",
     "The two taps on the same ticket",
@@ -12100,10 +12111,11 @@
     "Fix",
     "Evidence",
     "Two things this round is worth recording for",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "both dish file guard kdsscreen screens test tsx",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/kds-lifecycle-reactivated.md",
@@ -12846,17 +12858,18 @@
    "path": "docs/records/audits/mockfactory-gap-list-as-coverage-map.md",
    "class": "records",
    "title": "KNOWNGAPS is a coverage map: which of those names a production component actually calls",
-   "lines": 89,
+   "lines": 94,
    "headings": [
     "KNOWNGAPS is a coverage map: which of those names a production component actually calls",
     "Where this came from",
     "What the sweep found",
     "What was added",
     "Evidence",
-    "Leads examined and found clean (recorded so they are not re-walked)"
+    "Leads examined and found clean (recorded so they are not re-walked)",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "defect factory hand reachable retail round suite test",
-   "audited": "2026-10-11"
+   "keywords": "defect factory hand mockfactorysurface retail round suite test",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/modal-audit-checklist.md",
@@ -12934,7 +12947,7 @@
    "path": "docs/records/audits/multistore-set-primary-delete-silent-failure.md",
    "class": "records",
    "title": "Two store actions that failed with no message at all",
-   "lines": 85,
+   "lines": 90,
    "headings": [
     "Two store actions that failed with no message at all",
     "The defect",
@@ -12942,10 +12955,11 @@
     "Evidence",
     "Why the suite could not see this",
     "How this was found",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "both clean error fixed optimistic reports round toko tsx",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/my-own-round-11-fix-was-a-dead-end.md",
@@ -13032,7 +13046,7 @@
    "path": "docs/records/audits/onsubmit-reentry-guard-triage-closed.md",
    "class": "records",
    "title": "The <form onSubmit> re-entry guard: the class is closed",
-   "lines": 78,
+   "lines": 83,
    "headings": [
     "The <form onSubmit> re-entry guard: the class is closed",
     "What this round did",
@@ -13041,10 +13055,11 @@
     "Why the sweep produced false positives",
     "The checklist item, final form",
     "Status of the class",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "async button check disabled duplicate fixed handler set",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/open-tab-shift-close-proven-in-browser.md",
@@ -13190,17 +13205,18 @@
    "path": "docs/records/audits/payments-save-partial-failure-locked.md",
    "class": "records",
    "title": "RestaurantPaymentsScreen save: partial-batch failure — audited, NO defect, now locked",
-   "lines": 79,
+   "lines": 84,
    "headings": [
     "RestaurantPaymentsScreen save: partial-batch failure — audited, NO defect, now locked",
     "The hypothesis",
     "What the audit found: no defect",
     "The guard",
     "Evidence — kill-tested",
-    "Why this is worth recording"
+    "Why this is worth recording",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "branch cabang dirty outlet pembayaran promise rejects success task test write",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/per-case-mock-value-leak.md",
@@ -13575,7 +13591,7 @@
    "path": "docs/records/audits/provisioning-double-submit.md",
    "class": "records",
    "title": "A double submit on first-run provisioning ran it twice",
-   "lines": 82,
+   "lines": 87,
    "headings": [
     "A double submit on first-run provisioning ran it twice",
     "The defect",
@@ -13583,10 +13599,11 @@
     "Evidence",
     "The sweep, and why I am not claiming the rest",
     "The rule, with four instances",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
-   "keywords": "busy disabled form handler handlesubmit onsubmit provisioningflow round",
-   "audited": "2026-10-11"
+   "keywords": "busy disabled form guard handler handlesubmit onsubmit round",
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/qris-mode-and-two-buttons.md",
@@ -13927,17 +13944,18 @@
    "path": "docs/records/audits/reserve-table-double-submit-two-open-bills.md",
    "class": "records",
    "title": "A double submit on Reserve left two open bills against one table",
-   "lines": 79,
+   "lines": 84,
    "headings": [
     "A double submit on Reserve left two open bills against one table",
     "The defect",
     "Fix",
     "Evidence",
     "How this was found",
-    "Related"
+    "Related",
+    "Re-audit 2026-12-26"
    ],
    "keywords": "button creates disabled form handler handlesave reservingtable round",
-   "audited": "2026-10-11"
+   "audited": "2026-12-26"
   },
   {
    "path": "docs/records/audits/resize-handle-click-interception.md",
@@ -16474,7 +16492,7 @@
     "Git scratch — git clean -xdf deletes the ignored .agents/ set and .env (GH-CLEAN-01, PARTLY MITIGATED 2026-10-27, added 2026-09-13 11:15 +07, tip 867cec26a)",
     "Six gate-integrity findings this lane measured — PARTIAL (GI-1/GI-3 closed, GI-2 mitigated, GI-5/GI-6 repaired; heading formerly read \"cannot repair\") (GI-1–GI-6, added 2026-09-13 11:55 +07, tip 335dcc306)",
     "Bug-hunt round 1 — PARTIAL — full-repo sweep, areas 2–10 (added 2026-12-10, from JOURNAL-part-9.md, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)",
-    "A gate that read nothing reports clean: the empty-corpus green, plus four siblings (GI-7, — OPEN",
+    "A gate that read nothing reports clean: the empty-corpus green, plus four siblings (GI-7, — PARTIAL",
     "The records index has no caller, and its drift report counts positions (RI-1 parked, RI-2 — PARTIAL",
     "SYNC-11 — a transient cloud store failure stranded every sale in the push page (CLOSED 2026-12-10, landed in ae3a55857, added 2026-12-10 round 3)",
     "SYNC-12 — a superseded session's sync plan still painted on the offline queue (CLOSED 2026-12-10, landed in a839a24b9, added 2026-12-10 round 1)",
@@ -16795,7 +16813,7 @@
     "BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01 — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (0d462a74e option A: Staff granted SALESOVERRIDEPRICE until bundle command 9C-B; sibling ADD-LINE tracked separately)",
     "ADD-LINE-PRICE-BYPASSES-OVERRIDE-01 — OPEN, needs an owner decision (design-level)",
     "EDC-SETTLEMENT-CURRENCY-01 — the slip printed the batch 100× wrong (FIXED 857922da4)",
-    "Recorded OPEN (design-level, from the local-API audit m08907): the HTTP sale route bypasses checkout",
+    "Recorded PARTIAL (design-level, from the local-API audit m08907): the HTTP sale route bypasses checkout",
     "Recorded OPEN: EDC terminal charges are unbounded (needs a ledger + a ruling)",
     "API-WRITE-READ-TIER-01 — a read-only token could create and complete a sale (FIXED b1c6ace1d)",
     "AUDIT-CREATED-TARGET-01 — a created sale was untraceable in the audit log (FIXED 100d7408b)",
