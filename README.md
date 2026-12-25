@@ -89,6 +89,8 @@ event is raised for a manager — checkout never blocks.
 
 ## Engineering
 
+![Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates](./assets/engineering-stack.png)
+
 Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
 each terminal, PostgreSQL as the cloud sync receiver, and a Go licensing
 server. The engineering detail — architecture, commands, verified figures —

@@ -90,6 +90,8 @@ tidak pernah terhalang.
 
 ## Teknis
 
+![Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI](./assets/engineering-stack.png)
+
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
 setiap terminal, PostgreSQL sebagai penerima sinkronisasi cloud, dan server
 lisensi Go. Detail arsitektur, perintah, dan angka terverifikasi ada di
