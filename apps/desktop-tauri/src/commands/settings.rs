@@ -241,24 +241,6 @@ pub async fn gateway_status(
         .map_err(Into::into)
 }
 
-/// **Deprecated — use `set_setting_scoped` (ADR #7).**
-///
-/// Write (or overwrite) a single setting value.
-///
-/// Pass an empty string to store an empty value.
-#[tauri::command]
-pub async fn set_setting(
-    key: String,
-    value: String,
-    user_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::settings::set_setting(&ctx, &key, &value, &user_id)
-        .await
-        .map_err(Into::into)
-}
-
 /// Write (or overwrite) a single setting value resolved from a session token. ADR #7.
 ///
 /// Pass an empty string to store an empty value.

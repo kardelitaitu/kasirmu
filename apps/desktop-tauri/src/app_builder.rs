@@ -298,7 +298,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             // Unscoped settings access for pre-login IPC callers (updater
             // banner, cloud-sync token, gateway status) — mirrors the tablet
             // registration; see review finding F-004.
-            commands::settings::set_setting,
             commands::setup::get_enabled_features,
             commands::setup::get_preset_features,
             commands::setup::get_first_run_state,
