@@ -15,8 +15,37 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("auth::has_users", "no_session_resolution"),
     ("auth::staff_check_username", "no_session_resolution"),
     ("auth::create_session", "no_session_resolution"),
+    (
+        "auth::destroy_session",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "auth::refresh_picker_ticket",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "auth::session_keepalive",
+        "resolves_session_names_no_permission",
+    ),
     ("auth::list_organizations", "no_session_resolution"),
+    (
+        "auth::switch_organization",
+        "resolves_session_names_no_permission",
+    ),
+    ("auth::verify_pin", "resolves_session_names_no_permission"),
+    (
+        "avatars::get_own_avatar_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("branding::get_brand_settings", "no_session_resolution"),
+    (
+        "memo::list_active_memos_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "memo::acknowledge_memo_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("staff::bootstrap_owner", "no_session_resolution"),
     (
         "subscription::get_subscription_capabilities",
@@ -24,9 +53,17 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     ("categories::list_categories", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
+    (
+        "currencies::list_currencies_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("currencies::get_default_currency", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
     ("features::list_all_features", "no_session_resolution"),
+    (
+        "features::list_all_features_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("health::ping", "no_session_resolution"),
     ("health::version", "no_session_resolution"),
     (
@@ -36,19 +73,10 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("health::get_device_id", "no_session_resolution"),
     ("health::get_local_ip", "no_session_resolution"),
     ("health::get_storage_health", "no_session_resolution"),
-    (
-        "health::export_diagnostics",
-        "resolves_session_names_no_permission",
-    ),
     ("health::record_crash_report", "no_session_resolution"),
     ("health::notify_memory_pressure", "no_session_resolution"),
     ("health::get_build_fingerprint", "no_session_resolution"),
     ("pos::get_cart_deduction_location", "no_session_resolution"),
-    ("history::list_sales", "no_session_resolution"),
-    ("history::get_sale", "no_session_resolution"),
-    ("history::export_daily_summary", "no_session_resolution"),
-    ("history::export_sales_by_hour", "no_session_resolution"),
-    ("history::export_eod_report", "no_session_resolution"),
     ("settings::get_hardware_settings", "no_session_resolution"),
     (
         "settings::get_user_preferences_scoped",
@@ -108,6 +136,10 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
+        "branding::set_brand_logo_path_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
         "branding::set_brand_primary_colour_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -117,6 +149,10 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     (
         "categories::list_categories_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::print_edc_settlement_slip_scoped",
         "resolves_session_names_no_permission",
     ),
     (
@@ -186,6 +222,18 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
+        "promotions::get_promotion_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "promotions::get_sale_promotions_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "promotions::list_promotions_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
         "scale::list_scale_devices_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -209,6 +257,14 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "tables::list_tables_scoped",
         "resolves_session_names_no_permission",
     ),
+    (
+        "shifts::get_active_shift_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "edc::edc_terminal_status_scoped",
+        "resolves_session_names_no_permission",
+    ),
 ];
 
 /// Registered commands the sweep found today. The floor in
@@ -229,7 +285,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 23-09-26: 342, with the floor raised to it in the same pass that absorbed the
 /// three `desktop_link` email sign-in commands — 92 debt rows, up from 89. The floor, this
 /// total and `DEBT_CEILING` all move together; the generator writes only this number.
-pub const REGISTERED_TOTAL: usize = 439;
+pub const REGISTERED_TOTAL: usize = 434;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -331,6 +387,19 @@ pub const REGISTERED_TOTAL: usize = 439;
 /// bodies became `kasirmu_bridge::features` / `kasirmu_bridge::promotions`
 /// shims, whose files name `permissions::`. Four rows left the ledger with
 /// them and the class-2 pin fell by the same four: `51 + 42 = 93`.
+/// HELD at 92 on 2026-12-26 by the per-function bridge sweep, and the
+/// composition changed under it: the sweep now judges the delegated bridge
+/// FUNCTION instead of merging by module stem, so seventeen session-only
+/// doors that delegation had hidden inside gated bridge modules (auth
+/// session ops, memo reads, promotions reads, and kin) joined the ledger,
+/// health::export_diagnostics left it (its bridge twin in diagnostics
+/// does gate; the stem merge could not see across modules), and the five
+/// deregistered history doors shed their rows. Net +11 rows, 81 -> 92
+/// measured, exactly at this ceiling. The eight doors delegated in the
+/// same pass (user preferences, five hardware doors, sync-settings read)
+/// kept their rows, which is the point of the fix. No permission was
+/// removed; the rise in class 2 below records existing doors, it does
+/// not approve new ones.
 pub const DEBT_CEILING: usize = 92;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
@@ -388,7 +457,11 @@ pub const NO_SESSION_RESOLUTION: usize = 51;
 /// 46 -> 42 with the shell-parity ports (2026-12-23): the four names above
 /// still resolve a session, so they leave THIS class rather than class 1;
 /// the partition holds at `51 + 42 = 93`.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 42;
+/// 42 -> 47 with the per-function bridge sweep (2026-12-26): measured
+/// class-2 rows are 31 + 17 surfaced - 1 (health::export_diagnostics)
+/// = 47; class 1 fell to 45 measured under its 51 pin when the history
+/// doors were deregistered. See DEBT_CEILING above.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 47;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

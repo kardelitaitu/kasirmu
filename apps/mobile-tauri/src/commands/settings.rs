@@ -2,23 +2,16 @@
 //! settings, hardware profiles, credit rules, and key-value pairs).
 //!
 //! Every body is a thin shim over `kasirmu_bridge::settings` (the one
-//! shared implementation, same as the desktop shell), with two recorded
-//! exceptions that stay tablet-native on purpose:
-//!
-//! - `get_user_preferences_scoped` / `set_user_preferences_scoped` are
-//!   body-identical to their bridge twins, which gate nothing beyond the
-//!   session (a caller's own UI preferences). Delegating would make the
-//!   registration-gate sweep read the bridge call as evidence of a
-//!   permission gate and erase two real debt-ledger rows without a
-//!   permission being added — ADR #49 forbids exactly that, so the pair
-//!   stays local until the sweep can tell an ungated bridge door from a
-//!   gated one, or a ruling gates the pair.
-//! - `get_deployment_info` builds its payload here because
-//!   `env!("CARGO_PKG_VERSION")` expands against the crate that writes
-//!   it and a tablet terminal should report the tablet build. Both
-//!   crates take the workspace version today, so the value is equal;
-//!   the fork is provenance, and adopting the bridge body is an owner
-//!   decision rather than a mechanical port.
+//! shared implementation, same as the desktop shell) — including the
+//! user-preferences pair and `get_deployment_info`, which stayed
+//! tablet-native until the registration-gate sweep learned to judge the
+//! delegated bridge FUNCTION rather than its module. The preferences
+//! twins gate nothing beyond the session (a caller's own UI
+//! preferences), so they remain on the debt ledger after delegation;
+//! no permission was added and none is claimed. `get_deployment_info`
+//! now reports the bridge crate's `CARGO_PKG_VERSION` like the desktop
+//! shell (both crates take the workspace version, so the value is
+//! unchanged; the provenance fork is retired by ruling).
 //!
 //! Divergences the deletion adopted from the bridge, each pinned in
 //! `settings_tests.rs`: the fifteen-key `HardwareSettingsDto` and the
@@ -29,15 +22,16 @@
 //! `set_setting` door (naming the owner was enough on the tablet copy);
 //! actor-attributed audit rows and the named manager label on settings
 //! writes; the `SettingsUpdated` publish on scoped writes. The scoped
-//! enqueue queue is NOT collapsed: the tablet policy rides
-//! `BridgeCtx::settings_enqueue` (`StoreQueue`, tenant `"default"`),
-//! preserving the store-queue shape the tablet sync cycle drains.
+//! enqueue queue rides `BridgeCtx::settings_enqueue`
+//! (`GlobalQueue`, tenant = the session's store id): the tablet's
+//! background sync daemon (`setup_daemons.rs`, 30s tick plus wakeup
+//! nudge) drains the GLOBAL queue, so settings replication items are
+//! offered there for the daemon to push.
 
 use std::collections::HashMap;
 
 use tauri::{State, command};
 
-use kasirmu_core::UserPreferences;
 #[allow(unused_imports)] // sibling settings_tests.rs depends on it
 use kasirmu_core::settings::IngestPolicy;
 #[allow(unused_imports)] // sibling settings_tests.rs depends on it
@@ -309,48 +303,35 @@ pub async fn set_hardware_settings_scoped(
     Ok(())
 }
 
-// ── User preferences (tablet-native; see module doc) ─────────────
+// ── User preferences ─────────────────────────────────────────────
 
 /// Get user preferences resolved from a session token. ADR #7.
-/// Uses `session.user_id` for the preference lookup. Deliberately not
-/// delegated: the bridge twin gates nothing beyond the session, and
-/// delegating would erase this door's registration-gate debt row
-/// without a permission being added.
+/// Uses `session.user_id` for the preference lookup. Session-gated
+/// only, in the bridge twin as here — the door stays on the
+/// registration-gate debt ledger (see module doc).
 #[command]
 pub async fn get_user_preferences_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, String>, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    let conn = state
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| AppError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    Ok(UserPreferences::get_all(&db, &session.user_id)?)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::settings::get_user_preferences_scoped(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 /// Set user preferences resolved from a session token. ADR #7.
-/// Uses `session.user_id` for the preference write. Not delegated —
-/// see the getter.
+/// Uses `session.user_id` for the preference write.
 #[command]
 pub async fn set_user_preferences_scoped(
     session_token: String,
     prefs: Vec<UserPrefEntry>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let session = state.resolve_session(&session_token)?;
-    let conn = state
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| AppError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let pairs: Vec<(String, String)> = prefs.into_iter().map(|e| (e.key, e.value)).collect();
-    Ok(UserPreferences::set_batch(&db, &session.user_id, &pairs)?)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::settings::set_user_preferences_scoped(&ctx, &session_token, prefs)
+        .await
+        .map_err(Into::into)
 }
 
 // ── Generic key-value settings ───────────────────────────────────
@@ -411,7 +392,8 @@ pub async fn set_setting(
 }
 
 /// Write a single setting value resolved from a session token. ADR #7.
-/// The replication item rides the tablet store queue (ctx policy).
+/// The replication item rides the global queue the tablet sync
+/// daemon drains (ctx policy; see module doc).
 #[command]
 pub async fn set_setting_scoped(
     session_token: String,
@@ -427,7 +409,8 @@ pub async fn set_setting_scoped(
 
 /// Write multiple settings in a single transaction, resolved from a
 /// session token. ADR #7. All entries land atomically; the
-/// replication items ride the tablet store queue (ctx policy).
+/// replication items ride the global queue the tablet sync
+/// daemon drains (ctx policy; see module doc).
 #[command]
 pub async fn set_settings_scoped(
     session_token: String,
@@ -440,33 +423,20 @@ pub async fn set_settings_scoped(
         .map_err(Into::into)
 }
 
-// ── Deployment / version read (tablet-native; see module doc) ────
+// ── Deployment / version read ────────────────────────────────────
 
 /// Read-only deployment metadata for the signed-in operator.
 /// Authenticates the session and checks the settings read permission
-/// inline. The payload is built here so the version string is the
-/// tablet crate's.
+/// in the bridge body, same as the desktop shell.
 #[command]
 pub async fn get_deployment_info(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<DeploymentInfo, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    crate::commands::authz::require_permission_for_session(
-        &state,
-        &session,
-        kasirmu_core::permissions::SETTINGS_READ,
-    )
-    .await?;
-    Ok(build_deployment_info())
-}
-
-/// Build the deployment-info payload. Split out so tests exercise the
-/// exact production path without standing up a session.
-fn build_deployment_info() -> DeploymentInfo {
-    DeploymentInfo {
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-    }
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::settings::get_deployment_info(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

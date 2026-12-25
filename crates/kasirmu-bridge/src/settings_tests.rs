@@ -2050,8 +2050,21 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
     ] {
         let literals = string_literals(source);
         let read_n = literals.len();
+        // The tablet shell file is pure bridge shims since the 2026-12-26
+        // delegation of its last native doors, so it carries only four
+        // string literals; its identity is proved by the delegation
+        // marker instead of a literal count it can no longer meet.
+        let floor = if label.starts_with("apps/mobile-tauri") {
+            assert!(
+                source.contains("kasirmu_bridge::settings::"),
+                "the sweep read {label} but it delegates nowhere: the include_str path moved"
+            );
+            1
+        } else {
+            5
+        };
         assert!(
-            read_n >= 5,
+            read_n >= floor,
             "the sweep read only {read_n} string literal(s) out of {label}: the include_str \
              path moved, so this leg finds nothing rather than finding agreement"
         );

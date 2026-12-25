@@ -1291,8 +1291,21 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
         ),
     ] {
         let literals = swept_literals(source);
+        // The tablet shell file is pure bridge shims since the 2026-12-26
+        // delegation of its last native doors, so it carries only four
+        // string literals; its identity is proved by the delegation
+        // marker instead of a literal count it can no longer meet.
+        let floor = if label.starts_with("apps/mobile-tauri") {
+            assert!(
+                source.contains("kasirmu_bridge::settings::"),
+                "the sweep read {label} but it delegates nowhere: the include_str path moved"
+            );
+            1
+        } else {
+            5
+        };
         assert!(
-            literals.len() >= 5,
+            literals.len() >= floor,
             "the sweep read only {} string literals out of {label}: the include_str path moved, so this leg finds nothing rather than finding agreement",
             literals.len()
         );
@@ -1843,18 +1856,20 @@ fn batch(entries: &[(&str, &str)]) -> HashMap<String, String> {
 }
 
 /// Both halves that are easy to get wrong, pinned together: every entry lands
-/// on the SESSION's store database, and the sync items are enqueued on that
-/// same store queue.
+/// on the SESSION's store database, and the sync items are enqueued on the
+/// GLOBAL queue under the session's store id as tenant.
 ///
-/// The queue half is the one worth the ink. The desktop twin enqueues on the
-/// global connection because the desktop daemon watches the global queue; this
-/// shell's daemon drains the store queue, and `sync.rs:437-447` records that
-/// writing these marks to the global connection instead stranded the store rows
-/// as `pending` forever. So mirroring the bridge here would have produced a
-/// silently unsynced settings save — the failure this assertion exists to
-/// catch.
+/// The queue half is the one worth the ink. The tablet's background sync
+/// daemon (`setup_daemons.rs`, spawned at startup, 30s tick plus wakeup
+/// nudge) drains the global queue — it reads `state.db` and pushes
+/// `list_pending_offline_bounded` from there. The manual `sync_run_scoped`
+/// cycle drains the store queue instead, which is why this shell used to
+/// enqueue there; but a settings save that only the manual cycle can push
+/// sits `pending` until someone runs it, while the daemon ticks past it.
+/// So the ctx passes `GlobalQueue` like the desktop shell, and this
+/// assertion exists to catch a regression to the store queue.
 #[tokio::test]
-async fn set_settings_scoped_writes_every_entry_and_queues_on_the_session_store() {
+async fn set_settings_scoped_writes_every_entry_and_queues_on_the_global_queue() {
     let conn = migrations::fresh_db();
     seed_owner_user(&conn);
     let app = owner_app(store_state(conn));
@@ -1897,45 +1912,44 @@ async fn set_settings_scoped_writes_every_entry_and_queues_on_the_session_store(
             Some("1"),
         );
 
-        // …and both were offered to the network from the STORE queue.
-        let pending = Store::new(&db).list_pending_offline().unwrap();
-        let mut queued: Vec<String> = pending
-            .iter()
+        // The complement, so "the global queue has them" cannot be
+        // satisfied by writing to BOTH: the store queue must be untouched.
+        let store_settings_items = Store::new(&db)
+            .list_pending_offline()
+            .unwrap()
+            .into_iter()
             .filter(|i| i.action == "settings.update")
-            .filter_map(|i| {
-                serde_json::from_str::<serde_json::Value>(&i.payload)
-                    .ok()?
-                    .get("key")?
-                    .as_str()
-                    .map(str::to_string)
-            })
-            .collect();
-        queued.sort();
+            .count();
         assert_eq!(
-            queued,
-            vec![
-                "kds.auto_accept".to_string(),
-                "restaurant.course_firing".to_string()
-            ],
-            "both entries must be offered to the network from the store queue the \
-             tablet's daemon drains (sync_run_scoped), not the global one",
+            store_settings_items, 0,
+            "the settings sync items must not be enqueued on the store              queue: the tablet's background daemon drains the global              queue, so a store item waits for a manual sync cycle",
         );
     }
 
-    // The complement, so "the store queue has them" cannot be satisfied by
-    // writing to BOTH: the global queue must be untouched. Mirroring the
-    // bridge's `ctx.db` enqueue here is exactly what this half catches.
+    // Both entries were offered to the network from the GLOBAL queue,
+    // tenant = the session's store id.
     let global = state.db.lock().await;
-    let global_settings_items = Store::new(&global)
-        .list_pending_offline()
-        .unwrap()
-        .into_iter()
+    let pending = Store::new(&global).list_pending_offline().unwrap();
+    let mut queued: Vec<String> = pending
+        .iter()
         .filter(|i| i.action == "settings.update")
-        .count();
+        .inspect(|i| assert_eq!(i.tenant_id, "store-a"))
+        .filter_map(|i| {
+            serde_json::from_str::<serde_json::Value>(&i.payload)
+                .ok()?
+                .get("key")?
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect();
+    queued.sort();
     assert_eq!(
-        global_settings_items, 0,
-        "the settings sync items must not be enqueued on the global connection: \
-         the tablet's daemon drains the store queue, so a global item is never sent",
+        queued,
+        vec![
+            "kds.auto_accept".to_string(),
+            "restaurant.course_firing".to_string()
+        ],
+        "both entries must be offered to the network from the global          queue the tablet's background sync daemon drains",
     );
 }
 

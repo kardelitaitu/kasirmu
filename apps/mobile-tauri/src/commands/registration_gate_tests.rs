@@ -8,7 +8,7 @@
 //! source at test time and placed in exactly one of three states:
 //!
 //! 1. gated — the wrapper resolves a session AND a permission is named on the path the
-//!    wrapper actually takes (its own body, or the crates/kasirmu-bridge/src module it
+//!    wrapper actually takes (its own body, or the crates/kasirmu-bridge/src function it
 //!    forwards to — read the next section before trusting that word);
 //! 2. BY_DESIGN_UNGATED — device and health metadata with no permission on either side,
 //!    so no operator action is being authorised. EMPTY today, by decision rather than by
@@ -24,8 +24,9 @@
 //! rest forward to crates/kasirmu-bridge/src or run a local body that never asks. So
 //! judging "is this gated" from the shims alone reports 298 ungated commands and proves
 //! nothing about authorization. The predicate therefore follows the call one crate over
-//! and merges by module stem, which is the same move
-//! apps/desktop-tauri/tests/gate_audit.rs:22-30 already makes for the same reason. A
+//! and judges the delegated bridge FUNCTION's own body (helpers it calls included),
+//! not its module: the module-stem merge this replaced read an ungated bridge door
+//! in a gated module as gated and erased its ledger row on delegation. A
 //! green run here means "no ungated name appeared and the ledger still adds up". It does
 //! not mean "this shell is gated", and it must not be read as that second sentence.
 //!
@@ -42,7 +43,7 @@
 //! Any of them can break silently — a moved include_str path, a renamed macro, a
 //! relocated commands directory — and every one of those makes the sweep find FEWER
 //! names, so a sweep that finds nothing asserts nothing while passing. That is what
-//! REGISTERED_FLOOR and the partition-sum leg exist for, and why gated_bridge_stems
+//! REGISTERED_FLOOR and the partition-sum leg exist for, and why bridge_fn_index
 //! refuses to continue when the bridge directory reads small. Non-recursive walking is
 //! load-bearing: commands/topology/ is a directory holding ten registered commands, so a
 //! one-level glob drops ten names as "source not found" and the sweep passes while
@@ -97,7 +98,8 @@ mod debt;
 /// `data::import_preview`, `data::import_data`, `avatars::set_avatar_scoped`,
 /// `avatars::clear_avatar_scoped`, `products_images::products_set_image_scoped` and
 /// `products_images::products_clear_image_scoped` are ADR #49 shims over `kasirmu-bridge`
-/// modules that name a permission, so `gated_bridge_stems()` reads them Gated and they
+/// modules that name a permission, so the per-function bridge
+/// lookup reads them Gated and they
 /// moved no ceiling and no ledger row. The eighth, `auth::has_users`, was authored in
 /// another lane and travelled here because the shell's router file could not be committed
 /// without it —
@@ -291,7 +293,13 @@ mod debt;
 // cross-terminal edit lease (ADR #7) has a real claim/release door instead of
 // the dead `tabs:lease-acquired` Tauri event. Both arrive already session-gated
 // on TABLES_EDIT, so they move no debt ledger row or ceiling.
-const REGISTERED_FLOOR: usize = 439;
+//
+// The 439 -> 434 step, 2026-12-26: the five unscoped history doors
+// (list_sales, get_sale, export_daily_summary, export_sales_by_hour,
+// export_eod_report) were deregistered in 92240ba7e; their ledger rows
+// shed with them in the per-function sweep regeneration. A retirement
+// may lower this number, recorded here like every raise.
+const REGISTERED_FLOOR: usize = 434;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -646,9 +654,32 @@ fn names_permission(text: &str) -> bool {
 const DOUBLE_QUOTE: char = 34 as char;
 const SINGLE_QUOTE: char = 39 as char;
 
-/// Module stems whose kasirmu-bridge module names a permission — the merge that makes a shim
-/// judgeable at all.
-fn gated_bridge_stems() -> BTreeSet<String> {
+/// Every production fn in kasirmu-bridge, keyed by (module path, fn name):
+/// `settings.rs` is `["settings"]`, `pos/cart.rs` is `["pos", "cart"]`, a
+/// directory module's `mod.rs` is the directory itself. Values keep the
+/// defining module path beside each signature+body so a `super::`/`self::`
+/// helper call inside a body resolves against where that body lives.
+///
+/// This replaces the old module-stem merge (`gated_bridge_stems`), which
+/// judged a shim by whether ANY fn in the bridge module it named checked a
+/// permission. That merge erased real debt: delegating an ungated door
+/// (user preferences, the hardware display doors, sync-settings read) to
+/// its ungated bridge twin in a gated module read as Gated and dropped the
+/// ledger row without a permission being added — the exact move ADR #49
+/// forbids, and the reason those doors stayed tablet-native. The sweep now
+/// parses the delegated `kasirmu_bridge::<module>::<fn>` call out of the
+/// wrapper body and judges THAT fn's body, following same-module helper
+/// calls transitively, so an ungated bridge door stays on the ledger after
+/// delegation and a gated one still vouches for its shim. Cross-module
+/// delegation is read at face value too (`health::export_diagnostics`
+/// forwards to `kasirmu_bridge::diagnostics::export_diagnostics`, which
+/// gates; the stem merge could not see it). The `currency` alias the stem
+/// merge needed is gone with it: `commands::currencies` wrappers spell
+/// `kasirmu_bridge::currency::<fn>` in their bodies, so the call itself
+/// names the module that serves them.
+type BridgeIndex = BTreeMap<(Vec<String>, String), Vec<(Vec<String>, String)>>;
+
+fn bridge_fn_index() -> BridgeIndex {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/kasirmu-bridge/src");
     let files = rust_files(&dir);
     assert!(
@@ -659,58 +690,395 @@ fn gated_bridge_stems() -> BTreeSet<String> {
         files.len(),
         dir.display()
     );
-    let mut stems: BTreeSet<String> = files
-        .iter()
-        .filter(|f| names_permission(&read(f)))
-        .map(|f| {
-            f.file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string()
-        })
-        .collect();
-
-    // A module can also BE a directory, and then the namespace a shell wrapper names is the
-    // directory's while the permission calls sit in its children, so file stems lose it.
-    // Same defect the desktop copy carried until 2026-09-28; see that file for the measured
-    // evidence (the COR-7 split moved the POS and auth handlers into directories).
-    for f in &files {
-        let Ok(rel) = f.strip_prefix(&dir) else {
-            continue;
-        };
-        let mut components = rel.components();
-        let (Some(first), Some(_child)) = (components.next(), components.next()) else {
-            continue;
-        };
-        let module = first.as_os_str().to_string_lossy().to_string();
-        if stems.contains(&module) {
+    let mut index: BridgeIndex = BTreeMap::new();
+    for file in &files {
+        // A test fn naming a permission must not vouch for a production door.
+        if is_test_file(file) {
             continue;
         }
-        let module_dir = dir.join(&module);
-        if files
-            .iter()
-            .any(|g| g.starts_with(&module_dir) && names_permission(&read(g)))
+        let Ok(rel) = file.strip_prefix(&dir) else {
+            continue;
+        };
+        let mut module: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        if let Some(last) = module.last_mut() {
+            *last = last.strip_suffix(".rs").unwrap_or(last).to_string();
+        }
+        if module.last().is_some_and(|m| m == "mod") {
+            module.pop();
+        }
+        if module.is_empty() {
+            continue;
+        }
+        for (name, text) in all_fn_sources(&read(file)) {
+            index
+                .entry((module.clone(), name))
+                .or_default()
+                .push((module.clone(), text));
+        }
+    }
+    assert!(
+        index.len() >= 200,
+        "the bridge fn index read only {} fns out of {}: the parse broke, so every \
+         shim in this shell would read as ungated and the red would be a bug in the \
+         sweep rather than a hole in the shell",
+        index.len(),
+        dir.display()
+    );
+    index
+}
+
+/// Signature+body of every fn defined in one source text, in source order.
+/// The same scanner `fn_sources` uses, without the name filter.
+fn all_fn_sources(src: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 2 < chars.len() {
+        if chars[i] != 'f' || chars[i + 1] != 'n' || (chars[i + 2] != ' ' && chars[i + 2] != '(') {
+            i += 1;
+            continue;
+        }
+        if i > 0 && (chars[i - 1].is_alphanumeric() || chars[i - 1] == '_') {
+            i += 1;
+            continue;
+        }
+        if in_comment(&chars, i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < chars.len() && chars[j] != '(' && chars[j] != '<' {
+            j += 1;
+        }
+        if j >= chars.len() || chars[j] != '(' {
+            i += 1;
+            continue;
+        }
+        let name: String = chars[i + 2..j].iter().collect();
+        let name = name.trim().to_string();
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && let Some((sig, body)) = grab(&chars, j)
         {
-            stems.insert(module);
+            out.push((name, sig + &body));
+        }
+        i = j + 1;
+    }
+    out
+}
+
+/// Line comments stripped, so prose naming a bridge call is not read as one.
+fn strip_line_comments(text: &str) -> String {
+    text.lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
+/// The `kasirmu_bridge::<module>::…::<fn>(` calls a wrapper body makes, as
+/// (module path, fn name). A path that is not a call — a type, a constant,
+/// a `pub use` re-export — carries no `(` after its last segment and is
+/// not delegation evidence.
+fn delegated_bridge_calls(text: &str) -> Vec<(Vec<String>, String)> {
+    let code = strip_line_comments(text);
+    let chars: Vec<char> = code.chars().collect();
+    const KEY: &str = "kasirmu_bridge::";
+    let mut out = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(at) = code[search_from..].find(KEY) {
+        let start = search_from + at + KEY.len();
+        // Byte offset -> char offset for the segment scan below.
+        let mut i = code[..start].chars().count();
+        let mut segments: Vec<String> = Vec::new();
+        loop {
+            let seg_start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            if i == seg_start {
+                segments.clear();
+                break;
+            }
+            segments.push(chars[seg_start..i].iter().collect());
+            if i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':' {
+                // `::<…>` turbofish ends the path; the fn is the last segment.
+                if i + 2 < chars.len() && chars[i + 2] == '<' {
+                    break;
+                }
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        // The call paren, allowing the line break rustfmt puts before it.
+        let mut k = i;
+        while k < chars.len() && chars[k].is_whitespace() {
+            k += 1;
+        }
+        if segments.len() >= 2 && k < chars.len() && chars[k] == '(' {
+            let function = segments.pop().unwrap_or_default();
+            out.push((segments, function));
+        }
+        search_from = start;
+    }
+    out
+}
+
+/// Bodies registered for (module path, fn): an exact module match wins;
+/// failing that, directory-module children (`pos/cart.rs` serving
+/// `kasirmu_bridge::pos::<fn>` through a re-export) answer for the parent
+/// namespace the wrapper names.
+fn bridge_bodies<'a>(
+    index: &'a BridgeIndex,
+    module: &[String],
+    function: &str,
+) -> Vec<&'a (Vec<String>, String)> {
+    if let Some(bodies) = index.get(&(module.to_vec(), function.to_string())) {
+        return bodies.iter().collect();
+    }
+    index
+        .iter()
+        .filter(|((m, f), _)| {
+            f == function && m.len() > module.len() && m[..module.len()] == *module
+        })
+        .flat_map(|(_, bodies)| bodies.iter())
+        .collect()
+}
+
+/// Helper calls inside a bridge body that could carry its gate: plain
+/// `helper(` calls (resolved in the body's own top-level module) and
+/// `crate::`/`super::`/`self::` qualified calls. Method calls are not
+/// followed — a gate spelled `ctx.require_…` already names a permission
+/// marker in the body itself.
+fn bridge_helper_calls(text: &str, defining_module: &[String]) -> Vec<(Vec<String>, String)> {
+    let code = strip_line_comments(text);
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            i += 1;
+        }
+        // A path: ident (:: ident)* — collect every segment.
+        let mut segments = vec![chars[start..i].iter().collect::<String>()];
+        let mut j = i;
+        while j + 2 < chars.len()
+            && chars[j] == ':'
+            && chars[j + 1] == ':'
+            && (chars[j + 2].is_ascii_alphabetic() || chars[j + 2] == '_')
+        {
+            let seg_start = j + 2;
+            let mut k = seg_start;
+            while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
+                k += 1;
+            }
+            segments.push(chars[seg_start..k].iter().collect());
+            j = k;
+        }
+        let mut k = j;
+        while k < chars.len() && chars[k].is_whitespace() {
+            k += 1;
+        }
+        let is_call = k < chars.len() && chars[k] == '(';
+        // Not a method call (`.helper(`), not a macro (`helper!(`), and not
+        // the tail of a longer path this scan already consumed.
+        let preceded_by_dot = start > 0 && chars[start - 1] == '.';
+        if is_call && !preceded_by_dot {
+            match segments.as_slice() {
+                [only] => {
+                    if let Some(top) = defining_module.first() {
+                        out.push((vec![top.clone()], only.clone()));
+                    }
+                }
+                [head, rest @ ..] if head == "crate" && rest.len() >= 2 => {
+                    let (function, module) = rest.split_last().unwrap();
+                    out.push((module.to_vec(), function.clone()));
+                }
+                [head, rest @ ..] if head == "super" && !rest.is_empty() => {
+                    let (function, tail) = rest.split_last().unwrap();
+                    let mut module: Vec<String> =
+                        defining_module[..defining_module.len().saturating_sub(1)].to_vec();
+                    module.extend(tail.iter().cloned());
+                    out.push((module, function.clone()));
+                }
+                [head, rest @ ..] if head == "self" && !rest.is_empty() => {
+                    let (function, tail) = rest.split_last().unwrap();
+                    let mut module = defining_module.to_vec();
+                    module.extend(tail.iter().cloned());
+                    out.push((module, function.clone()));
+                }
+                _ => {}
+            }
+        }
+        i = j.max(i);
+    }
+    out
+}
+
+/// Does this bridge fn check a permission — in its own body, or in a
+/// same-module helper it calls, transitively (bounded, cycle-safe)? An
+/// fn the index cannot find names no permission: unknown delegation is
+/// debt, never evidence of a gate.
+fn bridge_fn_names_permission(
+    index: &BridgeIndex,
+    module: &[String],
+    function: &str,
+    depth: usize,
+    visited: &mut BTreeSet<(Vec<String>, String)>,
+) -> bool {
+    if depth > 4 || !visited.insert((module.to_vec(), function.to_string())) {
+        return false;
+    }
+    for (defining_module, body) in bridge_bodies(index, module, function) {
+        if names_permission(body) {
+            return true;
+        }
+        for (helper_module, helper) in bridge_helper_calls(body, defining_module) {
+            if bridge_fn_names_permission(index, &helper_module, &helper, depth + 1, visited) {
+                return true;
+            }
         }
     }
+    false
+}
 
-    // Two shell module names are served by ONE bridge module whose file stem is
-    // neither: `commands::currencies` and `commands::exchange_rates` both delegate
-    // to `crates/kasirmu-bridge/src/currency.rs`, the file that carries the
-    // `require_session_permission` calls. The delegation check asks
-    // `stems.contains(module)`, so without this alias both modules read as
-    // ungated the moment their bodies move into the bridge — measured 2026-12-23,
-    // the round that ported them: three sweep legs went red naming currency and
-    // exchange-rate commands that DO gate, one file away. The alias is
-    // deliberately narrow (only when the real stem carries permissions) so a
-    // bridge module that stops gating cannot hide behind it.
-    if stems.contains("currency") {
-        stems.insert("currencies".to_string());
-        stems.insert("exchange_rates".to_string());
-    }
+/// A wrapper delegates to a gated bridge door when any bridge call in its
+/// body lands on a fn that names a permission. Judged per function: an
+/// ungated twin in a gated module does not inherit its neighbours' gate.
+fn delegates_to_gated_bridge_fn(text: &str, index: &BridgeIndex) -> bool {
+    delegated_bridge_calls(text)
+        .iter()
+        .any(|(module, function)| {
+            bridge_fn_names_permission(index, module, function, 0, &mut BTreeSet::new())
+        })
+}
 
-    stems
+#[test]
+fn classifier_judges_the_delegated_bridge_function_not_its_module() {
+    // A gated module carrying one gated door and one ungated door — the
+    // settings shape. The stem merge read both shims as gated.
+    let index: BridgeIndex = BTreeMap::from([
+        (
+            (
+                vec!["settings".to_string()],
+                "get_setting_scoped".to_string(),
+            ),
+            vec![(
+                vec!["settings".to_string()],
+                "ctx.require_session_permission(&session, permissions::SETTINGS_READ)".to_string(),
+            )],
+        ),
+        (
+            (
+                vec!["settings".to_string()],
+                "get_user_preferences_scoped".to_string(),
+            ),
+            vec![(
+                vec!["settings".to_string()],
+                "let session = ctx.resolve_session(session_token)?; \
+                 UserPreferences::get_all(&db, &session.user_id)"
+                    .to_string(),
+            )],
+        ),
+    ]);
+    let ungated_shim = "let ctx = state.bridge_ctx(); \
+        kasirmu_bridge::settings::get_user_preferences_scoped(&ctx, &session_token).await";
+    assert!(
+        !delegates_to_gated_bridge_fn(ungated_shim, &index),
+        "delegating to an ungated bridge fn in a gated module must stay debt: \
+         the module's other doors cannot vouch for this one"
+    );
+    let gated_shim = "let ctx = state.bridge_ctx(); \
+        kasirmu_bridge::settings::get_setting_scoped(&ctx, &key, &session_token).await";
+    assert!(
+        delegates_to_gated_bridge_fn(gated_shim, &index),
+        "delegating to the gated twin must still read as gated"
+    );
+    // A type path and a comment are not delegation.
+    let not_a_call = "// kasirmu_bridge::settings::get_setting_scoped(&ctx)
+\
+        let info: kasirmu_bridge::settings::DeploymentInfo = build();";
+    assert!(
+        !delegates_to_gated_bridge_fn(not_a_call, &index),
+        "prose and type paths must not read as a delegated gate"
+    );
+    // An fn the index cannot find is debt, not evidence.
+    let unknown = "kasirmu_bridge::settings::no_such_door(&ctx, &session_token).await";
+    assert!(!delegates_to_gated_bridge_fn(unknown, &index));
+}
+
+#[test]
+fn classifier_follows_directory_modules_aliases_and_helper_gates() {
+    let index: BridgeIndex = BTreeMap::from([
+        // Directory module: the fn lives in pos/cart.rs, the wrapper names
+        // the re-exporting parent namespace.
+        (
+            (
+                vec!["pos".to_string(), "cart".to_string()],
+                "publish_course_fired_scoped".to_string(),
+            ),
+            vec![(
+                vec!["pos".to_string(), "cart".to_string()],
+                "ctx.require_session_permission(&session, permissions::SALES_PROCESS)".to_string(),
+            )],
+        ),
+        // The currency alias shape: shell module `currencies`, bridge
+        // module `currency` — the call spells the real module.
+        (
+            (
+                vec!["currency".to_string()],
+                "list_currencies_scoped".to_string(),
+            ),
+            vec![(
+                vec!["currency".to_string()],
+                "let session = ctx.resolve_session(session_token)?; list(&db)".to_string(),
+            )],
+        ),
+        // Helper-gated: the door itself names no permission, its
+        // same-module helper does.
+        (
+            (vec!["avatars".to_string()], "set_avatar_scoped".to_string()),
+            vec![(
+                vec!["avatars".to_string()],
+                "let session = ctx.resolve_session(session_token)?; \
+                 require_avatar_write(ctx, &session).await?; write(&db)"
+                    .to_string(),
+            )],
+        ),
+        (
+            (
+                vec!["avatars".to_string()],
+                "require_avatar_write".to_string(),
+            ),
+            vec![(
+                vec!["avatars".to_string()],
+                "ctx.require_session_permission(session, permissions::SETTINGS_EDIT)".to_string(),
+            )],
+        ),
+    ]);
+    assert!(delegates_to_gated_bridge_fn(
+        "kasirmu_bridge::pos::publish_course_fired_scoped(&ctx, &session_token, args).await",
+        &index
+    ));
+    assert!(!delegates_to_gated_bridge_fn(
+        "kasirmu_bridge::currency::list_currencies_scoped(&ctx, &session_token).await",
+        &index
+    ));
+    assert!(delegates_to_gated_bridge_fn(
+        "kasirmu_bridge::avatars::set_avatar_scoped(&ctx, &session_token, args).await",
+        &index
+    ));
 }
 
 fn run_sweep() -> Sweep {
@@ -720,7 +1088,7 @@ fn run_sweep() -> Sweep {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands"),
         &want,
     );
-    let stems = gated_bridge_stems();
+    let bridge = bridge_fn_index();
     let mut states = Vec::with_capacity(pairs.len());
     let mut ungated = Vec::new();
     for (module, function) in pairs {
@@ -733,8 +1101,7 @@ fn run_sweep() -> Sweep {
         );
         let gated = hits.iter().any(|text| {
             resolves_session(text)
-                && (names_permission(text)
-                    || (text.contains("kasirmu_bridge::") && stems.contains(&module)))
+                && (names_permission(text) || delegates_to_gated_bridge_fn(text, &bridge))
         });
         let state = if gated {
             State::Gated

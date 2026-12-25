@@ -590,7 +590,11 @@ impl AppState {
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
             debug_upgrade: false,
-            settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::StoreQueue,
+            // The tablet background sync daemon (setup_daemons.rs) drains
+            // the GLOBAL queue on its 30s tick / wakeup nudge, so scoped
+            // settings writes offer their replication items there (tenant
+            // = the session's store id), like the desktop shell.
+            settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::GlobalQueue,
             sync_conflict_credentials: kasirmu_bridge::ctx::SyncConflictCredentials::ScopedStore,
         }
     }
