@@ -267,16 +267,34 @@ ownership before exec'ing supervisord. The container healthcheck
 
 ### 6.2 Startup secrets (fail closed)
 
-In production, `OZ_PRODUCTION=1` must be set. It makes the server **refuse to
-start** if `OZ_API_SECRET` or `OZ_ADMIN_KEY` is unset (no dev-secret
-fallback, no open token mint) and implies `OZ_DB_REQUIRE_TLS=1` (startup
-fails if `DATABASE_URL` lacks `sslmode=require`). Keep all three in the
-Northflank secret store, never in the image.
+The posture is mandatory in **every** environment (ADR-83), not only under
+`OZ_PRODUCTION=1`: the server **refuses to start** when
 
-The `ops/docker/docker-compose.yml` full-stack path enforces this even earlier: both
-`OZ_API_SECRET` and `OZ_ADMIN_KEY` use the `:?` required interpolation, so
-`docker compose up` fails at parse time when either is unset — regardless of
-`OZ_PRODUCTION` (DOCKER-04). Generate both with `openssl rand -hex 32`.
+- `OZ_ADMIN_KEY` is unset — otherwise `POST /api/v1/tokens` mints for any
+  caller, and admin settings, plan changes and the outbound webhook registry
+  are open; or
+- the live PostgreSQL tenant-isolation posture does not read `enforced` — see
+  §6.3 and `docs/operations/rls-cutover.md` §5.
+
+Those two gates are the guarantees. `OZ_PRODUCTION=1` still means what it
+always meant *in addition*: `OZ_API_SECRET` and `OZ_ADMIN_KEY` must both be
+set, and it implies `OZ_DB_REQUIRE_TLS=1` (startup fails if `DATABASE_URL`
+lacks `sslmode=require`). Keep all of it in the Northflank secret store, never
+in the image.
+
+The only escapes are loud and named: `OZ_ALLOW_OPEN_MINT=1` accepts an open
+token mint, `OZ_ALLOW_RLS_UNENFORCED=1` accepts tenant isolation that is not
+proven (`OZ_ALLOW_INERT_RLS=1` is its legacy alias). Each waiver is echoed at
+ERROR on every boot and reported on `/health` — `"posture_ok":false` plus
+`"open_mint_waived"` / `"rls_unenforced_waived"` — so a relaxed deployment can
+be spotted after the fact. They exist for local development and the RLS cutover
+window; `0`/`false`/empty do **not** waive.
+
+The `ops/docker/docker-compose.yml` full-stack path enforces the admin-key half
+even earlier: both `OZ_API_SECRET` and `OZ_ADMIN_KEY` use the `:?` required
+interpolation, so `docker compose up` fails at parse time when either is unset
+— regardless of `OZ_PRODUCTION` (DOCKER-04). Generate both with
+`openssl rand -hex 32`.
 
 The license server has its own fail-fast boot gates (Midtrans server key + price
 tiers unconditional; Paddle webhook secret + price tiers only when Paddle is
@@ -449,9 +467,11 @@ longer exists — migrating that data requires a PocketBase backup → restore
 |----------|----------------|-------|
 | `OZ_LICENSE_PRIVATE_KEY` | RSA PEM | required — Go license server exits without it (`OZ_LICENSE_KEY` is the legacy alias) |
 | `OZ_API_SECRET` | `openssl rand -hex 32` | required when `OZ_PRODUCTION=1` |
-| `OZ_ADMIN_KEY` | `openssl rand -hex 32` | required — `ops/docker/docker-compose.yml` fails at parse time when unset; with `OZ_PRODUCTION=1` the server also refuses to start; gates token mint |
+| `OZ_ADMIN_KEY` | `openssl rand -hex 32` | **required in every environment** (ADR-83) — the server refuses to start without it, `OZ_PRODUCTION` or not; `ops/docker/docker-compose.yml` also fails at parse time when unset. Gates token mint, admin settings, plan changes, the webhook registry |
 | `OZ_ADMIN_EMAIL` | the admin tenant's email | web-dashboard admin identity — the gate compares this to the signed-in tenant's email, and falls back to a compiled-in inbox when unset. **Set it before the admin-identity repair ships — see directly below the table** |
-| `OZ_PRODUCTION` | `1` | fail-closed boot: refuses to start if either secret is unset; implies `OZ_DB_REQUIRE_TLS=1` |
+| `OZ_PRODUCTION` | `1` | environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
+| `OZ_ALLOW_OPEN_MINT` | unset | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` — open token mint. Local development only; logged at ERROR every boot, `/health` reports `posture_ok:false` |
+| `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
 | `OZ_CORS_ORIGINS` | optional | extra origins beyond the default allowlist |
 | `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:242`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
@@ -474,12 +494,16 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_HEALTH_SMTP_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `smtp.verified:false` probes |
 | `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes; skipped entirely when `paddle.enabled:false` (declared disabled mode) |
 
-> ⚠️ **Do not set `OZ_PRODUCTION=1` unless both `OZ_API_SECRET` and
-> `OZ_ADMIN_KEY` are set** — startup fails fast by design (no dev-secret
-> fallback, no open token mint). Without `OZ_PRODUCTION`, the service runs
-> in dev mode: `/api/v1/tokens` mints freely. Compose deployments never reach
-> that dev mode — the compose file itself fails at parse time unless both
-> secrets are set (§6.2).
+> ⚠️ **`OZ_ADMIN_KEY` is required whether or not `OZ_PRODUCTION=1` is set**
+> (ADR-83). Startup fails fast without it — there is no dev default for an
+> open token mint any more. `OZ_PRODUCTION=1` additionally requires
+> `OZ_API_SECRET`. The only way to run without the key is to say
+> `OZ_ALLOW_OPEN_MINT=1` out loud, which logs an ERROR banner on every boot
+> and reports `"posture_ok":false` on `/health`; never set it on Northflank.
+> Compose deployments fail even earlier — the compose file refuses to parse
+> unless both secrets are set (§6.2). Verify the live posture after any deploy
+> with `curl -s <service>/api/v1/health | jq '.posture_ok, .open_mint_waived,
+> .rls_unenforced_waived'`.
 
 ### Precondition: `OZ_ADMIN_EMAIL` before the admin-identity repair ships
 

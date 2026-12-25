@@ -18,6 +18,14 @@ services:
   pos-cloud-server:
     environment:
       # Connect the cloud server to PostgreSQL instead of SQLite.
+      #
+      # ADR-83: the server refuses to boot unless the live posture is
+      # "enforced". This URL connects as the PostgreSQL SUPERUSER, which
+      # bypasses RLS, so a stack raised from this override alone is refused
+      # ("bypassed_by_superuser") by design — run the cutover in
+      # docs/operations/rls-cutover.md first (oz_app role, then FORCE) and
+      # point DATABASE_URL at that role. For a throwaway local database only,
+      # OZ_ALLOW_RLS_UNENFORCED=1 is the explicit, ERROR-logged waiver.
       DATABASE_URL: "postgresql://${PG_USER:-ozpos}:${PG_PASSWORD:?PG_PASSWORD is required (docker-compose.pg.yml)}@pos-cloud-db:5432/${PG_DATABASE:-ozpos}"
     logging:
       driver: json-file

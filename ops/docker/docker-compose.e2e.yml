@@ -47,7 +47,13 @@ services:
       OZ_API_PORT: "3099"
       RUST_LOG: "warn"
       OZ_API_SECRET: "${OZ_API_SECRET:-e2e-test-secret}"
-      # SQLite default — no DATABASE_URL needed.
+      # ADR-83: the E2E lane deliberately runs without an admin key — the UI
+      # specs mint tokens from /api/v1/tokens with no X-Admin-Key header — so
+      # the mandatory mint gate is waived EXPLICITLY here. This is not a dev
+      # default: the server still logs the waiver at ERROR and /health reports
+      # "posture_ok":false, "open_mint_waived":true.
+      OZ_ALLOW_OPEN_MINT: "1"
+      # SQLite default — no DATABASE_URL needed (and SQLite means no RLS gate).
       REDIS_URL: "redis://e2e-redis:6379"
     volumes:
       - e2e_cloud_data:/data

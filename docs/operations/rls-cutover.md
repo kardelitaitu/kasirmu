@@ -133,14 +133,20 @@ direction (requests would fail closed with permission denied).
 Alert on `oz_rls_enforced == 0` in production, and treat any drop from
 `expected` in `oz_rls_protected_tables` as a schema regression.
 
-## 5. Production boot gate
+## 5. Boot gate
 
-When `OZ_PRODUCTION=1`, `report_rls_posture` refuses to boot unless the posture
-is `enforced`, unless a missing catalog is the reason (it then reports and
-continues). `OZ_ALLOW_INERT_RLS=1` overrides that refusal deliberately and is an
-emergency lever, not a normal setting — setting it means "run with tenant
-isolation not proven", and it is logged loudly. Never set it to silence a failed
-cutover; fix the cutover.
+`report_rls_posture` refuses to boot unless the posture is `enforced` — in
+**every** environment (ADR-83 D2), not only when `OZ_PRODUCTION=1`. A catalog
+that cannot be read is refused too: unknown is not enforced. `OZ_PRODUCTION` no
+longer gates this; it only shapes the environment (TLS requirement, JSON logs,
+API-secret requirement).
+
+`OZ_ALLOW_RLS_UNENFORCED=1` (legacy alias `OZ_ALLOW_INERT_RLS=1`) overrides
+that refusal deliberately and is an emergency/cutover lever, not a normal
+setting — setting it means "run with tenant isolation not proven". It is logged
+at ERROR on every boot and reported on `/health` as
+`"rls_unenforced_waived":true` with `"posture_ok":false`, so the weakened
+state is auditable. Never set it to silence a failed cutover; fix the cutover.
 
 ## 6. Roll back
 
@@ -160,9 +166,9 @@ FORCE is the switch that matters, and it is non-transactional — plan the windo
    forced) — *not* `enforced`. Run the acceptance harness only against the
    throwaway database, never the live one, after a rollback.
 
-A production process started with `OZ_PRODUCTION=1` will refuse to boot after a
-rollback; that is the gate working. Roll back the application deploy together
-with the DDL, or set `OZ_ALLOW_INERT_RLS=1` for the rollback window and remove it
+Every process refuses to boot after a rollback, `OZ_PRODUCTION` or not; that
+is the gate working. Roll back the application deploy together with the DDL, or
+set `OZ_ALLOW_RLS_UNENFORCED=1` for the rollback window and remove it
 immediately after.
 
 ## 7. Reading the verdicts
