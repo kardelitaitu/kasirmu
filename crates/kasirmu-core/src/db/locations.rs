@@ -521,50 +521,46 @@ impl Store<'_> {
             params![profile.id],
             |r| r.get(0),
         )?;
-        match existing {
-            Some((existing_primary, existing_updated)) => {
-                if !stamp_is_newer(&profile.updated_at, &existing_updated) {
-                    return Ok(false);
-                }
-                let is_primary =
-                    existing_primary != 0 || (profile.is_primary && !primary_elsewhere);
-                tx.execute(
-                    "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
-                     currency = ?4, timezone = ?5, is_primary = ?6, updated_at = ?7
-                     WHERE id = ?8",
-                    params![
-                        profile.name,
-                        profile.address,
-                        profile.tax_id,
-                        currency,
-                        profile.timezone,
-                        i32::from(is_primary),
-                        profile.updated_at,
-                        profile.id,
-                    ],
-                )?;
+        if let Some((existing_primary, existing_updated)) = existing {
+            if !stamp_is_newer(&profile.updated_at, &existing_updated) {
+                return Ok(false);
             }
-            None => {
-                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                let index_id =
-                    self.allocate_entity_index(tx, "default", EntityIndexKind::Location, &now)?;
-                tx.execute(
-                    "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at, index_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        profile.id,
-                        profile.name,
-                        profile.address,
-                        profile.tax_id,
-                        currency,
-                        profile.timezone,
-                        i32::from(profile.is_primary && !primary_elsewhere),
-                        profile.created_at,
-                        profile.updated_at,
-                        index_id,
-                    ],
-                )?;
-            }
+            let is_primary = existing_primary != 0 || (profile.is_primary && !primary_elsewhere);
+            tx.execute(
+                "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
+                 currency = ?4, timezone = ?5, is_primary = ?6, updated_at = ?7
+                 WHERE id = ?8",
+                params![
+                    profile.name,
+                    profile.address,
+                    profile.tax_id,
+                    currency,
+                    profile.timezone,
+                    i32::from(is_primary),
+                    profile.updated_at,
+                    profile.id,
+                ],
+            )?;
+        } else {
+            let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let index_id =
+                self.allocate_entity_index(tx, "default", EntityIndexKind::Location, &now)?;
+            tx.execute(
+                "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at, index_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    profile.id,
+                    profile.name,
+                    profile.address,
+                    profile.tax_id,
+                    currency,
+                    profile.timezone,
+                    i32::from(profile.is_primary && !primary_elsewhere),
+                    profile.created_at,
+                    profile.updated_at,
+                    index_id,
+                ],
+            )?;
         }
         Ok(true)
     }
