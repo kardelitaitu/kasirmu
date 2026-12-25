@@ -8,8 +8,11 @@
 #
 # DO NOT add Disallow rules for /account/ or /login/. Those pages carry a
 # `noindex` meta tag, and a robots.txt block would hide that tag from crawlers
-# — making the pages MORE likely to be indexed, not less. De-index via
-# X-Robots-Tag in public/_headers instead.
+# — making the pages MORE likely to be indexed, not less. The meta tag is the
+# de-index mechanism for those pages, and it only works while crawlers can
+# fetch the page and see it. (X-Robots-Tag in public/_headers covers the
+# static trees that have no HTML head to carry the tag: /admin/, /dev/,
+# /llms.txt.)
 # Rationale: docs/records/seo-robots-llms-review-19-09-26.md §1.2
 
 User-agent: *
