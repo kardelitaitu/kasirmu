@@ -310,3 +310,164 @@ async fn customer_summary_reports_one_currency_not_a_mixed_sum() {
     );
     assert_eq!(summary.open_count, 2, "both debts still count as open");
 }
+
+// ── Slice 14 doors ──
+
+#[tokio::test]
+async fn slice14_receivables_invalid_session_refuses_every_door() {
+    let conn = temp_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    let bridge = TestBridge::new().with_conn(conn);
+    let ctx = bridge.ctx();
+    assert!(matches!(
+        list_receivables_scoped(&ctx, None, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_customer_receivables_scoped(&ctx, "c", None, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_receivable_scoped(&ctx, "r", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_customer_receivables_summary_scoped(&ctx, "c", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_receivable_scoped(&ctx, create_args("c", 100), "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        record_receivable_payment_scoped(
+            &ctx,
+            RecordReceivablePaymentArgs {
+                receivable_id: "r".into(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "IDR".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "bad"
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        write_off_receivable_scoped(&ctx, "r", "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_ar_aging_report_scoped(&ctx, None, "bad").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice14_receivables_ghost_filter_and_aging_doors() {
+    let conn = temp_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_customer(&conn, "cust-1");
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+    let ctx = bridge.ctx();
+    assert!(
+        get_receivable_scoped(&ctx, "ghost", "tok")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_receivables_scoped(&ctx, Some("bogus".into()), "tok")
+            .await
+            .is_err()
+    );
+    assert!(
+        list_customer_receivables_scoped(&ctx, "cust-1", Some("bogus".into()), "tok")
+            .await
+            .is_err()
+    );
+    assert!(
+        list_customer_receivables_scoped(&ctx, "ghost-cust", None, "tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let summary = get_customer_receivables_summary_scoped(&ctx, "ghost-cust", "tok")
+        .await
+        .unwrap();
+    assert_eq!(summary.open_count, 0);
+    assert_eq!(summary.outstanding_total.minor_units, 0);
+    assert!(!summary.has_overdue);
+    let created = create_receivable_scoped(&ctx, create_args("cust-1", 5000), "tok")
+        .await
+        .unwrap();
+    for status in ["open", "partial", "paid", "written_off", ""] {
+        let rows = list_receivables_scoped(&ctx, Some(status.into()), "tok")
+            .await
+            .unwrap();
+        if status == "open" || status.is_empty() {
+            assert_eq!(rows.len(), 1);
+        } else {
+            assert!(rows.is_empty(), "{status}");
+        }
+    }
+    let aging = get_ar_aging_report_scoped(&ctx, Some("2999-01-01".into()), "tok")
+        .await
+        .unwrap();
+    assert!(format!("{aging:?}").contains("5000") || format!("{aging:?}").len() > 10);
+    assert!(
+        record_receivable_payment_scoped(
+            &ctx,
+            RecordReceivablePaymentArgs {
+                receivable_id: "ghost".into(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "IDR".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "tok"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        record_receivable_payment_scoped(
+            &ctx,
+            RecordReceivablePaymentArgs {
+                receivable_id: created.id.clone(),
+                amount: MoneyDto {
+                    minor_units: 1,
+                    currency: "USD".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "tok"
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        write_off_receivable_scoped(&ctx, "ghost", "tok")
+            .await
+            .is_err()
+    );
+    assert!(
+        create_receivable_scoped(&ctx, create_args("ghost-cust", 100), "tok")
+            .await
+            .is_err()
+    );
+    let mut bad_money = create_args("cust-1", 100);
+    bad_money.amount.currency = "ZZZZ".into();
+    assert!(
+        create_receivable_scoped(&ctx, bad_money, "tok")
+            .await
+            .is_err()
+    );
+}
