@@ -78,26 +78,14 @@ basic operational survival. Full details at
 
 The terminal is the system. Catalogue, pricing, tax, inventory, and receipt
 formatting execute on-device; the cloud receives small batched delta-sync
-packets when a connection is available, so server cost stays a small
-fraction of revenue and the Free plan is sustainable. Offline terminals
+packets when a connection is available. Offline terminals
 never overwrite each other: sales and refunds are append-only ledger events
 with client-minted idempotency keys, and stock moves as signed deltas that
 sum deterministically on reconnection. If two isolated registers oversell
 the same SKU, the sale still completes at the counter and a reconciliation
 event is raised for a manager — checkout never blocks.
 
-```mermaid
-flowchart TD
-    ARCH["<b>kasir.mu architecture</b><br/>Native Rust + SQLite on device<br/>100% of queries & calculations execute locally<br/>Cloud receives only compressed delta sync batches"]
-    M["<b>For the customer (merchant)</b><br/>Zero hardware CapEx ($500-$1,200 saved)<br/>Runs on existing Windows PCs, Macs and Android tablets (Android pilot, in testing)<br/>Lean 30-50 MB RAM footprint<br/>Standard $15-$30 generic ESC/POS printers"]
-    B["<b>For the business (operator / investor)</b><br/>Cloud server cost < 1% of gross revenue<br/>vs. 10%-30% for conventional cloud POS<br/>Zero compute/DB cost per barcode scan or cart edit<br/>$0 & $4.99 plans are immediately profitable"]
-    ARCH --> M
-    ARCH --> B
-    classDef arch stroke:#147EFB,stroke-width:2px
-    classDef side stroke:#8b949e,stroke-width:1px
-    class ARCH arch
-    class M,B side
-```
+![A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns](./assets/how-it-works.png)
 
 ## Engineering
 

@@ -86,6 +86,8 @@ yang terisolasi menjual SKU yang sama hingga stok minus, penjualan tetap
 selesai di kasir dan peristiwa rekonsiliasi dibuat untuk manajer — kasir
 tidak pernah terhalang.
 
+![Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali](./assets/how-it-works.png)
+
 ## Teknis
 
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
