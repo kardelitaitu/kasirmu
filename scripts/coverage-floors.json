@@ -59,7 +59,6 @@
     "floors_not_lowered": "foundation (97), kasirmu-core (81) and modules-inventory (76) keep their 2026-09-27 workspace-measured floors. Their per-crate diagnostics (95.56 / 73.92 / 92.12) are not evidence to lower or raise: the canonical workspace run decides."
   },
   "_not_floored": {
-    "kasirmu-export": "Modules/support target 80, NO floor yet: new crate 2026-12-25 (policy-E extraction from kasirmu-core); its tests moved with the code, but no canonical-protocol measurement exists. Floor it measured-minus-2 from the first green per-crate/workspace llvm-cov run, not by guessing.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
   "_rebaseline_2026_12_25_checkpoint": {
@@ -111,7 +110,9 @@
     "kasirmu-bridge": 71.1,
     "kasirmu-lua": 91.1,
     "kasirmu-api": 89.2,
-    "kasirmu-security": 89.6
+    "kasirmu-security": 89.6,
+    "kasirmu-export": 89.1,
+    "kasirmu-cli": 84.5
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -179,6 +180,17 @@
       "platform-sync": { "covered_total": "5784/6446", "line_pct": 89.73, "floor": "56.6 -> 87.7" }
     },
     "modules_inventory_not_applied": "modules-inventory floor stays 76.0: the file records its per-crate diagnostic (92.12) is not evidence to raise, the canonical workspace run decides (_measured_2026_12_25.floors_not_lowered). No workspace measurement is recorded, so no ratchet is applied for it in this change.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_export_cli_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: floor kasirmu-export and kasirmu-cli for the first time at measured minus 2, rounded down. Modules/support target stays 80; both measurements sit above target, so the floors freeze that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential.",
+    "measured": {
+      "kasirmu-export": { "line_pct": 91.17, "floor": "none -> 89.1 (new floor, Modules/support target 80)" },
+      "kasirmu-cli": { "line_pct": 86.57, "floor": "none -> 84.5 (new floor, Modules/support target 80)" }
+    },
+    "held": "kasirmu-local-api and platform-kernel held unfloored pending headroom: thin margins, floor only once measurement sits comfortably above target. Stub modules get no floor.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {

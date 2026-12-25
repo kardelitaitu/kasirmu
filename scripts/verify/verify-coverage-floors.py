@@ -108,6 +108,10 @@ CRATE_PREFIXES = {
     # scripts/coverage-floors.json); previously unfloored as unmeasurable.
     "kasirmu-api": "crates/kasirmu-api/",
     "kasirmu-security": "crates/kasirmu-security/",
+    # Export/cli floors added 2026-12-26 (see _ratchet_export_cli_2026_12_26
+    # in scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-export": "crates/kasirmu-export/",
+    "kasirmu-cli": "crates/kasirmu-cli/",
 }
 
 
