@@ -1239,6 +1239,41 @@ fn sale_list_pages_and_notes_truncation() {
     assert!(!stderr(&all).contains("truncated"));
 }
 
+/// A full 1000-row page must still learn that more rows exist; the core's
+/// probe clamp has one row of headroom for exactly this.
+#[test]
+fn sale_list_reports_truncation_at_the_maximum_page() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    for i in 0..1001 {
+        tx.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![
+                format!("sale-{i:04}"),
+                format!("2026-12-24T10:{:02}:{:02}.000Z", i / 60, i % 60)
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "1000", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1000);
+    assert!(
+        stderr(&page).contains("truncated to 1000 row(s)"),
+        "stderr: {}",
+        stderr(&page)
+    );
+}
+
 #[test]
 fn every_list_family_pages() {
     let store = Store::new();

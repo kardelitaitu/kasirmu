@@ -478,7 +478,11 @@ impl Store<'_> {
         // timestamps is not a partition of the result set.
         clause.push_str(" ORDER BY created_at DESC, id DESC");
         if let Some(lim) = limit {
-            let clamped = lim.clamp(1, 1000);
+            // 1001 rather than 1000: callers clamp their own page size to
+            // 1000 and request one extra row to learn whether a next page
+            // exists. The cap still bounds the query; it just leaves that
+            // one row of probe headroom.
+            let clamped = lim.clamp(1, 1001);
             clause.push_str(&format!(" LIMIT {clamped}"));
         }
         if let Some(off) = offset {
