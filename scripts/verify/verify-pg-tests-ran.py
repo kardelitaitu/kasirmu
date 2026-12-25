@@ -130,7 +130,11 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # materialize PG case). Membership unchanged -- the arm sits in a crate the
 # census already walks -- so this is population size, not scope, and the
 # floor stays put.
-ARM_BASELINE = 111  # measured 2026-12-25 -- see the census history above for the +5, the +1 and the +1s
+# +1 measured 2026-12-26: one new arm in crates/kasirmu-api/src/lib_tests.rs
+# (the shared pg_router helper behind the two PG router round-trips; one
+# helper, one arm, however many callers). Membership unchanged -- the arm
+# sits in a crate the census already walks -- so the floor stays put.
+ARM_BASELINE = 112  # measured 2026-12-26 -- see the census history above for the +5, the +1 and the +1s
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

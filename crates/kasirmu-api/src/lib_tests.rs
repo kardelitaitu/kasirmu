@@ -2044,3 +2044,929 @@ async fn bind_and_serve_refuses_an_occupied_port() {
     );
     drop(holder);
 }
+
+// ── Postgres-backed router (cloud mount shape) ─────────────────
+//
+// Every route handler is dual-backend: `state.pg = Some(pool)` is the
+// cloud server's mount, `None` the desktop/dev SQLite branch. The
+// SQLite arms are covered above; the PG arms of products / tax-rates /
+// exchange-rates / plans / sales / tokens / images were not exercised
+// through the router at all (only `pg::*` functions directly, and the
+// settings route). These round-trips run the real router against a
+// throwaway database (full PG_INIT schema) so handler dispatch, tenant
+// scoping, admin gating and error mapping are pinned on the branch
+// production actually serves.
+//
+// Mount shape note: `multi_tenant` stays false here. On a multi-tenant
+// mount the read gate refuses every legacy-token write and every
+// read-tier-token write outside the memo channel, so the master-data
+// write handlers are unreachable there by policy (ADR-75); what is
+// under test is the handlers' PG branch, not that policy.
+
+/// Build a router on a throwaway PG database. `None` (with the skip
+/// printed) when no throwaway database could be created; under the
+/// `pg-tests` feature that is a panic, per the R17 ruling — a coverage
+/// or CI run that asked for PG tests must not silently pass without
+/// them. Returns the app, a state clone (for the one handler with no
+/// registered route, tax-rate update), the db name and the admin pool
+/// for cleanup.
+async fn pg_router(
+    prefix: &str,
+) -> Option<(
+    Router,
+    AppState,
+    String,
+    deadpool_postgres::Pool,
+    deadpool_postgres::Pool,
+)> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, prefix).await
+    else {
+        eprintln!("PG router test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return None;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let query_pool = pool.clone();
+    let mut state = AppState::test(fresh_conn());
+    state.pg = Some(pool);
+    state.admin_key = Some("operator-key".into());
+    let app = router(state.clone());
+    Some((app, state, db_name, admin_pool, query_pool))
+}
+
+/// One request against the PG router: optional bearer token, optional
+/// operator admin key, optional JSON body, one optional extra header.
+fn pg_req(
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    admin: bool,
+    body: Option<&str>,
+    extra: Option<(&str, &str)>,
+) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("Authorization", format!("Bearer {token}"));
+    }
+    if admin {
+        builder = builder.header("X-Admin-Key", "operator-key");
+    }
+    if let Some((name, value)) = extra {
+        builder = builder.header(name, value);
+    }
+    match body {
+        Some(body) => builder
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+fn pg_token(tenant: &str) -> String {
+    auth::create_token("pg-router", Some(1), Some(tenant), None)
+        .unwrap()
+        .token
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_router_master_data_roundtrip() {
+    let Some((app, state, db_name, admin_pool, _query_pool)) =
+        pg_router("oz_api_routes_master").await
+    else {
+        return;
+    };
+    let tenant_a = "pg-tenant-a";
+    let token_a = pg_token(tenant_a);
+    let token_b = pg_token("pg-tenant-b");
+
+    // Products: create (admin-gated), duplicate, paged list, get,
+    // cross-tenant invisibility, stock adjust + oversell + unknown.
+    let create = r#"{"sku":"PG-001","name":"Pg Widget","price":{"minor_units":499,"currency":"USD"},"initial_stock":10}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/products",
+            Some(&token_a),
+            true,
+            Some(create),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["sku"], "PG-001");
+    assert_eq!(json["stock_qty"], 10);
+
+    // The admin gate is not decorative on the PG branch either.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/products",
+            Some(&token_a),
+            false,
+            Some(create),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/products",
+            Some(&token_a),
+            true,
+            Some(create),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "duplicate SKU for the tenant"
+    );
+
+    let create2 =
+        r#"{"sku":"PG-002","name":"Pg Gadget","price":{"minor_units":100,"currency":"USD"}}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/products",
+            Some(&token_a),
+            true,
+            Some(create2),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/products?limit=1",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["products"].as_array().unwrap().len(), 1);
+    assert_eq!(json["has_more"], true);
+    let next_after = json["next_after"].as_str().unwrap().to_owned();
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            &format!("/api/v1/products?limit=1&after={next_after}"),
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json["products"].as_array().unwrap().len(), 1);
+    assert_eq!(json["has_more"], false);
+    assert!(json["next_after"].is_null());
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/products/PG-001",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["name"], "Pg Widget");
+    // Another tenant's catalogue does not contain it: null, not a leak.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/products/PG-001",
+            Some(&token_b),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(body_json(resp).await.is_null());
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/products/NOPE-404",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(body_json(resp).await.is_null());
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PATCH",
+            "/api/v1/products/PG-001/stock",
+            Some(&token_a),
+            true,
+            Some(r#"{"delta":5}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["previous_qty"], 10);
+    assert_eq!(json["new_qty"], 15);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PATCH",
+            "/api/v1/products/PG-001/stock",
+            Some(&token_a),
+            true,
+            Some(r#"{"delta":-99}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "adjustment would cause negative stock");
+    assert_eq!(json["delta"], -99);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PATCH",
+            "/api/v1/products/NOPE-404/stock",
+            Some(&token_a),
+            true,
+            Some(r#"{"delta":1}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Tax rates: create through the router; update through the handler
+    // directly (it has no registered route yet, so the router cannot
+    // reach its PG arm); a scope target of no tenant is refused.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/tax-rates",
+            Some(&token_a),
+            true,
+            Some(r#"{"name":"VAT 10%","rate_bps":1000,"is_default":true,"is_inclusive":false}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let tax_id = body_json(resp).await["id"].as_str().unwrap().to_owned();
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/tax-rates",
+            Some(&token_a),
+            true,
+            Some(r#"{"name":"Scoped","rate_bps":500,"is_default":false,"is_inclusive":false,"location_id":"no-such-location"}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "foreign scope target refused"
+    );
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("x-admin-key", "operator-key".parse().unwrap());
+    let claims = auth::ApiTokenClaims {
+        sub: "pg-router".into(),
+        jti: "jti-pg".into(),
+        exp: 9_999_999_999,
+        iat: 1_000_000_000,
+        tenant_id: Some(tenant_a.into()),
+        terminal_id: None,
+        permissions: None,
+    };
+    let resp = crate::routes::tax_rates::update_tax_rate(
+        axum::extract::State(state.clone()),
+        headers.clone(),
+        axum::Extension(claims.clone()),
+        axum::extract::Path(tax_id.clone()),
+        axum::Json(crate::routes::tax_rates::UpdateTaxRateRequest {
+            name: "VAT 11%".into(),
+            rate_bps: 1100,
+            is_default: true,
+            is_inclusive: true,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+            rounding_mode: Some("half_up".into()),
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["name"], "VAT 11%");
+    assert_eq!(json["rate_bps"], 1100);
+
+    // Updating another tenant's rate reads as not-found, not a rewrite.
+    let mut foreign_claims = claims;
+    foreign_claims.tenant_id = Some("pg-tenant-b".into());
+    let resp = crate::routes::tax_rates::update_tax_rate(
+        axum::extract::State(state.clone()),
+        headers,
+        axum::Extension(foreign_claims),
+        axum::extract::Path(tax_id),
+        axum::Json(crate::routes::tax_rates::UpdateTaxRateRequest {
+            name: "Hijack".into(),
+            rate_bps: 1,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+            rounding_mode: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Exchange rates: create, duplicate date, newer date, history,
+    // latest list, pair lookup (case-insensitive), unknown pair,
+    // delete, delete-again.
+    let rate1 = r#"{"from_currency":"USD","to_currency":"IDR","rate_millionths":16000000,"effective_date":"2026-01-01"}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/exchange-rates",
+            Some(&token_a),
+            true,
+            Some(rate1),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let rate1_id = body_json(resp).await["id"].as_str().unwrap().to_owned();
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/exchange-rates",
+            Some(&token_a),
+            true,
+            Some(rate1),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT, "same pair + date");
+
+    let rate2 = r#"{"from_currency":"USD","to_currency":"IDR","rate_millionths":16500000,"source":"bank","effective_date":"2026-02-01"}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/exchange-rates",
+            Some(&token_a),
+            true,
+            Some(rate2),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/exchange-rates",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await.as_array().unwrap().len(), 2);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/exchange-rates/latest",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["rate_millionths"], 16500000);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/exchange-rates/latest/usd/idr",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["rate_millionths"], 16500000);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/exchange-rates/latest/USD/EUR",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "DELETE",
+            &format!("/api/v1/exchange-rates/{rate1_id}"),
+            Some(&token_a),
+            true,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "DELETE",
+            &format!("/api/v1/exchange-rates/{rate1_id}"),
+            Some(&token_a),
+            true,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Plans: no row reads as free; the admin PUT stores pro and the
+    // caller's own read reflects it; another tenant stays free.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/tenants/me/plan",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["plan"], "free");
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PUT",
+            &format!("/api/v1/tenants/{tenant_a}/plan"),
+            None,
+            true,
+            Some(r#"{"plan":"pro"}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["plan"], "pro");
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/tenants/me/plan",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["plan"], "pro");
+    let resp = app
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/tenants/me/plan",
+            Some(&token_b),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body_json(resp).await["plan"], "free");
+
+    drop(state);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_router_sales_tokens_images_settings_roundtrip() {
+    let Some((app, state, db_name, admin_pool, query_pool)) =
+        pg_router("oz_api_routes_sales").await
+    else {
+        return;
+    };
+    let tenant_a = "pg-tenant-a";
+    let token_a = pg_token(tenant_a);
+    let token_b = pg_token("pg-tenant-b");
+
+    // Terminal registration + client-credentials mint on PG: the minted
+    // token carries the terminal preset and reads products; a wrong
+    // secret is refused; the tenant comes from the registration.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/terminals",
+            None,
+            true,
+            Some(&format!(
+                r#"{{"terminal_id":"pg-term-1","label":"Front","tenant_id":"{tenant_a}"}}"#
+            )),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let device_secret = body_json(resp).await["device_secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mint = format!(
+        r#"{{"label":"till","client_id":"pg-term-1","client_secret":"{device_secret}","tenant_id":"pg-tenant-b"}}"#
+    );
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/tokens",
+            None,
+            false,
+            Some(&mint),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let terminal_token = body_json(resp).await["token"]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claims = auth::validate_token(&terminal_token).await.unwrap();
+    assert_eq!(
+        claims.tenant_id.as_deref(),
+        Some(tenant_a),
+        "body tenant ignored"
+    );
+    assert_eq!(claims.terminal_id.as_deref(), Some("pg-term-1"));
+    assert!(claims.permissions.is_some(), "terminal preset bound");
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/products",
+            Some(&terminal_token),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let bad_mint = r#"{"label":"till","client_id":"pg-term-1","client_secret":"wrong"}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/tokens",
+            None,
+            false,
+            Some(bad_mint),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(body_json(resp).await["error"], "invalid_credentials");
+
+    // Sales on PG: guarded create, replay with the same key answers
+    // the original sale (200, same id), unguarded create is a second
+    // sale, tenant-scoped read, status walk + invalid transition.
+    let sale_body =
+        r#"{"lines":[{"sku":"PG-001","qty":2,"unit_price":{"minor_units":350,"currency":"USD"}}]}"#;
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/sales",
+            Some(&token_a),
+            false,
+            Some(sale_body),
+            Some(("Idempotency-Key", "pg-key-1")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let sale = body_json(resp).await;
+    let sale_id = sale["id"].as_str().unwrap().to_owned();
+    assert_eq!(sale["status"], "pending");
+    assert_eq!(sale["total"]["minor_units"], 700);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/sales",
+            Some(&token_a),
+            false,
+            Some(sale_body),
+            Some(("Idempotency-Key", "pg-key-1")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "replay, not a second sale");
+    assert_eq!(body_json(resp).await["id"], sale_id);
+
+    // The same key under another tenant is a different slot.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/sales",
+            Some(&token_b),
+            false,
+            Some(sale_body),
+            Some(("Idempotency-Key", "pg-key-1")),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_ne!(body_json(resp).await["id"], sale_id);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "POST",
+            "/api/v1/sales",
+            Some(&token_a),
+            false,
+            Some(sale_body),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "unguarded create books anew"
+    );
+    assert_ne!(body_json(resp).await["id"], sale_id);
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            &format!("/api/v1/sales/{sale_id}"),
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    let json = body_json(resp).await;
+    assert_eq!(json["id"], sale_id);
+    assert_eq!(json["line_count"], 1);
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            &format!("/api/v1/sales/{sale_id}"),
+            Some(&token_b),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        body_json(resp).await.is_null(),
+        "cross-tenant sale read is null"
+    );
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            "/api/v1/sales/nope-404",
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(body_json(resp).await.is_null());
+
+    // Pending -> completed skips active: refused on PG too.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PATCH",
+            &format!("/api/v1/sales/{sale_id}/status"),
+            Some(&token_a),
+            false,
+            Some(r#"{"status":"completed"}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    for status in ["active", "completed"] {
+        let resp = app
+            .clone()
+            .oneshot(pg_req(
+                "PATCH",
+                &format!("/api/v1/sales/{sale_id}/status"),
+                Some(&token_a),
+                false,
+                Some(&format!(r#"{{"status":"{status}"}}"#)),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "transition to {status}");
+        assert_eq!(body_json(resp).await["status"], status);
+    }
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PATCH",
+            "/api/v1/sales/nope-404/status",
+            Some(&token_a),
+            false,
+            Some(r#"{"status":"active"}"#),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    // Images missing-set on PG: a referenced hash is not missing, an
+    // unreferenced one is, duplicates collapse.
+    let known = "0123456789abcdef";
+    let unknown = "fedcba9876543210";
+    {
+        let client = query_pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO image_refs (tenant_id, hash, refcount) VALUES ($1, $2, 1)",
+                &[&tenant_a, &known],
+            )
+            .await
+            .unwrap();
+    }
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={known},{unknown},{unknown}"),
+            Some(&token_a),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await["missing_hashes"],
+        serde_json::json!([unknown])
+    );
+    // Tenant B holds no reference to either.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={known}"),
+            Some(&token_b),
+            false,
+            None,
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        body_json(resp).await["missing_hashes"],
+        serde_json::json!([known])
+    );
+
+    // Settings on PG: write, read back, explicit null deletes the
+    // scoped override (the Delete op arm), read shows the fallback.
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PUT",
+            "/api/v1/settings",
+            None,
+            true,
+            Some(&format!(
+                r#"{{"tenant":"{tenant_a}","store_name":"Pg Store"}}"#
+            )),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(body_json(resp).await["store_name"], "Pg Store");
+
+    let resp = app
+        .clone()
+        .oneshot(pg_req(
+            "PUT",
+            "/api/v1/settings",
+            None,
+            true,
+            Some(&format!(r#"{{"tenant":"{tenant_a}","store_name":null}}"#)),
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(body_json(resp).await["store_name"].is_null());
+
+    drop(state);
+    drop(query_pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
