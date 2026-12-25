@@ -84,13 +84,16 @@ const docHref = (slug: string) => getRelativeLocaleUrl(locale, `docs/${slug}`);
       ))}
     </div>
   </section>
+  <!-- ItemList, not FAQPage: the cards are guide links, not questions with
+       answers — schema must not claim an FAQ the page does not show. -->
   <script type="application/ld+json" is:inline set:html={JSON.stringify({
     "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": guides.map((g) => ({
-      "@type": "Question",
+    "@type": "ItemList",
+    "itemListElement": guides.map((g, i) => ({
+      "@type": "ListItem",
+      "position": i + 1,
       "name": locale === "id" ? g.titleId : g.titleEn,
-      "acceptedAnswer": { "@type": "Answer", "text": locale === "id" ? g.descId : g.descEn },
+      "url": new URL(docHref(g.slug), Astro.site).toString(),
     })),
   })} />
 </Base>

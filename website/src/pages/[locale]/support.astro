@@ -5,6 +5,7 @@ export function getStaticPaths() {
 import Base from '../../layouts/Base.astro';
 import ContactForm, { SUPPORT_LABELS } from '../../components/ContactForm.tsx';
 import { t, dict, labelMap } from '../../i18n';
+import { faqPageSchema } from '../../lib/seo.ts';
 
 const locale = Astro.currentLocale ?? 'en';
 const pageTitle = `kasir.mu — ${t(locale, 'support.title')}`;
@@ -63,13 +64,5 @@ const formLabels = labelMap(locale, SUPPORT_LABELS);
       </div>
     </div>
   </section>
-  <script type="application/ld+json" is:inline set:html={JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": faq.map((item) => ({
-      "@type": "Question",
-      "name": item.q,
-      "acceptedAnswer": { "@type": "Answer", "text": item.a },
-    })),
-  })} />
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(faqPageSchema(faq))} />
 </Base>

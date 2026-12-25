@@ -88,3 +88,50 @@ describe('page names fit the title budget', () => {
     }
   });
 });
+
+import { readFileSync } from 'node:fs';
+import { faqPageSchema } from '../seo.ts';
+
+describe('FAQPage schema honesty', () => {
+  it('maps visible Q/A verbatim, in order', () => {
+    const faq = [
+      { q: 'Apakah bisa offline?', a: 'Bisa — antre lokal.' },
+      { q: 'QRIS?', a: 'Statis & dinamis.' },
+    ];
+    expect(faqPageSchema(faq)).toEqual({
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: faq.map((item) => ({
+        '@type': 'Question',
+        name: item.q,
+        acceptedAnswer: { '@type': 'Answer', text: item.a },
+      })),
+    });
+  });
+
+  it('every FAQ-rendering template schemas the same array it renders', () => {
+    for (const [file, expr] of [
+      ['src/components/VerticalLanding.astro', 'faqPageSchema(v.faq)'],
+      ['src/components/LandingPage.astro', 'faqPageSchema(v.faq)'],
+      ['src/pages/[locale]/support.astro', 'faqPageSchema(faq)'],
+    ] as const) {
+      const src = readFileSync(file, 'utf8');
+      expect(src, file).toContain('faq-item');
+      expect(src, file).toContain('{item.q}');
+      expect(src, file).toContain('{item.a}');
+      expect(src, file).toContain(expr);
+    }
+  });
+
+  it('pages without a visible FAQ ship no FAQPage', () => {
+    for (const file of [
+      'src/pages/[locale]/index.astro',
+      'src/pages/[locale]/pricing.astro',
+      // Guide cards are not questions; cara lists guides, it does not FAQ them.
+      'src/pages/[locale]/cara.astro',
+    ]) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/faqPageSchema|"@type":\s*"FAQPage"|'@type':\s*'FAQPage'/);
+    }
+    expect(readFileSync('src/pages/[locale]/cara.astro', 'utf8')).toContain('ItemList');
+  });
+});

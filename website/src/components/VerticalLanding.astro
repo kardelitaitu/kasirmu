@@ -1,6 +1,7 @@
 ---
 import { getRelativeLocaleUrl } from 'astro:i18n';
 import { t, dict } from '../i18n';
+import { faqPageSchema } from '../lib/seo.ts';
 
 /**
  * Vertical landing page body (subscription-tiers.md §5). Customers don't
@@ -348,16 +349,4 @@ const secondaryCta = {
     </div>
   </div>
 </section>
-<script
-  type="application/ld+json"
-  is:inline
-  set:html={JSON.stringify({
-    '@context': 'https://schema.org',
-    '@type': 'FAQPage',
-    mainEntity: v.faq.map((item) => ({
-      '@type': 'Question',
-      name: item.q,
-      acceptedAnswer: { '@type': 'Answer', text: item.a },
-    })),
-  })}
-/>
+<script type="application/ld+json" is:inline set:html={JSON.stringify(faqPageSchema(v.faq))} />

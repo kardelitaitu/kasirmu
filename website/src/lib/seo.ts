@@ -83,3 +83,30 @@ export function fitDocumentTitle(title: string): string {
   if (!title.startsWith(BRAND_PREFIX)) return title;
   return title.slice(BRAND_PREFIX.length);
 }
+
+/** One visible FAQ entry, as rendered by the faq-item templates. */
+export interface FaqEntry {
+  q: string;
+  a: string;
+}
+
+/**
+ * FAQPage JSON-LD for a page's visible FAQ. The one builder every
+ * FAQ-rendering template (verticals, keyword landings, support) feeds the
+ * SAME array it renders, so schema text cannot drift from visible text —
+ * search engines require the marked-up Q/A to be on the page, and
+ * check-seo.mjs verifies each question string appears in the rendered HTML.
+ * Pages without a visible FAQ must not call this (cara's guide cards are an
+ * ItemList, not questions). Pinned in seo.test.ts.
+ */
+export function faqPageSchema(faq: FaqEntry[]) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faq.map((item) => ({
+      '@type': 'Question',
+      name: item.q,
+      acceptedAnswer: { '@type': 'Answer', text: item.a },
+    })),
+  };
+}
