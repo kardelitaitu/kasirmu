@@ -880,6 +880,48 @@ async fn invoice_zero_or_unpaid_grants_nothing() {
 }
 
 #[tokio::test]
+async fn paddle_webhook_route_does_not_exist_and_grants_nothing() {
+    // Paddle billing lives in the licence server, not cloud-server: there
+    // is deliberately no Paddle webhook route here, so a Paddle-shaped
+    // refund/cancel/activation payload cannot move a tenant plan in
+    // either direction. Pin the absence so adding a route later is a
+    // conscious, reviewed change (with signature verification + the
+    // downgrade lifecycle), not an accidental entitlement door.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        kasirmu_core::Store::new(&conn)
+            .set_tenant_plan("tenant-paddle", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+    }
+    let app = webhooks_router(state.clone());
+    for event_type in [
+        "subscription.activated",
+        "subscription.canceled",
+        "transaction.refunded",
+        "adjustment.created",
+    ] {
+        let payload = serde_json::json!({
+            "event_type": event_type,
+            "data": { "id": "sub_paddle", "custom_data": { "tenant_id": "tenant-paddle" } },
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/webhooks/paddle")
+            .header("Content-Type", "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{event_type}");
+    }
+    assert_eq!(
+        tenant_plan(&state, "tenant-paddle"),
+        Some(kasirmu_core::TenantPlan::Pro),
+        "no Paddle payload may move the plan from cloud-server"
+    );
+}
+
+#[tokio::test]
 async fn stripe_webhook_sale_not_found_returns_404() {
     let secret = "whsec_test_secret";
 
