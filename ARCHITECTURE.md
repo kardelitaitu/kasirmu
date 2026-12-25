@@ -633,7 +633,7 @@ All 6 restructuring phases have been completed.
 ### kasirmu-lua, kasirmu-payment, and kasirmu-reporting (implemented)
 These crates were originally scaffolded and are now fully implemented:
 
-- **kasirmu-lua** — Embedded Lua scripting runtime built on [`mlua`](https://github.com/mlua-rs/mlua). Loads merchant plugins from `plugins/` (relative to the app data directory) and exposes business-rule hooks (`apply_discount`, `calc_line_tax`, `validate_order`). Sandboxed VM with instruction/memory limits and a restricted global environment.
+- **kasirmu-lua** — Embedded Lua scripting runtime built on [`mlua`](https://github.com/mlua-rs/mlua). Loads merchant plugins from `plugins/` (relative to the app data directory) and exposes business-rule hooks (`apply_discount`, `calc_line_tax`, `validate_order`). Sandboxed VM with per-invocation budgets (100 000 instructions and 250 ms per hook invocation, 2 s per script load; the abort is uncatchable via `pcall` — the VM stays poisoned until the outermost invocation unwinds), a 10 MiB memory cap, and a restricted global environment.
 - **kasirmu-payment** — `PaymentProcessor` trait with Stripe, Square, QRIS/Midtrans, Paddle, and mock implementations. Supports authorize, capture, void, refund, and sale flows.
 - **kasirmu-reporting** — Menu-engineering and margin reports plus CSV export, reached through `kasirmu-bridge/src/reports.rs` and both shells' `commands/reports.rs`. The daily-summary and Prometheus-`metrics` modules were **retired on 2026-09-30** (checklist C29): `metrics` was gated on a feature no dependent enabled, so it compiled in no production build, and `daily_summary` had zero external callers while duplicating the live `kasirmu_core::db::reports`.
 
