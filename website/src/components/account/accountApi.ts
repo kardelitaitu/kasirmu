@@ -197,7 +197,7 @@ export async function signOut(api: string | undefined, locale: string): Promise<
   // don't follow its 302 to the login page — we redirect ourselves to the
   // same-origin home). No-op when the Worker is absent (local dev).
   try {
-    await fetch('/__oz/logout', { method: 'GET', redirect: 'manual' });
+    await fetch('/__oz/logout', { method: 'POST', redirect: 'manual' });
   } catch {
     // No Worker / network error — sessionStorage clear below still signs out.
   }

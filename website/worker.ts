@@ -284,22 +284,11 @@ async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
     return false;
   }
 }
-/** Build a Set-Cookie header string for the kasirmu_session token.
- *
- * H4 (hardening): WITH a `domain` the cookie is scoped to that specific
- * dashboard subdomain (admin.kasir.mu or dashboard.kasir.mu) instead of the
- * parent `.kasir.mu`, so it is never sent to the marketing site or other
- * subdomains — no cross-subdomain session exposure.
- *
- * WITHOUT a `domain` the cookie is HOST-ONLY (no Domain attribute at all):
- * the browser sends it to the exact host that set it and to nothing else —
- * no subdomain, no parent domain. That is the marketing host's scope
- * (WEB-COOKIESCOPE-01): an apex `Domain=kasir.mu` cookie minted there would
- * ALSO be sent to admin.kasir.mu, whose own gating looks only at a PRESENCE
- * cookie before it serves the admin SPA shell, so a customer's token would
- * cross into the admin host's jar and only the license server's 403 would
- * refuse it. The admin mint keeps its subdomain scope; the marketing mint
- * must be host-only. */
+/**
+ * Session Set-Cookie. With `domain`: scoped to that dashboard subdomain.
+ * Without: HOST-ONLY (marketing) — an apex Domain=kasir.mu cookie would
+ * also reach admin.kasir.mu (WEB-COOKIESCOPE-01).
+ */
 function setCookieHeader(token: string, maxAge: number, domain?: string): string {
   const scope = domain ? `Domain=${domain}; ` : '';
   return `${COOKIE_NAME}=${token}; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
@@ -325,18 +314,20 @@ function exchangeCleanUrl(url: URL): string {
 }
 
 /**
- * One-time-code exchange (hardening F1), shared by admin and marketing.
- * POSTs the code to /exchange-consume; on success sets the httpOnly cookie
- * and 302s to the clean URL. Host divergence is explicit in the options:
- *  - cookieDomain: admin scopes to its subdomain; marketing omits it
- *    (host-only, WEB-COOKIESCOPE-01 — see setCookieHeader).
- *  - hintDomain: marketing also sets the signed-in hint so the first view
- *    after login paints "Account"; admin has no such header to paint.
- *  - failureLocation: admin returns to the clean URL on its own host (the
- *    no-session gate serves login locally, where the /api/v1/ proxy lives —
- *    B24); marketing sends the user to its login page.
+ * One-time-code exchange (F1), shared by admin and marketing: POST the
+ * code to /exchange-consume, set the httpOnly cookie, 302 clean.
+ * cookieDomain: admin subdomain; marketing omits it (host-only).
+ * hintDomain: marketing signed-in hint. failureLocation: host-specific.
  */
+function csrfBlocked(request: Request, allowSameSite = false): boolean {
+  const site = request.headers.get('sec-fetch-site');
+  if (site === 'cross-site' || (!allowSameSite && site === 'same-site')) return true;
+  const origin = request.headers.get('Origin');
+  return !allowSameSite && !!origin && origin !== new URL(request.url).origin;
+}
+
 async function exchangeCodeForSession(opts: {
+  request: Request;
   code: string;
   env: Env;
   cleanUrl: string;
@@ -344,6 +335,10 @@ async function exchangeCodeForSession(opts: {
   cookieDomain?: string;
   hintDomain?: string;
 }): Promise<Response> {
+  const fail = () => new Response(null, { status: 302, headers: { Location: opts.failureLocation, 'Cache-Control': 'no-store' } });
+  // Login CSRF: cross-site navigation must not consume an attacker code.
+  // Same-site stays allowed (marketing login -> admin ?redirect=).
+  if (opts.request.method !== 'GET' || csrfBlocked(opts.request, true)) return fail();
   const apiUrl = (opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/exchange-consume';
   try {
     const res = await fetch(apiUrl, {
@@ -371,10 +366,7 @@ async function exchangeCodeForSession(opts: {
   } catch {
     // Exchange failed — fall through to the failure redirect.
   }
-  return new Response(null, {
-    status: 302,
-    headers: { Location: opts.failureLocation, 'Cache-Control': 'no-store' },
-  });
+  return fail();
 }
 
 /**
@@ -403,18 +395,21 @@ function sessionResponse(request: Request, hintDomain?: string): Response {
 }
 
 /**
- * /__oz/logout, shared by both hosts: the cookie is HttpOnly so page JS
- * cannot delete it; the Worker expires it here and 302s to `location`.
- * `cookieScopes` lists every scope to expire (undefined = host-only):
- * admin wrote only its subdomain scope; marketing must clear both the
- * host-only scope it mints now and the legacy apex scope
- * (WEB-COOKIESCOPE-01), plus the hint (`hintDomain`, marketing only).
+ * /__oz/logout, shared by both hosts: expire the httpOnly cookie in
+ * every scope in `cookieScopes` (undefined = host-only; marketing also
+ * clears the legacy apex scope + hint), then 302 to `location`.
  */
 function logoutResponse(opts: {
+  request: Request;
   location: string;
   cookieScopes: Array<string | undefined>;
   hintDomain?: string;
 }): Response {
+  // Logout CSRF: POST + same-origin only.
+  if (opts.request.method !== 'POST' || csrfBlocked(opts.request)) {
+    const status = opts.request.method !== 'POST' ? 405 : 403;
+    return new Response(null, { status, headers: { Allow: 'POST', 'Cache-Control': 'no-store' } });
+  }
   const headers = new Headers({
     Location: opts.location,
     'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
@@ -746,6 +741,7 @@ export default {
         // the login page locally, where the /api/v1/ proxy lives, and the
         // original destination survives the re-login round-trip.
         return exchangeCodeForSession({
+          request,
           code: codeParam,
           env,
           cleanUrl,
@@ -1033,6 +1029,7 @@ export default {
         // relative API (API='') which requires the proxy on the same host.
         // Only DASHBOARD_HOSTS reach here, i.e. admin.kasir.mu today.
         return logoutResponse({
+          request,
           location: hostname === 'admin.kasir.mu'
             ? 'https://admin.kasir.mu/'
             : `https://${MARKETING_HOST}/en/login`,
@@ -1121,6 +1118,7 @@ export default {
       // Host-only cookie (no cookieDomain) + signed-in hint; failure goes
       // to the marketing login so the user re-authenticates.
       return exchangeCodeForSession({
+        request,
         code: codeParam,
         env,
         cleanUrl: exchangeCleanUrl(url),
@@ -1145,6 +1143,7 @@ export default {
       // Two clears (WEB-COOKIESCOPE-01): host-only scope minted now plus
       // the legacy apex scope; the hint goes with them.
       return logoutResponse({
+        request,
         location: `https://${MARKETING_HOST}/en/login`,
         cookieScopes: [undefined, hostname],
         hintDomain: hostname,

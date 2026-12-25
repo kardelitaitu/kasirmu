@@ -1,8 +1,5 @@
-// Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
-// loads first and installs these helpers as window globals; the bare `var`
-// declarations below only tell the checker their shapes — a no-initializer
-// var never overwrites the installed global at runtime. Signatures mirror
-// the JSDoc on the definitions in admin-utils.js; keep them in sync.
+// Type-checking declarations (checkJs): admin-utils.js installs these
+// helpers as globals; bare `var` only tells the checker their shapes.
 /**
  * @typedef {Record<string, any>} ChartRow
  * @typedef {Object} ChartOpts
@@ -93,9 +90,13 @@ var isAuthDenied;
 var authDeniedError;
 
     const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
+    // Worker logout is POST-only (CSRF); follow its 302, then navigate.
+    async function postLogout() {
+      try { window.location.href = (await fetch('/__oz/logout', { method: 'POST' })).url || '/'; }
+      catch { window.location.href = '/'; }
+    }
     let currentTab = 'dashboard';
-    // Health-tab auto-refresh interval handles; cleared when the health
-    // tab is left so tab switches never leave orphan timers firing.
+    // Health-tab auto-refresh handles; cleared on tab switch.
     let healthTimers = /** @type {Array<ReturnType<typeof setInterval>>} */ ([]);
 
     // ── FX rate (live from open.er-api.com, fallback to 16000) ───
@@ -137,6 +138,7 @@ var authDeniedError;
         p.appendChild(document.createTextNode(t('auth.signInAgainBefore')));
         const link = el('a', null, t('auth.signInAgainLink'));
         link.href = '/__oz/logout';
+        link.onclick = (e) => { e.preventDefault(); void postLogout(); };
         link.style.color = 'var(--accent)';
         p.appendChild(link);
         p.appendChild(document.createTextNode(t('auth.signInAgainAfter')));
@@ -1317,9 +1319,7 @@ var authDeniedError;
     function flash(msg) { flashMessage(document.body, msg); } // B34: announced via role=alert (admin-utils)
 
     // ── Boot ────────────────────────────────────────────────────────
-    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => {
-      window.location.href = '/__oz/logout';
-    });
+    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => { void postLogout(); });
 
     // Theme toggle (light/dark) — theme.js sets data-theme on <html> and
     // exposes (/** @type {any} */ (window)).__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.

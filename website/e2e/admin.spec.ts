@@ -209,6 +209,7 @@ async function stubAdmin(page: Page, opts: AdminStubOptions = {}) {
   const state = {
     sessionHits: 0,
     logoutHits: 0,
+    logoutMethods: [] as string[],
     authorizations: [] as Array<string | undefined>,
     tenantQueries: [] as string[],
   };
@@ -223,6 +224,7 @@ async function stubAdmin(page: Page, opts: AdminStubOptions = {}) {
   });
   await page.route('**/__oz/logout', (route) => {
     state.logoutHits += 1;
+    state.logoutMethods.push(route.request().method());
     return route.fulfill({
       status: 302,
       headers: { Location: '/admin/login.html', 'Cache-Control': 'no-store' },
@@ -410,6 +412,7 @@ test.describe('admin panel', () => {
     await expect(page).toHaveURL(/\/admin\/login\.html$/);
     await expect(page.getByRole('heading', { name: 'Admin Sign in' })).toBeVisible();
     expect(admin.logoutHits).toBe(1);
+    expect(admin.logoutMethods).toEqual(['POST']);
   });
 
   test('logout from the dashboard redirects to login', async ({ page }) => {
@@ -425,5 +428,6 @@ test.describe('admin panel', () => {
     await expect(page.getByRole('heading', { name: 'Admin Sign in' })).toBeVisible();
     await expect(page.getByLabel('Admin Email')).toBeVisible();
     expect(admin.logoutHits).toBe(1);
+    expect(admin.logoutMethods).toEqual(['POST']);
   });
 });

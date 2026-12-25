@@ -190,7 +190,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     });
 
     it('is cleared by /__oz/logout alongside the session cookie', async () => {
-      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout'), mockEnv);
+      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST' }), mockEnv);
 
       const cookies = res.headers.get('Set-Cookie') ?? '';
       expect(cookies).toContain('kasirmu_session=;');
@@ -205,7 +205,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       // logged in before the deploy and never logs out again keeps the
       // wide cookie for up to 30 days, so one logout must expire both.
       const res = await worker.fetch(
-        new Request('https://kasir.mu/__oz/logout'),
+        new Request('https://kasir.mu/__oz/logout', { method: 'POST' }),
         mockEnv
       );
 
@@ -366,7 +366,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       expect(adminSession.headers.get('Set-Cookie')).toBeNull();
 
       const adminLogout = await worker.fetch(
-        new Request('https://admin.kasir.mu/__oz/logout'),
+        new Request('https://admin.kasir.mu/__oz/logout', { method: 'POST' }),
         mockEnv,
       );
       const clears = (adminLogout.headers.get('Set-Cookie') ?? '')
@@ -388,6 +388,61 @@ describe('Cloudflare Worker — session & hardening', () => {
       );
       expect(res.status).toBe(302);
       expect(res.headers.get('Location')).toBe('/evil.example/');
+    });
+  });
+
+  describe('CSRF: exchange and logout', () => {
+    const code = 'a'.repeat(48);
+    const stubConsume = () => {
+      const f = vi.fn(async () => new Response(JSON.stringify({ token: 't.jwt' }), { status: 200 }));
+      vi.stubGlobal('fetch', f); return f;
+    };
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('cross-site exchange navigation does not consume the code or set a session (login CSRF)', async () => {
+      const f = stubConsume();
+      for (const u of [`https://kasir.mu/en/account/?code=${code}`, `https://admin.kasir.mu/?code=${code}`]) {
+        const res = await worker.fetch(new Request(u, { headers: { 'sec-fetch-site': 'cross-site' } }), mockEnv);
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Set-Cookie') ?? '').not.toContain('kasirmu_session=t.jwt');
+      }
+      expect(f).not.toHaveBeenCalled();
+    });
+
+    it('same-site exchange (marketing login -> admin) still consumes', async () => {
+      const f = stubConsume();
+      const res = await worker.fetch(new Request(`https://admin.kasir.mu/?code=${code}`, { headers: { 'sec-fetch-site': 'same-site' } }), mockEnv);
+      expect(f).toHaveBeenCalledTimes(1);
+      expect(res.headers.get('Set-Cookie') ?? '').toContain('kasirmu_session=t.jwt');
+    });
+
+    it('non-GET exchange does not consume', async () => {
+      const f = stubConsume();
+      const res = await worker.fetch(new Request(`https://kasir.mu/en/account/?code=${code}`, { method: 'POST' }), mockEnv);
+      expect(res.headers.get('Set-Cookie') ?? '').not.toContain('kasirmu_session=t.jwt');
+      expect(f).not.toHaveBeenCalled();
+    });
+
+    it('GET logout is 405 and clears nothing (logout CSRF)', async () => {
+      for (const u of ['https://kasir.mu/__oz/logout', 'https://admin.kasir.mu/__oz/logout']) {
+        const res = await worker.fetch(new Request(u, { headers: { 'sec-fetch-site': 'cross-site' } }), mockEnv);
+        expect(res.status).toBe(405);
+        expect(res.headers.get('Set-Cookie')).toBeNull();
+      }
+    });
+
+    it('cross-site / foreign-Origin POST logout is 403 and clears nothing', async () => {
+      for (const headers of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { Origin: 'https://evil.example' }] as Array<Record<string, string>>) {
+        const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST', headers }), mockEnv);
+        expect(res.status).toBe(403);
+        expect(res.headers.get('Set-Cookie')).toBeNull();
+      }
+    });
+
+    it('same-origin POST logout clears and redirects', async () => {
+      const res = await worker.fetch(new Request('https://kasir.mu/__oz/logout', { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', Origin: 'https://kasir.mu' } }), mockEnv);
+      expect(res.status).toBe(302);
+      expect(res.headers.get('Set-Cookie') ?? '').toContain('kasirmu_session=;');
     });
   });
 

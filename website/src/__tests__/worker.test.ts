@@ -267,6 +267,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 
   it('clears the httpOnly cookie on /__oz/logout and redirects to login', async () => {
     const req = new Request('https://admin.kasir.mu/__oz/logout', {
+      method: 'POST',
       headers: { Cookie: 'oz_session=stale.jwt.token' },
     });
     const res = await worker.fetch(req, mockEnv);
@@ -552,6 +553,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 
   it('R1: /__oz/logout clears the cookie and redirects to marketing login', async () => {
     const req = new Request('https://kasir.mu/__oz/logout', {
+      method: 'POST',
       headers: { Cookie: 'oz_session=stale.jwt.token' },
     });
     const res = await worker.fetch(req, mockEnv);
