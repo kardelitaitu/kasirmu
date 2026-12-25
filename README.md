@@ -69,7 +69,7 @@ The core breakthrough of kasir.mu is an architectural inversion: **the terminal 
 ```mermaid
 flowchart TD
     ARCH["<b>kasir.mu architecture</b><br/>Native Rust + SQLite on device<br/>100% of queries & calculations execute locally<br/>Cloud receives only compressed delta sync batches"]
-    M["<b>For the customer (merchant)</b><br/>Zero hardware CapEx ($500-$1,200 saved)<br/>Runs on existing Windows PCs (Android APK in dev)<br/>Lean 30-50 MB RAM footprint<br/>Standard $15-$30 generic ESC/POS printers"]
+    M["<b>For the customer (merchant)</b><br/>Zero hardware CapEx ($500-$1,200 saved)<br/>Runs on existing Windows PCs, Macs and Android tablets (Android pilot, in testing)<br/>Lean 30-50 MB RAM footprint<br/>Standard $15-$30 generic ESC/POS printers"]
     B["<b>For the business (operator / investor)</b><br/>Cloud server cost < 1% of gross revenue<br/>vs. 10%-30% for conventional cloud POS<br/>Zero compute/DB cost per barcode scan or cart edit<br/>$0 & $4.99 plans are immediately profitable"]
     ARCH --> M
     ARCH --> B
@@ -117,7 +117,7 @@ Most POS vendors generate margin by locking merchants into expensive, proprietar
 
 | Hardware Factor | Legacy Cloud POS | kasir.mu | Merchant Impact |
 |---|---|---|---|
-| **Terminal hardware** | Proprietary terminal ($500–$1,200) or iPad | **Bring Your Own Device (BYOD):** Existing Windows 10/11 laptop or PC (*production-ready; Android APK in active dev*) | **Save $500 – $1,200 upfront** |
+| **Terminal hardware** | Proprietary terminal ($500–$1,200) or iPad | **Bring Your Own Device (BYOD):** Existing Windows 10/11 laptop or PC, Mac, or Android tablet (*Windows production-ready; Android pilot, still in testing*) | **Save $500 – $1,200 upfront** |
 | **System memory (RAM)** | 500 MB – 1.2 GB (Electron/Java bloat) | **30 MB – 50 MB** (Native compiled Rust + OS webview) | Runs smoothly on low-end Intel Celeron or 2GB RAM |
 | **Installer package** | 150 MB – 400 MB download | **< 15 MB standalone package** | Installs in seconds over spotty mobile tethering |
 | **Receipt printers** | Proprietary locked printers ($250+) | **Standard ESC/POS:** Generic $15–$30 USB/Bluetooth printers | **Save $200+ per register** |
@@ -128,7 +128,7 @@ Most POS vendors generate margin by locking merchants into expensive, proprietar
 | Feature / Metric | Conventional Cloud POS (Moka, Majoo) | Legacy Enterprise POS (Toast, NCR) | kasir.mu |
 |---|---|---|---|
 | **Offline Architecture** | Degraded mode (cached read-only fallback) | Cloud-dependent or complex local server | **100% full offline read/write on every terminal** |
-| **Hardware Requirement** | Proprietary smart POS lease ($300–$600) | Expensive locked registers ($1,000+) | **Bring Your Own Device ($0): Windows PC (*Android in dev*)** |
+| **Hardware Requirement** | Proprietary smart POS lease ($300–$600) | Expensive locked registers ($1,000+) | **Bring Your Own Device ($0): Windows PC, Mac, Android tablet (*Android pilot*)** |
 | **Platform Take-Rate** | 0.2% – 0.7% on top of payment acquirer | 1.0% – 2.5% platform commission | **0% platform fee** (merchant keeps 100%) |
 | **Server Cost / Revenue** | 4% – 8% ARR (up to 12% in peak rush hours) | 10% – 20% of revenue | **Under 1% of gross revenue (~0.26% simulated)** |
 | **Active Memory Footprint**| 500 MB – 1 GB (Electron / Java) | 1 GB – 2 GB | **30 MB – 50 MB (Native Rust + Tauri v2)** |
@@ -304,7 +304,7 @@ The kasir.mu platform is architected around a structured 20-phase master roadmap
 ### Transparent gap disclosure (v0.0.43 current state)
 
 We believe in radical transparency:
-- **Platform readiness (ADR-79 D-PLATFORM):** **Windows 10/11 is the production-ready build.** macOS (universal, signed+notarized) and the Android tablet APK (signed, sideload/closed track) are **pilot platforms** — promised to the pilot cohort behind their signing gates, not yet production-proven at scale. Linux builds are published for developers/operators with **no pilot or merchant-support promise**. iOS/iPad is out for beta. The `kasir` CLI is internal-only and is not a published download.
+- **Platform readiness (ADR-79 D-PLATFORM):** **Windows 10/11 is the production-ready build.** macOS (universal, signed+notarized) and the Android tablet APK (signed, sideload/closed track) are **pilot platforms** — promised to the pilot cohort behind their signing gates, not yet production-proven at scale — the Android APK is developed and signed, but still needs more testing before a production promise. Linux builds are published for developers/operators with **no pilot or merchant-support promise**. iOS/iPad is out for beta. The `kasir` CLI is internal-only and is not a published download.
 - **No full accounting ledger yet (Phase 8):** The system provides revenue, COGS, gross-profit, shift cash tracking, and purchase order history. A full general ledger (chart of accounts, journal entries) is currently scheduled for Phase 8.
 - **Scaffolded vertical stubs:** Purchasing history is live, but four domain modules (`purchasing`, `promotions`, `giftcards`, `kitchen`) are currently structured as frontend or core-delegated modules rather than standalone domain services (the KDS screen in `ui/src/features/kds/` is frontend-only today).
 - **Deferred features:** Custom cloud report builder and voice checkout remain intentionally deferred.
