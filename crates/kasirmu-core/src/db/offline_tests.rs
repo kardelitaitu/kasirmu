@@ -2397,7 +2397,7 @@ fn apply_crdt_delta_batch_reports_and_rolls_back_a_failed_commit() {
 fn assert_validation_field<T: std::fmt::Debug>(result: Result<T, CoreError>, field: &'static str) {
     match result {
         Err(CoreError::Validation { field: got, .. }) => {
-            assert_eq!(got, field, "refusal must name the offending field")
+            assert_eq!(got, field, "refusal must name the offending field");
         }
         other => panic!("expected Validation on {field}, got {other:?}"),
     }

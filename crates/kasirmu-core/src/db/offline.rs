@@ -65,7 +65,7 @@ pub(super) fn enqueue_origin(conn: &rusqlite::Connection) -> Result<Option<Strin
 /// applier dead-letters after the refund has already committed
 /// locally.
 pub(super) fn currency_str(
-    currency: &crate::money::Currency,
+    currency: crate::money::Currency,
     field: &'static str,
 ) -> Result<String, CoreError> {
     std::str::from_utf8(&currency.0)

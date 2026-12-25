@@ -739,6 +739,9 @@ async fn push_items_sends_bearer_token_when_api_key_configured() {
 }
 /// G3.5: every sync request stamps the client app version and the sync
 /// envelope version, so the server can see which builds still talk to
+/// `(app-version, sync-version)` as the push handler last read them.
+type SeenVersions = std::sync::Arc<std::sync::Mutex<Option<(Option<String>, Option<String>)>>>;
+
 /// it. (Floor enforcement — a 426 that blocks sync, never selling — is
 /// deferred; this pins only that the stamp is sent, and that the sync
 /// version header cannot drift from `SYNC_ENVELOPE_VERSION`.)
@@ -747,15 +750,13 @@ async fn push_items_stamps_app_and_sync_versions() {
     use axum::{Router, routing::post};
     use std::sync::{Arc, Mutex};
 
-    let seen: Arc<Mutex<Option<(Option<String>, Option<String>)>>> = Arc::new(Mutex::new(None));
+    let seen: SeenVersions = Arc::new(Mutex::new(None));
     let seen_clone = Arc::clone(&seen);
     let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
 
     async fn handle_push(
-        axum::extract::State(seen): axum::extract::State<
-            Arc<Mutex<Option<(Option<String>, Option<String>)>>>,
-        >,
+        axum::extract::State(seen): axum::extract::State<SeenVersions>,
         request: axum::extract::Request,
     ) -> (axum::http::StatusCode, axum::Json<PushResponse>) {
         let app_version = request

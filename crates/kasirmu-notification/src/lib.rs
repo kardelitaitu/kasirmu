@@ -218,14 +218,13 @@ pub(crate) fn validate_template_request(
             "template name must be lowercase letters, digits and underscores",
         ));
     }
-    if let Some(lang) = language {
-        if lang.is_empty()
+    if let Some(lang) = language
+        && (lang.is_empty()
             || !lang
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        {
-            return Err(invalid("language code is malformed"));
-        }
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+    {
+        return Err(invalid("language code is malformed"));
     }
     for param in parameters {
         match param.param_type.as_str() {

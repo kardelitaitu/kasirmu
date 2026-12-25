@@ -542,8 +542,7 @@ fn upsert_products(
             .currency
             .trim()
             .parse::<foundation::Currency>()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|_| p.currency.clone());
+            .map_or_else(|_| p.currency.clone(), |c| c.to_string());
         let barcode = snapshot_barcode(p.barcode.as_deref());
         stmt.execute(rusqlite::params![
             id,

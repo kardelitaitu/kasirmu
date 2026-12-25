@@ -205,9 +205,11 @@ fn filter_undelivered(
 ) -> Result<Vec<lettre::message::Mailbox>, String> {
     let mut undelivered = Vec::new();
     for mailbox in recipients {
-        let delivered =
-            email_sender::recipient_delivered(store, period, &mailbox.email.to_string())
-                .map_err(|e| format!("Delivery ledger lookup: {e}"))?;
+        // `Mailbox.email` is a lettre `Address`; the ledger is keyed by its
+        // rendered form, so render it once per recipient and borrow that.
+        let address = mailbox.email.to_string();
+        let delivered = email_sender::recipient_delivered(store, period, &address)
+            .map_err(|e| format!("Delivery ledger lookup: {e}"))?;
         if !delivered {
             undelivered.push(mailbox);
         }

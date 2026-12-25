@@ -630,9 +630,19 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
         .map(|r| r.unwrap())
         .collect()
     };
+    // `origin_created_at` / `origin_terminal_id` arrived with
+    // 20261225_settings_origin_stamp.sql: they stamp WHICH write produced the
+    // row, not WHAT is stored in it, so the claim this case makes still holds —
+    // no column discriminates plaintext from ciphertext.
     assert_eq!(
         cols.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-        vec!["key", "value", "updated_at"],
+        vec![
+            "key",
+            "value",
+            "updated_at",
+            "origin_created_at",
+            "origin_terminal_id"
+        ],
         "settings has no marker column"
     );
     assert!(

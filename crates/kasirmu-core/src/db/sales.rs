@@ -579,7 +579,11 @@ impl Store<'_> {
                     SUM(sl.line_minor) AS revenue_minor,
                     SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS cost_minor,
                     SUM(sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)
-                        AS margin_minor
+                        AS margin_minor,
+                    CASE WHEN SUM(sl.line_minor) = 0 THEN 0.0
+                         ELSE SUM(sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)
+                              * 100.0 / SUM(sl.line_minor)
+                    END AS margin_percent
              FROM sale_lines sl
              JOIN sales s ON s.id = sl.sale_id
              LEFT JOIN products p
@@ -594,11 +598,12 @@ impl Store<'_> {
         let rows = stmt.query_map(rusqlite::params![from, to], |row| {
             let revenue_minor: i64 = row.get("revenue_minor")?;
             let margin_minor: i64 = row.get("margin_minor")?;
-            let margin_percent = if revenue_minor == 0 {
-                0.0
-            } else {
-                margin_minor as f64 / revenue_minor as f64 * 100.0
-            };
+            // Derived in SQL, not here: the percentage is a ratio of two i64
+            // minor-unit sums, and computing it in Rust needs an `as f64` cast
+            // per operand (`clippy::cast_precision_loss`, which this crate keeps
+            // ratcheted). SQLite's REAL arithmetic does the same division at the
+            // display edge and the money columns stay integer on both sides.
+            let margin_percent: f64 = row.get("margin_percent")?;
             Ok(ProductMarginRow {
                 sku: row.get("sku")?,
                 name: row.get("name")?,

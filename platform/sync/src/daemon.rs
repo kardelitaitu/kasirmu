@@ -335,16 +335,19 @@ pub struct SyncDaemon {
 /// Maximum items pushed in a single daemon cycle to prevent OOM/timeouts on low-RAM devices (Section 18 Sync Policy).
 pub const DEFAULT_MAX_OUTBOX_BATCH_ITEMS: usize = 100;
 
+/// What one daemon cycle reads before it pushes: the resolved sync config (or
+/// the deliberate OFF state), the batch of pending outbox items, and the reason
+/// the cycle is idling when there is one. Named rather than written inline in
+/// the signature so the `Result` stays readable at every call site.
+pub(crate) type SyncCycleInputs = (
+    Option<SyncConfig>,
+    Vec<kasirmu_core::offline::OfflineQueueItem>,
+    Option<SyncIdleReason>,
+);
+
 pub(crate) fn read_config_and_pending(
     conn: &rusqlite::Connection,
-) -> Result<
-    (
-        Option<SyncConfig>,
-        Vec<kasirmu_core::offline::OfflineQueueItem>,
-        Option<SyncIdleReason>,
-    ),
-    String,
-> {
+) -> Result<SyncCycleInputs, String> {
     let store = Store::new(conn);
     // Classify BEFORE collapsing to `Option<SyncConfig>`:
     // `from_settings` answers `None` for disabled, for enabled with

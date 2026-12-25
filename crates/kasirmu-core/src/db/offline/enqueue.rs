@@ -566,7 +566,7 @@ impl Store<'_> {
         // Fail-closed on a malformed currency, exactly as `create_refund` does
         // before it writes the row: a payload the applier cannot read is a
         // dead-lettered refund, not a silent one.
-        let currency = currency_str(&refund.total.currency, "currency")?;
+        let currency = currency_str(refund.total.currency, "currency")?;
         let mut lines = Vec::with_capacity(refund.lines.len());
         for line in &refund.lines {
             lines.push(serde_json::json!({
@@ -576,7 +576,7 @@ impl Store<'_> {
                 "qty": line.qty,
                 "unit_minor": line.unit_price.minor_units,
                 "line_minor": line.line_total.minor_units,
-                "currency": currency_str(&line.unit_price.currency, "refund_line.currency")?,
+                "currency": currency_str(line.unit_price.currency, "refund_line.currency")?,
                 "created_at": line.created_at,
             }));
         }

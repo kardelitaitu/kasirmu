@@ -369,10 +369,10 @@ impl WhatsAppClient {
         }
         // 132001 is Meta's template-does-not-exist code; 100 is generic
         // invalid-parameter and must not send operators template-hunting.
-        if code == Some(132001) {
-            if let Some(name) = template_name {
-                return Err(NotificationError::TemplateNotFound(name.to_string()));
-            }
+        if code == Some(132001)
+            && let Some(name) = template_name
+        {
+            return Err(NotificationError::TemplateNotFound(name.to_string()));
         }
         Err(NotificationError::Api(match (error, code) {
             (Some(msg), Some(code)) => format!("{msg} (code {code}, HTTP {status})"),

@@ -976,6 +976,12 @@ impl Store<'_> {
     /// # Errors
     ///
     /// Returns [`CoreError::Db`] if the query or row mapping fails.
+    // Eight parameters: the six filters the CLI exposes, plus limit and offset.
+    // A filter struct would be the alternative, and it would move the same eight
+    // values one level out for a call site that is a single `--since/--until`
+    // lane; the repo's precedent for this shape is a scoped allow
+    // (`crates/kasirmu-bridge/src/topology/persistence.rs:289`).
+    #[allow(clippy::too_many_arguments)]
     pub fn list_audit_entries_window(
         &self,
         outcome: Option<&str>,
