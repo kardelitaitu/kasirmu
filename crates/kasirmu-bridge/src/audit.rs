@@ -24,7 +24,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// A single audit log entry sent to the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct AuditEntryDto {
     /// Unique identifier.
     pub id: String,
@@ -86,7 +86,7 @@ fn default_limit_u64() -> u64 {
 // ── Store-scoped audit log (AUD-01/AUD-02/AUD-03) ───────────────
 
 /// Server-filtered, keyset-paginated page of audit entries (AUD-02/AUD-03).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct AuditLogPageDto {
     /// Entries on this page (most recent first).
     pub items: Vec<AuditEntryDto>,
@@ -97,7 +97,7 @@ pub struct AuditLogPageDto {
 }
 
 /// Arguments for the store-scoped audit log query.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAuditLogScopedArgs {
     /// Maximum entries per page (clamped to `[1, 200]` server-side).
@@ -147,7 +147,7 @@ pub async fn list_audit_log_scoped(
 }
 
 /// Arguments for the organization-level security-events query.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSecurityEventsScopedArgs {
     /// Maximum entries per page (clamped to `[1, 200]` server-side).
@@ -284,7 +284,7 @@ async fn require_audit_tier(ctx: &BridgeCtx<'_>) -> Result<(), BridgeError> {
 // ── Review checkpoints (AUD-04) ───────────────────────────────────
 
 /// A persisted server-side review checkpoint (AUD-04).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ReviewCheckpointDto {
     /// UUID v7 identifier.
     pub id: String,
@@ -314,7 +314,7 @@ impl From<kasirmu_core::AuditReviewCheckpoint> for ReviewCheckpointDto {
 }
 
 /// Arguments for marking the audit log reviewed (AUD-04).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkAuditReviewedArgs {
     /// High-water mark: newest `audit_log.created_at` the reviewer has seen.
@@ -326,7 +326,7 @@ pub struct MarkAuditReviewedArgs {
 /// Review status for the audit screen (AUD-04): the latest checkpoint and a
 /// server-side unreviewed count computed over the full table — not just the
 /// currently loaded page (AUD-02).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct AuditReviewStatusDto {
     /// Latest checkpoint, or `None` when no review has been marked yet.
     pub checkpoint: Option<ReviewCheckpointDto>,
@@ -393,7 +393,7 @@ pub async fn mark_audit_reviewed_scoped(
 // ── Export (AUD-09) ──────────────────────────────────────────────────
 
 /// Arguments for the server-side audit export (AUD-09).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportAuditLogArgs {
     /// Optional outcome filter (`success` | `failure` | anything).
@@ -403,7 +403,7 @@ pub struct ExportAuditLogArgs {
 }
 
 /// Result of a server-side audit export (AUD-09).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct AuditExportDto {
     /// RFC-4180 CSV artifact (UTF-8 BOM + header + rows, newest first).
     pub csv: String,
@@ -504,7 +504,7 @@ pub async fn export_audit_log_scoped(
 // ── Security-event export (owner ruling D61-7 / D84) ────────────────
 
 /// Arguments for the security-event CSV export (owner ruling D61-7, D84).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportSecurityEventsArgs {
     /// Optional EXACT actor filter: a staff `user_id`, or `"system"` for

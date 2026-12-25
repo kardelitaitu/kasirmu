@@ -1,34 +1,47 @@
 // ── Audit Log ─────────────────────────────────────────────────────
+//
+// Specta H1 (2026-12-25): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same six audit commands). Generated calls route through loggedInvoke.
+// Do not hand-mirror these DTOs here. Response DTOs re-export the
+// generated `_Serialize` shape (the wire-out form: Option fields are
+// present-and-nullable); argument types re-export `_Deserialize`
+// (Option/default fields optional).
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  AuditEntryDto_Serialize,
+  AuditExportDto,
+  AuditLogPageDto_Serialize,
+  AuditReviewStatusDto_Serialize,
+  ExportAuditLogArgs_Deserialize,
+  ExportSecurityEventsArgs_Deserialize,
+  ListAuditLogScopedArgs_Deserialize,
+  ListSecurityEventsScopedArgs_Deserialize,
+  MarkAuditReviewedArgs,
+  ReviewCheckpointDto,
+} from './generated/tablet';
 
 /** A single audit log entry recording an action performed by a user. */
-export interface AuditEntryDto {
-  id: string;
-  user_id: string;
-  action: string;
-  target_type: string | null;
-  target_id: string | null;
-  details: string;
-  outcome: string;
-  created_at: string;
-}
-
+export type AuditEntryDto = AuditEntryDto_Serialize;
 /** Server-filtered, keyset-paginated page of audit entries (AUD-02/AUD-03). */
-export interface AuditLogPageDto {
-  items: AuditEntryDto[];
-  total: number;
-  has_more: boolean;
-}
-
+export type AuditLogPageDto = AuditLogPageDto_Serialize;
 /** Arguments for the store-scoped audit query (AUD-01/02/03). */
-export interface ListAuditLogScopedArgs {
-  limit?: number;
-  outcome?: string;
-  query?: string;
-  beforeCreatedAt?: string;
-  beforeId?: string;
-}
+export type ListAuditLogScopedArgs = ListAuditLogScopedArgs_Deserialize;
+/** Same page contract as the general audit query, on purpose (see below). */
+export type ListSecurityEventsScopedArgs = ListSecurityEventsScopedArgs_Deserialize;
+/** A persisted server-side review checkpoint (AUD-04). */
+export type { ReviewCheckpointDto };
+/** Latest checkpoint + server-side unreviewed count (AUD-04). */
+export type AuditReviewStatusDto = AuditReviewStatusDto_Serialize;
+/** Arguments for marking the audit log reviewed (AUD-04). */
+export type { MarkAuditReviewedArgs };
+/** Arguments for the server-side audit export (AUD-09). */
+export type ExportAuditLogArgs = ExportAuditLogArgs_Deserialize;
+/** Result of a server-side audit export (AUD-09). */
+export type { AuditExportDto };
+/** Arguments for the security-event export (owner ruling D61-7, design D84). */
+export type SecurityEventExportArgs = ExportSecurityEventsArgs_Deserialize;
 
 /**
  * Server-filtered, keyset-paginated audit log for the session's store
@@ -38,17 +51,9 @@ export interface ListAuditLogScopedArgs {
 export const listAuditLogScoped = (
   sessionToken: string,
   args: ListAuditLogScopedArgs,
-): Promise<AuditLogPageDto> =>
-  loggedInvoke<AuditLogPageDto>('list_audit_log_scoped', { sessionToken, args });
+): Promise<AuditLogPageDto> => commands.listAuditLogScoped(sessionToken, args);
 
 // ── Organization-level security trail ─────────────────────────────
-
-/**
- * Same page contract as the general audit query, on purpose: the backend
- * returns `AuditLogPageDto` for both and filters/paginates identically, so a
- * caller that already handles one handles this one too.
- */
-export type ListSecurityEventsScopedArgs = ListAuditLogScopedArgs;
 
 /**
  * Server-filtered, keyset-paginated SECURITY trail for the whole
@@ -76,59 +81,22 @@ export type ListSecurityEventsScopedArgs = ListAuditLogScopedArgs;
 export const listSecurityEventsScoped = (
   sessionToken: string,
   args: ListSecurityEventsScopedArgs,
-): Promise<AuditLogPageDto> =>
-  loggedInvoke<AuditLogPageDto>('list_security_events_scoped', { sessionToken, args });
+): Promise<AuditLogPageDto> => commands.listSecurityEventsScoped(sessionToken, args);
 
 // ── Review checkpoints (AUD-04) ───────────────────────────────────
-
-/** A persisted server-side review checkpoint (AUD-04). */
-export interface ReviewCheckpointDto {
-  id: string;
-  store_id: string;
-  reviewer_user_id: string;
-  reviewed_at: string;
-  reviewed_through_created_at: string;
-  reviewed_through_id: string;
-}
-
-/** Latest checkpoint + server-side unreviewed count (AUD-04). */
-export interface AuditReviewStatusDto {
-  checkpoint: ReviewCheckpointDto | null;
-  unreviewed_count: number;
-}
 
 /** Fetch the session store's latest review checkpoint + unreviewed count. */
 export const getAuditReviewStatusScoped = (
   sessionToken: string,
-): Promise<AuditReviewStatusDto> =>
-  loggedInvoke<AuditReviewStatusDto>('get_audit_review_status_scoped', { sessionToken });
+): Promise<AuditReviewStatusDto> => commands.getAuditReviewStatusScoped(sessionToken);
 
 /** Mark the audit log reviewed up to the given high-water mark (AUD-04). */
 export const markAuditReviewedScoped = (
   sessionToken: string,
-  args: { reviewedThroughCreatedAt: string; reviewedThroughId: string },
-): Promise<ReviewCheckpointDto> =>
-  loggedInvoke<ReviewCheckpointDto>('mark_audit_reviewed_scoped', { sessionToken, args });
+  args: MarkAuditReviewedArgs,
+): Promise<ReviewCheckpointDto> => commands.markAuditReviewedScoped(sessionToken, args);
 
 // ── Export (AUD-09) ───────────────────────────────────────────────
-
-/** Arguments for the server-side audit export (AUD-09). */
-export interface ExportAuditLogArgs {
-  outcome?: string;
-  query?: string;
-}
-
-/** Result of a server-side audit export (AUD-09). */
-export interface AuditExportDto {
-  /** RFC-4180 CSV artifact (UTF-8 BOM + header + rows, newest first). */
-  csv: string;
-  /** Number of rows exported. */
-  row_count: number;
-  /** ISO-8601 generation timestamp. */
-  generated_at: string;
-  /** User who requested the export. */
-  requested_by: string;
-}
 
 /**
  * Export the session store's audit log to CSV (AUD-09). Server-side: the
@@ -138,18 +106,7 @@ export interface AuditExportDto {
 export const exportAuditLogScoped = (
   sessionToken: string,
   args: ExportAuditLogArgs,
-): Promise<AuditExportDto> =>
-  loggedInvoke<AuditExportDto>('export_audit_log_scoped', { sessionToken, args });
-
-/** Arguments for the security-event export (owner ruling D61-7, design D84). */
-export interface SecurityEventExportArgs {
-  /** Exact `user_id` (or `system`) to filter on; omit for all actors. */
-  actor?: string | null;
-  /** Inclusive `YYYY-MM-DD` lower bound; normalized at the IPC layer. */
-  dateFrom?: string | null;
-  /** Exclusive `YYYY-MM-DD` upper bound (+1 day at the IPC layer). */
-  dateTo?: string | null;
-}
+): Promise<AuditExportDto> => commands.exportAuditLogScoped(sessionToken, args);
 
 /**
  * Export only the security-event rows (SECURITY_ACTIONS allowlist) to CSV
@@ -160,5 +117,4 @@ export interface SecurityEventExportArgs {
 export const exportSecurityEventsScoped = (
   sessionToken: string,
   args: SecurityEventExportArgs,
-): Promise<AuditExportDto> =>
-  loggedInvoke<AuditExportDto>('export_security_events_scoped', { sessionToken, args });
+): Promise<AuditExportDto> => commands.exportSecurityEventsScoped(sessionToken, args);

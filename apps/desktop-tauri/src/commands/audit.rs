@@ -34,6 +34,7 @@ pub use kasirmu_bridge::audit::{
 
 /// Fetch audit log entries scoped to the session's store (AUD-01).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_audit_log_scoped(
     session_token: String,
     args: ListAuditLogScopedArgs,
@@ -48,6 +49,7 @@ pub async fn list_audit_log_scoped(
 /// Read the ORGANIZATION-level security trail from the GLOBAL identity
 /// database (see `kasirmu_bridge::audit::list_security_events_scoped`).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_security_events_scoped(
     session_token: String,
     args: ListSecurityEventsScopedArgs,
@@ -62,6 +64,7 @@ pub async fn list_security_events_scoped(
 /// Fetch the session store's latest review checkpoint + unreviewed count
 /// (AUD-04).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_audit_review_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -74,6 +77,7 @@ pub async fn get_audit_review_status_scoped(
 
 /// Persist a server-side review checkpoint for the session's store (AUD-04).
 #[tauri::command]
+#[specta::specta]
 pub async fn mark_audit_reviewed_scoped(
     session_token: String,
     args: MarkAuditReviewedArgs,
@@ -87,6 +91,7 @@ pub async fn mark_audit_reviewed_scoped(
 
 /// Export the session store's audit log to CSV (AUD-09).
 #[tauri::command]
+#[specta::specta]
 pub async fn export_audit_log_scoped(
     session_token: String,
     args: ExportAuditLogArgs,
@@ -101,6 +106,7 @@ pub async fn export_audit_log_scoped(
 /// Export the ORGANIZATION-level security trail to CSV (owner ruling
 /// D61-7, D84) — see `kasirmu_bridge::audit::export_security_events_scoped`.
 #[tauri::command]
+#[specta::specta]
 pub async fn export_security_events_scoped(
     session_token: String,
     args: ExportSecurityEventsArgs,

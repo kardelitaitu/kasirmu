@@ -112,6 +112,7 @@ fn csv_row(fields: &[&str]) -> String {
 /// store's events. Filtering and keyset pagination run server-side in the
 /// bridge (AUD-02/AUD-03).
 #[command]
+#[specta::specta]
 pub async fn list_audit_log_scoped(
     session_token: String,
     args: ListAuditLogScopedArgs,
@@ -132,6 +133,7 @@ pub async fn list_audit_log_scoped(
 /// different database than its sibling and why that is not a cross-store
 /// leak. Gates unchanged: Premium+ tier, then `audit:view`.
 #[command]
+#[specta::specta]
 pub async fn list_security_events_scoped(
     session_token: String,
     args: ListSecurityEventsScopedArgs,
@@ -148,6 +150,7 @@ pub async fn list_security_events_scoped(
 /// Fetch the session store's latest review checkpoint + unreviewed count
 /// (AUD-04).
 #[command]
+#[specta::specta]
 pub async fn get_audit_review_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -166,6 +169,7 @@ pub async fn get_audit_review_status_scoped(
 /// transaction inside the bridge, so the review action is durable, shared
 /// across managers, and itself auditable.
 #[command]
+#[specta::specta]
 pub async fn mark_audit_reviewed_scoped(
     session_token: String,
     args: MarkAuditReviewedArgs,
@@ -187,6 +191,7 @@ pub async fn mark_audit_reviewed_scoped(
 /// `MAX_AUDIT_EXPORT_ROWS`) from the store DB, and records an `audit.export`
 /// event on the same store connection so the handoff itself is auditable.
 #[command]
+#[specta::specta]
 pub async fn export_audit_log_scoped(
     session_token: String,
     args: ExportAuditLogArgs,
@@ -207,6 +212,7 @@ pub async fn export_audit_log_scoped(
 /// (Premium+) FIRST, then `audit:export` (Owner/Manager/Admin; Auditor has
 /// no export permission).
 #[command]
+#[specta::specta]
 pub async fn export_security_events_scoped(
     session_token: String,
     args: ExportSecurityEventsArgs,

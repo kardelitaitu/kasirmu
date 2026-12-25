@@ -8,10 +8,11 @@
 // handler is what the gate warns about.
 //
 // Pinned against the real surface rather than against itself:
-//   - apps/desktop-tauri/src/commands/audit.rs — AuditExportDto (:404) and its
-//     header string (:453), MarkAuditReviewedArgs (camelCase via rename_all),
+//   - crates/kasirmu-bridge/src/audit.rs — AuditExportDto and its CSV header
+//     string, MarkAuditReviewedArgs (camelCase via rename_all),
 //     ReviewCheckpointDto / AuditReviewStatusDto (both snake_case, no rename_all);
-//   - ui/src/api/audit.ts — the TS mirrors the screens actually consume.
+//   - ui/src/api/generated/tablet.ts — the Specta-generated DTOs (H1,
+//     2026-12-25) that ui/src/api/audit.ts re-exports to the screens.
 //
 // jsdom has no window.__TAURI_INTERNALS__, so invoke() routes to the mock — the
 // same path a browser preview takes, including its `{ args }` unwrapping.
