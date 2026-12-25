@@ -283,6 +283,48 @@ fn json_mode_emits_one_document_and_keeps_stderr_clean() {
 }
 
 #[test]
+fn completions_and_man_render_without_a_store() {
+    let store = Store::new();
+
+    let bash = store.run(&["completions", "bash"]);
+    assert_eq!(code(&bash), 0, "stderr: {}", stderr(&bash));
+    assert!(
+        stdout(&bash).contains("kasir"),
+        "the bash script names the binary: {}",
+        stdout(&bash)
+    );
+    assert!(
+        !store.db_path().exists(),
+        "rendering a completion script must not create the database"
+    );
+
+    for shell in ["zsh", "fish", "powershell", "elvish"] {
+        let out = store.run(&["completions", shell]);
+        assert_eq!(code(&out), 0, "{shell} stderr: {}", stderr(&out));
+        assert!(!out.stdout.is_empty(), "{shell} script is empty");
+    }
+
+    let man = store.run(&["man"]);
+    assert_eq!(code(&man), 0, "stderr: {}", stderr(&man));
+    assert!(
+        stdout(&man).contains(".TH kasir 1") && stdout(&man).contains(".SH NAME"),
+        "a roff man page carries .TH and .SH NAME: {}",
+        stdout(&man)
+    );
+    assert!(
+        !store.db_path().exists(),
+        "the man page must not create the database either"
+    );
+
+    let unknown = store.run(&["--format", "json", "completions", "tcsh"]);
+    assert_eq!(code(&unknown), 4, "stderr: {}", stderr(&unknown));
+    let document: serde_json::Value =
+        serde_json::from_slice(&unknown.stderr).expect("one JSON error document");
+    assert_eq!(document["error"]["kind"], "validation");
+    assert_eq!(document["error"]["field"], "shell");
+}
+
+#[test]
 fn credential_deltas_reports_counts_as_json() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);

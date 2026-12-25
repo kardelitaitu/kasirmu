@@ -177,6 +177,13 @@ pub enum Command {
     /// Report (read-only) where stock_summary disagrees with the stock_movements ledger.
     #[command(long_about = crate::commands::stock_variance::LONG_HELP)]
     StockVariance(StockVarianceArgs),
+    /// Print a shell completion script to stdout.
+    Completions {
+        /// Shell to generate for: bash, zsh, fish, powershell or elvish.
+        shell: String,
+    },
+    /// Print the roff man page to stdout.
+    Man,
     /// Rotate the per-install at-rest key and re-encrypt every row sealed under it.
     #[command(long_about = crate::commands::rekey::LONG_HELP.as_str())]
     Rekey(RekeyArgs),

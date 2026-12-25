@@ -27,6 +27,8 @@ kasirmu-security = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

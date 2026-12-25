@@ -25,6 +25,7 @@ use crate::seed_demo::run_seed_demo;
 pub(crate) mod audit;
 pub(crate) mod backup;
 pub(crate) mod catalog;
+pub(crate) mod completions;
 pub(crate) mod credential_deltas;
 pub(crate) mod credential_settings;
 pub(crate) mod customer;
@@ -481,6 +482,8 @@ fn lane_name(command: &Command) -> &'static str {
         Command::CredentialDeltas(_) => "credential-deltas",
         Command::StockVariance(_) => "stock-variance",
         Command::Rekey(_) => "rekey",
+        Command::Completions { .. } => "completions",
+        Command::Man => "man",
     }
 }
 
@@ -606,6 +609,16 @@ pub fn run() -> std::result::Result<(), CliError> {
         return Ok(());
     };
 
+    // Renderers never open a database: completions and the man page must
+    // work on a machine that has never run the store.
+    match &command {
+        Command::Completions { shell } => {
+            return completions::run_completions(shell).map_err(CliError::classify);
+        }
+        Command::Man => return completions::run_man().map_err(CliError::classify),
+        _ => {}
+    }
+
     // `migrate --check` must not create the file it inspects, so it runs
     // before any lane opens (and therefore before `open_db` could create it).
     if let Command::Migrate(args) = &command
@@ -660,6 +673,10 @@ pub fn run() -> std::result::Result<(), CliError> {
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),
         Command::Rekey(args) => run_rekey(&conn, &args),
+        // Handled before any store is opened, above.
+        Command::Completions { .. } | Command::Man => {
+            unreachable!("completions and man render without a database")
+        }
     };
     result.map_err(CliError::classify)
 }

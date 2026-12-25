@@ -29,6 +29,8 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row. `--format json` reports `{ok,deny_list_keys,ledger:{exact_total,exact[],near_name_total},settings:{total,cleartext_total,encrypted_total,excluded_total,untested_total,by_key[],near_name_total},deleted}` — `deleted` stays `null` without `--confirm`; near-name suffixes are never included |
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
 | `kasir rekey [--confirm]` | Rotate the per-install at-rest key and re-encrypt every row sealed under it. A bare run reports what is in scope; `--confirm` performs the rotation. Refuses a non-durable keychain and a `--db` path it would have to create |
+| `kasir completions <bash\|zsh\|fish\|powershell\|elvish>` | Print that shell's completion script to stdout; an unknown shell is exit 4 (`field: "shell"`). Opens no database |
+| `kasir man` | Print the roff man page to stdout (`clap_mangen`; starts `.ie`/`.el` prelude then `.TH kasir 1`). Opens no database |
 | `kasir --version` | Print version |
 
 ## Exit codes and machine output
