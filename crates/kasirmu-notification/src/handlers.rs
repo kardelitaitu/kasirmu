@@ -52,6 +52,14 @@ pub const MAX_CONCURRENT_NOTIFICATIONS: usize = 16;
 pub const MAX_RATE_LIMIT_RETRIES: usize = 3;
 /// Maximum delay in seconds for rate-limit backoff.
 pub const MAX_RETRY_DELAY_SECS: u64 = 60;
+/// Minimum delay in seconds for rate-limit backoff: `Retry-After: 0`
+/// (or a past HTTP-date) must not become an immediate retry against a
+/// provider that just rate-limited us.
+pub const MIN_RETRY_DELAY_SECS: u64 = 1;
+/// Maximum spawned notification tasks (running + waiting). Overflow
+/// is dropped and logged instead of queueing unbounded tasks behind
+/// the concurrency semaphore during an event burst.
+pub const MAX_QUEUED_NOTIFICATIONS: usize = 64;
 
 fn notification_semaphore() -> &'static Semaphore {
     static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
@@ -101,6 +109,19 @@ impl EventDedupe {
     }
 }
 
+fn queued_notifications() -> &'static std::sync::atomic::AtomicUsize {
+    static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    &QUEUED
+}
+
+/// Releases a queue slot when the spawned task finishes or panics.
+struct QueueSlot;
+impl Drop for QueueSlot {
+    fn drop(&mut self) {
+        queued_notifications().fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn spawn_notification<F>(future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
@@ -112,11 +133,20 @@ where
         error!("notification dropped: no Tokio runtime on publisher thread");
         return;
     }
+    let reserved = queued_notifications().fetch_update(
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+        |queued| (queued < MAX_QUEUED_NOTIFICATIONS).then_some(queued + 1),
+    );
+    if reserved.is_err() {
+        error!(
+            cap = MAX_QUEUED_NOTIFICATIONS,
+            "notification dropped: spawn queue full"
+        );
+        return;
+    }
     tokio::spawn(async move {
-        let _permit = match notification_semaphore().acquire().await {
-            Ok(p) => p,
-            Err(_) => return,
-        };
+        let _slot = QueueSlot;
         future.await;
     });
 }
@@ -132,17 +162,31 @@ pub(crate) async fn send_template_with_retry(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match client
-            .send_template(to, template_name, params, language)
-            .await
-        {
+        // The concurrency permit covers the send attempt only, never
+        // the backoff sleep: holding it while sleeping starved fresh
+        // notifications behind rate-limit waits.
+        let result = {
+            let _permit = match notification_semaphore().acquire().await {
+                Ok(p) => p,
+                Err(_) => {
+                    return Err(NotificationError::Api(
+                        "notification concurrency semaphore closed".into(),
+                    ));
+                }
+            };
+            client
+                .send_template(to, template_name, params, language)
+                .await
+        };
+        match result {
             Ok(status) => return Ok(status),
             Err(NotificationError::RateLimited {
                 retry_after_seconds,
                 message,
             }) => {
                 if attempts <= MAX_RATE_LIMIT_RETRIES {
-                    let delay = retry_after_seconds.min(MAX_RETRY_DELAY_SECS);
+                    let delay =
+                        retry_after_seconds.clamp(MIN_RETRY_DELAY_SECS, MAX_RETRY_DELAY_SECS);
                     warn!(
                         description,
                         retry_after_seconds,
@@ -150,9 +194,7 @@ pub(crate) async fn send_template_with_retry(
                         attempt = attempts,
                         "Rate limited by notification provider; backing off before retry: {message}"
                     );
-                    if delay > 0 {
-                        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 } else {
                     error!(
                         description,

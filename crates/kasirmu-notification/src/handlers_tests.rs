@@ -241,6 +241,7 @@ async fn handler_logs_error_when_client_fails() {
 struct FlakyRateLimitClient {
     attempts: std::sync::atomic::AtomicUsize,
     succeed_on_attempt: usize,
+    retry_after_seconds: u64,
 }
 
 #[async_trait::async_trait]
@@ -264,7 +265,7 @@ impl NotificationClient for FlakyRateLimitClient {
             })
         } else {
             Err(NotificationError::RateLimited {
-                retry_after_seconds: 0,
+                retry_after_seconds: self.retry_after_seconds,
                 message: "too many requests".into(),
             })
         }
@@ -287,11 +288,12 @@ impl NotificationClient for FlakyRateLimitClient {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn send_template_retries_on_rate_limit_and_succeeds() {
     let client = Arc::new(FlakyRateLimitClient {
         attempts: std::sync::atomic::AtomicUsize::new(0),
         succeed_on_attempt: 3,
+        retry_after_seconds: 0,
     });
 
     let res = send_template_with_retry(
@@ -308,11 +310,12 @@ async fn send_template_retries_on_rate_limit_and_succeeds() {
     assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn send_template_gives_up_after_max_retries() {
     let client = Arc::new(FlakyRateLimitClient {
         attempts: std::sync::atomic::AtomicUsize::new(0),
         succeed_on_attempt: 10,
+        retry_after_seconds: 0,
     });
 
     let res = send_template_with_retry(
@@ -479,4 +482,97 @@ async fn failed_send_releases_dedupe_claim_for_redelivery() {
     handler.handle(&event).unwrap();
     wait_for_messages(&mock, 1).await;
     assert_eq!(mock.sent_count(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_backoff_has_a_floor_when_retry_after_is_zero() {
+    // Retry-After: 0 used to retry immediately, hammering a provider
+    // that just said it is rate-limiting us.
+    let client = Arc::new(FlakyRateLimitClient {
+        attempts: std::sync::atomic::AtomicUsize::new(0),
+        succeed_on_attempt: 2,
+        retry_after_seconds: 0,
+    });
+    let started = tokio::time::Instant::now();
+    let res = send_template_with_retry(
+        &(client as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_floor",
+    )
+    .await;
+    assert!(res.is_ok());
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "elapsed {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn backoff_does_not_hold_a_concurrency_permit() {
+    // Fill every permit with sends that rate-limit and back off; a
+    // fresh send must still go out instead of queueing behind sleeps.
+    for _ in 0..MAX_CONCURRENT_NOTIFICATIONS {
+        let client = Arc::new(FlakyRateLimitClient {
+            attempts: std::sync::atomic::AtomicUsize::new(0),
+            succeed_on_attempt: 2,
+            retry_after_seconds: 3,
+        }) as Arc<dyn NotificationClient>;
+        spawn_notification(async move {
+            let _ = send_template_with_retry(
+                &client,
+                "+62812345",
+                "order_confirmed",
+                &[],
+                None,
+                "test_permit",
+            )
+            .await;
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mock = Arc::new(MockNotificationClient::new());
+    let client = mock.clone() as Arc<dyn NotificationClient>;
+    spawn_notification(async move {
+        let _ = send_template_with_retry(
+            &client,
+            "+6281234567890",
+            "order_confirmed",
+            &[],
+            None,
+            "test_permit_fresh",
+        )
+        .await;
+    });
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(
+        mock.sent_count(),
+        1,
+        "fresh send queued behind backoff sleeps"
+    );
+}
+
+#[tokio::test]
+async fn spawn_queue_is_bounded_and_drops_overflow() {
+    // An event burst must not spawn unbounded tasks waiting on the
+    // semaphore; overflow is dropped (and logged), never queued.
+    let executed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    for _ in 0..74 {
+        let executed = Arc::clone(&executed);
+        let mut gate_rx = gate_rx.clone();
+        spawn_notification(async move {
+            let _ = gate_rx.wait_for(|open| *open).await;
+            executed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate_tx.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let ran = executed.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(ran <= 64, "queue admitted {ran} tasks, cap is 64");
+    assert!(ran >= 60, "queue admitted only {ran} tasks");
 }

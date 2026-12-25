@@ -579,3 +579,52 @@ async fn negative_currency_amount_refuses_before_network() {
     );
     assert!(rx.try_recv().is_err(), "negative amount reached network");
 }
+
+#[tokio::test]
+async fn retry_after_http_date_is_parsed_not_defaulted() {
+    // Retry-After may be an HTTP-date (RFC 9110); it used to fall
+    // through to the 60s default whatever the date said.
+    let (base, _rx) = stub_meta(
+        "429 Too Many Requests",
+        "retry-after: Wed, 01 Jan 2098 00:00:00 GMT\r\n",
+        r#"{"error":{"message":"rate limited","code":130429}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds,
+                ..
+            } if retry_after_seconds > 60
+        ),
+        "{err:?}"
+    );
+
+    // A date already past means retry now (0); the handler's backoff
+    // floor keeps that from becoming an immediate hammer.
+    let (base, _rx) = stub_meta(
+        "429 Too Many Requests",
+        "retry-after: Sat, 01 Jan 2000 00:00:00 GMT\r\n",
+        r#"{"error":{"message":"rate limited","code":130429}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 0,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

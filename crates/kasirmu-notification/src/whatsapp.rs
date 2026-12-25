@@ -98,6 +98,69 @@ impl std::fmt::Debug for WhatsAppClient {
     }
 }
 
+/// Parse a `Retry-After` header value: delta-seconds, or an
+/// HTTP-date (IMF-fixdate, RFC 9110) converted to seconds from
+/// `now_epoch_secs` (a past date is 0). Anything else is `None` and
+/// the caller applies its default. The date form used to fall
+/// through to the 60s default whatever it said.
+fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(secs);
+    }
+    // "Wed, 01 Jan 2098 00:00:00 GMT"
+    let mut parts = value.split_whitespace();
+    let weekday = parts.next()?;
+    if !matches!(
+        weekday,
+        "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat," | "Sun,"
+    ) {
+        return None;
+    }
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut time = parts.next()?.split(':');
+    let hour: u64 = time.next()?.parse().ok()?;
+    let minute: u64 = time.next()?.parse().ok()?;
+    let second: u64 = time.next()?.parse().ok()?;
+    if time.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
+        return None;
+    }
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days from civil date (Howard Hinnant's algorithm), then epoch.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let epoch = days
+        .checked_mul(86_400)?
+        .checked_add((hour * 3600 + minute * 60 + second) as i64)?;
+    if epoch <= 0 {
+        return Some(0);
+    }
+    Some((epoch as u64).saturating_sub(now_epoch_secs))
+}
+
 impl WhatsAppClient {
     /// Create a new WhatsApp client with explicit credentials.
     pub fn new(phone_number_id: impl Into<String>, access_token: impl Into<String>) -> Self {
@@ -270,7 +333,13 @@ impl WhatsAppClient {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
+            .and_then(|s| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                parse_retry_after(s, now)
+            });
         let body: serde_json::Value = response.json().await.unwrap_or_default();
 
         if status.is_success() {
