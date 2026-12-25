@@ -501,6 +501,95 @@ async fn open_cash_drawer_scoped_resolves_companion_drawer_when_default() {
     );
 }
 
+/// A sales receipt whose caller-supplied payments claim a cash tender.
+/// The payments array is operator input, not proof of a recorded sale,
+/// so it must never by itself authorise opening the cash drawer.
+fn cash_sales_receipt_args() -> PrintSalesReceiptArgs {
+    serde_json::from_str(
+        r#"{
+            "date": "01 Jan 2026",
+            "receiptNumber": "REC-CASH-1",
+            "items": [],
+            "subtotal": { "minorUnits": 500, "currency": "USD" },
+            "total": { "minorUnits": 500, "currency": "USD" },
+            "payments": [
+                {
+                    "method": "cash",
+                    "amount": { "minorUnits": 500, "currency": "USD" }
+                }
+            ]
+        }"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn print_sales_receipt_scoped_without_payments_cash_does_not_pulse_drawer() {
+    // The drawer door (`open_cash_drawer_scoped`) requires
+    // `payments:cash`; printing a receipt that merely CLAIMS a cash
+    // payment must not bypass that gate. Printing itself stays
+    // session-only, so the receipt still prints.
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::PAYMENTS_CARD)
+        .await;
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let drawer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCashDrawer::default());
+    bridge
+        .registry()
+        .register_cash_drawer("default", drawer.clone())
+        .await;
+
+    let ctx = bridge.ctx();
+    let res = print_sales_receipt_scoped(&ctx, &token, cash_sales_receipt_args())
+        .await
+        .unwrap();
+
+    assert!(res.printed);
+    assert_eq!(printer.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        drawer.open_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a session without payments:cash must not pulse the drawer via receipt printing"
+    );
+}
+
+#[tokio::test]
+async fn print_sales_receipt_scoped_with_payments_cash_pulses_drawer() {
+    // The legitimate cashier flow is unchanged: a `payments:cash`
+    // session printing a cash receipt still pulses the drawer once.
+    let bridge = TestBridge::new();
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
+        .await;
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let drawer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCashDrawer::default());
+    bridge
+        .registry()
+        .register_cash_drawer("default", drawer.clone())
+        .await;
+
+    let ctx = bridge.ctx();
+    let res = print_sales_receipt_scoped(&ctx, &token, cash_sales_receipt_args())
+        .await
+        .unwrap();
+
+    assert!(res.printed);
+    assert_eq!(printer.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        drawer.open_calls.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+}
+
 // ── receipt config: digit grouping (D6) ──────────────────────────────
 
 /// D6: the renderer had no grouping at all, so an Indonesian receipt printed

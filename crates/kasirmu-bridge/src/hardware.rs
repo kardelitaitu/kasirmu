@@ -305,21 +305,49 @@ pub async fn print_sales_receipt_scoped(
     session_token: &str,
     args: PrintSalesReceiptArgs,
 ) -> Result<PrintSalesReceiptResult, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). This
-    // command prints a sale receipt which contains only data the operator
-    // already processed at the terminal; it carries no cross-customer PII.
+    // ungated-ok: session-auth sufficient for PRINTING (BRIDGE-7, ruled
+    // 2026-11-10). This command prints a sale receipt which contains only
+    // data the operator already processed at the terminal; it carries no
+    // cross-customer PII. The cash-drawer pulse is NOT covered by that
+    // ruling: `args.payments` is caller-supplied, so a receipt that merely
+    // claims a cash tender must not open the drawer — that is exactly the
+    // `payments:cash` gate `open_cash_drawer_scoped` enforces, and routing
+    // around it through the printer would make the gate decorative. The
+    // pulse therefore requires the same permission; printing does not, so
+    // a card-only operator can still hand over the receipt. Any failure
+    // to prove the permission (denied, missing user, DB error) fails
+    // closed for the drawer and never blocks the print.
     // The terminal id is read OUTSIDE the db lock so the guard never crosses
     // an await point — it selects the terminal-scoped layout row that has the
     // highest precedence in `effective_receipt_format`.
     let terminal_id = ctx.terminal_id().await;
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    let may_pulse_drawer = ctx
+        .require_session_permission(&session, permissions::PAYMENTS_CASH)
+        .await
+        .is_ok();
+    let has_cash = args
+        .payments
+        .iter()
+        .any(|p| p.method.eq_ignore_ascii_case("cash"));
     let (config, store_info) = {
-        let conn = ctx.resolve_store(session_token)?;
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         read_receipt_config_for_scope(&db, terminal_id.as_deref())?
     }; // MutexGuard dropped here before any .await
-    run_print_receipt_inner(ctx, args, config, store_info).await
+    let result = run_print_receipt_inner(ctx, args, config, store_info).await?;
+    // Automatically pulse the cash drawer if the sale includes a CASH
+    // payment AND the session holds `payments:cash` (checked above).
+    // Best-effort, as before: a drawer fault never fails a printed sale.
+    if may_pulse_drawer
+        && has_cash
+        && let Some(drawer) = ctx.registry.cash_drawer("default").await
+        && let Err(e) = drawer.open().await
+    {
+        tracing::warn!(error = %e, "cash drawer pulse on cash sale failed");
+    }
+    Ok(result)
 }
 
 /// Read receipt configuration and store info from the DB (synchronous — no async).
@@ -477,6 +505,12 @@ fn read_receipt_config_for_scope(
 }
 
 /// Async inner: format and print receipt (no DB reference — all config already loaded).
+///
+/// Deliberately does NOT pulse the cash drawer: this layer has no session
+/// or permission context, and the payments it renders are caller-supplied.
+/// The scoped caller pulses after printing only when the session holds
+/// `payments:cash` (see `print_sales_receipt_scoped`); every other caller
+/// gets a print with no drawer side effect.
 pub async fn run_print_receipt_inner(
     ctx: &BridgeCtx<'_>,
     args: PrintSalesReceiptArgs,
@@ -616,17 +650,9 @@ pub async fn run_print_receipt_inner(
 
     printer.print_raw(&data).await?;
 
-    // Automatically pulse the cash drawer if the sale includes a CASH payment
-    let has_cash = receipt
-        .payments
-        .iter()
-        .any(|p| p.method.eq_ignore_ascii_case("cash"));
-    if has_cash
-        && let Some(drawer) = ctx.registry.cash_drawer("default").await
-        && let Err(e) = drawer.open().await
-    {
-        tracing::warn!(error = %e, "cash drawer pulse on cash sale failed");
-    }
+    // No cash-drawer pulse here — see the doc comment above. The pulse is
+    // a permission-gated side effect owned by the scoped caller, not a
+    // consequence of the caller-supplied payments rendered on paper.
 
     if let Some(sink) = &ctx.emitter {
         sink.emit(
