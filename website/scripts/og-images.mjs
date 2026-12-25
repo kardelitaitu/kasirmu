@@ -21,6 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -106,7 +107,7 @@ async function main() {
   console.log(`og-images: ${count} article cards -> dist/og/`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (invokedAsMain(process.argv[1], import.meta.url)) {
   main().catch((err) => {
     console.error(err);
     process.exitCode = 1;
