@@ -172,8 +172,9 @@ pub async fn check_username(
     // credentials, and because the mask only needs to be unpredictable to a remote
     // client, not cryptographically strong.
     //
-    // Twin of the tablet's copy (`apps/mobile-tauri/src/commands/auth.rs`), which was
-    // fixed first; the two are ADR-49 duplicates and must stay in step. Unlike the
+    // Formerly twinned with the tablet copy (ADR-49); mobile auth deletion
+    // slices 0-5 removed that body, so this is the single implementation.
+    // Unlike the
     // `now_ts` helper below, this one does NOT propagate an error — see the note
     // there for why the two sites legitimately differ.
     let nanos = std::time::SystemTime::now()
