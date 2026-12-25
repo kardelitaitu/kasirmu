@@ -747,3 +747,33 @@ async fn get_license_status_active_payload_is_the_control_that_passes_in_debug()
         assert!(!dto.is_active);
     }
 }
+
+// G5.1 follow-up: ciphertext-shaped values that fail decryption must fail
+// closed, never fall back to being sent as a legacy plaintext api_key.
+#[test]
+fn sealed_api_key_refuses_ciphertext_that_fails_decryption() {
+    let conn = crate::testing::temp_conn();
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    Settings::set(&conn, "license.api_key", &sealed).expect("seed");
+    assert!(
+        sealed_api_key(&conn, "machine-b").is_err(),
+        "ciphertext bound to another machine must refuse, not pass through as plaintext"
+    );
+}
+
+#[test]
+fn sealed_api_key_refuses_unknown_envelope_version() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.api_key", "kasirmu.v99.kid.payload").expect("seed");
+    assert!(sealed_api_key(&conn, "machine-a").is_err());
+}
+
+#[test]
+fn sealed_api_key_still_accepts_legacy_plaintext() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.api_key", "oz-live-legacy-key").expect("seed");
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("legacy"),
+        Some("oz-live-legacy-key".to_string())
+    );
+}
