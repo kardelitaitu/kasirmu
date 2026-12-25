@@ -459,3 +459,86 @@ fn apply_pulled_page_validation_failure_quarantines_and_advances() {
     );
     assert!(events.is_empty());
 }
+
+// ── HTTP daemon harness (scripted transport seam) ────────────────
+//
+// Mirror of the pg_daemon harness: `run_tick` takes a
+// `transport_override`; production passes `None` and builds the real
+// HTTP transport from settings exactly as before, tests pass a
+// `SyncTransport::scripted` whose push/pull/snapshot answers are
+// scripted entries. Always-run: everything above the wire is daemon
+// logic; the wire itself stays pinned by the mock-server tests in
+// daemon_tests.rs and transport_tests.rs.
+
+fn http_harness_db(anchor: Option<&str>) -> DbConnection {
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+    if let Some(since) = anchor {
+        Store::new(&conn)
+            .set_sync_pull_state(Some(since), None)
+            .unwrap();
+    }
+    Arc::new(Mutex::new(conn))
+}
+
+fn enqueue_local(db: &DbConnection, id: &str) {
+    let mut item = OfflineQueueItem::new("settings.update", "{}");
+    item.id = id.into();
+    item.created_at = "2026-01-02T00:00:00.000Z".into();
+    let conn = db.try_lock().expect("seed lock");
+    Store::new(&conn)
+        .enqueue_offline_preserving_item(&item)
+        .unwrap();
+}
+
+async fn harness_status() -> Arc<RwLock<DaemonStatus>> {
+    Arc::new(RwLock::new(DaemonStatus::default()))
+}
+
+fn noop_sink() -> SettingsChangedSink {
+    Arc::new(|_: &SettingsUpdated| {})
+}
+
+#[tokio::test]
+async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![stock_adjustment("remote-1", 10, "default")],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.pushed_ids(), vec!["local-1".to_string()]);
+    assert_eq!(script.pull_calls(), vec![(None, None)]);
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.last_pulled, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "anchor advances to the pulled page watermark"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
