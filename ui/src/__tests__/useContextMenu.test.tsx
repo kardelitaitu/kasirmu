@@ -219,7 +219,7 @@ describe('useContextMenu', () => {
     // Attach the menuRef to a real element; a mousedown on document.body
     // lands outside it, so the outside-click listener closes the menu.
     const menuEl = document.createElement('div');
-    // @ts-expect-error — assigning a DOM element to the MutableRefObject
+    // Assign a DOM element to the mutable menu ref.
     result.current.menuRef.current = menuEl;
 
     act(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });
@@ -233,7 +233,7 @@ describe('useContextMenu', () => {
 
     // Attach the menuRef to a real element and click inside it.
     const menuEl = document.createElement('div');
-    // @ts-expect-error — assigning a DOM element to the MutableRefObject
+    // Assign a DOM element to the mutable menu ref.
     result.current.menuRef.current = menuEl;
 
     act(() => { menuEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); });

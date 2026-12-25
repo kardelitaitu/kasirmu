@@ -32,10 +32,10 @@ export interface AnalyticsCardFrameProps {
   last: boolean;
   /** Viewport anchor for the portaled menu (screen-computed from the trigger). */
   menuAnchor: { bottom: number; right: number } | null;
-  menuRef: RefObject<HTMLDivElement>;
+  menuRef: RefObject<HTMLDivElement | null>;
   /** Body scale + ref for the expanded-card smart scaling (screen-owned effect). */
   expandScale: number;
-  expandedBodyRef: RefObject<HTMLDivElement>;
+  expandedBodyRef: RefObject<HTMLDivElement | null>;
   /** Rendered first in the actions cluster (heatmap's CSV export). */
   exportSlot?: ReactNode;
   onDragStart: () => void;

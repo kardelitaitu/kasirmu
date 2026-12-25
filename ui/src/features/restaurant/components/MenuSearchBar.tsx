@@ -30,7 +30,7 @@ export interface MenuSearchBarProps {
   onChange: (query: string) => void;
   menuOpen: boolean;
   contextMenuOpenRef: React.MutableRefObject<boolean>;
-  popoverRef: React.RefObject<HTMLDivElement>;
+  popoverRef: React.RefObject<HTMLDivElement | null>;
 }
 
 export function MenuSearchBar({ value, onChange, menuOpen, contextMenuOpenRef, popoverRef }: MenuSearchBarProps) {

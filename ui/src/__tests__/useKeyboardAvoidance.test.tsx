@@ -7,7 +7,7 @@ import { useKeyboardAvoidance } from '@/hooks/useKeyboardAvoidance';
 
 function TestHarness({ options }: { options?: { selector?: string; scrollPadding?: number } }) {
   const { containerRef } = useKeyboardAvoidance(options);
-  return <div ref={containerRef as React.RefObject<HTMLDivElement>} data-testid="container" />;
+  return <div ref={containerRef as React.RefObject<HTMLDivElement | null>} data-testid="container" />;
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

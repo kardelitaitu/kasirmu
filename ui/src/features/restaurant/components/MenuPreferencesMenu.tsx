@@ -26,7 +26,7 @@ type SortMode = (typeof SORT_MODES)[number];
 export interface MenuPreferencesMenuProps {
   open: boolean;
   onOpenChange: Dispatch<SetStateAction<boolean>>;
-  dropdownRef: React.RefObject<HTMLDivElement>;
+  dropdownRef: React.RefObject<HTMLDivElement | null>;
   sortMode: SortMode;
   onSelectSort: (mode: SortMode) => void;
   cardSize: number;

@@ -273,7 +273,7 @@ const setup = (
     left: rect.left,
     top: rect.top,
   } as DOMRect);
-  const canvasRef: RefObject<HTMLDivElement> = opts.noCanvas
+  const canvasRef: RefObject<HTMLDivElement | null> = opts.noCanvas
     ? { current: null }
     : { current: canvas };
 

@@ -186,7 +186,10 @@ export default function LoyaltyTenderPanel({
                       <input
                         type="number"
                         className="payment-loyalty-input"
-                        value={pointsToRedeem}
+                        // Empty, not 0, at zero: clearing the field must stay
+                        // cleared so the next digits do not append to a
+                        // re-rendered 0 ("0250").
+                        value={pointsToRedeem === 0 ? '' : pointsToRedeem}
                         onChange={(e) => {
                           // Whole number only — ignore fractional in-progress input
                           // instead of silently truncating it via parseInt.

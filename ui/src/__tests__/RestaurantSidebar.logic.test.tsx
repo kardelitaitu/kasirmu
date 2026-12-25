@@ -70,7 +70,7 @@ interface HarnessProps {
   onRequestExit?: (() => void) | undefined;
   isManager?: boolean;
   onOpenChange?: (open: boolean) => void;
-  triggerRef?: React.RefObject<HTMLButtonElement>;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
 function Harness({ open = true, cartActions, onRequestExit, isManager, onOpenChange, triggerRef }: HarnessProps) {
@@ -454,7 +454,7 @@ describe('RestaurantSidebar — exit animation & focus lifecycle', () => {
     const triggerEl = document.createElement('button');
     triggerEl.id = 'side-trigger';
     document.body.appendChild(triggerEl);
-    const triggerRef = { current: triggerEl } as unknown as React.RefObject<HTMLButtonElement>;
+    const triggerRef = { current: triggerEl } as unknown as React.RefObject<HTMLButtonElement | null>;
     triggerEl.focus();
     const onOpenChange = vi.fn();
 

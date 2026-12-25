@@ -70,7 +70,7 @@ export interface TopologyNodeCardProps {
   renaming: boolean;
   renameDraft: string;
   l10n: Pick<ReactLocalization, 'getString'>;
-  renameInputRef: RefObject<HTMLInputElement>;
+  renameInputRef: RefObject<HTMLInputElement | null>;
   renameBaselineRef: { current: string | null };
   onSelect: (id: string) => void;
   onOpenNodeMenu: (e: React.MouseEvent, nodeId: string) => void;

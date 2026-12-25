@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, type JSX } from 'react';
 import { useLocalization, type ReactLocalization } from '@fluent/react';
 import Tooltip from '@/app/Tooltip';
 import { l10nErrorMessage } from '@/utils/app-error';

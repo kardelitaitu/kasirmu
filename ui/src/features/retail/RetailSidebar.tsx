@@ -53,8 +53,8 @@ export interface RetailSidebarActions {
 export interface RetailSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sidebarRef: RefObject<HTMLDivElement>;
-  triggerRef?: RefObject<HTMLButtonElement> | undefined;
+  sidebarRef: RefObject<HTMLDivElement | null>;
+  triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   actions?: RetailSidebarActions | undefined;
   /** Cashier identity for the header. Absent = no header block. */
   profile?: RetailSidebarProfile | undefined;

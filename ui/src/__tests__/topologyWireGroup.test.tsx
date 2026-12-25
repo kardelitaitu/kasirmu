@@ -41,12 +41,14 @@ function makeError(overrides: Partial<TopologyValidationError> = {}): TopologyVa
 // ── Test utilities ─────────────────────────────────────────────────────
 
 async function renderWithFluent(ui: React.ReactElement) {
-  const wrapped = withFluent(ui, sharedFtl, multiStoreFtl);
+  // Inside an <svg>: React 19 hoists a bare <title> to <head> as document
+  // metadata, so the wire tooltip only exists in SVG context (as in the app).
+  const wrapped = withFluent(<svg>{ui}</svg>, sharedFtl, multiStoreFtl);
   await renderInAct(wrapped);
 }
 
 async function renderWithFluentId(ui: React.ReactElement) {
-  const wrapped = withFluentLocale('id', ui, sharedIdFtl, multiStoreIdFtl);
+  const wrapped = withFluentLocale('id', <svg>{ui}</svg>, sharedIdFtl, multiStoreIdFtl);
   await renderInAct(wrapped);
 }
 
@@ -122,7 +124,7 @@ describe('TopologyWireGroup', () => {
       const hitbox = screen.getByRole('button', { name: /topology-wire-toggle-aria/ });
       expect(hitbox).toBeInTheDocument();
       expect(hitbox).toHaveAttribute('data-wire-id', 'wire-1');
-      expect(hitbox).toHaveAttribute('tabIndex', '0');
+      expect(hitbox).toHaveAttribute('tabindex', '0');
 
       // End dot - query by class (component only renders start dot)
       const endDots = group?.querySelectorAll('.wire-end-dot');
@@ -172,7 +174,7 @@ describe('TopologyWireGroup', () => {
       const marker = document.querySelector('.wire-validation-marker');
       expect(marker).toBeInTheDocument();
       expect(marker).toHaveAttribute('role', 'button');
-      expect(marker).toHaveAttribute('tabIndex', '0');
+      expect(marker).toHaveAttribute('tabindex', '0');
       expect(marker).toHaveAttribute('aria-label', 'topology-validation-warehouse-at-capacity');
 
       // Position at midpoint

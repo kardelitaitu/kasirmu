@@ -42,8 +42,8 @@ export interface UseKdsFilterNavOptions {
 export interface UseKdsFilterNavResult {
   /** Chip refs, index 0 = "All" then one per zone; written by KdsZoneChips. */
   zoneTabRefs: MutableRefObject<Array<HTMLButtonElement | null>>;
-  filterBtnRef: RefObject<HTMLButtonElement>;
-  filterPanelRef: RefObject<HTMLDivElement>;
+  filterBtnRef: RefObject<HTMLButtonElement | null>;
+  filterPanelRef: RefObject<HTMLDivElement | null>;
   handleZoneTablistKeyDown: (e: KeyboardEvent) => void;
   handleFilterPanelKeyDown: (e: KeyboardEvent) => void;
   handleFilterBtnKeyDown: (e: KeyboardEvent) => void;

@@ -234,7 +234,7 @@ describe('RetailFnBar', () => {
   });
 
   it('focuses SKU input ref when Focus SKU button is clicked', async () => {
-    const mockInput = { current: { focus: vi.fn() } } as unknown as React.RefObject<HTMLInputElement>;
+    const mockInput = { current: { focus: vi.fn() } } as unknown as React.RefObject<HTMLInputElement | null>;
     await renderWithFluent(<RetailFnBar {...defaultProps} skuInputRef={mockInput} />);
 
     await screen.getByText('Search').click();

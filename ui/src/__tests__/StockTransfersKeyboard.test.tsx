@@ -105,7 +105,9 @@ async function openDetailModal() {
 
   // fireEvent.click is safe for <td> with onClick (no label forwarding needed)
   fireEvent.click(screen.getByText('ST-001'));
-  // Modal renders sync after fireEvent.click (React 18 auto-batching)
+  // Wait for the detail fetch to land: the focus trap (Escape) only arms
+  // once loading clears, so pressing keys against the loading frame races it.
+  await screen.findByText('Widget');
 }
 
 async function openCreateModal() {

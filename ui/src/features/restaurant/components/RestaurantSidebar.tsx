@@ -102,11 +102,11 @@ function KeyboardGlyph() {
 export interface RestaurantSidebarProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sidebarRef: React.RefObject<HTMLDivElement>;
+  sidebarRef: React.RefObject<HTMLDivElement | null>;
   container?: HTMLElement | null | undefined;
   cartActions?: RestaurantSidebarActions | undefined;
   onRequestExit?: (() => void) | undefined;
-  triggerRef?: React.RefObject<HTMLButtonElement> | undefined;
+  triggerRef?: React.RefObject<HTMLButtonElement | null> | undefined;
   /** Cashier identity for the header. Absent = no header block. */
   profile?: RestaurantSidebarProfile | undefined;
   /**

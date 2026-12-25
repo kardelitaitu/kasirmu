@@ -55,7 +55,7 @@ export interface TopologyAddNodeDeps {
   /** Current nodes, for the collision-free spawn search. */
   nodes: TopologyNodeData[];
   /** Canvas element providing the clientWidth/Height the clamp needs. */
-  canvasRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Viewport pan / zoom, shared with every other canvas transform. */
   pan: { x: number; y: number };
   zoom: number;

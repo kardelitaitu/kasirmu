@@ -439,9 +439,9 @@ describe('LocationPicker', () => {
     // Selected location first, then the rest alphabetically:
     // [Store Front (selected), In Transit, Warehouse A]
     expect(options.map((o) => o.textContent)).toEqual([
-      'Store FrontStore',
-      'In TransitTransit',
-      'Warehouse AWarehouse',
+      'Store Front Store',
+      'In Transit Transit',
+      'Warehouse A Warehouse',
     ]);
   });
 

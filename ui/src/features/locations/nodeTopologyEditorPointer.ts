@@ -107,7 +107,7 @@ export interface TopologyPointerDeps {
   /** Whether the Pan tool is active — Space+drag parity without the modifier. */
   panToolActive: boolean;
   /** Canvas element providing the getBoundingClientRect origin for container-relative coords. */
-  canvasRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Raw cursor mirror, read by the drag feed and the connection preview. */
   mousePosRef: MutableRefObject<{ x: number; y: number }>;
   /** Marquee render-state mirror: a document-armed finalizer must never read a stale rect. */

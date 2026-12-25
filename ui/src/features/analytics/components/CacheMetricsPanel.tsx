@@ -13,8 +13,8 @@ export interface CacheMetricsPanelProps {
   open: boolean;
   onToggle: () => void;
   onClear: () => void;
-  chipRef: RefObject<HTMLButtonElement>;
-  popoverRef: RefObject<HTMLDivElement>;
+  chipRef: RefObject<HTMLButtonElement | null>;
+  popoverRef: RefObject<HTMLDivElement | null>;
 }
 
 export function CacheMetricsPanel({ open, onToggle, onClear, chipRef, popoverRef }: CacheMetricsPanelProps) {

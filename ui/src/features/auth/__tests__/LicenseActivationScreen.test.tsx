@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, createEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, createEvent } from '@testing-library/react';
 import LicenseActivationScreen from '../LicenseActivationScreen';
 import { activateLicense, getHardwareFingerprint, getMachineId } from '@/api/license';
 import { getVersion, getLocalIp, type VersionInfo } from '@/api/system';
@@ -177,6 +177,9 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
   }
 
   afterEach(() => {
+    // A pairing case that fails mid-fake-timers must not freeze the clock
+    // for every case after it.
+    vi.useRealTimers();
     fetchSpy.mockRestore();
   });
 
@@ -889,14 +892,14 @@ describe('LicenseActivationScreen - Exhaustive Suite', () => {
       fireEvent.click(pairTab);
 
       // Flush microtasks
-      await vi.runOnlyPendingTimersAsync();
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
 
       expect(startDevicePairing).toHaveBeenCalled();
       expect(screen.getByTestId('pairing-code-display')).toHaveTextContent('WXYZ - 7890');
       expect(screen.getByTestId('pairing-qr-code')).toBeInTheDocument();
 
-      // Advance 3s for poll interval
-      await vi.advanceTimersByTimeAsync(3000);
+      // Two poll ticks: pending, then the claim.
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
 
       expect(pollDevicePairing).toHaveBeenCalledWith('poll-license-123');
       expect(mockAddToast).toHaveBeenCalledWith({

@@ -28,7 +28,7 @@ import type { ContextMenuPoint } from './nodeTopologyEditorPointer';
 export interface TopologyEditorContextMenuDeps {
   /** Canvas element ref — supplies the rect that converts client px to
    *  container-relative menu coordinates. */
-  canvasRef: React.RefObject<HTMLDivElement>;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
   /** Right-click selects the object (unless Shift is held for additive). */
   selectOnly: (nodeId: string) => void;
   selectWire: (wireId: string) => void;

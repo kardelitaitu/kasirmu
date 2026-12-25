@@ -36,8 +36,8 @@ export interface KdsHeaderLeftProps {
   filterMode: 'all' | 'prepared';
   zones: string[];
   boardFiltered: boolean;
-  filterBtnRef: RefObject<HTMLButtonElement>;
-  filterPanelRef: RefObject<HTMLDivElement>;
+  filterBtnRef: RefObject<HTMLButtonElement | null>;
+  filterPanelRef: RefObject<HTMLDivElement | null>;
   showFilter: boolean;
   setCompletedFilter: (f: 'all' | 'dinein' | 'takeaway') => void;
   setFilterCats: Dispatch<SetStateAction<Set<string> | null>>;

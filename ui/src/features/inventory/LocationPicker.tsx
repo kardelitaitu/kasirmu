@@ -428,18 +428,18 @@ const LocationPicker = memo(function LocationPicker({
                     className={`location-picker-option ${loc.id === value ? 'location-picker-option--active' : ''} ${activeIndex === idx ? 'location-picker-option--highlighted' : ''}`}
                     onClick={() => handleSelect(loc)}
                   >
-                    <span className="location-picker-option-name">{loc.name}</span>
+                    <span className="location-picker-option-name">{loc.name}</span>{' '}
                     <span className="location-picker-option-meta">
                       {locationTypeLabel(l10n, loc.type)}
-                      {loc.is_primary && (
-                        <span className="location-picker-badge location-picker-badge--primary">
+                      {loc.is_primary && (<>
+                        {' '}<span className="location-picker-badge location-picker-badge--primary">
                           {requiredLocalized(l10n, 'loc-picker-badge-primary')}
-                        </span>
+                        </span></>
                       )}
-                      {loc.allow_negative_stock && (
-                        <span className="location-picker-badge location-picker-badge--neg">
+                      {loc.allow_negative_stock && (<>
+                        {' '}<span className="location-picker-badge location-picker-badge--neg">
                           {requiredLocalized(l10n, 'loc-picker-badge-neg-stock')}
-                        </span>
+                        </span></>
                       )}
                     </span>
                   </button>

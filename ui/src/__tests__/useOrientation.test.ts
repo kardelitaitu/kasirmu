@@ -42,7 +42,28 @@ let mockOrientation: MockOrientation;
 // Track event listeners added to window
 let windowListeners: Map<string, Set<EventListener>>;
 
+const originalMatchMedia = window.matchMedia;
+
 beforeEach(() => {
+  // jsdom >= 31 implements matchMedia against its own default viewport and
+  // ignores the innerWidth/innerHeight a test simulates, so answer the
+  // orientation queries from the simulated viewport (the shape test-setup
+  // stubs when matchMedia is absent entirely).
+  window.matchMedia = ((query: string) => ({
+    matches:
+      query === '(orientation: landscape)'
+        ? window.innerWidth > window.innerHeight
+        : query === '(orientation: portrait)'
+          ? window.innerHeight >= window.innerWidth
+          : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  })) as typeof window.matchMedia;
   mockOrientation = createMockOrientation();
   windowListeners = new Map();
 
@@ -77,6 +98,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  window.matchMedia = originalMatchMedia;
   vi.restoreAllMocks();
   windowListeners.clear();
 });

@@ -68,7 +68,7 @@ function defaultProps(overrides: Partial<{
   renaming: boolean;
   renameDraft: string;
   l10n: Pick<ReactLocalization, 'getString'>;
-  renameInputRef: React.RefObject<HTMLInputElement>;
+  renameInputRef: React.RefObject<HTMLInputElement | null>;
   renameBaselineRef: { current: string | null };
   onSelect: (id: string) => void;
   onOpenNodeMenu: (e: React.MouseEvent, nodeId: string) => void;
@@ -107,7 +107,7 @@ function defaultProps(overrides: Partial<{
     renaming: false,
     renameDraft: node.name,
     l10n: { getString: (id: string) => id } as Pick<ReactLocalization, 'getString'>,
-    renameInputRef: { current: null } as React.RefObject<HTMLInputElement>,
+    renameInputRef: { current: null } as React.RefObject<HTMLInputElement | null>,
     renameBaselineRef: { current: null },
     onSelect: vi.fn(),
     onOpenNodeMenu: vi.fn(),

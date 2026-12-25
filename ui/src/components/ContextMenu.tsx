@@ -30,7 +30,7 @@ export function ContextMenu({ menu, menuRef, onCopy, onPaste }: ContextMenuProps
 
   return (
     <div
-      ref={menuRef as React.RefObject<HTMLDivElement>}
+      ref={menuRef as React.RefObject<HTMLDivElement | null>}
       className="ctx-menu"
       style={{ left: menu.x, top: menu.y }}
       role="menu"

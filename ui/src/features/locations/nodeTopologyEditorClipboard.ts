@@ -39,7 +39,7 @@ export interface TopologyEditorClipboardDeps {
   pan: { x: number; y: number };
   zoom: number;
   /** Canvas element ref — supplies the client rect the clamp works against. */
-  canvasRef: RefObject<HTMLDivElement>;
+  canvasRef: RefObject<HTMLDivElement | null>;
   /** Shared creation-path gate (branch + warehouse tier cap); editor-owned
    *  because the other creation routes (add node, Alt+drag, commitDuplicate)
    *  call it too. */

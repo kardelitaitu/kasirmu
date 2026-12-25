@@ -168,7 +168,7 @@ export interface RoleAuthoringPanelProps {
    * so wrapping the component would buy nothing and make the prop invisible
    * in the signature.
    */
-  handleRef: RefObject<RoleAuthoringPanelHandle>;
+  handleRef: RefObject<RoleAuthoringPanelHandle | null>;
   /**
    * Fired after a role is created, edited or deleted, so the SHELL can reload
    * the role list it renders the "Roles" stat tile from. The panel keeps its

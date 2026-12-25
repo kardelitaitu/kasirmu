@@ -6,6 +6,8 @@
  * three-bar icon encoding the mode. Pure presentational — no editor state.
  */
 
+import type { JSX } from 'react';
+
 /** Alignment / distribution modes for the multi-select toolbar. */
 export type AlignMode = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom' | 'dist-h' | 'dist-v';
 

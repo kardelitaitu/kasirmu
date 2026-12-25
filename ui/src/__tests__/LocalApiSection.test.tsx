@@ -6,7 +6,7 @@
 // is covered by local_api_tests.rs.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LocalizationProvider } from '@fluent/react';
 import type { ReactNode, ReactElement } from 'react';
 import LocalApiSection from '@/features/settings/sections/LocalApiSection';
@@ -368,14 +368,17 @@ describe('LocalApiSection', () => {
     try {
       localApiMocks.getLocalApiStatusScoped.mockResolvedValue({ ...RUNNING, running: false, baseUrl: null });
       render(<Wrapper><LocalApiSection /></Wrapper>);
-      await vi.waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(1));
-      await vi.advanceTimersByTimeAsync(2000);
-      await vi.waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(2));
+      // act flushes the fetch resolution so the poll interval arms before
+      // the fake clock advances (React 19 does not flush it for us here).
+      await act(async () => {});
+      expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(2);
       // Converged to running → polling stops.
       localApiMocks.getLocalApiStatusScoped.mockResolvedValue(RUNNING);
-      await vi.advanceTimersByTimeAsync(2000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
-      await vi.advanceTimersByTimeAsync(6000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
       expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();

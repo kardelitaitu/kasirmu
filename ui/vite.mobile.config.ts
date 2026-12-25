@@ -119,12 +119,17 @@ export default defineConfig(({ command }) => ({
       output: {
         // PERF-05: isolate vendor libraries so they cache independently
         // of app code and stay out of the tablet entry bundle.
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-fluent': ['@fluent/bundle', '@fluent/react'],
-          'vendor-charts': ['recharts'],
-          'vendor-search': ['fuse.js'],
-          'vendor-window': ['react-window'],
+        // Vite 8 (Rolldown) dropped the object form of manualChunks; the
+        // function form matches the same vendor packages by path. Keep the
+        // two vite configs in step.
+        manualChunks(id: string) {
+          const path = id.replace(/\\/g, '/');
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(path)) return 'vendor-react';
+          if (/\/node_modules\/@fluent\/(bundle|react)\//.test(path)) return 'vendor-fluent';
+          if (/\/node_modules\/recharts\//.test(path)) return 'vendor-charts';
+          if (/\/node_modules\/fuse\.js\//.test(path)) return 'vendor-search';
+          if (/\/node_modules\/react-window\//.test(path)) return 'vendor-window';
+          return undefined;
         },
       },
     },

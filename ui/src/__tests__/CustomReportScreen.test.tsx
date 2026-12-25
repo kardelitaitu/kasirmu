@@ -31,7 +31,7 @@ vi.mock('@/api/locations', () => ({
 vi.mock('@fluent/react', () => ({
   Localized: ({ children, id }: { children: React.ReactNode; id: string }) => {
     if (React.isValidElement(children)) {
-      return <span data-testid={`localized-${id}`}>{children.props.children ?? children}</span>;
+      return <span data-testid={`localized-${id}`}>{(children.props as { children?: React.ReactNode }).children ?? children}</span>;
     }
     return <span data-testid={`localized-${id}`}>{children}</span>;
   },

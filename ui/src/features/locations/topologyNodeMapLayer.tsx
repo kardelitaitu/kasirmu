@@ -48,7 +48,7 @@ export interface TopologyNodeMapLayerProps {
   /** Node rename state (the rename hook's live values). */
   renamingNodeId: string | null;
   renameDraft: string;
-  renameInputRef: RefObject<HTMLInputElement>;
+  renameInputRef: RefObject<HTMLInputElement | null>;
   renameBaselineRef: { current: string | null };
   /** Only getString is needed (node card labels). */
   l10n: { getString: ReturnType<typeof useLocalization>['l10n']['getString'] };

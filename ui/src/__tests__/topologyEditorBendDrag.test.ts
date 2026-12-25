@@ -79,7 +79,7 @@ const setup = (
     left: rect.left,
     top: rect.top,
   } as DOMRect);
-  const canvasRef: RefObject<HTMLDivElement> = { current: canvas };
+  const canvasRef: RefObject<HTMLDivElement | null> = { current: canvas };
 
   const nodesRef: MutableRefObject<NodeGraph> = { current: seedNodes };
   const wiresRef: MutableRefObject<WireGraph> = { current: seedWires };

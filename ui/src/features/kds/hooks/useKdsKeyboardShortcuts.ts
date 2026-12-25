@@ -50,7 +50,7 @@ export interface UseKdsShortcutsOptions {
 
 export interface UseKdsShortcutsResult {
   /** The focusable board region; focused on mount so the shortcuts work immediately. */
-  kdsRef: RefObject<HTMLDivElement>;
+  kdsRef: RefObject<HTMLDivElement | null>;
 }
 
 export function useKdsShortcuts({

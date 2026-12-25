@@ -22,7 +22,7 @@ interface RetailHeaderProps {
   /** Toggles the left sidebar. When absent, no sidebar toggle button is rendered. */
   onToggleSidebar?: () => void;
   /** Ref to the toggle button so the sidebar can restore focus on close. */
-  sidebarToggleRef?: React.RefObject<HTMLButtonElement>;
+  sidebarToggleRef?: React.RefObject<HTMLButtonElement | null>;
 
   // ── Minimal-variant props ────────────
   /** Title displayed in place of the store name when variant is 'minimal'. */

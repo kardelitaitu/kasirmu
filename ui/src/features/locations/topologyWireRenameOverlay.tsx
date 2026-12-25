@@ -31,7 +31,7 @@ export interface TopologyWireRenameOverlayProps {
   wireRenameDraft: string;
   setWireRenameDraft: Dispatch<SetStateAction<string>>;
   /** Focus target the rename hook positions (autofocus effect). */
-  wireRenameInputRef: RefObject<HTMLInputElement>;
+  wireRenameInputRef: RefObject<HTMLInputElement | null>;
   /** Rename hook's commit (blur / Enter submit). */
   commitWireRename: (wireId: string, fromKeyboard?: boolean) => void;
   cancelWireRename: () => void;

@@ -536,29 +536,34 @@ function TopologyScreenContent({ initialBranchId, openCreateOnMount }: TopologyS
    *  branch instead of a ghost selector value over an empty graph. The
    *  hint is consumed once; afterwards the user's own selection wins. */
   useEffect(() => {
-    setSelectedBranchId((prev) => {
-      if (prev) {
-        if (lastBranchRef.current === null) lastBranchRef.current = prev;
-        return prev;
-      }
-      const deepLinkId = deepLinkBranchRef.current;
-      if (deepLinkId !== null && stores.some((s) => s.id === deepLinkId)) {
-        deepLinkBranchRef.current = null;
-        lastBranchRef.current = deepLinkId;
-        return deepLinkId;
-      }
-      if (deepLinkId !== null && storesResolvedRef.current) {
-        // Stale hint confirmed dead — drop it so a later store-list refresh
-        // cannot resurrect it over a healthy default.
-        deepLinkBranchRef.current = null;
-      }
-      const next = resolvedStoreId && stores.some((s) => s.id === resolvedStoreId)
-        ? resolvedStoreId
-        : stores[0]?.id ?? null;
-      if (next !== null) lastBranchRef.current = next;
-      return next;
-    });
-  }, [resolvedStoreId, stores]);
+    // Computed outside a state updater: consuming the one-shot hint and
+    // recording lastBranchRef are side effects, and React may invoke an
+    // updater more than once — the second invocation would see the hint
+    // already consumed and fall through to the wrong branch.
+    if (selectedBranchId) {
+      if (lastBranchRef.current === null) lastBranchRef.current = selectedBranchId;
+      return;
+    }
+    const deepLinkId = deepLinkBranchRef.current;
+    if (deepLinkId !== null && stores.some((s) => s.id === deepLinkId)) {
+      deepLinkBranchRef.current = null;
+      lastBranchRef.current = deepLinkId;
+      setSelectedBranchId(deepLinkId);
+      return;
+    }
+    if (deepLinkId !== null && storesResolvedRef.current) {
+      // Stale hint confirmed dead — drop it so a later store-list refresh
+      // cannot resurrect it over a healthy default.
+      deepLinkBranchRef.current = null;
+    }
+    const next = resolvedStoreId && stores.some((s) => s.id === resolvedStoreId)
+      ? resolvedStoreId
+      : stores[0]?.id ?? null;
+    if (next !== null) {
+      lastBranchRef.current = next;
+      setSelectedBranchId(next);
+    }
+  }, [resolvedStoreId, stores, selectedBranchId]);
 
   /** §15 creation hand-off: arrive with the Add Branch form armed. Deep-link
    *  only — a user who manually navigates to the section must not find the

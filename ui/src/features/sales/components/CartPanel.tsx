@@ -186,7 +186,7 @@ function TableChairIcon() {
 export interface CartPanelProps {
   hidden?: boolean;
   startResize: (e: React.MouseEvent | React.TouchEvent | React.PointerEvent) => void;
-  cartPanelRef: React.RefObject<HTMLElement>;
+  cartPanelRef: React.RefObject<HTMLElement | null>;
   cartWidth: number;
   handleCartPanelKeyDown: (e: React.KeyboardEvent<HTMLElement>) => void;
   cartSwipe: { onTouchStart: (e: React.TouchEvent) => void; onTouchEnd: (e: React.TouchEvent) => void };

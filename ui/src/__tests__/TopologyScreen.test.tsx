@@ -466,6 +466,9 @@ describe('TopologyScreen', () => {
     await waitFor(() =>
       expect(capturedEditorProps.workspaceInstances).toHaveLength(expectedInstanceCount),
     );
+    // The store list resolves on its own fetch; branch-scoped chrome
+    // (Compare, the selector) only renders once a branch is selected.
+    await waitFor(() => expect(capturedEditorProps.branchId).not.toBe('unassigned'));
   };
 
   // ── Tablet withdrawal (plan-tablet-homescreen-settings.md §5.1) ──
@@ -1826,7 +1829,7 @@ describe('TopologyScreen', () => {
       { id: 'store-target', name: 'Deep Linked', is_primary: false, address: '', tax_id: '', currency: 'USD', timezone: 'UTC', created_at: '', updated_at: '' },
     ]);
     render(<TopologyScreen initialBranchId="store-target" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-target'));
 
     // The selected branch is only observable through the editor's key
     // (branchId) and the seeds: both must reflect the deep-linked branch.
@@ -1842,9 +1845,7 @@ describe('TopologyScreen', () => {
     // fetches: the location may have been deleted in between. A stale
     // hint must not strand an unowned canvas with a ghost selector value.
     render(<TopologyScreen initialBranchId="store-deleted" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
-
-    expect(capturedEditorProps.branchId).toBe('store-1');
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-1'));
     expect(capturedEditorProps.branchLocations).toEqual([
       { id: 'store-1', name: 'Main Street' },
     ]);
@@ -1862,8 +1863,7 @@ describe('TopologyScreen', () => {
       .mockResolvedValueOnce(loadedInstances)
       .mockResolvedValueOnce([]);
     render(<TopologyScreen initialBranchId="store-target" />);
-    await waitFor(() => expect(capturedEditorProps.onSave).toBeDefined());
-    expect(capturedEditorProps.branchId).toBe('store-target');
+    await waitFor(() => expect(capturedEditorProps.branchId).toBe('store-target'));
 
     act(() => { capturedBranchOnChange?.('store-1'); });
     await waitFor(() => expect(mockListWorkspacesScoped).toHaveBeenCalledTimes(2));

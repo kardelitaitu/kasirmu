@@ -82,7 +82,7 @@ For comprehensive local validation that mirrors the entire CI matrix (not just t
 - **Domain types and money**: `kasirmu-core` (Rust library, no I/O).
 - **Database**: SQLite via `rusqlite`, all writes in transactions.
 - **Hardware**: `kasirmu-hal` (drivers behind `async` traits, mandatory mocks).
-- **UI**: Tauri v2 + React 18 + TypeScript, strict, accessible, localized.
+- **UI**: Tauri v2 + React 19 + TypeScript, strict, accessible, localized.
 - **IPC**: Rust commands in `apps/desktop-tauri/src/commands/`, front-end wrappers in `ui/src/api/` (per-domain files).
 - **Scripting**: `mlua` runtime in `kasirmu-lua` for runtime business rules.
 - **Payment**: PCI-aware, swappable processors in `kasirmu-payment`.
