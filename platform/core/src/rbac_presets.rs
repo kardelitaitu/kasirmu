@@ -174,6 +174,19 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
             permissions::SALES_VIEW,
             permissions::SALES_DISCOUNT,
             permissions::SALES_SPLIT,
+            // G1#9C-A (Phase 0 ruling, 2026-12-25) — TEMPORARY grant.
+            // Bundle expansion prices each component below its catalog
+            // price, and the add-line guard (0630cd906) demands
+            // SALES_OVERRIDE_PRICE for any off-catalog price, so without
+            // this grant an ordinary cashier cannot sell a bundle at all.
+            // REVOKE when the dedicated bundle command (9C-B, post-freeze)
+            // lands and prices bundles server-side: remove this line and
+            // flip the Staff pins in rbac_preset_tests.rs /
+            // pos_tests.rs back to denials in the same change. Until
+            // then Staff can also override a line price by hand — that
+            // wider surface is the accepted cost of 9C-A, not a reason
+            // to keep the grant past 9C-B.
+            permissions::SALES_OVERRIDE_PRICE,
             permissions::PAYMENTS_CASH,
             permissions::PAYMENTS_CARD,
             permissions::PAYMENTS_SETTLE,

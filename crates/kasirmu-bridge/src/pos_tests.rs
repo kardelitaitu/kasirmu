@@ -3438,22 +3438,42 @@ fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     }
 }
 
-/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: `add_line` took the client's price under
-/// `SALES_PROCESS` alone while `override_line_price` demands `SALES_OVERRIDE_PRICE`.
-/// Nothing downstream re-checks the catalog, so a cashier could sell any item for one
-/// minor unit. A line at the catalog price stays untouched; a line below it needs the
-/// same privilege the edit path asks for.
+/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01 + G1#9C-A: `add_line` demands
+/// `SALES_OVERRIDE_PRICE` for any price that differs from the catalog
+/// (0630cd906) — but bundle expansion prices each component below its
+/// catalog price, so without the privilege an ordinary cashier could not
+/// sell a bundle at all. Phase 0 ruling 9C (2026-12-25), step A: the Staff
+/// preset holds `SALES_OVERRIDE_PRICE` by default until the dedicated
+/// bundle command (9C-B, post-freeze) prices bundles server-side, at which
+/// point the grant is revoked and this test flips back to a Staff denial.
+/// The guard itself stays pinned below via a role that lacks the privilege.
 #[tokio::test]
-async fn staff_cannot_add_a_line_below_the_catalog_price() {
+async fn staff_can_add_a_bundle_component_below_the_catalog_price() {
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
-    conn.execute(
+    conn.execute_batch(
         "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
-         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
-        [],
+         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-lite-belt', 'Lite', 'Sales only, no price override', '[\"sales:process\",\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-lite-belt', 'lite', 'hash', 'Lite', 'role-lite-belt', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
     )
     .unwrap();
     let bridge = scoped_bridge(conn, "tok-belt", "user-staff-belt", "role-staff", "s-belt");
+    bridge.sessions().write().unwrap().insert(
+        "tok-lite-belt".into(),
+        SessionContext::new(
+            "user-lite-belt".into(),
+            "role-lite-belt".into(),
+            "terminal-1".into(),
+            "s-belt".into(),
+            "instance-1".into(),
+            DEFAULT_TEST_TYPE_KEY.into(),
+            None,
+            0,
+        ),
+    );
     {
         let store_conn = bridge.db_manager().open_store("s-belt").unwrap();
         let db = store_conn.lock().unwrap();
@@ -3498,12 +3518,43 @@ async fn staff_cannot_add_a_line_below_the_catalog_price() {
     .await
     .expect("a catalog-price add needs no override privilege");
 
-    // One minor unit is a price override in disguise.
-    let err = add_line_scoped(
+    // A bundle component: the bundle price is spread across its items, so
+    // this line lands below the 1000 catalog price. Under 9C-A the Staff
+    // preset holds SALES_OVERRIDE_PRICE, so the cashier can sell it.
+    add_line_scoped(
         &bridge.ctx(),
         "tok-belt",
         AddLineArgs {
             cart_id: started.cart_id,
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 750,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect("Staff must sell a below-catalog bundle component under G1#9C-A");
+
+    // The 0630cd906 guard itself is unchanged: a role WITHOUT
+    // SALES_OVERRIDE_PRICE is still refused a below-catalog add, so the
+    // grant above — not a weakened guard — is what lets Staff through.
+    let lite_started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok-lite-belt",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok-lite-belt",
+        AddLineArgs {
+            cart_id: lite_started.cart_id,
             sku: Sku::new("BELT-1"),
             qty: 1,
             unit_price_minor: 1,
