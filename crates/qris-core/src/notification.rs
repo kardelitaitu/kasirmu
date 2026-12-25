@@ -438,7 +438,17 @@ pub enum MatchResult {
     Duplicate,
     /// Notification timestamp is older than the permissible checkout TTL.
     Expired,
+    /// Notification timestamp is in the future beyond tolerated clock
+    /// skew; it must not confirm a sale yet and is not recorded, so it
+    /// can still match once its time arrives.
+    NotYetValid,
 }
+
+/// How far a notification timestamp may lie ahead of the POS clock before
+/// it is treated as not yet valid. Android `postTime` and the POS clock
+/// are the same device in the real listener path, so this only absorbs
+/// small clock adjustments.
+const MAX_FUTURE_SKEW_MS: u64 = 120_000;
 
 /// In-memory LRU deduplication cache and payment matcher.
 #[derive(Debug, Clone)]
@@ -464,12 +474,25 @@ impl QrisMatchEngine {
         }
     }
 
-    /// Compute cryptographic fingerprint for a notification.
+    /// Compute fingerprint for a notification.
+    ///
+    /// Includes sender and normalized raw text, not just package, amount
+    /// and timestamp: two distinct payments of the same amount in the
+    /// same millisecond (different sender) must not dedupe into one,
+    /// while the identical notification re-delivered by the OS must.
     pub fn compute_hash(notif: &BankNotification) -> u64 {
         let mut hasher = DefaultHasher::new();
         notif.package_name.hash(&mut hasher);
         notif.amount_minor.hash(&mut hasher);
         notif.timestamp_ms.hash(&mut hasher);
+        notif.sender_name.hash(&mut hasher);
+        let normalized: String = notif
+            .raw_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        normalized.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -481,6 +504,9 @@ impl QrisMatchEngine {
 
     /// Record a processed notification in the deduplication cache.
     pub fn record(&mut self, notif: &BankNotification) {
+        if self.max_history == 0 {
+            return;
+        }
         let h = Self::compute_hash(notif);
         if self.recent_hashes.contains(&h) {
             return;
@@ -510,19 +536,30 @@ impl QrisMatchEngine {
             return MatchResult::Duplicate;
         }
 
-        // 2. TTL expiration check
+        // 2. Future timestamps beyond clock skew never confirm a sale
+        //    and are not recorded, so they can match when due.
+        if notif.timestamp_ms > current_time_ms.saturating_add(MAX_FUTURE_SKEW_MS) {
+            return MatchResult::NotYetValid;
+        }
+
+        // 3. TTL expiration check
         if current_time_ms > notif.timestamp_ms && current_time_ms - notif.timestamp_ms > max_age_ms
         {
             return MatchResult::Expired;
         }
 
-        // 3. Exact match
+        // A zero/negative sale total is not a payable amount.
+        if target_amount_minor <= 0 {
+            return MatchResult::Mismatch;
+        }
+
+        // 4. Exact match
         if notif.amount_minor == target_amount_minor {
             self.record(notif);
             return MatchResult::Exact;
         }
 
-        // 4. Unique code (*kode unik*) match
+        // 5. Unique code (*kode unik*) match
         if let Some(max_offset) = self.unique_code_max
             && notif.amount_minor > target_amount_minor
         {

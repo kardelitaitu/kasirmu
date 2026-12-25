@@ -469,3 +469,92 @@ fn test_amount_fractional_rupiah_never_inflates() {
     assert_eq!(extract_amount("Pembayaran Rp 50.00.000 diterima"), None);
     assert_eq!(extract_amount("Pembayaran Rp 5.0000 diterima"), None);
 }
+
+#[test]
+fn test_match_engine_future_timestamp_not_yet_valid() {
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let base_time = 1726400000000u64;
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time + 3_600_000, // one hour in the future
+    )
+    .unwrap();
+    // A future-dated notification must not confirm a sale now, and must
+    // not be recorded as processed either.
+    assert_eq!(
+        engine.matches(50_000, &notif, 600_000, base_time),
+        MatchResult::NotYetValid
+    );
+    assert!(!engine.is_duplicate(&notif));
+    // Small clock skew is tolerated.
+    let skewed = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time + 30_000,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &skewed, 600_000, base_time),
+        MatchResult::Exact
+    );
+}
+
+#[test]
+fn test_match_engine_dedupe_distinguishes_distinct_payments() {
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let base_time = 1726400000000u64;
+    // Two distinct payments: same package, amount and millisecond, but
+    // different sender/text. The second must not read as a duplicate.
+    let first = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time,
+    )
+    .unwrap();
+    let second = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari SITI",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &first, 600_000, base_time + 1_000),
+        MatchResult::Exact
+    );
+    assert_eq!(
+        engine.matches(50_000, &second, 600_000, base_time + 2_000),
+        MatchResult::Exact
+    );
+    // The identical notification re-delivered is still a duplicate.
+    assert_eq!(
+        engine.matches(50_000, &first, 600_000, base_time + 3_000),
+        MatchResult::Duplicate
+    );
+}
+
+#[test]
+fn test_match_engine_zero_history_and_zero_target() {
+    let base_time = 1726400000000u64;
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time,
+    )
+    .unwrap();
+    // Zero history stores nothing (and must not grow unboundedly).
+    let mut engine = QrisMatchEngine::new(0, Some(99));
+    engine.record(&notif);
+    assert!(!engine.is_duplicate(&notif));
+    // A zero/negative sale total never matches.
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    assert_eq!(
+        engine.matches(0, &notif, 600_000, base_time + 1_000),
+        MatchResult::Mismatch
+    );
+}
