@@ -3580,7 +3580,6 @@ version = "0.0.43"
 dependencies = [
  "anyhow",
  "foundation",
- "hmac 0.12.1",
  "kasirmu-core",
  "serde",
  "serde_json",

@@ -2,13 +2,13 @@
 last audited 25-07-26 by RSA-Agent (desktop-client slice A: lan_server deep read; DC-1 FIXED 25-07-26; DC-1 FULL FIX 30-08-26)
 crate: kasirmu-lan | status: SAFE | lint: CLEAN
 findings: DC-1 FIXED (mitigation) — the PSK handshake compare is now constant-time (psk_matches hashes both inputs with HMAC-SHA256 and compares digests via verify_slice; string == short-circuited on the first differing byte). Threat-model note added to the helper doc: the PSK still travels in cleartext in the hello JSON, so this handshake remains LAN discovery-filtering, not transport security. DC-1 FULL FIX 30-08-26 — noise-psk-v1 transport implemented: Noise_XXpsk3_25519_ChaChaPoly_SHA256 via `snow`, PSK mixed into message 3 so it never crosses the wire; first-byte transport selection (0x01 noise / '{' legacy) keeps old KDS clients working; static key derived deterministically from the PSK (domain-separated SHA-256). 5 new tests: handshake+encrypted-event roundtrip, wrong-PSK drop, unknown-selector drop, legacy hello accept, legacy hello reject. DC-2 FIXED — per-peer offline buffer pushes now route through buffer_event_for_peer with a drop-oldest cap of 1,024 events/peer (2 new tests: cap + per-peer isolation; 27 lan_server tests pass). DEVICE-KEYED REPLAY 13-09-26 (agent 5) — the offline buffer moved into the `replay` module and is now keyed by the hello/discover `device_id` when the peer presents one: a reconnecting tablet dials from a NEW ephemeral port, so address keying could never find its queue in production (stamped by agent 4's live validation); device-less peers keep `peer_addr` keying. The drain moved from the accept loop into `handle_peer` phase 2 (the device_id is only known after the handshake), replay still obeys the station filter, and retention is bounded twice (1,024/queue + 8,192 total, drop-oldest, tracing::warn!). Wire format untouched. Otherwise solid: handshake inside the spawned task (accept-loop DoS-safe), bounded broadcast with lagged-peer handling, safe 127.0.0.1 default with PSK required for external bind, heartbeat/replay design documented
-next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/A
+G2 LAN HARDENING 25-12-26 — legacy-psk-v1 cleartext hello REMOVED (in-tree client speaks noise-psk-v1; '{' selector refused even with correct PSK, psk_matches/HelloMsg/hmac dep deleted) and uplink identity binding added: dispatch_uplink in peer.rs binds claimed terminal_id/device_id/requester_terminal_id/origin_terminal_id/bumped_by (+ CRDT batch-item origins) to the device_id bound at discover, fail-closed for unbound peers; trusted-shop PSK boundary declared in peer.rs/lib.rs docs. Desktop discovery payload still advertises legacy-psk-v1 (apps/desktop-tauri setup_lan.rs) — follow-up outside this slice. | perf: N/A
 */
 //! Headless LAN event transport for kasir.mu, extracted from
 //! `apps/desktop-tauri/src/lan_server.rs` (Agent 1, Phase 1.1).
 //!
-//! Owns the TCP listener, the per-peer offline buffers and both PSK
-//! transports; it has no dependency on Tauri, windowing or any GUI
+//! Owns the TCP listener, the per-peer offline buffers and the PSK
+//! transport; it has no dependency on Tauri, windowing or any GUI
 //! crate, so a headless binary can drive it directly.
 //!
 //! # Wiring status: implemented and wired — the desktop serves it, the tablet dials it
@@ -69,13 +69,13 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! - Broadcasts tagged [`kds_sync::KdsSyncEvent`] lines (`kds.order_placed`,
 //!   `kds.line_item_bumped`, `kds.order_ready`, `kds.order_recalled`) with
 //!   station-scoped delivery: peers subscribe via `station_ids` on their
-//!   hello/discover line; peers with no or empty `station_ids` (Expo and
+//!   discover line; peers with no or empty `station_ids` (Expo and
 //!   all legacy clients) keep receiving everything.
 //! - Sends a `{"type":"ping"}` heartbeat every 5 seconds to detect
 //!   silent disconnections.
 //! - When a TCP write fails, buffers the undelivered event in an
 //!   in-memory queue keyed by replay identity: the peer's `device_id`
-//!   when its hello/discover presented one (a reconnecting tablet dials
+//!   when its discover presented one (a reconnecting tablet dials
 //!   from a new ephemeral port, so device keying is what makes replay
 //!   reachable in production), else its TCP address (legacy peers).
 //! - When a peer reconnects, automatically flushes the queues its
@@ -99,19 +99,34 @@ next: deprecate legacy-psk-v1 once all KDS clients speak noise-psk-v1 | perf: N/
 //! # Transports
 //!
 //! When a PSK is configured (external bind), the first stream byte
-//! selects the transport:
+//! must be `0x01` — **noise-psk-v1**: a
+//! `Noise_XXpsk3_25519_ChaChaPoly_SHA256` handshake in which the PSK
+//! is mixed into message 3 and never crosses the wire; a peer without
+//! the correct PSK cannot complete the handshake. Every message —
+//! handshake and transport — is framed as a 4-byte big-endian length
+//! followed by the payload; in transport mode each frame carries
+//! exactly one JSON event (the frame boundary replaces the newline),
+//! including discovery requests/responses and heartbeats.
 //!
-//! - `'{'` — **legacy-psk-v1**: the original cleartext JSON hello
-//!   (`{"op":"hello","psk":"..."}`). Deprecated: the PSK travels in
-//!   cleartext, so the handshake is LAN discovery-filtering only.
-//! - `0x01` — **noise-psk-v1**: a `Noise_XXpsk3_25519_ChaChaPoly_SHA256`
-//!   handshake in which the PSK is mixed into message 3 and never
-//!   crosses the wire; a peer without the correct PSK cannot complete
-//!   the handshake (the real DC-1 fix). Every message — handshake and
-//!   transport — is framed as a 4-byte big-endian length followed by the
-//!   payload; in transport mode each frame carries exactly one JSON
-//!   event (the frame boundary replaces the newline), including
-//!   discovery requests/responses and heartbeats.
+//! The legacy-psk-v1 cleartext hello (`{"op":"hello","psk":"..."}`,
+//! first byte `'{'`) was removed in G2 (2026-12-25): it put the shop
+//! PSK on the wire in cleartext for any LAN observer to harvest, and
+//! the in-tree client already speaks noise-psk-v1. A `'{'` selector
+//! is now refused even with the correct PSK. Loopback binds without
+//! a PSK keep plain newline-delimited JSON (no secret to protect).
+//!
+//! # Trusted-shop boundary
+//!
+//! The PSK is a *trusted-shop* boundary, not per-terminal
+//! authentication: holding it proves shop membership, nothing more.
+//! Within that boundary, the `device_id` a peer presents on its
+//! `discover` line binds the connection's terminal identity, and
+//! uplink events may claim only that identity (`terminal_id`,
+//! `requester_terminal_id`, `origin_terminal_id`, `bumped_by`, CRDT
+//! batch-item origins) — one terminal cannot release another's table
+//! lease or drive KDS/CRDT events as another terminal. A peer that
+//! bound no identity may make no identity claim. See
+//! `peer::dispatch_uplink` for the exact rule.
 //!
 //! The reference client sequence lives in `lib_tests.rs`.
 //!
@@ -280,11 +295,10 @@ pub struct LanEventForwarder {
     /// TCP bind address (e.g. `"127.0.0.1:9180"` or `"0.0.0.0:9180"`).
     bind_addr: String,
     /// Optional pre-shared key for external bind mode.
-    /// When `Some`, peers must authenticate on connect — either the
-    /// legacy `{"op":"hello","psk":"<value>"}` JSON hello or the
-    /// noise-psk-v1 handshake (first byte `0x01`) — or the connection
-    /// is dropped. The noise handshake is preferred: the PSK never
-    /// crosses the wire.
+    /// When `Some`, peers must authenticate on connect via the
+    /// noise-psk-v1 handshake (first byte `0x01`) or the connection
+    /// is dropped; the legacy cleartext JSON hello is refused (G2).
+    /// The PSK never crosses the wire.
     psk: Option<Arc<String>>,
     /// Discovery payload returned when a peer sends `{"op":"discover"}`.
     /// Set at construction time; `None` disables discovery responses.
@@ -401,7 +415,7 @@ impl LanEventForwarder {
     /// 1. Optionally performs a PSK handshake (for external bind)
     /// 2. Negotiates the peer's subscription and replays the buffered
     ///    events its replay identity owns — the `device_id` queue (when
-    ///    the hello/discover carried one) plus any queue parked at the
+    ///    the discover carried one) plus any queue parked at the
     ///    exact peer address — before streaming goes live
     /// 3. Subscribes to the broadcast channel
     /// 4. Sends heartbeat pings every 5s
@@ -459,7 +473,7 @@ impl LanEventForwarder {
                     };
 
                     // Replay-buffer draining happens inside `handle_peer`
-                    // once the hello/discover line has revealed the
+                    // once the discover line has revealed the
                     // peer's `device_id` (the accept loop knows only the
                     // ephemeral address, which a reconnecting tablet
                     // never presents twice).
@@ -551,10 +565,10 @@ pub struct KdsDiscoverResponse {
     pub devices: Vec<kasirmu_core::kds::KdsDevice>,
     /// Application version.
     pub version: String,
-    /// LAN transports this POS accepts, in preference order:
-    /// `"noise-psk-v1"` (encrypted, PSK never crosses the wire) then
-    /// `"legacy-psk-v1"` (cleartext JSON hello, deprecated for external
-    /// binds). Clients should use the first transport they support.
+    /// LAN transports this POS accepts, in preference order. Since G2
+    /// that is only `"noise-psk-v1"` (encrypted, PSK never crosses the
+    /// wire); the legacy cleartext hello is refused. Clients should
+    /// use the first transport they support.
     pub transports: Vec<String>,
     /// Reconnect reconciliation (kds-sync): the live active-queue
     /// snapshot, present only when the peer's discovery request opted

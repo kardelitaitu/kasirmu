@@ -350,29 +350,6 @@ fn kds_sync_handler_forwards_tagged_json() {
 // extended (serde-default) structs.
 
 #[test]
-fn old_schema_hello_still_deserializes() {
-    #[derive(Deserialize)]
-    struct OldHelloProbe {
-        op: String,
-        psk: String,
-        #[serde(default)]
-        station_ids: Vec<String>,
-        #[serde(default)]
-        device_id: Option<String>,
-    }
-    // Verbatim pre-kds-sync hello line (HelloMsg in peer.rs gains exactly
-    // these two defaulted fields).
-    let line = r#"{"op":"hello","psk":"s3cret"}"#;
-    let probe: OldHelloProbe = serde_json::from_str(line).unwrap();
-    assert_eq!(probe.op, "hello");
-    assert_eq!(probe.psk, "s3cret");
-    assert!(probe.station_ids.is_empty());
-    assert!(probe.device_id.is_none());
-    // The defaulted fields must not disturb subscription derivation.
-    assert!(subscription_from_wire(probe.station_ids, probe.device_id).is_none());
-}
-
-#[test]
 fn old_schema_discover_still_deserializes() {
     #[derive(Deserialize)]
     struct OldDiscoverProbe {
@@ -429,7 +406,7 @@ fn new_discovery_response_roundtrips_with_active_queue() {
         restaurant_pos_id: "pos-1".into(),
         devices: vec![],
         version: "0.0.37".into(),
-        transports: vec!["noise-psk-v1".into(), "legacy-psk-v1".into()],
+        transports: vec!["noise-psk-v1".into()],
         active_queue: Some(snapshot),
         table_states: None,
         active_leases: None,

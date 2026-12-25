@@ -27,11 +27,12 @@
 //!
 //! # Wire compatibility (old peers must not break)
 //!
-//! - New request fields on the existing `hello`/`discover` messages are
-//!   `#[serde(default)]`: a legacy `{"op":"hello","psk":"…"}` or
-//!   `{"op":"discover"}` parses unchanged and yields no subscription, no
-//!   queue request, and therefore byte-identical responses and full event
-//!   traffic — exactly the pre-kds-sync behaviour.
+//! - New request fields on the existing `discover` message are
+//!   `#[serde(default)]`: a legacy `{"op":"discover"}` parses unchanged
+//!   and yields no subscription, no queue request, and therefore
+//!   byte-identical responses and full event traffic — exactly the
+//!   pre-kds-sync behaviour. (The legacy cleartext hello was removed
+//!   in G2; PSK peers authenticate via noise-psk-v1.)
 //! - `KdsSyncEvent` is a *new* `"type"` namespace (`kds.*`); legacy
 //!   `sale.completed` / `order.course_fired` lines never carry station
 //!   scope and are delivered to every peer as before.
@@ -259,9 +260,11 @@ impl EventHandler<KdsSyncEvent> for KdsSyncHandler {
 
 /// Per-peer delivery subscription negotiated at connect time.
 ///
-/// Built from the optional serde-default fields on the `hello` (PSK mode)
-/// or `discover` (discovery enabled) message. A peer that never supplies
-/// either field is `None` and receives all traffic — the legacy behaviour.
+/// Built from the optional serde-default fields on the `discover`
+/// message. A peer that never supplies either field is `None` and
+/// receives all traffic — the legacy behaviour. `device_id` doubles
+/// as the identity uplink dispatch binds claimed terminal ids to
+/// (see `crate::peer::dispatch_uplink`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PeerSubscription {
     /// Stable KDS device ID: the offline-replay buffer's identity for
@@ -285,7 +288,7 @@ impl PeerSubscription {
 }
 
 /// Build a subscription from wire fields, or `None` when the peer
-/// supplied neither — i.e. a pure legacy hello/discover that must keep
+/// supplied neither — i.e. a pure legacy discover that must keep
 /// the pre-kds-sync see-everything behaviour.
 /// Merge a later `discover` refinement into the subscription a peer already had.
 ///

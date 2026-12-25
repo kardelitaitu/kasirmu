@@ -17,63 +17,116 @@
 
 use super::*;
 
-// ── Peer wire types + PSK compare (DC-1) ────────────────────────────
+// ── Uplink identity binding (G2) ────────────────────────────────────
 
-/// Constant-time equality for PSK comparison (DC-1 fix).
+/// Top-level fields by which an uplink event claims a terminal identity.
 ///
-/// Both inputs are hashed with HMAC-SHA256 under a fixed local key and the
-/// digests are compared with `verify_slice` (constant-time). String `==`
-/// short-circuits on the first differing byte, leaking the matching-prefix
-/// length of the secret through response timing. Length differences are
-/// also absorbed because both sides collapse to equal-length digests.
+/// `terminal_id` (table lock acquire/release), `requester_terminal_id`
+/// (table claim), `origin_terminal_id` (CRDT delta broadcast),
+/// `bumped_by` (KDS bump/ready — in-tree senders stamp their terminal
+/// id there) and a bare `device_id`. CRDT batch items carry their own
+/// `origin_terminal_id`, checked separately in [`uplink_identity_claims`].
+const IDENTITY_CLAIM_FIELDS: [&str; 5] = [
+    "terminal_id",
+    "device_id",
+    "requester_terminal_id",
+    "origin_terminal_id",
+    "bumped_by",
+];
+
+/// Collect the terminal identities one uplink line claims.
 ///
-/// # Threat-model note (DC-1)
-///
-/// The PSK still travels **in cleartext** inside the hello JSON, so a LAN
-/// observer who sees the first connect learns the key — this handshake is
-/// LAN discovery-filtering, not transport security. Upgrading to TLS (or a
-/// noise-PSK handshake where the key never crosses the wire) is the real
-/// fix and is tracked as future work.
-fn psk_matches(provided: &str, expected: &str) -> bool {
-    use hmac::{Hmac, Mac};
-    type HmacSha256 = Hmac<sha2::Sha256>;
-    let mut mac_provided = HmacSha256::new_from_slice(b"kasirmu-lan-psk-compare")
-        // INVARIANT: HMAC accepts keys of any length (RFC 2104), so a fixed
-        // literal domain-separation key cannot fail.
-        .expect("fixed key length is valid");
-    mac_provided.update(provided.as_bytes());
-    let mut mac_expected = HmacSha256::new_from_slice(b"kasirmu-lan-psk-compare")
-        // INVARIANT: HMAC accepts keys of any length (RFC 2104), so a fixed
-        // literal domain-separation key cannot fail.
-        .expect("fixed key length is valid");
-    mac_expected.update(expected.as_bytes());
-    mac_provided
-        .verify_slice(&mac_expected.finalize().into_bytes())
-        .is_ok()
+/// `Err(())` when the line is not a JSON object or a claim field holds
+/// a non-string value — both are malformed uplinks, dropped rather
+/// than handed to a handler that would parse them leniently. Absent,
+/// `null` and empty-string claims claim nothing.
+fn uplink_identity_claims(line: &str) -> Result<Vec<String>, ()> {
+    fn push_claim(claims: &mut Vec<String>, value: Option<&serde_json::Value>) -> Result<(), ()> {
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(()),
+            Some(serde_json::Value::String(id)) if id.is_empty() => Ok(()),
+            Some(serde_json::Value::String(id)) => {
+                claims.push(id.clone());
+                Ok(())
+            }
+            Some(_) => Err(()),
+        }
+    }
+    let value: serde_json::Value = serde_json::from_str(line).map_err(|_| ())?;
+    let obj = value.as_object().ok_or(())?;
+    let mut claims = Vec::new();
+    for field in IDENTITY_CLAIM_FIELDS {
+        push_claim(&mut claims, obj.get(field))?;
+    }
+    // A CRDT envelope in the peer's own name must not smuggle batch
+    // items originated by another terminal.
+    if let Some(items) = obj.get("batch").and_then(serde_json::Value::as_array) {
+        for item in items {
+            if let Some(item) = item.as_object() {
+                push_claim(&mut claims, item.get("origin_terminal_id"))?;
+            }
+        }
+    }
+    Ok(claims)
 }
 
-/// First message a peer must send when PSK is configured.
+/// Dispatch one uplink line to the handler, bound to the peer's identity.
 ///
-/// `station_ids`/`device_id` are the kds-sync subscription fields; both
-/// are `#[serde(default)]` so a pre-kds-sync hello line parses unchanged
-/// and yields no subscription (see [`kds_sync`] for the wire-compat story).
-#[derive(Debug, Deserialize)]
-struct HelloMsg {
-    op: String,
-    psk: String,
-    #[serde(default)]
-    station_ids: Vec<String>,
-    #[serde(default)]
-    device_id: Option<String>,
+/// # Trusted-shop boundary (G2)
+///
+/// The shop PSK is a *trusted-shop* boundary, not per-terminal
+/// authentication: every holder of the PSK is a shop terminal, and
+/// the noise handshake proves only that membership. Inside that
+/// boundary, the `device_id` a peer presents on its `discover` line
+/// (in-tree clients send their terminal id there) is the identity
+/// this connection is bound to, and an uplink may claim only that
+/// identity — a peer cannot release another terminal's table lease,
+/// claim a table as another terminal, or drive KDS/CRDT events under
+/// another terminal's id. A peer that bound no identity may make no
+/// identity claim at all (fail closed: omitting `device_id` must not
+/// be a way around the binding). Identity-less events (KDS order
+/// placed/ready without `bumped_by`, table status changes) still
+/// flow: within the trusted shop they assert no one's identity.
+/// This stops cross-terminal impersonation by a misconfigured or
+/// compromised terminal; it does not make the PSK holder trustworthy
+/// in any stronger sense.
+fn dispatch_uplink(
+    handler: &UplinkHandler,
+    subscription: Option<&PeerSubscription>,
+    line: &str,
+    peer_addr: &str,
+) {
+    let bound = subscription
+        .and_then(|sub| sub.device_id.as_deref())
+        .filter(|id| !id.is_empty());
+    match uplink_identity_claims(line) {
+        Ok(claims) if claims.iter().all(|claim| Some(claim.as_str()) == bound) => {
+            handler(line.to_string());
+        }
+        Ok(claims) => {
+            tracing::warn!(
+                peer = %peer_addr,
+                bound = bound.unwrap_or("<none>"),
+                claimed = ?claims,
+                "LAN uplink rejected — claimed terminal identity does not match the device_id bound at discover"
+            );
+        }
+        Err(()) => {
+            tracing::warn!(
+                peer = %peer_addr,
+                "LAN uplink rejected — malformed uplink line"
+            );
+        }
+    }
 }
 
 /// A peer request for KDS discovery information.
 ///
 /// `want_queue` opts the response into a live `active_queue` snapshot
 /// injection (see `kds_sync::build_discovery_response`); `station_ids`
-/// and `device_id` carry the same subscription semantics as on
-/// [`HelloMsg`] for loopback binds without a PSK. All are
-/// `#[serde(default)]` — legacy `{"op":"discover"}` bytes parse as before.
+/// scopes delivery and `device_id` binds the connection's terminal
+/// identity (see [`dispatch_uplink`]). All are `#[serde(default)]` —
+/// legacy `{"op":"discover"}` bytes parse as before.
 #[derive(Debug, Deserialize)]
 struct DiscoverMsg {
     op: String,
@@ -91,12 +144,13 @@ struct DiscoverMsg {
 
 /// Read events from the broadcast channel and forward them to one peer.
 ///
-/// Phase 0 selects and authenticates the transport (noise-psk-v1 or
-/// legacy-psk-v1 hello) when a PSK is configured; loopback binds without
-/// a PSK keep the original passive-connect behavior. A legacy hello may
-/// additionally carry the kds-sync subscription fields (`station_ids`,
-/// `device_id`) — absent on pre-kds-sync clients, which then receive
-/// every event as before. Phase 1 answers an optional discovery request,
+/// Phase 0 authenticates the noise-psk-v1 transport when a PSK is
+/// configured — the legacy cleartext `{"op":"hello","psk":...}` hello
+/// is refused (G2: the PSK must never cross the wire); loopback binds
+/// without a PSK keep the original passive-connect behavior. Phase 1
+/// answers an optional discovery request, whose `station_ids` /
+/// `device_id` fields scope delivery and bind the peer's terminal
+/// identity for uplink dispatch (see [`dispatch_uplink`]),
 /// injecting a live `active_queue` snapshot when the peer opts in with
 /// `want_queue` and a [`KdsQueueProvider`] is configured, and may refine
 /// the subscription on loopback binds. Phase 2 flushes offline-buffered
@@ -117,10 +171,10 @@ struct DiscoverMsg {
 ///
 /// All reads share one connection-level [`BufReader`] created before
 /// the first byte is read and moved into [`PeerTx`] at the end of the
-/// handshake, so bytes a buffered read pulls past a newline — e.g. a
-/// `discover` line pipelined into the same TCP segment as the legacy
-/// `hello` — survive into phase 1 instead of dying with a transient
-/// reader (the Phase-0 over-read defect this replaced).
+/// handshake, so bytes a buffered read pulls past a frame boundary —
+/// e.g. a `discover` frame pipelined into the same TCP segment as
+/// handshake message 3 — survive into phase 1 instead of dying with a
+/// transient reader (the Phase-0 over-read defect this replaced).
 ///
 /// The handshake runs inside the spawned task so a slow/malicious peer
 /// cannot block the accept loop (DoS protection).
@@ -160,25 +214,27 @@ pub(crate) async fn handle_peer(
 ) {
     let timeout_dur = std::time::Duration::from_secs(PSK_HANDSHAKE_TIMEOUT_SECS);
     // Per-peer kds-sync subscription; None = receive everything
-    // (pre-kds-sync peers and Expo devices keep the legacy behavior).
+    // (pre-kds-sync peers and Expo devices). Its `device_id`, when
+    // present, is also the identity uplink dispatch binds to.
     let mut subscription: Option<PeerSubscription> = None;
 
     // One connection-level BufReader for the entire connection: created
     // before the first byte is read, used by the phase-0 selector read,
-    // the legacy hello, the noise handshake frames, and the phase-1
-    // discovery read, then moved into `PeerTx` so nothing ever reads the
-    // raw socket underneath it. A BufReader fills its 8 KB buffer past
-    // the current newline; if that reader were transient (as the
-    // phase-0 hello reader used to be) the over-read bytes die with it,
-    // and a client that pipelines `hello\n{"op":"discover",...}\n` in
-    // one TCP segment loses the discover line forever. Two readers must
-    // never cover one stream at once.
+    // the noise handshake frames, and the phase-1 discovery read, then
+    // moved into `PeerTx` so nothing ever reads the raw socket
+    // underneath it. A BufReader fills its 8 KB buffer past the current
+    // frame; if that reader were transient the over-read bytes would
+    // die with it, and a client that pipelines its discover frame with
+    // handshake message 3 in one TCP segment would lose it forever.
+    // Two readers must never cover one stream at once.
     let mut reader = BufReader::new(stream);
 
-    // Phase 0: authentication + transport selection (only when a PSK is
-    // configured — the external-bind mode). The first stream byte picks
-    // the protocol: 0x01 = noise-psk-v1 (encrypted, key never crosses
-    // the wire), '{' = legacy-psk-v1 cleartext JSON hello.
+    // Phase 0: authentication (only when a PSK is configured — the
+    // external-bind mode). The first stream byte must be 0x01
+    // (noise-psk-v1: encrypted, key never crosses the wire). '{' was
+    // the legacy-psk-v1 cleartext JSON hello; it is refused outright
+    // (G2), correct PSK or not, so the PSK can never be harvested off
+    // the wire from a downgraded peer.
     let mut conn: PeerTx = if let Some(expected_psk) = &psk {
         let mut sel = [0u8; 1];
         match tokio::time::timeout(timeout_dur, reader.read_exact(&mut sel)).await {
@@ -219,53 +275,11 @@ pub(crate) async fn handle_peer(
                 }
             }
             b'{' => {
-                // Legacy-psk-v1: the selector byte was the opening brace,
-                // so rebuild the line and parse the rest of the hello.
-                // The shared reader keeps any bytes that arrived after
-                // the hello newline alive for phase 1.
-                let read_result = tokio::time::timeout(timeout_dur, async {
-                    match crate::noise::read_bounded_line(&mut reader).await? {
-                        // The selector byte was consumed as the `{` we seeded.
-                        Some(rest) => Ok::<_, std::io::Error>(format!("{{{rest}")),
-                        None => Ok(String::new()),
-                    }
-                })
-                .await;
-                match read_result {
-                    Ok(Ok(line)) if !line.is_empty() => {
-                        match serde_json::from_str::<HelloMsg>(line.trim()) {
-                            // DC-1 fix: constant-time comparison (see
-                            // `psk_matches`) instead of plain string equality.
-                            Ok(msg) if msg.op == "hello" && psk_matches(&msg.psk, expected_psk) => {
-                                // kds-sync: honor optional subscription
-                                // fields; a legacy hello yields None and the
-                                // peer keeps receiving everything.
-                                subscription = kds_sync::subscription_from_wire(
-                                    msg.station_ids,
-                                    msg.device_id,
-                                );
-                                tracing::debug!(peer = %peer_addr, "LAN legacy-psk-v1 handshake accepted");
-                                PeerTx::Plain(reader)
-                            }
-                            _ => {
-                                tracing::warn!(peer = %peer_addr, "LAN PSK handshake rejected — bad credentials");
-                                return;
-                            }
-                        }
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(peer = %peer_addr, error = %e, "LAN PSK handshake failed — read error");
-                        return;
-                    }
-                    Ok(Ok(_)) => {
-                        tracing::warn!(peer = %peer_addr, "LAN PSK handshake closed before a hello arrived");
-                        return;
-                    }
-                    Err(_elapsed) => {
-                        tracing::warn!(peer = %peer_addr, "LAN PSK handshake timed out");
-                        return;
-                    }
-                }
+                tracing::warn!(
+                    peer = %peer_addr,
+                    "LAN handshake rejected — legacy cleartext PSK hello is no longer accepted; use noise-psk-v1"
+                );
+                return;
             }
             other => {
                 tracing::warn!(
@@ -353,7 +367,7 @@ pub(crate) async fn handle_peer(
                             if let Some(handler) = &uplink_handler
                                 && is_uplink_line(text)
                             {
-                                handler(text.to_string());
+                                dispatch_uplink(handler, subscription.as_ref(), text, &peer_addr);
                             } else {
                                 tracing::debug!(
                                     peer = %peer_addr,
@@ -433,8 +447,15 @@ pub(crate) async fn handle_peer(
                         {
                             // The peer's first line was an uplink event, not a
                             // discovery request: hand it to the same handler phase 3
-                            // uses instead of consuming it here.
-                            handler(line.trim().to_string());
+                            // uses instead of consuming it here. No discover
+                            // preceded it, so no identity is bound and any
+                            // identity claim is refused (see dispatch_uplink).
+                            dispatch_uplink(
+                                handler,
+                                subscription.as_ref(),
+                                line.trim(),
+                                &peer_addr,
+                            );
                         }
                     }
                     Ok(Err(e)) => {
@@ -609,7 +630,12 @@ pub(crate) async fn handle_peer(
                         Ok(Some(line)) => {
                             let trimmed = line.trim();
                             if is_uplink_line(trimmed) {
-                                handler(trimmed.to_string());
+                                dispatch_uplink(
+                                    &handler,
+                                    subscription.as_ref(),
+                                    trimmed,
+                                    &peer_addr,
+                                );
                             }
                         }
                         Ok(None) => {

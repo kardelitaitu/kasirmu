@@ -32,7 +32,17 @@ async fn crdt_delta_broadcast_replicates_to_peer_terminals() {
     let psk = "crdt-sync-secret";
 
     let (uplink_tx, mut uplink_rx) = tokio::sync::mpsc::channel(10);
+    // Discovery enabled, as in production: the discover line is where
+    // the peer binds the device_id its uplinks may claim (G2).
+    let discovery = serde_json::json!({
+        "restaurant_pos_id": "pos-counter",
+        "devices": [],
+        "version": "test",
+        "transports": ["noise-psk-v1"],
+    })
+    .to_string();
     let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_discovery(discovery)
         .with_uplink_handler(Arc::new(move |raw| {
             let _ = uplink_tx.try_send(raw);
         }));
