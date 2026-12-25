@@ -30,6 +30,7 @@ func seedTenantWithPassword(t *testing.T, app *tests.TestApp, tenantID, apiKey, 
 		t.Fatalf("hashPassword failed: %v", err)
 	}
 	tenant.Set("password_hash", hash)
+	tenant.Set("email_verified", true)
 	if err := app.Save(tenant); err != nil {
 		t.Fatalf("failed to set password_hash: %v", err)
 	}
@@ -231,6 +232,14 @@ func TestSetPassword_SetsAndRotates(t *testing.T) {
 	defer app.Cleanup()
 
 	seedTenant(t, app, "pwsetlife000001", "pwsetlife000001", "active")
+	// A real session is only issued after inbox proof, so the tenant
+	// holding one is verified; password login requires that state.
+	if tenant, err := app.FindFirstRecordByData("tenants", "email", "pwsetlife000001@example.com"); err == nil && tenant != nil {
+		tenant.Set("email_verified", true)
+		if err := app.Save(tenant); err != nil {
+			t.Fatalf("failed to verify seeded tenant: %v", err)
+		}
+	}
 	token := "pwset-life-token-01"
 	webOtpStore.createSession(hashWebToken(token), "pwsetlife000001")
 
@@ -377,12 +386,14 @@ func TestRegister_ThenVerifyCompletesSignup(t *testing.T) {
 		t.Error("expected email_verified=true after the confirmation code")
 	}
 
-	// The registered password works at login.
+	// First inbox proof cleared the pre-verification password
+	// (pre-hijack): it must not authenticate; the owner sets a fresh
+	// password from the verified session (covered in pre_hijack_test.go).
 	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/login",
 		`{"email":"fullsignup@example.com","password":"SignupFlow!2"}`,
 		"http://localhost:4321", "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("login with the registered password should succeed, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("login with the pre-verification password should be refused, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -424,23 +435,11 @@ func TestRegister_RejectsExistingAccount(t *testing.T) {
 	}
 }
 
-// TestRegister_SendFailurePinsKnownHazard_ActiveUnverifiedTenantCanLogin is a
-// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT (review finding parked as a
-// decision, not a deferred task): /web/register creates the tenant via
-// createTenant with status="active" (web_otp.go) BEFORE sendOTPEmail is
-// attempted (web_password.go: create at :286, send at :312), so a merchant
-// whose mail relay is misconfigured gets a 500 yet still owns an ACTIVE,
-// email_verified=false tenant — and the submitted password AUTHENTICATES at
-// /web/login, because the login gate checks status only and never
-// email_verified (web_password.go:407, documented at :332-338). Nobody proved
-// inbox ownership, but the account is live. The ordering repair (create the
-// tenant non-active, activate on verification) is a schema change —
-// tenants.status is a validated PocketBase select — plus a boot migration,
-// deliberately parked behind an operator decision: making login depend on a
-// delivered email can lock a merchant out of a deploy with broken SMTP, the
-// same class of unattended call as the parked admin-gate half. If this test
-// starts failing because the ordering or the login gate changed, that is the
-// intended loud outcome — update this pin deliberately, not silently.
+// TestRegister_SendFailure_UnverifiedTenantCannotPasswordLogin: register
+// creates the tenant before the confirmation send, so an SMTP failure
+// leaves an active, email_verified=false tenant holding the submitted
+// password hash. That credential must never authenticate (pre-hijack
+// gate in handleLoginPassword); first inbox proof clears the hash.
 func TestRegister_SendFailurePinsKnownHazard_ActiveUnverifiedTenantCanLogin(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
@@ -463,13 +462,13 @@ func TestRegister_SendFailurePinsKnownHazard_ActiveUnverifiedTenantCanLogin(t *t
 	// precisely that the two disagree.
 	tenant, err := app.FindFirstRecordByData("tenants", "email", "smtpfailpin@example.com")
 	if err != nil || tenant == nil {
-		t.Fatalf("hazard pin: tenant exists after a failed send: %v", err)
+		t.Fatalf("tenant exists after a failed send: %v", err)
 	}
 	if tenant.GetString("status") != "active" {
-		t.Errorf("hazard pin: status = %q, want active (tenant created before the send)", tenant.GetString("status"))
+		t.Errorf("status = %q, want active (tenant created before the send)", tenant.GetString("status"))
 	}
 	if tenant.GetBool("email_verified") {
-		t.Error("hazard pin: email_verified should stay false — no inbox proof happened")
+		t.Error("email_verified should stay false - no inbox proof happened")
 	}
 
 	// Exercise the login gate itself: the never-verified password account
@@ -478,8 +477,8 @@ func TestRegister_SendFailurePinsKnownHazard_ActiveUnverifiedTenantCanLogin(t *t
 	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/login",
 		`{"email":"smtpfailpin@example.com","password":"SmtpFailPw!1"}`,
 		"http://localhost:4321", "")
-	if rec.Code != http.StatusOK {
-		t.Errorf("hazard pin: login with the unverified account is expected to succeed today (200), got %d: %s — if this now 401s, the hazard was fixed or the gate changed; revisit this pin", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("unverified account must not password-login (pre-hijack gate), got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

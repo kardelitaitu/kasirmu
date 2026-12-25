@@ -859,11 +859,8 @@ func handleVerifyOTP(app core.App) func(e *core.RequestEvent) error {
 		// Proving inbox ownership completes registration. Best-effort:
 		// a persistence hiccup must not block the session (the flag is
 		// cosmetic until the dashboard — the next verify-otp re-runs it).
-		if !tenant.GetBool("email_verified") {
-			tenant.Set("email_verified", true)
-			if err := app.Save(tenant); err != nil {
-				log.Printf("/web/verify-otp: failed to persist email_verified for tenant %q: %v", tenant.Id, err)
-			}
+		if err := markEmailVerified(app, tenant); err != nil {
+			log.Printf("/web/verify-otp: failed to persist email_verified for tenant %q: %v", tenant.Id, err)
 		}
 
 		// ── Issue session token ──────────────────────────────────
@@ -878,6 +875,23 @@ func handleVerifyOTP(app core.App) func(e *core.RequestEvent) error {
 		log.Printf("/web/verify-otp: session issued for tenant %q", tenant.Id)
 		return e.JSON(http.StatusOK, webSessionResponse(app, tenant, token, expiresAt))
 	}
+}
+
+// markEmailVerified records first inbox proof on a tenant: flips
+// email_verified and clears any password_hash set before proof. That hash
+// may be an attacker's pre-hijack credential (register-first signup with
+// someone else's address); clearing it means the verified owner sets a
+// fresh password from their session instead of inheriting a stranger's.
+// No-op when already verified, so a password set after verification is
+// never touched. Every inbox-proof path (OTP, provider-verified identity,
+// desktop email link) must go through here.
+func markEmailVerified(app core.App, tenant *core.Record) error {
+	if tenant.GetBool("email_verified") {
+		return nil
+	}
+	tenant.Set("email_verified", true)
+	tenant.Set("password_hash", "")
+	return app.Save(tenant)
 }
 
 // ── /me ──────────────────────────────────────────────────────────────

@@ -424,6 +424,19 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Pre-hijack gate: a password set before inbox proof (register-first
+		// signup) may belong to whoever registered the address, not its
+		// owner. Refuse password login while email_verified=false with the
+		// same generic 401, after the bcrypt compare so timing does not
+		// reveal the account state. First inbox proof clears the hash (see
+		// markEmailVerified), so this state cannot persist past verification.
+		if !tenant.GetBool("email_verified") {
+			recordLoginFailure(email)
+			return e.JSON(http.StatusUnauthorized, map[string]any{
+				"error": "invalid email or password",
+			})
+		}
+
 		// Successful login clears the escalating lockout.
 		clearLoginLockout(email)
 

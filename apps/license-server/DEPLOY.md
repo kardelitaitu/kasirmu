@@ -950,3 +950,26 @@ Alternatively, export manually from the admin UI (`/_/` → **Settings** → **E
 > 💡 **Tip:** The Dockerfile healthcheck uses the standalone `/pb/healthcheck` Go binary (no curl dependency). It pings `/api/health` which returns `{"status":"ok"}` when PocketBase is healthy. The healthcheck was set up correctly in the Dockerfile.
 
 > last audited 09-12-26 by docs-auditor
+
+---
+
+## Operator audit: possibly pre-hijacked tenants
+
+Accounts registered before the pre-hijack fix may hold a password chosen by
+whoever registered the address, not its owner. Password login is refused
+while `email_verified` is false and first inbox proof clears the hash, so
+these rows are inert — but audit them once after deploying the fix, and
+treat any row the account holder does not recognise as squatted:
+
+```sql
+-- PocketBase SQLite (pb_data/data.db) or the Postgres tenants table.
+SELECT id, email, status, created
+FROM tenants
+WHERE (email_verified = 0 OR email_verified = false)
+  AND password_hash IS NOT NULL AND password_hash != ''
+ORDER BY created;
+```
+
+For each row: if the holder later verifies by OTP/Google, the hash is
+cleared automatically. Rows that never verify can be deleted once the
+operator is satisfied no legitimate signup is pending.
