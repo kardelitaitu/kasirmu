@@ -63,7 +63,6 @@ export function createRetailProductsApiMock() {
     createProductScoped: vi.fn(),
     updateProductScoped: vi.fn(),
     deleteProductScoped: vi.fn(),
-    adjustStock: vi.fn(),
     adjustStockScoped: vi.fn(),
     listProductVariants: vi.fn(() => Promise.resolve([])),
     getProductVariant: vi.fn(() => Promise.resolve(null)),

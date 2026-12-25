@@ -103,7 +103,7 @@ export default function KioskScreen() {
   // KIOSK-PRE-TAX-TOTAL-01: the kiosk used to name its own cart sum as the
   // "Total" and hand that same number to the QRIS prompt. The sale is priced by
   // the backend, which adds the store's tax (complete_sale_scoped ->
-  // compute_sale_tax_for_location in crates/kasirmu-bridge/src/pos/checkout.rs:667),
+  // compute_sale_tax_for_location in crates/kasirmu-bridge/src/pos/checkout.rs:670),
   // so on a taxed store the screen promised one figure and the sale recorded
   // another — and the QRIS prompt asked the customer to transfer the short one
   // (its notification matcher compares the bank amount to that same number).

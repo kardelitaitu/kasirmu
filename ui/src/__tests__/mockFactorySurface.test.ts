@@ -299,10 +299,17 @@ const KNOWN_GAPS: Record<string, string[]> = {
     'getSetting', 'onSettingsUpdated', 'seedDefaultRolesScoped',
     'setSetting', 'setSettingsScoped',
   ],
-  // 10 names.
+  // 8 names. `getProductTrackSerialScoped` LEFT this list 2026-12-25: Specta H2
+  // rewrote its wrapper as `commands.getProductTrackSerialScoped(...)`, which the
+  // productionCallers scan reads as a call site, flipping it to REACHABLE below
+  // although no component calls it (RetailPosScreen calls the Batch variant).
+  // Rather than record a reachable gap that is a scanner artefact, the factory
+  // now mocks it (mirroring createRetailProductsApiMock), closing the gap.
+  // `adjustStock` never joined KNOWN_DEAD for the same migration: H2 deleted the
+  // unscoped wrapper, so both products factories dropped the dead key instead.
   '@/api/products <- createProductsApiMock': [
     'createCategoryScoped', 'deleteCategoryScoped',
-    'getProductTrackSerialScoped', 'listWarehouseProductsAtLocation',
+    'listWarehouseProductsAtLocation',
     'productsClearImageScoped', 'productsListImagesScoped', 'productsSetImageScoped',
     'recordProductSearchScoped', 'updateCategoryScoped',
   ],
