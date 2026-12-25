@@ -110,6 +110,22 @@ pub async fn get_qris_listener_status_scoped(
     })
 }
 
+/// Whether QRIS notification simulation may run in this build.
+///
+/// Simulation emits the same payment event as a real bank push, and the
+/// checkout confirms on amount + freshness, so in a release build it is a
+/// fake-payment door for any `SALES_PROCESS` session. Debug builds keep it
+/// for development and training; release builds refuse.
+pub fn ensure_simulation_allowed(allow_simulation: bool) -> Result<(), BridgeError> {
+    if allow_simulation {
+        Ok(())
+    } else {
+        Err(BridgeError::Invalid(
+            "QRIS notification simulation is disabled in release builds".into(),
+        ))
+    }
+}
+
 /// Simulate an incoming bank push notification using the core regex parser.
 ///
 /// Enables headless integration tests, desktop development, and cashier training
@@ -122,6 +138,7 @@ pub async fn simulate_qris_notification_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SALES_PROCESS)
         .await?;
+    ensure_simulation_allowed(cfg!(debug_assertions))?;
 
     let pkg = args.package_name.as_deref().unwrap_or("com.bca");
     let now = args.timestamp_ms.unwrap_or_else(|| {

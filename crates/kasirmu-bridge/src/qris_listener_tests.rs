@@ -76,3 +76,10 @@ fn test_simulate_args_parsing() {
     assert_eq!(dto.amount_minor, 50_000);
     assert_eq!(dto.package_name, "id.bmri.livin");
 }
+
+#[test]
+fn simulation_is_refused_when_simulation_disabled() {
+    // Release builds pass allow_simulation=false.
+    assert!(ensure_simulation_allowed(false).is_err());
+    assert!(ensure_simulation_allowed(true).is_ok());
+}

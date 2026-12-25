@@ -4,6 +4,7 @@ use tauri::State;
 
 use kasirmu_bridge::qris_listener::{
     QrisListenerStatusDto, QrisRecentPaymentDto, SimulateQrisNotificationArgs,
+    ensure_simulation_allowed,
 };
 use kasirmu_core::permissions;
 
@@ -52,6 +53,11 @@ pub async fn simulate_qris_notification_scoped(
 ) -> Result<Option<QrisRecentPaymentDto>, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SALES_PROCESS).await?;
+    // Same release refusal as the bridge body: this shell duplicates the
+    // simulate logic to emit the payment event, so it must not keep a
+    // fake-payment door the bridge closed.
+    ensure_simulation_allowed(cfg!(debug_assertions))
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let pkg = args.package_name.as_deref().unwrap_or("com.bca");
     let now = args.timestamp_ms.unwrap_or_else(|| {
