@@ -425,3 +425,166 @@ fn loopback_codec_fails_on_invalid_stx() {
     assert!(matches!(err, HalError::Protocol(_)));
     assert!(err.to_string().contains("invalid loopback framing"));
 }
+
+// ── Money-safety hardening (HAL-1) ──────────────────────────────────────
+
+/// `authorize` returns only a transaction id, so a decline/fault has no
+/// id to return. Fabricating one (`LOOPBACK-{reference}`) hands the
+/// caller a capturable id for a charge the issuer refused — the exact
+/// decline-becomes-sale bug the native `sale` override exists to avoid,
+/// one method over.
+#[tokio::test]
+async fn authorize_declined_or_faulted_never_fabricates_a_capturable_id() {
+    for behaviour in [
+        EdcBehaviour::Decline {
+            reason: "insufficient funds".into(),
+        },
+        EdcBehaviour::HardwareFault {
+            code: 42,
+            message: "printer jam".into(),
+        },
+    ] {
+        let t = LoopbackEdcTerminal::with_script(vec![behaviour], EdcBehaviour::Approve);
+        let r = t.authorize(idr(15000), Some("INV-1")).await;
+        assert!(
+            matches!(r, Err(HalError::Unsupported(_))),
+            "a refused authorisation must not yield an id, got {r:?}"
+        );
+    }
+    // An approved authorisation still yields an id capture accepts.
+    let t = LoopbackEdcTerminal::new();
+    let id = t
+        .authorize(idr(15000), Some("INV-1"))
+        .await
+        .expect("approves");
+    assert!(t.capture(&id).await.expect("captures").success);
+}
+
+/// Whitespace is not an identifier: capture/refund/void/inquiry/receipt
+/// must refuse blank ids the same way they refuse empty ones, without
+/// consuming a scripted step.
+#[tokio::test]
+async fn whitespace_ids_are_refused_without_consuming_the_script() {
+    let t = LoopbackEdcTerminal::new();
+    for blank in ["   ", "\t", " \n "] {
+        assert!(matches!(
+            t.capture(blank).await,
+            Err(HalError::Unsupported(_))
+        ));
+        assert!(matches!(
+            t.refund(blank, None).await,
+            Err(HalError::Unsupported(_))
+        ));
+        assert!(matches!(t.void(blank).await, Err(HalError::Unsupported(_))));
+        assert!(matches!(
+            t.inquiry(blank).await,
+            Err(HalError::Unsupported(_))
+        ));
+        assert!(matches!(
+            t.print_receipt(blank).await,
+            Err(HalError::Unsupported(_))
+        ));
+    }
+    assert_eq!(t.attempts(), 0, "refused calls consume no scripted step");
+}
+
+/// A non-positive amount is a caller bug; approving it teaches callers
+/// the terminal accepts charges it must refuse. Refusal must not
+/// consume the scripted behaviour meant for the real attempt.
+#[tokio::test]
+async fn non_positive_amounts_are_refused_without_consuming_the_script() {
+    let t = LoopbackEdcTerminal::new();
+    for amount in [idr(0), idr(-15000)] {
+        assert!(matches!(
+            t.sale(amount, None).await,
+            Err(HalError::Unsupported(_))
+        ));
+        assert!(matches!(
+            t.authorize(amount, None).await,
+            Err(HalError::Unsupported(_))
+        ));
+        assert!(matches!(
+            t.refund("LOOPBACK-0001", Some(amount)).await,
+            Err(HalError::Unsupported(_))
+        ));
+    }
+    assert_eq!(t.attempts(), 0, "refused calls consume no scripted step");
+    assert!(t.sale(idr(15000), None).await.expect("approves").success);
+}
+
+/// Refund and void must honour scripted failure behaviours: a refund
+/// that times out or truncates is UNKNOWN, not approved, and a declined
+/// refund/void is an unsuccessful result — otherwise callers learn
+/// money moved back when the simulator was told it did not.
+#[tokio::test]
+async fn refund_and_void_honour_scripted_failure_behaviours() {
+    let decline = || EdcBehaviour::Decline {
+        reason: "already refunded".into(),
+    };
+    let t = LoopbackEdcTerminal::with_script(vec![decline()], EdcBehaviour::Approve);
+    let r = t
+        .refund("LOOPBACK-0001", None)
+        .await
+        .expect("decline answers");
+    assert!(!r.success, "declined refund must not report success");
+
+    let t = LoopbackEdcTerminal::with_script(vec![decline()], EdcBehaviour::Approve);
+    let r = t.void("LOOPBACK-0001").await.expect("decline answers");
+    assert!(!r.success, "declined void must not report success");
+
+    let fault = || EdcBehaviour::HardwareFault {
+        code: 7,
+        message: "jam".into(),
+    };
+    let t = LoopbackEdcTerminal::with_script(vec![fault()], EdcBehaviour::Approve);
+    let r = t.void("LOOPBACK-0001").await.expect("fault answers");
+    assert!(!r.success, "faulted void must not report success");
+
+    for behaviour in [EdcBehaviour::TimeoutAfterCharge] {
+        let t = LoopbackEdcTerminal::with_script(vec![behaviour], EdcBehaviour::Approve);
+        assert!(matches!(
+            t.refund("LOOPBACK-0001", None).await,
+            Err(HalError::Timeout(_))
+        ));
+        let t = LoopbackEdcTerminal::with_script(
+            vec![EdcBehaviour::TimeoutAfterCharge],
+            EdcBehaviour::Approve,
+        );
+        assert!(matches!(
+            t.void("LOOPBACK-0001").await,
+            Err(HalError::Timeout(_))
+        ));
+    }
+    let t = LoopbackEdcTerminal::with_script(
+        vec![EdcBehaviour::TruncatedResponse],
+        EdcBehaviour::Approve,
+    );
+    assert!(matches!(
+        t.refund("LOOPBACK-0001", None).await,
+        Err(HalError::Protocol(_))
+    ));
+    let t = LoopbackEdcTerminal::with_script(
+        vec![EdcBehaviour::TruncatedResponse],
+        EdcBehaviour::Approve,
+    );
+    assert!(matches!(
+        t.void("LOOPBACK-0001").await,
+        Err(HalError::Protocol(_))
+    ));
+}
+
+/// A blank reference is no reference: it must not become a whitespace
+/// transaction id, and a padded reference is trimmed before use.
+#[tokio::test]
+async fn sale_blank_or_padded_reference_does_not_corrupt_the_id() {
+    let t = LoopbackEdcTerminal::new();
+    let r = t.sale(idr(15000), Some("   ")).await.expect("approves");
+    let id = r.transaction_id.expect("approved id");
+    assert!(!id.contains(' '), "blank reference leaked into id: {id:?}");
+
+    let r = t
+        .sale(idr(15000), Some("  BILL-9  "))
+        .await
+        .expect("approves");
+    assert_eq!(r.transaction_id.as_deref(), Some("LOOPBACK-BILL-9"));
+}
