@@ -596,3 +596,283 @@ fn plaintext_refusal_also_covers_padded_username() {
     .expect_err("credentialed plaintext SMTP must be refused");
     assert!(err.contains("plaintext"), "got: {err}");
 }
+
+// ── Schedule window / cadence / timezone edges ───────────────────────
+//
+// Deterministic pins via `should_send_scheduled_at` (2026-12-07 is a
+// Monday, 2026-12-01 a Tuesday, 2026-12-10 a Thursday in ISO week 50).
+// These exist so a mutation to the window comparison, the cadence
+// match, the malformed-time default, or the UTC fallback turns a test
+// red instead of silently shifting when reports go out.
+
+fn schedule_at(cadence: &str, send_at_time: &str, timezone: &str) -> ReportScheduleConfig {
+    ReportScheduleConfig {
+        enabled: true,
+        cadence: cadence.to_string(),
+        send_at_time: send_at_time.to_string(),
+        timezone: timezone.to_string(),
+        ..Default::default()
+    }
+}
+
+fn utc_at(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> chrono::DateTime<Utc> {
+    chrono::TimeZone::with_ymd_and_hms(&Utc, y, mo, d, h, mi, s).unwrap()
+}
+
+fn sends_at(
+    schedule: &ReportScheduleConfig,
+    last_sent: Option<&str>,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    should_send_scheduled_at(
+        schedule,
+        last_sent.map(str::to_string),
+        now,
+        test_offset_resolver,
+    )
+    .unwrap()
+}
+
+#[test]
+fn send_window_is_two_minutes_either_side_inclusive() {
+    let schedule = schedule_at("daily", "08:00", "UTC");
+    for (h, mi, expected) in [
+        (7, 57, false),
+        (7, 58, true),
+        (7, 59, true),
+        (8, 0, true),
+        (8, 1, true),
+        (8, 2, true),
+        (8, 3, false),
+    ] {
+        assert_eq!(
+            sends_at(&schedule, None, utc_at(2026, 12, 7, h, mi, 0)),
+            expected,
+            "daily 08:00 evaluated at {h:02}:{mi:02}"
+        );
+    }
+}
+
+#[test]
+fn send_window_ignores_seconds_within_the_minute() {
+    // The comparison truncates both sides to whole minutes, so the
+    // trailing edge stretches to 08:02:59 while 07:57:59 (121 real
+    // seconds early) is already outside. Pinned as-is: the scheduler
+    // polls every 60s, so either reading still lands a poll inside.
+    let schedule = schedule_at("daily", "08:00", "UTC");
+    assert!(sends_at(&schedule, None, utc_at(2026, 12, 7, 8, 2, 59)));
+    assert!(!sends_at(&schedule, None, utc_at(2026, 12, 7, 7, 57, 59)));
+}
+
+#[test]
+fn send_window_does_not_wrap_across_midnight() {
+    // A 23:59 send evaluated at 00:01 the next day, and a 00:00 send
+    // evaluated at 23:59 the day before, are both outside: wrapping
+    // would fire tomorrow's report today and fight the period dedup.
+    // The cost (a poll gap straddling midnight skips the day) is the
+    // documented INFO in the module header.
+    let late = schedule_at("daily", "23:59", "UTC");
+    assert!(sends_at(&late, None, utc_at(2026, 12, 7, 23, 59, 0)));
+    assert!(!sends_at(&late, None, utc_at(2026, 12, 8, 0, 1, 0)));
+    let early = schedule_at("daily", "00:00", "UTC");
+    assert!(sends_at(&early, None, utc_at(2026, 12, 8, 0, 0, 0)));
+    assert!(!sends_at(&early, None, utc_at(2026, 12, 7, 23, 59, 0)));
+}
+
+#[test]
+fn weekly_sends_on_monday_and_dedups_by_iso_week() {
+    let schedule = schedule_at("weekly", "08:00", "UTC");
+    let monday = utc_at(2026, 12, 7, 8, 0, 0);
+    assert!(
+        sends_at(&schedule, None, monday),
+        "Monday is the weekly slot"
+    );
+    assert!(
+        !sends_at(&schedule, None, utc_at(2026, 12, 8, 8, 0, 0)),
+        "Tuesday is not"
+    );
+    assert!(
+        sends_at(&schedule, Some("2026-12-06T08:00:00Z"), monday),
+        "a stamp from the previous ISO week (Sunday) must not block Monday"
+    );
+    assert!(
+        !sends_at(&schedule, Some("2026-12-07T00:30:00Z"), monday),
+        "a stamp earlier the same ISO week blocks the resend"
+    );
+}
+
+#[test]
+fn monthly_sends_on_the_first_and_dedups_by_year_month() {
+    let schedule = schedule_at("monthly", "08:00", "UTC");
+    let first = utc_at(2026, 12, 1, 8, 0, 0);
+    assert!(
+        sends_at(&schedule, None, first),
+        "the 1st is the monthly slot"
+    );
+    assert!(
+        !sends_at(&schedule, None, utc_at(2026, 12, 2, 8, 0, 0)),
+        "the 2nd is not"
+    );
+    assert!(
+        sends_at(&schedule, Some("2026-11-30T08:00:00Z"), first),
+        "a stamp from the previous month must not block the 1st"
+    );
+    assert!(
+        !sends_at(&schedule, Some("2026-12-01T00:30:00Z"), first),
+        "a stamp earlier the same month blocks the resend"
+    );
+    // Year boundary: 2027-01-01 is a Friday and still the monthly slot.
+    assert!(sends_at(
+        &schedule,
+        Some("2026-12-01T08:00:00Z"),
+        utc_at(2027, 1, 1, 8, 0, 0)
+    ));
+}
+
+#[test]
+fn unknown_or_miscased_cadence_is_treated_as_daily() {
+    // The cadence match is exact and lowercase; anything else falls
+    // through to the daily arm (and the daily dedup period). Pinned so
+    // a config typo degrades to daily reports, never to silence — and
+    // so "fixing" the match to be case-insensitive is a deliberate,
+    // test-visible change.
+    for cadence in ["yearly", "DAILY", "Weekly", ""] {
+        let schedule = schedule_at(cadence, "08:00", "UTC");
+        // Tuesday: a real weekly schedule would not send here.
+        assert!(
+            sends_at(&schedule, None, utc_at(2026, 12, 8, 8, 0, 0)),
+            "cadence {cadence:?} must behave as daily"
+        );
+        assert!(
+            !sends_at(
+                &schedule,
+                Some("2026-12-08T01:00:00Z"),
+                utc_at(2026, 12, 8, 8, 0, 0)
+            ),
+            "cadence {cadence:?} must dedup by day"
+        );
+    }
+}
+
+#[test]
+fn malformed_send_at_time_defaults_to_0800() {
+    for bad in ["25:00", "08:60", "banana", "", "8am", "08:00:00"] {
+        let schedule = schedule_at("daily", bad, "UTC");
+        assert!(
+            sends_at(&schedule, None, utc_at(2026, 12, 7, 8, 0, 0)),
+            "send_at_time {bad:?} must fall back to 08:00"
+        );
+        assert!(
+            !sends_at(&schedule, None, utc_at(2026, 12, 7, 9, 0, 0)),
+            "send_at_time {bad:?} must not send at 09:00"
+        );
+    }
+}
+
+#[test]
+fn single_digit_hour_send_at_time_parses() {
+    // "9:05" is not the 08:00 default: it must send at 09:05, proving
+    // the parser accepted it rather than the fallback firing.
+    let schedule = schedule_at("daily", "9:05", "UTC");
+    assert!(sends_at(&schedule, None, utc_at(2026, 12, 7, 9, 5, 0)));
+    assert!(!sends_at(&schedule, None, utc_at(2026, 12, 7, 8, 0, 0)));
+}
+
+#[test]
+fn empty_last_sent_stamp_means_unsent() {
+    let schedule = schedule_at("daily", "08:00", "UTC");
+    let now = utc_at(2026, 12, 7, 8, 0, 0);
+    assert!(sends_at(&schedule, Some(""), now));
+    assert!(sends_at(&schedule, Some("   "), now));
+}
+
+#[test]
+fn unrecognised_timezone_falls_back_to_utc() {
+    let schedule = schedule_at("daily", "08:00", "Mars/Olympus");
+    assert!(
+        sends_at(&schedule, None, utc_at(2026, 12, 7, 8, 0, 0)),
+        "08:00 UTC is the slot when the zone is unknown"
+    );
+    assert!(
+        !sends_at(&schedule, None, utc_at(2026, 12, 7, 15, 0, 0)),
+        "15:00 UTC would be 08:00 in a UTC-7 zone; fallback is UTC, not a guess"
+    );
+    assert_eq!(
+        delivery_period_at(
+            &schedule,
+            utc_at(2026, 12, 7, 23, 30, 0),
+            test_offset_resolver
+        ),
+        "2026-12-07",
+        "the ledger period falls back to the UTC date with the schedule"
+    );
+}
+
+#[test]
+fn resolve_now_in_timezone_reports_the_resolved_offset() {
+    use chrono::Offset as _;
+    assert_eq!(
+        resolve_now_in_timezone("Asia/Jakarta", test_offset_resolver)
+            .offset()
+            .fix()
+            .local_minus_utc(),
+        7 * 3600
+    );
+    assert_eq!(
+        resolve_now_in_timezone("America/New_York", test_offset_resolver)
+            .offset()
+            .fix()
+            .local_minus_utc(),
+        -5 * 3600
+    );
+    assert_eq!(
+        resolve_now_in_timezone("Nowhere/Special", test_offset_resolver)
+            .offset()
+            .fix()
+            .local_minus_utc(),
+        0,
+        "an unknown zone resolves to UTC, never to a guessed offset"
+    );
+}
+
+#[test]
+fn delivery_period_for_unknown_cadence_is_the_daily_period() {
+    let schedule = schedule_at("fortnightly", "08:00", "Asia/Jakarta");
+    assert_eq!(
+        delivery_period_at(
+            &schedule,
+            utc_at(2026, 12, 9, 23, 0, 0),
+            test_offset_resolver
+        ),
+        "2026-12-10"
+    );
+}
+
+#[test]
+fn wall_clock_wrappers_agree_with_the_deterministic_core() {
+    // `should_send_scheduled_with_last_sent` and `delivery_period` are
+    // the Utc::now() shells the cloud loop calls; pin them against the
+    // same instant read either side so a swapped argument cannot hide.
+    let now = Utc::now();
+    let schedule = schedule_at("daily", &now.format("%H:%M").to_string(), "UTC");
+    assert!(
+        should_send_scheduled_with_last_sent(&schedule, None, test_offset_resolver).unwrap(),
+        "no stamp inside the window must send"
+    );
+    assert!(
+        !should_send_scheduled_with_last_sent(
+            &schedule,
+            Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            test_offset_resolver,
+        )
+        .unwrap(),
+        "a stamp from this instant must dedup"
+    );
+    let before = Utc::now().format("%Y-%m-%d").to_string();
+    let period = delivery_period(&schedule, test_offset_resolver);
+    let after = Utc::now().format("%Y-%m-%d").to_string();
+    assert!(
+        period == before || period == after,
+        "daily UTC period {period} must be today's UTC date"
+    );
+}
