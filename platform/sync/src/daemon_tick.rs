@@ -278,14 +278,95 @@ async fn push_retry_after_auth_refresh(
     (run.pushed, run.error.map(|e| e.to_string()))
 }
 
+/// Registrable domain of a host, approximated as its last two labels
+/// (`license.kasir.mu` -> `kasir.mu`). IP literals and single-label
+/// hosts (`localhost`) are their own domain, so they only ever match
+/// themselves. The approximation errs toward refusal: a public-suffix
+/// family like `*.my.id` groups wider than reality, never narrower
+/// than the exact host, and cross-domain moves are refused either way.
+fn registrable_domain(host: &str) -> String {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
+        return host;
+    }
+    let labels: Vec<&str> = host.rsplit('.').take(2).collect();
+    format!("{}.{}", labels[1], labels[0])
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Whether a migration from `old_url` to `new_url` may be persisted.
+/// There is no operator-confirmation mechanism, so the only moves a
+/// server response may make on its own are same-registrable-domain
+/// moves that do not downgrade transport security: https targets, or
+/// http only when both ends are loopback (local development). A
+/// cross-domain or plain-http target is exactly the shape that would
+/// capture the bearer key and the terminal-secret refresh, so it is
+/// refused and the configured server is kept.
+fn migration_refusal(old_url: &str, new_url: &str) -> Option<&'static str> {
+    let Ok(old) = reqwest::Url::parse(old_url) else {
+        return Some("current server URL does not parse");
+    };
+    let Ok(new) = reqwest::Url::parse(new_url) else {
+        return Some("migration target does not parse");
+    };
+    let (Some(old_host), Some(new_host)) = (old.host_str(), new.host_str()) else {
+        return Some("migration target has no host");
+    };
+    if registrable_domain(old_host) != registrable_domain(new_host) {
+        return Some("cross-domain migration requires operator confirmation");
+    }
+    let loopback_pair = is_loopback_host(old_host) && is_loopback_host(new_host);
+    if new.scheme() != "https" && !loopback_pair {
+        return Some("migration target is not https");
+    }
+    if old.scheme() == "https" && new.scheme() != "https" {
+        return Some("https-to-http downgrade");
+    }
+    None
+}
+
 /// ADR #11: persist a server-migration redirect so the next cycle connects to
 /// the new server. Best-effort (a failure just keeps the old URL for one more
-/// cycle).
+/// cycle). The move is validated against the CURRENT configured URL
+/// ([`migration_refusal`]) and audit-logged either way — accepted moves
+/// at info with both URLs, refusals at warn with the reason — because
+/// this write decides where the bearer key and terminal secret go next.
 async fn persist_migration_url(db: &DbConnection, new_url: &str) {
     // Belt to `parse_server_migrated`'s braces: no caller may overwrite the
     // configured server with a blank target, which would disable sync silently.
     if new_url.trim().is_empty() {
         tracing::warn!("ignoring a blank migration URL — the configured server is kept");
+        return;
+    }
+    let current = {
+        let db = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.blocking_lock();
+            Settings::get_sync_server_url(&conn).ok().flatten()
+        })
+        .await
+        .unwrap_or(None)
+    };
+    let Some(current) = current else {
+        tracing::warn!(
+            new_url = %new_url,
+            "migration redirect refused: no configured server URL to migrate from"
+        );
+        return;
+    };
+    if let Some(reason) = migration_refusal(&current, new_url) {
+        tracing::warn!(
+            old_url = %current,
+            new_url = %new_url,
+            reason,
+            "migration redirect refused — the configured server is kept"
+        );
         return;
     }
     let db = db.clone();
@@ -296,7 +377,11 @@ async fn persist_migration_url(db: &DbConnection, new_url: &str) {
         let _ = Settings::set_sync_server_url(store.conn(), &url);
     })
     .await;
-    tracing::info!(new_url = %new_url, "server migrated — local config updated");
+    tracing::info!(
+        old_url = %current,
+        new_url = %new_url,
+        "server migrated — local config updated"
+    );
 }
 
 /// Recover from an expired pull anchor: fetch a full snapshot, import it, and

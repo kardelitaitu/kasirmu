@@ -629,9 +629,16 @@ impl SyncTransport {
                 return Err(classify_upgrade_required(&body));
             }
 
-            // ADR #11: Detect server migration redirect.
-            if let Some(new_url) = parse_server_migrated(&body) {
-                return Err(SyncError::ServerMigrated { new_url });
+            // ADR #11: Detect server migration redirect. ONLY on 421 —
+            // the emitter (cloud redirect middleware) answers migrations
+            // with MISDIRECTED_REQUEST and nothing else, so a
+            // server_migrated body on any other status (a crashing
+            // proxy's 500, a maintenance 503) is not a redirect and must
+            // not repoint this install at a host the response names.
+            if status == reqwest::StatusCode::MISDIRECTED_REQUEST {
+                if let Some(new_url) = parse_server_migrated(&body) {
+                    return Err(SyncError::ServerMigrated { new_url });
+                }
             }
 
             return Err(SyncError::Transport(format!(
@@ -717,9 +724,16 @@ impl SyncTransport {
                 return Err(classify_upgrade_required(&body));
             }
 
-            // ADR #11: Detect server migration redirect.
-            if let Some(new_url) = parse_server_migrated(&body) {
-                return Err(SyncError::ServerMigrated { new_url });
+            // ADR #11: Detect server migration redirect. ONLY on 421 —
+            // the emitter (cloud redirect middleware) answers migrations
+            // with MISDIRECTED_REQUEST and nothing else, so a
+            // server_migrated body on any other status (a crashing
+            // proxy's 500, a maintenance 503) is not a redirect and must
+            // not repoint this install at a host the response names.
+            if status == reqwest::StatusCode::MISDIRECTED_REQUEST {
+                if let Some(new_url) = parse_server_migrated(&body) {
+                    return Err(SyncError::ServerMigrated { new_url });
+                }
             }
 
             return Err(SyncError::Transport(format!(
@@ -814,9 +828,16 @@ impl SyncTransport {
                 return Err(classify_upgrade_required(&body));
             }
 
-            // ADR #11: Detect server migration redirect.
-            if let Some(new_url) = parse_server_migrated(&body) {
-                return Err(SyncError::ServerMigrated { new_url });
+            // ADR #11: Detect server migration redirect. ONLY on 421 —
+            // the emitter (cloud redirect middleware) answers migrations
+            // with MISDIRECTED_REQUEST and nothing else, so a
+            // server_migrated body on any other status (a crashing
+            // proxy's 500, a maintenance 503) is not a redirect and must
+            // not repoint this install at a host the response names.
+            if status == reqwest::StatusCode::MISDIRECTED_REQUEST {
+                if let Some(new_url) = parse_server_migrated(&body) {
+                    return Err(SyncError::ServerMigrated { new_url });
+                }
             }
 
             return Err(SyncError::Transport(format!(

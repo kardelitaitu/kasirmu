@@ -1299,7 +1299,7 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
                 StatusCode::MISDIRECTED_REQUEST,
                 Json(serde_json::json!({
                     "error": "server_migrated",
-                    "new_url": "https://migrated.example.test",
+                    "new_url": "https://localhost:8443",
                 })),
             )
                 .into_response()
@@ -1982,7 +1982,7 @@ async fn http_harness_snapshot_retry_server_migrated_persists_url_and_retains_an
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-        Some("https://migrated.example.test"),
+        Some("https://localhost:8443"),
         "the redirect from the post-401 retry is persisted"
     );
     assert_eq!(
@@ -2094,7 +2094,7 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         ],
     );
     script.set_snapshot(Err(crate::SyncError::ServerMigrated {
-        new_url: "https://migrated.example.test".into(),
+        new_url: "https://migrated.scripted.invalid".into(),
     }));
     let status = harness_status().await;
 
@@ -2117,7 +2117,7 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         let conn = db.lock().await;
         assert_eq!(
             Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-            Some("https://migrated.example.test"),
+            Some("https://migrated.scripted.invalid"),
             "the migration redirect from the snapshot fetch is persisted"
         );
         let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
@@ -2168,7 +2168,7 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
     let conn = db.lock().await;
     assert_eq!(
         Settings::get_sync_server_url(&conn).unwrap().as_deref(),
-        Some("https://migrated.example.test"),
+        Some("https://migrated.scripted.invalid"),
         "the migrated URL survives the completing tick"
     );
     assert_eq!(
