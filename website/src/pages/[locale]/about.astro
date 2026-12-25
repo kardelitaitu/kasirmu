@@ -103,7 +103,7 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
       aria-hidden="true"
     >
     </div>
-    <div data-reveal class="relative mx-auto max-w-3xl px-4 py-20 text-center sm:py-24">
+    <div class="relative mx-auto max-w-3xl px-4 py-20 text-center sm:py-24">
       <p class="text-xs font-semibold uppercase tracking-[0.22em] text-primary">
         {t(locale, 'about.eyebrow')}
       </p>
@@ -117,7 +117,7 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
   <!-- Facts: a definition grid on hairlines. No box — a bordered card here made
        five short facts read as a form. -->
   <section class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-    <div data-reveal data-i18n-key={t(locale, 'about.facts')}>
+    <div data-i18n-key={t(locale, 'about.facts')}>
       <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.factsTitle')}</h2>
       <dl
         class="mt-10 grid gap-x-12 gap-y-9 border-t border-ink/10 pt-10 sm:grid-cols-2 lg:grid-cols-3"
@@ -140,7 +140,7 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
        tinted band. -->
   <section class="border-y border-ink/5 bg-surface/30">
     <div class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-      <div data-reveal class="grid gap-8 lg:grid-cols-[1fr_2fr] lg:gap-16" data-i18n-key={t(locale, 'about.story')}>
+      <div class="grid gap-8 lg:grid-cols-[1fr_2fr] lg:gap-16" data-i18n-key={t(locale, 'about.story')}>
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.storyTitle')}</h2>
         <div class="space-y-5 text-base leading-relaxed text-muted">
           {story.map((paragraph) => <p>{paragraph}</p>)}
@@ -153,14 +153,14 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
        the densest block on the page, and the items are one argument, not five
        separate claims. -->
   <section class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-    <div data-reveal class="max-w-3xl" data-i18n-key={t(locale, 'about.problems')}>
+    <div class="max-w-3xl" data-i18n-key={t(locale, 'about.problems')}>
       <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.problemTitle')}</h2>
       <p class="mt-4 text-base leading-relaxed text-muted">{t(locale, 'about.problemIntro')}</p>
     </div>
     <ul class="mt-10 max-w-4xl divide-y divide-ink/5">
       {
         problems.map((problem) => (
-          <li data-reveal class="flex gap-5 py-7">
+          <li class="flex gap-5 py-7">
             <span
               aria-hidden="true"
               class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-danger/10 text-xs font-bold text-danger"
@@ -179,7 +179,7 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
        above it. -->
   <section class="border-y border-ink/5 bg-surface/30">
     <div class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-      <div data-reveal class="max-w-3xl" data-i18n-key={t(locale, 'about.items')}>
+      <div class="max-w-3xl" data-i18n-key={t(locale, 'about.items')}>
         <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.approachTitle')}</h2>
         <p class="mt-4 text-base leading-relaxed text-muted">{t(locale, 'about.approachIntro')}</p>
       </div>
@@ -187,7 +187,6 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
         {
           items.map((item, i) => (
             <article
-              data-reveal
               style={`transition-delay: ${i * 60}ms`}
               class="flex flex-col rounded-2xl border border-ink/10 bg-surface p-8 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:border-primary/30 hover:shadow-lg hover:shadow-primary/5"
             >
@@ -215,11 +214,11 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
   <!-- Summary table: scoped headers, so a screen reader announces each pair
        instead of reading eleven loose cells. -->
   <section class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-    <div data-reveal class="max-w-3xl" data-i18n-key={t(locale, 'about.table')}>
+    <div class="max-w-3xl" data-i18n-key={t(locale, 'about.table')}>
       <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.tableTitle')}</h2>
       <p class="mt-4 text-base leading-relaxed text-muted">{t(locale, 'about.tableIntro')}</p>
     </div>
-    <div data-reveal class="mt-12 overflow-x-auto rounded-2xl border border-ink/10 bg-surface">
+    <div class="mt-12 overflow-x-auto rounded-2xl border border-ink/10 bg-surface">
       <table class="w-full min-w-[560px] border-collapse text-left">
         <thead>
           <tr class="border-b border-ink/10 bg-ink/[0.03]">
@@ -251,16 +250,15 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
        with the statement set larger than any other paragraph on the page. -->
   <section class="border-y border-primary/20 bg-primary/[0.05]">
     <div class="mx-auto max-w-4xl px-4 py-16 text-center sm:py-20">
-      <h2 data-reveal class="text-2xl font-bold tracking-tight sm:text-3xl">
+      <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">
         {t(locale, 'about.goalTitle')}
       </h2>
       <p
-        data-reveal
         class="mx-auto mt-7 max-w-3xl text-2xl font-semibold leading-snug tracking-tight text-ink sm:text-3xl"
       >
         {t(locale, 'about.goalStatement')}
       </p>
-      <p data-reveal class="mx-auto mt-7 max-w-2xl text-base leading-relaxed text-muted">
+      <p class="mx-auto mt-7 max-w-2xl text-base leading-relaxed text-muted">
         {t(locale, 'about.goalBody')}
       </p>
     </div>
@@ -269,14 +267,14 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
   <!-- Promises: an open two-column list rather than a card grid — the fourth
        bordered box in a row is what made this page feel like a form. -->
   <section class="mx-auto max-w-6xl px-4 py-16 sm:py-20">
-    <div data-reveal class="max-w-3xl" data-i18n-key={t(locale, 'about.promises')}>
+    <div class="max-w-3xl" data-i18n-key={t(locale, 'about.promises')}>
       <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.promisesTitle')}</h2>
       <p class="mt-4 text-base leading-relaxed text-muted">{t(locale, 'about.promisesIntro')}</p>
     </div>
     <div class="mt-12 grid gap-x-16 gap-y-10 sm:grid-cols-2">
       {
         promises.map((promise) => (
-          <div data-reveal class="flex gap-5">
+          <div class="flex gap-5">
             <span
               aria-hidden="true"
               class="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-success/10 text-sm font-bold text-success"
@@ -295,7 +293,6 @@ const contactHref = getRelativeLocaleUrl(locale, 'contact');
 
   <section class="mx-auto max-w-6xl px-4 pb-20 sm:pb-24">
     <div
-      data-reveal
       class="rounded-3xl border border-ink/10 bg-surface/60 px-6 py-14 text-center sm:px-14 sm:py-16"
     >
       <h2 class="text-2xl font-bold tracking-tight sm:text-3xl">{t(locale, 'about.closingTitle')}</h2>

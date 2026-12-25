@@ -36,12 +36,12 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
 
 <Base title={pageTitle} description={t(locale, 'pageDesc.contact')}>
   <section class="mx-auto max-w-4xl px-4 py-16">
-    <div data-reveal class="text-center">
+    <div class="text-center">
       <h1 class="text-4xl font-bold sm:text-5xl">{t(locale, 'contact.title')}</h1>
       <p class="mx-auto mt-6 max-w-2xl text-lg text-muted">{t(locale, 'contact.subtitle')}</p>
     </div>
 
-    <div data-reveal class="mx-auto mt-10 max-w-2xl">
+    <div class="mx-auto mt-10 max-w-2xl">
       <h2 class="mb-4 text-center text-xl font-bold">{t(locale, 'contact.formTitle')}</h2>
       <ContactForm client:idle labels={formLabels} />
     </div>
@@ -49,7 +49,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
     <div class="mt-14">
       <h2 class="text-center text-2xl font-bold">{t(locale, 'contact.channelsTitle')}</h2>
       <div class="mt-6 grid gap-4 sm:grid-cols-3">
-        <div data-reveal class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
+        <div class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
           <h3 class="font-semibold text-ink">{t(locale, 'contact.supportTitle')}</h3>
           <p class="mt-2 flex-1 text-sm leading-relaxed text-muted">
             {t(locale, 'contact.supportNote')}
@@ -61,7 +61,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
             {supportEmail}
           </a>
         </div>
-        <div data-reveal class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
+        <div class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
           <h3 class="font-semibold text-ink">{t(locale, 'contact.salesTitle')}</h3>
           <p class="mt-2 flex-1 text-sm leading-relaxed text-muted">
             {t(locale, 'contact.salesNote')}
@@ -73,7 +73,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
             {salesEmail}
           </a>
         </div>
-        <div data-reveal class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
+        <div class="flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-5">
           <h3 class="font-semibold text-ink">{t(locale, 'contact.communityTitle')}</h3>
           <p class="mt-2 flex-1 text-sm leading-relaxed text-muted">
             {t(locale, 'contact.communityNote')}
@@ -90,7 +90,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
       </div>
     </div>
 
-    <div data-reveal class="mt-10 rounded-2xl border border-ink/10 bg-surface/60 p-6 text-center sm:p-8">
+    <div class="mt-10 rounded-2xl border border-ink/10 bg-surface/60 p-6 text-center sm:p-8">
       <h2 class="text-xl font-bold">{t(locale, 'contact.hoursTitle')}</h2>
       <p class="mx-auto mt-3 max-w-2xl text-sm leading-relaxed text-muted">
         {t(locale, 'contact.hours')}

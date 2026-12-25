@@ -193,7 +193,7 @@ const secondaryCta = {
 ---
 
 <section class="mx-auto max-w-6xl px-4 py-16">
-  <div data-reveal class="mx-auto max-w-3xl text-center" data-i18n-key={leadWithTrialKey}>
+  <div class="mx-auto max-w-3xl text-center" data-i18n-key={leadWithTrialKey}>
     <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">{v.title}</h1>
     <p class="mt-4 text-lg text-muted">{v.tagline}</p>
     <div class="mt-8 flex flex-col items-center justify-center gap-4 sm:flex-row">
@@ -216,7 +216,6 @@ const secondaryCta = {
     {
       v.features.map((f, i) => (
         <article
-          data-reveal
           style={`transition-delay: ${i * 80}ms`}
           class="rounded-xl border border-ink/10 bg-surface/40 p-6 transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)] hover:border-ink/20 hover:shadow-md hover:-translate-y-0.5"
         >
@@ -227,7 +226,7 @@ const secondaryCta = {
     }
   </div>
 
-  <div data-reveal class="mt-16 rounded-2xl border border-accent/30 bg-surface/60 p-8 sm:p-10" data-i18n-key={vStructuredKeys[vertical].benefits}>
+  <div class="mt-16 rounded-2xl border border-accent/30 bg-surface/60 p-8 sm:p-10" data-i18n-key={vStructuredKeys[vertical].benefits}>
     <h2 class="text-xl font-semibold">{whyTitle}</h2>
     <ul class="mt-6 grid gap-4 sm:grid-cols-3">
       {
@@ -246,7 +245,7 @@ const secondaryCta = {
        question a merchant actually arrives with: what will my day look
        like? Order comes from the shift lifecycle (open → sell → count →
        close), which is the sequence the docs describe. -->
-  <div data-reveal class="mt-16" data-i18n-key={vStructuredKeys[vertical].day}>
+  <div class="mt-16" data-i18n-key={vStructuredKeys[vertical].day}>
     <h2 class="text-xl font-semibold">{section.dayTitle}</h2>
     <ol class="mt-6 grid gap-4 sm:grid-cols-2">
       {
@@ -265,7 +264,7 @@ const secondaryCta = {
   <!-- Hardware Compatibility Trust Badges. The four labels used to be inline
        `locale === 'id' ? … : …` copy, which `audit-i18n.mjs` cannot see: a
        string that is not in the dictionary cannot be found missing from it. -->
-  <div data-reveal class="mt-12 rounded-xl border border-ink/10 bg-surface/40 p-6">
+  <div class="mt-12 rounded-xl border border-ink/10 bg-surface/40 p-6">
     <p class="text-xs font-semibold uppercase tracking-wider text-muted text-center">
       {section.hardwareTitle}
     </p>
@@ -301,7 +300,6 @@ const secondaryCta = {
        structured data, which the keyword landings already did and these ten
        pages did not. -->
   <div
-    data-reveal
     class="mt-16 rounded-2xl border border-ink/10 bg-surface/40 p-8 sm:p-10"
     data-i18n-key={vStructuredKeys[vertical].faq}
   >
@@ -331,7 +329,7 @@ const secondaryCta = {
     </div>
   </div>
 
-  <div data-reveal class="mt-16 text-center">
+  <div class="mt-16 text-center">
     <h2 class="text-xl font-semibold">{section.otherTitle}</h2>
     <p class="mt-2 text-sm text-muted">{otherSubtitle}</p>
     <div class="mt-6 flex flex-wrap justify-center gap-3">

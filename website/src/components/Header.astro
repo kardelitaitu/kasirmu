@@ -50,15 +50,15 @@ const login = getRelativeLocaleUrl(locale, 'login');
     <a href={home} class="text-lg font-bold tracking-tight" aria-label={t(locale, 'nav.homeAria')}>
       <span class="text-primary">kasir.mu</span>
     </a>
-    <nav class="hidden items-center gap-6 md:flex" aria-label={t(locale, 'nav.mainNav')}>
+    <nav class="hidden items-center gap-6 lg:flex" aria-label={t(locale, 'nav.mainNav')}>
       <a href={getRelativeLocaleUrl(locale, '/')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.home')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
 
       <a href={getRelativeLocaleUrl(locale, 'features')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.features')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
 
       {/* Solutions disclosure. Hover opens it for pointers; Enter, Space and
@@ -290,31 +290,30 @@ const login = getRelativeLocaleUrl(locale, 'login');
 
       <a href={getRelativeLocaleUrl(locale, 'pricing')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.pricing')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
 
       <a href={getRelativeLocaleUrl(locale, 'download')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.download')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
 
       <a href={getRelativeLocaleUrl(locale, 'support')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.support')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
 
       <a href={getRelativeLocaleUrl(locale, 'docs')} class="nav-link relative text-sm text-muted transition-colors duration-200 hover:text-ink">
         {t(locale, 'nav.docs')}
-        <span class="nav-underline absolute -bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        <span class="nav-underline absolute bottom-1 left-0 h-0.5 w-0 bg-primary rounded-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
       </a>
     </nav>
     <!-- The search trigger only exists where a page hands the header a docs
          payload, but its slot is always rendered: without the spacer the whole
          cluster (theme toggle, locale switcher, login button) visibly shifts
          sideways when you navigate between docs and the rest of the site.
-         h-11 w-11 matches ThemeToggle's 44px box. SearchTrigger itself is
-         still h-9 w-9, so until it is raised to match, the docs cluster sits
-         8px narrower than this reserved slot. SearchModal portals to
+         h-11 w-11 matches ThemeToggle's and SearchTrigger's 44px boxes.
+         SearchModal portals to
          document.body and returns null while closed, so the trigger's only
          layout footprint is its button square. -->
     <div class="flex items-center gap-2.5">
@@ -345,7 +344,7 @@ const login = getRelativeLocaleUrl(locale, 'login');
         {t(locale, 'nav.login')}
       </a>
       <!-- Mobile menu -->
-      <details class="group relative md:hidden">
+      <details class="group relative lg:hidden">
         <summary
           class="flex h-11 w-11 cursor-pointer list-none items-center justify-center rounded-md border border-ink/10 text-muted transition hover:text-ink [&::-webkit-details-marker]:hidden"
           aria-label={t(locale, 'nav.menu')}

@@ -34,7 +34,7 @@ export const AUTO_MS = 700;
 export const MANUAL_MS = 400;
 
 /** Pill classes live here so the rendered markup and the script cannot disagree. */
-const PILL_BASE = 'rounded-full px-4 py-2 text-sm font-medium transition duration-200 border';
+const PILL_BASE = 'inline-flex min-h-11 items-center rounded-full px-4 py-2 text-sm font-medium transition duration-200 border';
 const PILL_CURRENT = 'border-primary bg-primary text-on-primary shadow-sm';
 const PILL_IDLE =
   'border-ink/10 bg-surface/60 text-muted hover:border-primary/40 hover:text-ink hover:bg-surface';

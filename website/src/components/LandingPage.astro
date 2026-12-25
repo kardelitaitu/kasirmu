@@ -44,7 +44,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
 ---
 
 <section class="mx-auto max-w-4xl px-4 py-16">
-  <div data-reveal class="text-center">
+  <div class="text-center">
     <h1 class="text-4xl font-bold sm:text-5xl">{v.h1}</h1>
     <p class="mx-auto mt-6 max-w-2xl text-lg text-muted">{v.lede}</p>
     <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -67,7 +67,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
   </div>
 
   {v.points && (
-    <ul data-reveal class="mx-auto mt-12 grid max-w-3xl gap-4 sm:grid-cols-2">
+    <ul class="mx-auto mt-12 grid max-w-3xl gap-4 sm:grid-cols-2">
       {v.points.map((p) => (
         <li class="rounded-xl border border-ink/10 bg-surface/40 p-5 text-sm leading-relaxed">{p}</li>
       ))}
@@ -75,7 +75,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
   )}
 
   {(v.limits || v.tiers || v.contrast || v.status || v.how) && (
-    <div data-reveal class="mx-auto mt-12 max-w-3xl space-y-8">
+    <div class="mx-auto mt-12 max-w-3xl space-y-8">
       {v.limits && (
         <div>
           <h2 class="text-2xl font-bold">{v.limitsTitle}</h2>
@@ -121,7 +121,7 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
     </div>
   )}
 
-  <div data-reveal class="mx-auto mt-14 max-w-3xl">
+  <div class="mx-auto mt-14 max-w-3xl">
     <h2 class="text-2xl font-bold">{t(locale, 'support.faqTitle')}</h2>
     <div class="mt-6 space-y-3">
       {v.faq.map((item) => (
