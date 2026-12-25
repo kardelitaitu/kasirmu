@@ -141,7 +141,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-180 gates in `scripts/gates.json`: 151 required, 13 advisory, 16 retired. 148 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
+181 gates in `scripts/gates.json`: 152 required, 13 advisory, 16 retired. 149 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -270,6 +270,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `site-links` — Website route links | `static-gates` (dev-ci.yml) | Required | `check.sh` (site links) |
 | `dead-refs` — Docs dead references | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs dead refs; rust doc paths; rust doc paths self-test) |
 | `plan-citations` — Plan citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (plan citations; plan citations self-test) |
+| `readme-parity` — README numbers and Bahasa parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (readme parity; readme parity self-test) |
 | `shell-syntax` — shell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell syntax; shell syntax self-test) |
 | `ps-syntax` — powershell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (powershell syntax; powershell syntax self-test) |
 | `workflow-syntax` — workflow syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (workflow syntax; workflow syntax self-test) |
