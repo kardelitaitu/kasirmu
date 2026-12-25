@@ -1048,6 +1048,7 @@ struct AuthMockState {
     token_reject: std::sync::atomic::AtomicBool,
     push_auth: std::sync::Mutex<Vec<Option<String>>>,
     snapshot_auth: std::sync::Mutex<Vec<Option<String>>>,
+    snapshot_migrate: std::sync::atomic::AtomicBool,
 }
 
 async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
@@ -1107,14 +1108,28 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
     async fn handle_snapshot(
         State(state): State<Arc<AuthMockState>>,
         headers: HeaderMap,
-    ) -> Json<crate::transport::SyncSnapshotResponse> {
+    ) -> axum::response::Response {
         state.snapshot_auth.lock().unwrap().push(
             headers
                 .get(axum::http::header::AUTHORIZATION)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned),
         );
-        Json(snapshot_fixture())
+        if state
+            .snapshot_migrate
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            (
+                StatusCode::MISDIRECTED_REQUEST,
+                Json(serde_json::json!({
+                    "error": "server_migrated",
+                    "new_url": "https://migrated.example.test",
+                })),
+            )
+                .into_response()
+        } else {
+            Json(snapshot_fixture()).into_response()
+        }
     }
 
     let app = Router::new()
@@ -1729,6 +1744,93 @@ async fn http_harness_snapshot_auth_expired_refreshes_key_and_retries_once() {
         Some("fresh-test-key"),
         "the refreshed key is persisted for the next cycle"
     );
+}
+
+/// ServerMigrated on the post-401 snapshot-retry branch: the
+/// scripted snapshot answers AuthExpired, the refresh mints, and
+/// the retried snapshot over real HTTP answers 421 server_migrated.
+/// The redirect must persist from THIS branch too (it is a separate
+/// persist site from the first-attempt migration pin), the stale
+/// anchor must not move, and the refreshed key stays persisted so
+/// the next cycle connects to the new server authenticated.
+#[tokio::test]
+async fn http_harness_snapshot_retry_server_migrated_persists_url_and_retains_anchor() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.snapshot_migrate
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Err(crate::SyncError::AuthExpired));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.snapshot_calls(),
+        1,
+        "scripted snapshot attempted once"
+    );
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint before the retry"
+    );
+    assert_eq!(
+        mock.snapshot_auth.lock().unwrap().len(),
+        1,
+        "the retry snapshot runs once over real HTTP"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+        "migration on the retry surfaces as a failed recovery: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://migrated.example.test"),
+        "the redirect from the post-401 retry is persisted"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "no snapshot was imported, so the stale anchor must not move"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key survives the migration for the next cycle"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a migrated retry imports nothing");
 }
 
 /// Snapshot-import failure on the HTTP lane (mirror of the PG
