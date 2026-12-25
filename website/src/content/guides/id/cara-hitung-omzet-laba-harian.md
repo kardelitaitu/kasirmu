@@ -86,4 +86,6 @@ Sistem kasir modern kasir.mu dirancang agar pengusaha kecil mendapatkan visibili
 
 Dengan memisahkan omzet dari laba bersih, disiplin mencatat HPP modal, dan memanfaatkan otomasi sistem kasir, Anda dapat mengelola arus kas toko secara sehat dan memastikan bisnis kecil Anda tumbuh di atas fondasi keuangan yang kokoh.
 
+Untuk kafe, sisi HPP dimulai dari resep: panduan [cara hitung HPP menu kafe](/id/panduan/cara-hitung-hpp-menu-kafe/) mengerjakan contoh latte dari harga bahan sampai target persentase food cost.
+
 > last audited 08-12-26 by docs-auditor

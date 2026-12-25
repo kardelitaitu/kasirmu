@@ -93,4 +93,6 @@ Stock discipline also feeds the numbers owners actually watch: accurate
 cost-of-goods figures are the input to
 [calculating daily business profit](/en/guides/calculate-daily-business-profit/).
 
+For the full counting procedure — preparation, recount rules, variance classification, and a cycle schedule — see our [minimarket stock opname guide](/en/guides/minimarket-stock-opname-guide/).
+
 > last audited 08-12-26 by docs-auditor

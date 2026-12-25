@@ -85,4 +85,6 @@ Disiplin stok juga menentukan angka yang paling dipantau pemilik: data harga
 pokok yang akurat adalah bahan untuk
 [menghitung omzet dan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/).
 
+Untuk prosedur penghitungan lengkapnya — persiapan, aturan hitung ulang, pengelompokan selisih, dan jadwal bergilir — lihat panduan [cara stok opname minimarket](/id/panduan/cara-stok-opname-minimarket/).
+
 > last audited 08-12-26 by docs-auditor
