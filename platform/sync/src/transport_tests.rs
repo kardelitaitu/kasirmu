@@ -1353,3 +1353,121 @@ async fn push_items_maps_426_upgrade_required() {
         "clear paused state: {err}"
     );
 }
+
+/// Scripted-transport exhaustion must fail loudly, never answer as
+/// an empty success: an unscripted push returning `Ok([])` would
+/// read as a drained batch, an unscripted pull as a clean page,
+/// and an unscripted snapshot as an empty import. The calls are
+/// still recorded, so the scenario can see what the daemon asked.
+#[tokio::test]
+async fn scripted_transport_exhaustion_fails_loudly_and_records_calls() {
+    let (transport, script) = SyncTransport::scripted(vec![], vec![]);
+
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":7}"#);
+    let item_id = item.id.clone();
+    let err = transport.push_items(&[item]).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no push result scripted")),
+        "unscripted push must refuse, got: {err:?}"
+    );
+    assert_eq!(script.pushed_ids(), vec![item_id]);
+
+    let err = transport
+        .pull_updates(Some("2026-01-01T00:00:00Z"), Some("cursor-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no pull page scripted")),
+        "unscripted pull must refuse, got: {err:?}"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(
+            Some("2026-01-01T00:00:00Z".to_owned()),
+            Some("cursor-1".to_owned())
+        )]
+    );
+
+    let err = transport.fetch_snapshot().await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no snapshot scripted")),
+        "unscripted snapshot must refuse, got: {err:?}"
+    );
+    assert_eq!(script.snapshot_calls(), 1);
+}
+
+/// Degraded server answers fail closed on every transport verb: a
+/// generic 500 and a 200 with a non-JSON body must both surface as
+/// Transport errors naming the verb — never as an empty push
+/// outcome set, an empty pull page, or an empty snapshot import,
+/// each of which a caller could mistake for a clean cycle.
+#[tokio::test]
+async fn transport_degraded_answers_fail_closed_on_every_verb() {
+    use axum::{Router, extract::State, routing::any};
+
+    for mode in ["server-error", "garbled-success"] {
+        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        async fn handle(State(mode): State<&'static str>) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            match mode {
+                "server-error" => {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                }
+                _ => (axum::http::StatusCode::OK, "not json").into_response(),
+            }
+        }
+        let app = Router::new().fallback(any(handle)).with_state(mode);
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+        let item = OfflineQueueItem::new("complete_sale", r#"{"id":8}"#);
+
+        let err = transport.push_items(&[item]).await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("push")),
+            "{mode}: push must fail closed naming the verb, got: {err:?}"
+        );
+        let err = transport.pull_updates(None, None).await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("pull")),
+            "{mode}: pull must fail closed naming the verb, got: {err:?}"
+        );
+        let err = transport.fetch_snapshot().await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("snapshot")),
+            "{mode}: snapshot must fail closed naming the verb, got: {err:?}"
+        );
+    }
+}
+
+/// A structured body whose `error` value is not a string is still
+/// a structured answer — a garbled one. It must fail closed
+/// (AuthInvalid, never plan-terminal) instead of falling back to
+/// the legacy substring reading, where prose in `message` could
+/// invite a credential refresh or make an unrelated 403 terminal:
+/// the exact misclassification the structured-code rule removed.
+#[test]
+fn structured_non_string_error_code_fails_closed() {
+    for body in [
+        r#"{"error":123,"message":"token_expired"}"#,
+        r#"{"error":null,"message":"token_expired"}"#,
+        r#"{"error":{"code":"token_expired"}}"#,
+    ] {
+        assert!(
+            matches!(super::classify_auth_401(body), SyncError::AuthInvalid),
+            "body {body}: unreadable structured code must not invite refresh"
+        );
+    }
+    for body in [
+        r#"{"error":123,"message":"plan_required"}"#,
+        r#"{"error":null,"message":"plan_required"}"#,
+    ] {
+        assert!(
+            !super::is_plan_required(body),
+            "body {body}: unreadable structured code must not be plan-terminal"
+        );
+    }
+}

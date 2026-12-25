@@ -850,13 +850,15 @@ fn classify_upgrade_required(body: &str) -> SyncError {
 /// body carries one. Producers emit exactly this shape (cloud
 /// `plan_required` / `upgrade_required`, licence `invalid_admin_key`),
 /// so when it is present it — not prose elsewhere in the body —
-/// decides classification.
-fn structured_error_code(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()?
-        .get("error")?
-        .as_str()
-        .map(str::to_owned)
+/// decides classification. Outer `None` means no structured shape
+/// at all (legacy substring reading applies); `Some(None)` means a
+/// structured body whose `error` value is not a string — a garbled
+/// answer that must fail closed rather than reopen the substring
+/// reading prose could flip.
+fn structured_error_code(body: &str) -> Option<Option<String>> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let code = value.get("error")?;
+    Some(code.as_str().map(str::to_owned))
 }
 
 /// Whether a 403 body is the terminal plan gate (ADR
@@ -866,7 +868,8 @@ fn structured_error_code(body: &str) -> Option<String> {
 /// longer make an unrelated 403 terminal.
 fn is_plan_required(body: &str) -> bool {
     match structured_error_code(body) {
-        Some(code) => code == "plan_required",
+        Some(Some(code)) => code == "plan_required",
+        Some(None) => false,
         None => body.contains("plan_required"),
     }
 }
@@ -882,7 +885,7 @@ fn is_plan_required(body: &str) -> bool {
 /// reading.
 fn classify_auth_401(body: &str) -> SyncError {
     if let Some(code) = structured_error_code(body) {
-        return if code == "token_expired" {
+        return if code.as_deref() == Some("token_expired") {
             SyncError::AuthExpired
         } else {
             SyncError::AuthInvalid
