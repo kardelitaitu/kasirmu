@@ -156,7 +156,7 @@ const SYNONYM_GROUPS = [
   ['subscription', 'langganan'], ['store', 'toko'], ['user', 'pengguna'],
   ['loyalty', 'loyalitas'], ['revocation', 'pencabutan'],
   ['void', 'cancel'], ['branch', 'cabang'], ['staff', 'karyawan'],
-  ['price', 'harga'], ['printer', 'printing'],
+  ['price', 'harga'], ['printer', 'printing'], ['sideload', 'sideloading'],
 ];
 
 function synonymTerms(rel, title, headings, keywords, cls) {
@@ -181,12 +181,13 @@ function parseDoc(rel, text) {
   for (const line of lines) {
     if (line.startsWith('```')) inFence = !inFence;
     if (inFence) continue;
-    const m = line.match(/^(#{1,3})\s+(.+?)\s*$/);
+    const m = line.match(/^(#{1,4})\s+(.+?)\s*$/);
     // H3 sub-sections indexed for claims only (2026-12-25 retrieval
-    // round 2): sampled claims H3 phrases went 9/60 -> 60/60 in-set for
+    // round 2; H4 claims round 3: sampled H4 source-in-hits 12/60 -> 60/60,
+    // +11.4KB): sampled claims H3 phrases went 9/60 -> 60/60 in-set for
     // +57KB; records/in-flight H3 is +233KB of journal/register mass
     // that buys nothing for claims-first lookup.
-    if (m && !(m[1] === '###' && classify(rel) !== 'claims')) {
+    if (m && !((m[1] === '###' || m[1] === '####') && classify(rel) !== 'claims')) {
       const heading = m[2].replace(/[`*_]/g, '').trim();
       if (m[1] === '#') {
         if (!title) title = heading;

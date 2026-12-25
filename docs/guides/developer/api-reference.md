@@ -691,7 +691,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`update_po_status_scoped`** [D+T] — Scoped variant of `update_po_status` (ADR #7).
 - **`update_supplier_scoped`** [D+T] — Scoped variant of `update_supplier` (ADR #7).
 
-### `commands::qris_auto` (2)
+### `commands::qris_auto` — Dynamic QRIS (2)
 
 Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 

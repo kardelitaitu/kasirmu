@@ -222,4 +222,22 @@ branch, kept on purpose and recorded as such in the script rather than quietly r
 > No other live number in this file was changed; the counts inside the dated audit notes are
 > records of what past audits measured and are deliberately left alone.
 
+
+## Operations & guides hub
+
+- [Pilot merchant onboarding](./operations/pilot-merchant-onboarding.md)
+- [Upgrade and rollback procedure](./operations/upgrade-and-rollback-procedure.md)
+- [RLS cutover](./operations/rls-cutover.md)
+- [Freeze declaration 0.0.42](./operations/freeze-declaration-0.0.42.md)
+- [How to tell a gate can fail](./operations/how-to-tell-a-gate-can-fail.md)
+- [IPC failure diagnostics](./operations/ipc-failure-diagnostics.md)
+- [Matrix timing](./operations/matrix-timing.md)
+- [Website auth/nav deploy](./operations/website-auth-nav-deploy.md)
+- [Dev checklist](./guides/developer/dev-checklist.md)
+- [Server performance analysis](./guides/developer/server_performance_analysis.md)
+- [Admin guide](./guides/developer/admin-guide.md)
+- [App store registration guide](./guides/product/APP_STORE_REGISTRATION_GUIDE.md)
+- [iOS build guide (revival)](./guides/platform/ios-build-guide.md)
+- [User guide](./guides/user/user-guide.md)
+
 > last audited 21-12-26 by docs-auditor

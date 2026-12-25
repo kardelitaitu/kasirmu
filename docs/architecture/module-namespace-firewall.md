@@ -92,7 +92,7 @@ grant that names a module the module does not depend on: `Kernel::verify_namespa
 real implementer today is `LoyaltyModule` (it reads `gift_cards` via its `giftcards`
 dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the invariant.
 
-## 6. The extraction has a number
+## 6. Core-ceiling policy E — the extraction has a number
 
 `scripts/verify/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`

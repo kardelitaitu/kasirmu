@@ -460,6 +460,32 @@ jobs:
       - name: Black-box CLI suite
         run: cargo test -p kasirmu-cli --test cli_black_box --locked
 
+  # ── 2a-gate. CLI Build aggregator ────────────────────────────────────
+  # The cli-build matrix reports three contexts (ubuntu/macos/windows);
+  # the branch ruleset requires this single aggregator context instead,
+  # mirroring cargo-nextest-gate, so matrix OS changes never strand a
+  # required check. Added 2026-12-25: cli-build was the only non-deploy
+  # job absent from the ruleset, so a red CLI build could merge.
+  cli-build-gate:
+    name: CLI Build
+    runs-on: ubuntu-latest
+    needs: [changes, cli-build]
+    if: always()
+    steps:
+      - name: Grade the matrix
+        run: |
+          result='${{ needs.cli-build.result }}'
+          echo "cli-build matrix -> $result"
+          case "$result" in
+            success|skipped)
+              echo "::notice::cli build matrix: $result"
+              exit 0
+              ;;
+            *)
+              echo "::error::cli build matrix did not pass (${result})"
+              exit 1
+              ;;
+
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
   # WHY THIS JOB EXISTS. clippy appeared in NO workflow -- 0 hits across
@@ -853,7 +879,7 @@ jobs:
       # nextest never runs it and its schema drifted silently until measured
       # 2026-12-25. Run it explicitly against this job's Postgres service,
       # shard 1 only, after nextest so its DROP TABLEs cannot race other
-      # PG tests. Plan: docs/plans/_active/todo-docs-agent-retrieval.md
+      # PG tests. Plan: docs/plans/_done/done-todo-docs-agent-retrieval.md
       - name: PG sync integration (ignored suite)
         if: matrix.shard == 1
         env:

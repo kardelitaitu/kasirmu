@@ -647,7 +647,7 @@ All point at the unified host; each also has an env-var override:
 
 | File | Change | Override |
 |------|--------|----------|
-| `crates/kasirmu-core/src/license_verification.rs` | `LICENSE_SERVER_URL` const | `OZ_LICENSE_SERVER_URL` |
+| `crates/kasirmu-license/src/lib.rs` | `LICENSE_SERVER_URL` const | `OZ_LICENSE_SERVER_URL` |
 | `apps/desktop-tauri/tauri.conf.json` | CSP `connect-src` | — |
 | `apps/mobile-tauri/tauri.conf.json` | CSP `connect-src` | — |
 | `crates/kasirmu-core/src/server_origin.rs` | `MAIN_SERVER_ORIGIN` / `FALLBACK_SERVER_ORIGIN` — the only compiled origins | `OZ_LICENSE_SERVER_URL` |

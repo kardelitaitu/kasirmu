@@ -34,7 +34,7 @@ G2 LAN HARDENING 25-12-26 — legacy-psk-v1 cleartext hello REMOVED (in-tree cli
 //! peer. **Correction 2026-12-08 (docs-auditor):** this paragraph previously
 //! read "Nothing shipped. No client in either shell dials this server:
 //! `apps/mobile-tauri` carries no `kasirmu-lan` dependency" — true when written
-//! (the reading `docs/plans/_active/manager-codebase-review-checklist.md:477`
+//! (the reading `docs/plans/_done/done-manager-codebase-review-checklist.md:477`
 //! reconciled with decision D6), false since `7fe413920` landed. A retire
 //! review read off the old text would have concluded the transport had no
 //! consumer.

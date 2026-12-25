@@ -13,9 +13,9 @@ the specs README it names says the same date.)*
 
 | Folder | Meaning | Files |
 |---|---|---|
-| [`_active/`](./_active/) | Being worked right now | 18 |
-| [`_backlog/`](./_backlog/) | Recognised, not started | 8 |
-| [`_done/`](./_done/) | Finished; acceptance command passed | 66 |
+| [`_active/`](./_active/) | Being worked right now | 16 |
+| [`_backlog/`](./_backlog/) | Recognised, not started | 9 |
+| [`_done/`](./_done/) | Finished; acceptance command passed | 68 |
 
 *(Counts re-derived 2026-12-25 with `ls docs/plans/{_active,_backlog,_done}/*.md | wc -l` — the
 hand-written numbers this table carried before were stale, which is the drift the table exists to
@@ -51,7 +51,7 @@ Two consequences worth knowing:
    three `manager-codebase-review*.md` files, which the section above accounts for as "the manager
    review set", and `website_carousel.md`, which it does not. Update 2026-12-25: the review
    itself is archived earned as `_done/done-manager-codebase-review.md`; the checklist and
-   decisions remain the live surfaces, so three token-less files remain in `_active/`.*
+   decisions were archived 2026-12-25 by owner ruling (`9aa5daa5b`, D10-A transferred to the findings register), so only `website_carousel.md` is token-less in `_active/`.*
 
 ## Where live plans live
 

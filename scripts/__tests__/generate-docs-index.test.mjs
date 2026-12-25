@@ -60,7 +60,7 @@ function makeTree() {
   ].join('\n'));
   // H3 probe: claims sub-sections indexed, records H3s not (mass).
   writeFileSync(join(root, 'docs/guides/subsectioned.md'), [
-    '# Subsectioned', '', '## Top', '', '### Deep claim heading', '', 'body', '',
+    '# Subsectioned', '', '## Top', '', '### Deep claim heading', '', '#### Deeper claim heading', '', 'body', '',
   ].join('\n'));
   writeFileSync(join(root, 'docs/records/audits/subsectioned-record.md'), [
     '# Record', '', '## Top', '', '### Deep record heading', '', 'body', '',
@@ -141,6 +141,7 @@ describe('generate-docs-index', () => {
       const idx = generate(root);
       const claim = idx.docs.find((d) => d.path.endsWith('guides/subsectioned.md'));
       assert.ok(claim.headings.includes('Deep claim heading'), JSON.stringify(claim.headings));
+      assert.ok(claim.headings.includes('Deeper claim heading'), 'claims H4 indexed: ' + JSON.stringify(claim.headings));
       const record = idx.docs.find((d) => d.path.endsWith('subsectioned-record.md'));
       assert.ok(!record.headings.includes('Deep record heading'), JSON.stringify(record.headings));
     } finally { rmSync(root, { recursive: true, force: true }); }

@@ -72,7 +72,9 @@ by this ADR**, and each ruling names the timing that makes it blocking.
   cloud schema change; the freeze declaration is what makes the pilot
   honest in the meantime. Regen/cutover as the standing mechanism (B) is
   rejected.
-- **G6.2 Downgrade guard (landed `79cdf0a89`, 2026-12-25).** The forward-migration guard refuses an unknown migration id dated **at or after** this build's newest (not merely after), in both `check_not_forward_migrated` and the `validate_candidate` recovery twin (`NewerThanThisBuild`); a same-day newer release is refused at boot and at restore. Known same-date ids and older/unparseable legacy ids keep tolerance.
+#### G6.2 Downgrade guard
+
+- **Landed `79cdf0a89`, 2026-12-25.** The forward-migration guard refuses an unknown migration id dated **at or after** this build's newest (not merely after), in both `check_not_forward_migrated` and the `validate_candidate` recovery twin (`NewerThanThisBuild`); a same-day newer release is refused at boot and at restore. Known same-date ids and older/unparseable legacy ids keep tolerance.
 - **G6.3 Updater snapshot/rollback (option A).** The pre-update snapshot
   (UPDR-01) is wired with a success discriminator: restore happens only on
   a failed update, never over post-update sales. A rehearsed drill that
