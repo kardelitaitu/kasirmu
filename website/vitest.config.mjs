@@ -40,17 +40,34 @@ export default defineConfig({
     maxThreads: parseInt(process.env.VITEST_MAX_THREADS ?? '24', 10),
     minThreads: parseInt(process.env.VITEST_MIN_THREADS ?? '4', 10),
     testTimeout: 20_000,
-    // Coverage ratchet, same policy as Rust/UI: floors sit 2 points below
-    // the 2026-12-25 re-measurement over the widened scope below (lib +
-    // top-level components .tsx/.ts + account components): lines 90.81,
-    // statements 88.64, functions 88.78, branches 85.05. Enforced by the
-    // dev-ci website job's coverage step. Raise by re-measuring; lowering
-    // is a deliberate, recorded act. Run: npm run test:coverage
+    // Coverage ratchet, same policy as Rust/UI: floors sit 1-2 points
+    // below the 2026-12-25 re-measurement over the widened scope below
+    // (lib + top-level components .tsx/.ts + account components and
+    // accountShared + i18n helpers + the script modules already imported
+    // by tests: og-images, sitemap-options, sitemap-lastmod): lines
+    // 90.28, statements 88.18, functions 89.10, branches 85.50. The other
+    // gate scripts (check-budgets, check-file-sizes, audit-i18n,
+    // check-seo-*, verify-deploy) stay out of the measured scope: their
+    // IO shells and --self-test bodies would swamp the pure verdict
+    // logic, which is instead pinned in src/__tests__/script-verdicts
+    // plus each script's CI-graded self-test. Enforced by the dev-ci
+    // website job's coverage step. Raise by re-measuring; lowering is a
+    // deliberate, recorded act. Run: npm run test:coverage
     coverage: {
       provider: 'v8',
-      include: ['src/lib/**', 'src/components/*.tsx', 'src/components/*.ts', 'src/components/account/*.tsx'],
+      include: [
+        'src/lib/**',
+        'src/components/*.tsx',
+        'src/components/*.ts',
+        'src/components/account/*.tsx',
+        'src/components/account/*.ts',
+        'src/i18n/*.ts',
+        'scripts/og-images.mjs',
+        'scripts/sitemap-options.mjs',
+        'scripts/sitemap-lastmod.mjs',
+      ],
       reporter: ['text-summary'],
-      thresholds: { lines: 89, statements: 87, functions: 88, branches: 83 },
+      thresholds: { lines: 89, statements: 87, functions: 88, branches: 84 },
     },
   },
 });

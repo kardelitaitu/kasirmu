@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+// Plain .mjs script imports, same as the og-images / sitemap-options tests.
+import { evaluate, evaluatePageJs, exitCodeFor, pageJsRefs } from '../../scripts/check-budgets.mjs';
+import { classify, isMeasuredPath, ratchet } from '../../scripts/check-file-sizes.mjs';
+import {
+  arrayLengthProblems,
+  claimProblems,
+  numericParityProblems,
+  numericTokens,
+} from '../../scripts/audit-i18n.mjs';
+import {
+  createParsePage,
+  decode,
+  headerValue,
+  parseHeadersText,
+  pathMatches,
+} from '../../scripts/check-seo-parse.mjs';
+
+/**
+ * Vitest pins for the gate scripts' pure verdict functions. Each script
+ * also carries a --self-test graded in CI, but those files sit outside
+ * the coverage scope (their IO shells and self-test bodies would swamp
+ * the measured logic), so the refusal paths are pinned here where the
+ * suite — and a mutation — can see them: a budget breach must fail, a
+ * grown baselined file must fail, locale drift must be named, and the
+ * _headers indentation trap must throw rather than parse silently.
+ */
+
+describe('check-budgets verdicts', () => {
+  const budgets = [{ label: 'html', pattern: /\.html$/, max: 100 }];
+
+  it('names an over-budget file and exits 1; at-budget passes', () => {
+    expect(evaluate([{ rel: 'a.html', gzip: 100 }], budgets)).toEqual([]);
+    const v = evaluate([{ rel: 'a.html', gzip: 101 }], budgets);
+    expect(v).toEqual([{ rel: 'a.html', gzip: 101, budget: 'html', max: 100 }]);
+    expect(exitCodeFor(v)).toBe(1);
+    expect(exitCodeFor([])).toBe(0);
+  });
+
+  it('dedupes page JS refs and sums only referenced chunks', () => {
+    const html = { 'en/index.html': '<script src="/_astro/a.js"></script><link href="/_astro/a.js">' };
+    expect((pageJsRefs(html) as Record<string, string[]>)['en/index.html']).toEqual(['_astro/a.js']);
+    const pageBudgets = [{ label: 'home js', pattern: /^en\/index\.html$/, max: 15 }];
+    expect(evaluatePageJs(html, { '_astro/a.js': 20 }, pageBudgets)).toHaveLength(1);
+    // A referenced chunk missing from the gzip map counts as 0, not a crash.
+    expect(evaluatePageJs(html, {}, pageBudgets)).toEqual([]);
+  });
+});
+
+describe('check-file-sizes verdicts', () => {
+  it('classifies strictly-over files, largest first', () => {
+    const files = [
+      { path: 'at.ts', bytes: 25_000 },
+      { path: 'over.ts', bytes: 25_001 },
+      { path: 'big.ts', bytes: 40_000 },
+    ];
+    expect(classify(files, 25_000).map((f: { path: string }) => f.path)).toEqual(['big.ts', 'over.ts']);
+  });
+
+  it('ratchet: grown and new crossings fail, shrinking only warns stale', () => {
+    const base = { 'big.ts': 40_000, 'shrunk.ts': 40_000, 'gone.ts': 30_000 };
+    const { failures, stale } = ratchet(
+      [
+        { path: 'big.ts', bytes: 40_001 },
+        { path: 'shrunk.ts', bytes: 30_000 },
+        { path: 'new.ts', bytes: 25_001 },
+      ],
+      base,
+      25_000,
+    );
+    expect(failures.map((f: { kind: string }) => f.kind)).toEqual(['grown', 'new']);
+    expect(stale.map((f: { path: string }) => f.path)).toEqual(['shrunk.ts', 'gone.ts']);
+  });
+
+  it('measured scope excludes generated and static trees', () => {
+    expect(isMeasuredPath('worker.ts')).toBe(true);
+    expect(isMeasuredPath('public/admin/admin.js')).toBe(true);
+    expect(isMeasuredPath('public/dev/bundle.js')).toBe(false);
+    expect(isMeasuredPath('src/lib/foo.ts')).toBe(true);
+    expect(isMeasuredPath('dist/chunk.js')).toBe(false);
+  });
+});
+
+describe('audit-i18n pure checks', () => {
+  it('array-length drift is named unless allowlisted exactly', () => {
+    expect(arrayLengthProblems({ faq: [1, 2] }, { faq: [1] }, [])).toEqual([
+      'ARRAY LENGTH: faq en=2 id=1',
+    ]);
+    expect(
+      arrayLengthProblems({ faq: [1, 2] }, { faq: [1] }, [{ key: 'faq', en: 2, id: 1, reason: 'pin' }]),
+    ).toEqual([]);
+    // An allowlist entry for different lengths does not cover new drift.
+    expect(
+      arrayLengthProblems({ faq: [1, 2, 3] }, { faq: [1] }, [{ key: 'faq', en: 2, id: 1, reason: 'pin' }]),
+    ).toHaveLength(1);
+  });
+
+  it('numeric tokens normalise locale separators but keep versions distinct', () => {
+    expect(numericTokens('Rp3.990.000')).toEqual(['3990000']);
+    expect(numericTokens('3,990,000')).toEqual(['3990000']);
+    expect(numericTokens('4,99')).toEqual(['4.99']);
+    expect(numericTokens('v0.0.43')).toEqual(['0.0.43']);
+  });
+
+  it('numeric parity flags a price that drifted between locales', () => {
+    expect(numericParityProblems({ p: 'Rp49.000' }, { p: 'Rp49.000' }, [])).toEqual([]);
+    expect(numericParityProblems({ p: 'Rp49.000' }, { p: 'Rp59.000' }, [])).toHaveLength(1);
+  });
+
+  it('banned claims are flagged in rendered copy, not in comments', () => {
+    expect(claimProblems([{ path: 'a.md', text: 'sales are never lost' }], [])).toHaveLength(1);
+    expect(claimProblems([{ path: 'a.md', text: '<!-- never lost -->\nok' }], [])).toEqual([]);
+    expect(
+      claimProblems([{ path: 'a.md', text: 'The free plan syncs to the cloud.' }], []),
+    ).toHaveLength(1);
+    expect(
+      claimProblems([{ path: 'a.md', text: 'Cloud sync from Plus up.' }], []),
+    ).toEqual([]);
+  });
+});
+
+describe('check-seo-parse pure helpers', () => {
+  it('decode unescapes entities without double-unescaping &amp;lt;', () => {
+    expect(decode('&lt;b&gt; &amp; &quot;x&quot;')).toBe('<b> & "x"');
+    expect(decode('&amp;lt;')).toBe('&lt;');
+  });
+
+  it('parseHeadersText rejects equal-indentation header lines', () => {
+    expect(() => parseHeadersText('  /*\n  X-Content-Type-Options: nosniff')).toThrow(/indented/);
+    const rules = parseHeadersText('/\n  X-Frame-Options: DENY\n/guide/*\n  Cache-Control: max-age=60');
+    expect(rules.map((r: { path: string }) => r.path)).toEqual(['/', '/guide/*']);
+    expect(headerValue(rules, '/guide/x', 'cache-control')).toBe('max-age=60');
+    expect(headerValue(rules, '/nope', 'cache-control')).toBeUndefined();
+  });
+
+  it('pathMatches anchors and escapes regex metacharacters', () => {
+    expect(pathMatches('/guide/*', '/guide/deep/page')).toBe(true);
+    expect(pathMatches('/guide/*', '/other/guide/x')).toBe(false);
+    expect(pathMatches('/a.b', '/aXb')).toBe(false);
+  });
+
+  it('createParsePage exposes duplicate titles instead of hiding the second', () => {
+    const parse = createParsePage({
+      builtUrl: () => '/index.html',
+      dirUrl: (url: string) => url,
+      classify: () => ({ kind: 'home' }),
+      renderedHeadings: () => [],
+      readFileSync: () =>
+        '<html><head><title>One</title><title>Two</title></head><body><main>Hi</main></body></html>',
+    });
+    const page = parse('/tmp/fake.html');
+    expect(page.titles).toEqual(['One', 'Two']);
+    expect(page.main).toBe('Hi');
+  });
+});
