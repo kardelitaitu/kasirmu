@@ -89,7 +89,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             restaurant_pos_id,
             devices: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            transports: vec!["noise-psk-v1".into(), "legacy-psk-v1".into()],
+            transports: vec!["noise-psk-v1".into()],
             active_queue: None,
             table_states: None,
             active_leases: None,
