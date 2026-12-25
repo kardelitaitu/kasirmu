@@ -584,12 +584,28 @@ def check_zone(tz: str, ui_dir: Path = UI) -> tuple[str, str, bool]:
     # AttributeError naming neither the encoding nor the run. The reporter output is JSON and
     # may carry any character a test name or failure message holds, so this is a live hole and
     # not a theoretical one -- same fix, same reason, as check-chokepoints.py (round 198).
-    r = subprocess.run(
-        [NPMX, "exec", "--silent", "--", "vitest", "run", *TESTS, "--reporter=json"],
-        cwd=ui_dir, env=env, capture_output=True, text=True,
-        encoding="utf-8", errors="replace",
-    )
-    out = r.stdout
+    # Vitest 5's json reporter writes a report FILE (default
+    # .vitest/json/output.json) and prints only "JSON report written to ..."
+    # on stdout, where Vitest 4 streamed the JSON itself. Name the file
+    # explicitly per zone and read it; stdout parsing stays as the fallback
+    # for a runner that still streams.
+    import tempfile
+    fd, report_path = tempfile.mkstemp(prefix="tz-invariance-", suffix=".json")
+    os.close(fd)
+    try:
+        r = subprocess.run(
+            [NPMX, "exec", "--silent", "--", "vitest", "run", *TESTS,
+             "--reporter=json", f"--outputFile={report_path}"],
+            cwd=ui_dir, env=env, capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        out = Path(report_path).read_text(encoding="utf-8", errors="replace") \
+            if os.path.getsize(report_path) else r.stdout
+    finally:
+        try:
+            os.unlink(report_path)
+        except OSError:
+            pass
     start = out.find("{")
     end = out.rfind("}")
     summary = "PARSE-ERROR"
