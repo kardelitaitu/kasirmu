@@ -113,3 +113,49 @@ fn unknown_remote_never_wins_push_conflict_and_local_is_preserved() {
         "the unknown winner-that-wasn't is not receipted"
     );
 }
+
+/// A push conflict whose two sides name DIFFERENT known actions is
+/// divergence, not a conflict either strategy can resolve: dispatch
+/// keyed on the local action alone would CRDT-merge a sale payload
+/// as a stock delta (or crown a stock row by sale-status rank) and
+/// mark the local item resolved behind it. Preserve-and-quarantine,
+/// exactly as for an unknown action.
+#[test]
+fn mismatched_known_actions_preserve_local_and_quarantine_remote() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COLA","delta":5}"#)
+        .unwrap();
+    let mut remote = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"id":"sale-1","status":"completed","version":9}"#,
+    );
+    remote.id = "mismatched-remote".to_string();
+    remote.created_at = "2999-01-01T00:00:00Z".to_string();
+
+    queue.apply_push_conflict(&store, &local, &remote).unwrap();
+
+    let rows = store.list_all_offline().unwrap();
+    let row = rows
+        .iter()
+        .find(|item| item.id == local.id)
+        .expect("local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "the local item is preserved pending, not resolved behind a mismatched winner"
+    );
+    assert_eq!(
+        rows.len(),
+        1,
+        "no merged winner is enqueued from mismatched actions: {rows:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("mismatched-remote")
+            .unwrap(),
+        "the mismatched remote item quarantines for an operator"
+    );
+}

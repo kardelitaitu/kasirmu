@@ -429,6 +429,31 @@ impl SyncQueue {
             }
             return Ok(());
         }
+        // Mismatched known actions are divergence, not a resolvable
+        // conflict: dispatch keys on the local action, so a stock
+        // local would CRDT-merge a sale payload as a delta and mark
+        // the local row resolved behind it. Same preserve-and-
+        // quarantine as the unknown case above.
+        if crate::conflict::conflict_entity(&local.action)
+            != crate::conflict::conflict_entity(&server_item.action)
+        {
+            tracing::warn!(
+                local_action = %local.action,
+                remote_action = %server_item.action,
+                "push conflict actions mismatch; preserving the local item pending"
+            );
+            store.record_remote_failure(
+                &server_item.id,
+                &server_item.action,
+                &server_item.payload,
+                &format!(
+                    "conflicting sync action mismatch: local {} vs remote {}",
+                    local.action, server_item.action
+                ),
+                1,
+            )?;
+            return Ok(());
+        }
         let resolved = crate::conflict::resolve_conflict(local, server_item);
         self.apply_resolution(store, &resolved)
     }

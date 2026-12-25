@@ -380,6 +380,43 @@ pub fn is_known_sync_action(action: &str) -> bool {
         )
 }
 
+/// The entity family a conflict dispatch can resolve within.
+/// Cross-action conflicts INSIDE one family are legitimate (a
+/// versioned `product.deleted` against `product.updated`, a
+/// `void_sale` against `complete_sale`); across families there is
+/// no strategy that means anything — dispatch keys on the local
+/// action, so a stock local would CRDT-merge a sale payload as a
+/// delta. `apply_push_conflict` preserve-and-quarantines those.
+pub fn conflict_entity(action: &str) -> &str {
+    if action.starts_with("sale.")
+        || matches!(
+            action,
+            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale"
+        )
+    {
+        "sale"
+    } else if action.starts_with("stock.") {
+        "stock"
+    } else if action.starts_with("product.") {
+        "product"
+    } else if action.starts_with("category.") {
+        "category"
+    } else if action.starts_with("tax.") {
+        "tax"
+    } else if action.starts_with("user.") {
+        "user"
+    } else if action.starts_with("staff.") {
+        "staff"
+    } else if action.starts_with("setting.")
+        || action.starts_with("settings.")
+        || action.starts_with("preference.")
+    {
+        "settings"
+    } else {
+        action
+    }
+}
+
 /// Resolve a conflict between a local and remote offline queue item.
 ///
 /// Dispatches to the appropriate strategy based on the action prefix
@@ -397,7 +434,14 @@ pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
     // turns that into preserve-and-quarantine (local stays pending,
     // the unknown remote dead-letters) rather than marking anything
     // resolved behind an action this build does not implement.
-    if !is_known_sync_action(&local.action) || !is_known_sync_action(&remote.action) {
+    // Mismatched actions likewise never resolve: dispatch below
+    // keys on the local action, so a stock local would merge a sale
+    // payload as a delta. `apply_push_conflict` quarantines this
+    // before resolving; the resolver refuses on its own too.
+    if conflict_entity(&local.action) != conflict_entity(&remote.action)
+        || !is_known_sync_action(&local.action)
+        || !is_known_sync_action(&remote.action)
+    {
         return ResolvedItem {
             local: Some(local.clone()),
             remote: Some(remote.clone()),

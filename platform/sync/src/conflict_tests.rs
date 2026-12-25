@@ -1117,16 +1117,18 @@ fn dispatch_near_miss_prefixes_fall_back_to_created_at() {
     }
 }
 
-/// The dispatcher reads the LOCAL item's action only. A conflict pair
-/// whose actions disagree (a renamed action across client versions is
-/// the realistic source) is therefore resolved by whichever strategy
-/// the local name selects — including merging a stock delta with a
-/// non-stock payload, and version-comparing a stock payload instead
-/// of merging it. Pinning the asymmetry so a future "smarter"
-/// dispatch has to change it deliberately.
+/// Cross-family action disagreement is divergence, not a conflict
+/// any strategy can resolve. This pin previously recorded the
+/// opposite — dispatch keyed on the LOCAL action only, merging a
+/// stock delta with a non-stock payload and version-comparing a
+/// stock payload — "so a future smarter dispatch has to change it
+/// deliberately". That change is this one: mismatched entity
+/// families preserve the local item (the queue gate quarantines
+/// the remote), in both directions, while same-family cross-action
+/// pairs (product.deleted vs product.updated) still resolve.
 #[test]
-fn dispatch_is_keyed_on_the_local_action_only() {
-    // Local unknown, remote versioned product: fallback, newer local wins.
+fn dispatch_refuses_cross_family_action_mismatch() {
+    // Local unknown, remote versioned product: unknown never wins.
     let local = item_with_payload(
         "2025-06-01T12:00:00.000Z",
         "unknown.action",
@@ -1139,9 +1141,7 @@ fn dispatch_is_keyed_on_the_local_action_only() {
     );
     assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
 
-    // Same pair, actions swapped: G3.2 overrides the version compare —
-    // the remote's unknown action can never win, however high its
-    // version, so the local item is preserved.
+    // Same pair, actions swapped: G3.2 overrides the version compare.
     let local = item_with_payload(
         "2025-06-01T12:00:00.000Z",
         "product.updated",
@@ -1154,7 +1154,8 @@ fn dispatch_is_keyed_on_the_local_action_only() {
     );
     assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
 
-    // Local stock action merges whatever the remote payload is.
+    // Local stock, remote product: no CRDT merge of a product
+    // payload as a stock delta; the local item is preserved.
     let local = item_with_payload(
         "2025-06-01T12:00:00.000Z",
         "stock.adjusted",
@@ -1166,12 +1167,11 @@ fn dispatch_is_keyed_on_the_local_action_only() {
         r#"{"sku":"A","version":99}"#,
     );
     let resolved = resolve_conflict(&local, &remote);
-    let payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
-    assert_eq!(resolved.winner.action, "stock.adjusted");
-    assert_eq!(payload["merge_type"], "crdt_delta");
-    assert_eq!(payload["remote"]["version"], 99);
+    assert_eq!(resolved.winner.id, local.id);
+    assert_eq!(resolved.winner.payload, local.payload);
 
-    // Local product action version-compares a stock payload: no merge.
+    // Local product, remote stock: no version compare crowning the
+    // stock payload over the product row.
     let local = item_with_payload(
         "2025-06-01T12:00:00.000Z",
         "product.created",
@@ -1182,7 +1182,7 @@ fn dispatch_is_keyed_on_the_local_action_only() {
         "stock.adjusted",
         r#"{"sku":"A","delta":5,"version":99}"#,
     );
-    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
 }
 
 /// Delete-vs-update has no tombstone supremacy: `product.deleted`
