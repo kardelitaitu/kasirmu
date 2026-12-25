@@ -149,50 +149,40 @@ pub fn resolve_sale_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
     }
 }
 
-/// Flatten one payload into the ordered list of leaf stock deltas it carries.
-///
-/// A plain delta (or any value that is not a `crdt_delta` envelope) yields a
-/// one-element list containing itself. An envelope yields its `local` followed
-/// by its `remote`, and — so a re-merge of an already-flattened envelope never
-/// drops a delta — everything in its `extra` array (the shape this module's own
-/// `resolve_stock_crdt` writes for surplus deltas) plus any legacy
-/// `local_extra` / `remote_extra` keys. The returned flag says whether a
-/// flattening actually happened, which is what the caller logs.
-///
-/// Recursion is bounded: the envelope form this function produces is exactly
-/// one level deep, so a decoded envelope contributes leaf deltas, never another
-/// envelope.
-fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        // Unparseable: hand it through verbatim; the applier reports it.
-        return (vec![Value::Null], false);
-    };
+/// Whether a value is a `crdt_delta` envelope (the shape
+/// `resolve_stock_crdt` writes), as opposed to a leaf delta.
+fn is_crdt_envelope(value: &Value) -> bool {
+    value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta")
+}
 
-    let is_envelope = value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
-    if !is_envelope {
-        return (vec![value], false);
+/// Push one envelope side onto `deltas`, flattening it first if it is
+/// itself an envelope. The walk is over references: an earlier form
+/// re-serialised and re-parsed every nested side, so a deeply nested
+/// envelope cost time and memory proportional to depth × payload
+/// (measured 2026-12-25: a 3.6 KB, 100-level nest took ~15 ms to
+/// merge). Recursion depth is bounded by the JSON parser, which
+/// refuses nesting past its own limit (~127 levels) before this
+/// code runs — such a payload is unparseable and arrives here as
+/// the null side, never as unbounded recursion.
+fn push_stock_side(side: &Value, deltas: &mut Vec<Value>) {
+    if is_crdt_envelope(side) {
+        collect_envelope_deltas(side, deltas);
+    } else {
+        deltas.push(side.clone());
     }
+}
 
-    let mut deltas = Vec::with_capacity(4);
-    // Ordered so the first two deltas stay the envelope's `local` and `remote`
-    // (stable for the four `queue.rs` consumers); the REST — the surplus a prior
-    // flatten parked in `extra`, plus the legacy `local_extra`/`remote_extra`
-    // keys — follow, so a re-merge of an already-flattened envelope loses none.
-    let push_side = |side: &Value, deltas: &mut Vec<Value>| {
-        // A side that is itself still an envelope (should not happen once this
-        // guard is in place, but old rows exist) is flattened here too, so the
-        // result is always leaf deltas.
-        if side.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta") {
-            let nested = serde_json::to_string(side).unwrap_or_default();
-            let (mut inner, _) = flatten_stock_deltas(&nested);
-            deltas.append(&mut inner);
-        } else {
-            deltas.push(side.clone());
-        }
-    };
+/// Collect every leaf delta an envelope carries, in slot order:
+/// `local`, `remote`, then the surplus in `extra` (the shape this
+/// module's own `resolve_stock_crdt` writes), then any legacy
+/// `local_extra` / `remote_extra` keys. Ordered so the first two
+/// deltas stay the envelope's `local` and `remote` (stable for the
+/// four `queue.rs` consumers); the rest follow, so a re-merge of an
+/// already-flattened envelope loses none.
+fn collect_envelope_deltas(envelope: &Value, deltas: &mut Vec<Value>) {
     for key in ["local", "remote"] {
-        if let Some(side) = value.get(key) {
-            push_side(side, &mut deltas);
+        if let Some(side) = envelope.get(key) {
+            push_stock_side(side, deltas);
         }
     }
     // The surplus deltas a prior flatten carried, in their original order.
@@ -202,22 +192,43 @@ fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
     // on the pull path, and its deserialiser refuses a preserved side
     // that is not a delta). Dropping it here lost the fact silently,
     // before any authority saw it (measured 2026-12-25).
-    if let Some(extra) = value.get("extra") {
+    if let Some(extra) = envelope.get("extra") {
         match extra.as_array() {
             Some(extras) => {
                 for extra in extras {
-                    push_side(extra, &mut deltas);
+                    push_stock_side(extra, deltas);
                 }
             }
-            None => push_side(extra, &mut deltas),
+            None => push_stock_side(extra, deltas),
         }
     }
     // Legacy keys, kept for rows written before `extra` existed.
     for key in ["local_extra", "remote_extra"] {
-        if let Some(side) = value.get(key) {
-            push_side(side, &mut deltas);
+        if let Some(side) = envelope.get(key) {
+            push_stock_side(side, deltas);
         }
     }
+}
+
+/// Flatten one payload into the ordered list of leaf stock deltas it carries.
+///
+/// A plain delta (or any value that is not a `crdt_delta` envelope) yields a
+/// one-element list containing itself. An envelope yields its leaf deltas in
+/// slot order (see `collect_envelope_deltas`). The returned flag says
+/// whether a flattening actually happened, which is what the caller logs.
+fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        // Unparseable: one null side ("no fact to offer"), which the
+        // appliers skip; the payload itself is not invented into a delta.
+        return (vec![Value::Null], false);
+    };
+
+    if !is_crdt_envelope(&value) {
+        return (vec![value], false);
+    }
+
+    let mut deltas = Vec::with_capacity(4);
+    collect_envelope_deltas(&value, &mut deltas);
     (deltas, true)
 }
 
@@ -264,10 +275,20 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
     // the only identity it has). Applying the repeats would double-count:
     // adjust_stock is not idempotent by design, so a +10/-3 self-merge landed
     // +14 instead of +7. Collapse exact duplicates, keeping first occurrence so
-    // the local/remote ordering stays stable. A NULL side passes through — the
-    // applier owns that error.
+    // the local/remote ordering stays stable. Null sides collapse like any
+    // other duplicate: ONE null is the whole "no fact" signal the appliers
+    // skip, and exempting nulls from the dedupe made every self-merge of a
+    // malformed envelope double its null count without bound (measured
+    // 2026-12-25: 1 → 3 → 7 → 15 → 31).
+    //
+    // A stock.movement delta whose `id` repeats with DIFFERENT content is
+    // deliberately NOT collapsed here: the same ledger primary key carrying
+    // a different delta is divergence, not a replay, and the applier is the
+    // authority that refuses it as a conflict (dead-lettered, first
+    // movement standing). Collapsing first-wins in the resolver would hide
+    // that divergence silently. Exact duplicates still collapse above.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    deltas.retain(|delta| delta.is_null() || seen.insert(delta.to_string()));
+    deltas.retain(|delta| seen.insert(delta.to_string()));
 
     // The envelope shape is fixed by its four consumers in `queue.rs`: they read
     // `local` and `remote`. Keep those two keys for the first two deltas and

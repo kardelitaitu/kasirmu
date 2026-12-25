@@ -116,3 +116,32 @@ fn tick_and_observe_saturate_at_max() {
     let other = LamportClock::with_counter(Counter::MAX, "term-b");
     assert_eq!(clock.observe(&other), Counter::MAX);
 }
+
+/// Malformed clock fields fail closed at deserialisation: a
+/// string, float, negative, null, or past-u64 counter, a missing
+/// field, a numeric terminal, and a duplicated counter field are
+/// all rejected rather than coerced or defaulted — a defaulted
+/// clock orders its event at a fabricated instant. u64::MAX is a
+/// legitimate (saturated) counter.
+#[test]
+fn malformed_clock_fields_fail_closed() {
+    for raw in [
+        r#"{"counter":"5","terminal_id":"t"}"#,
+        r#"{"counter":1.5,"terminal_id":"t"}"#,
+        r#"{"counter":-1,"terminal_id":"t"}"#,
+        r#"{"counter":null,"terminal_id":"t"}"#,
+        r#"{"counter":18446744073709551616,"terminal_id":"t"}"#,
+        r#"{"counter":5}"#,
+        r#"{"terminal_id":"t"}"#,
+        r#"{"counter":5,"terminal_id":7}"#,
+        r#"{"counter":1,"counter":99,"terminal_id":"t"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<LamportClock>(raw).is_err(),
+            "{raw} must not parse as a lamport clock"
+        );
+    }
+    let clock: LamportClock =
+        serde_json::from_str(r#"{"counter":18446744073709551615,"terminal_id":"t"}"#).unwrap();
+    assert_eq!(clock.counter(), Counter::MAX);
+}

@@ -346,10 +346,13 @@ fn stock_crdt_handles_invalid_payload_gracefully() {
     remote.payload = "also-not-json".into();
     let resolved = resolve_stock_crdt(&local, &remote);
 
-    // Should not panic — uses null for unparseable payloads.
+    // Should not panic — an unparseable payload is one null side ("no
+    // fact to offer", which the appliers skip). Two unparseable sides
+    // collapse to ONE null: keeping both made every self-merge double
+    // the null count (see the malformed self-merge pin below).
     let winner_payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
     assert_eq!(winner_payload["local"], Value::Null);
-    assert_eq!(winner_payload["remote"], Value::Null);
+    assert!(winner_payload.get("remote").is_none(), "{winner_payload}");
 }
 
 // ── Resolve conflict dispatch tests ───────────────────────────
@@ -1590,4 +1593,268 @@ fn a_versioned_product_delete_resolves_by_version_against_updates() {
     );
     let (local, remote) = (delete(older, 1), unversioned_update);
     assert_eq!(resolve_conflict(&local, &remote).winner.id, local.id);
+}
+
+// ── Envelope extremes: fuzz-style pins ──────────────────────────────
+//
+// Generated programmatically with bounds so the suite stays fast:
+// nesting depth, delta count, duplicate identities, malformed
+// self-merge, and clock/version extremes. Each case is a shape a
+// foreign or corrupted peer row can actually present; the producer
+// shapes are one envelope level (`resolve_stock_crdt` itself),
+// `stock.adjusted` = `{sku, delta, new_qty, reason}` with no id
+// (platform/startup event_handlers), `stock.movement` carrying its
+// ledger primary key as `id`, and `created_at` minted as UTC
+// RFC3339-millis (`OfflineQueueItem::new`).
+
+fn nested_envelope(depth: usize) -> String {
+    let mut payload = r#"{"sku":"A","delta":1}"#.to_string();
+    for _ in 0..depth {
+        payload = format!(r#"{{"merge_type":"crdt_delta","local":{payload}}}"#);
+    }
+    payload
+}
+
+fn movement_item(payload: &str) -> OfflineQueueItem {
+    let mut item = stock_item(payload);
+    item.action = "stock.movement".into();
+    item
+}
+
+/// A hundred envelope levels flatten to the leaf delta, and a
+/// branching nest (the same inner envelope on both sides, eight
+/// levels) collapses to the one fact it carries — no stack blowup,
+/// no dropped leaf. Past the JSON parser's own nesting bound the
+/// payload is unparseable and becomes the established null side
+/// ("no fact"), with the other side intact and self-merge stable:
+/// refusing to invent a delta from bytes no parser accepted.
+#[test]
+fn crdt_deeply_nested_envelopes_flatten_or_collapse_to_null() {
+    let local = stock_item(&nested_envelope(100));
+    let remote = stock_item(r#"{"sku":"Z","delta":9}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    assert_eq!(merged_delta_set(&resolved.winner.payload).len(), 2);
+    assert!(resolved.winner.payload.contains(r#""sku":"A""#));
+
+    let mut branching = r#"{"sku":"A","delta":1}"#.to_string();
+    for _ in 0..8 {
+        branching =
+            format!(r#"{{"merge_type":"crdt_delta","local":{branching},"remote":{branching}}}"#);
+    }
+    let resolved = resolve_stock_crdt(&stock_item(&branching), &remote);
+    assert_eq!(
+        merged_delta_set(&resolved.winner.payload).len(),
+        2,
+        "256 copies of one fact are one fact: {}",
+        resolved.winner.payload
+    );
+
+    let local = stock_item(&nested_envelope(1000));
+    let resolved = resolve_stock_crdt(&local, &remote);
+    let payload: Value = serde_json::from_str(&resolved.winner.payload).unwrap();
+    assert_eq!(payload["local"], Value::Null, "{payload}");
+    assert_eq!(payload["remote"]["sku"], "Z");
+    let again = resolve_stock_crdt(&resolved.winner, &resolved.winner);
+    assert_eq!(again.winner.payload, resolved.winner.payload);
+}
+
+/// Self-merge must be idempotent even when the envelope is
+/// malformed. Null sides used to bypass the dedupe, so each
+/// self-merge of a null-carrying envelope DOUBLED its null count
+/// (measured 2026-12-25: 1 → 3 → 7 → 15 → 31 nulls over five
+/// rounds) — a converged pair of replicas re-conflicting on the
+/// same row grew the payload without bound. One null side is the
+/// whole "no fact" signal the appliers need.
+#[test]
+fn crdt_self_merge_of_malformed_envelopes_is_idempotent() {
+    let cases = [
+        // Null side beside a real delta.
+        stock_item(r#"{"merge_type":"crdt_delta","local":null,"remote":{"sku":"A","delta":1}}"#),
+        // Unparseable payload: merges to a null side, then must stop.
+        stock_item("not-json"),
+        // Non-array extra, preserved as a side (pinned above).
+        stock_item(
+            r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"extra":{"sku":"C","delta":3}}"#,
+        ),
+        // Duplicates and nulls parked in extra.
+        stock_item(
+            r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"extra":[null,null,{"sku":"A","delta":1}]}"#,
+        ),
+    ];
+    for case in cases {
+        let mut item = resolve_stock_crdt(&case, &case).winner;
+        let settled = item.payload.clone();
+        for _ in 0..4 {
+            item = resolve_stock_crdt(&item, &item).winner;
+            assert_eq!(
+                item.payload, settled,
+                "self-merge must reach a fixed point, not grow: {}",
+                item.payload
+            );
+        }
+        let nulls = merged_delta_set(&item.payload)
+            .iter()
+            .filter(|d| d.as_str() == "null")
+            .count();
+        assert!(nulls <= 1, "at most one null side: {}", item.payload);
+    }
+}
+
+/// A `stock.movement` delta's `id` is its ledger primary key: two
+/// sides carrying the same id with DIFFERENT content are divergence,
+/// not a replay. The resolver must preserve both so the applier —
+/// the authority on the ledger — can refuse the second as a
+/// conflict (dead-lettered, first movement standing) instead of the
+/// divergence being silently resolved first-wins here. Exact
+/// duplicates still collapse (same fact), empty/non-string ids are
+/// preserved for the applier to refuse, and `stock.adjusted` has no
+/// id identity at all.
+#[test]
+fn crdt_duplicate_stock_movement_id_is_preserved_for_the_applier() {
+    let local = movement_item(
+        r#"{"id":"m1","item_id":"i1","delta":5,"store_id":"s","created_at":"2025-01-01T00:00:00.000Z"}"#,
+    );
+    let remote = movement_item(
+        r#"{"id":"m1","item_id":"i1","delta":7,"store_id":"s","created_at":"2025-01-01T00:00:00.000Z"}"#,
+    );
+    let resolved = resolve_stock_crdt(&local, &remote);
+    let deltas = merged_delta_set(&resolved.winner.payload);
+    assert_eq!(
+        deltas.len(),
+        2,
+        "conflicting duplicate id must reach the applier: {deltas:?}"
+    );
+
+    // An exact replay of the same movement collapses to one fact,
+    // including when it arrives inside `extra`.
+    let enveloped = movement_item(
+        r#"{"merge_type":"crdt_delta","local":{"id":"m1","item_id":"i1","delta":5,"store_id":"s","created_at":"t"},"extra":[{"id":"m1","item_id":"i1","delta":5,"store_id":"s","created_at":"t"},{"id":"m2","item_id":"i1","delta":1,"store_id":"s","created_at":"t"}]}"#,
+    );
+    let resolved = resolve_stock_crdt(&enveloped, &enveloped);
+    assert_eq!(merged_delta_set(&resolved.winner.payload).len(), 2);
+
+    // Empty / non-string ids name nothing: both sides survive for
+    // the applier to refuse on their own merits.
+    for payload in [
+        r#"{"id":"","item_id":"i1","delta":5,"store_id":"s","created_at":"t"}"#,
+        r#"{"id":7,"item_id":"i1","delta":5,"store_id":"s","created_at":"t"}"#,
+    ] {
+        let other = payload.replace(r#""delta":5"#, r#""delta":7"#);
+        let resolved = resolve_stock_crdt(&movement_item(payload), &movement_item(&other));
+        assert_eq!(
+            merged_delta_set(&resolved.winner.payload).len(),
+            2,
+            "id in {payload} must not collapse distinct sides"
+        );
+    }
+
+    // stock.adjusted carries no id: an id field there is payload
+    // drift the applier ignores, not an identity to dedupe on.
+    let local = stock_item(r#"{"id":"m1","sku":"A","delta":5}"#);
+    let remote = stock_item(r#"{"id":"m1","sku":"A","delta":7}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    assert_eq!(merged_delta_set(&resolved.winner.payload).len(), 2);
+}
+
+/// Thousands of deltas in one envelope: every distinct fact
+/// survives a self-merge exactly once (no truncation cap, no
+/// quadratic collapse), and thousands of copies of one fact
+/// collapse to one. Generated, not fixtured, and bounded so the
+/// test stays in the millisecond range.
+#[test]
+fn crdt_huge_delta_counts_are_preserved_and_duplicates_collapse() {
+    let extras: Vec<String> = (0..5_000)
+        .map(|i| format!(r#"{{"sku":"S{i}","delta":1}}"#))
+        .collect();
+    let payload = format!(
+        r#"{{"merge_type":"crdt_delta","local":{{"sku":"L","delta":1}},"remote":{{"sku":"R","delta":1}},"extra":[{}]}}"#,
+        extras.join(",")
+    );
+    let item = stock_item(&payload);
+    let resolved = resolve_stock_crdt(&item, &item);
+    let deltas = merged_delta_set(&resolved.winner.payload);
+    assert_eq!(deltas.len(), 5_002);
+    assert!(deltas.iter().any(|d| d.contains(r#""sku":"S0""#)));
+    assert!(deltas.iter().any(|d| d.contains(r#""sku":"S4999""#)));
+
+    let copies = vec![r#"{"sku":"A","delta":1}"#; 5_000].join(",");
+    let payload = format!(
+        r#"{{"merge_type":"crdt_delta","local":{{"sku":"A","delta":1}},"extra":[{copies}]}}"#
+    );
+    let resolved = resolve_stock_crdt(
+        &stock_item(&payload),
+        &stock_item(r#"{"sku":"Z","delta":9}"#),
+    );
+    assert_eq!(merged_delta_set(&resolved.winner.payload).len(), 2);
+}
+
+/// Version and timestamp extremes, pinned as the current contract.
+/// `version` is an i64 or it is missing: the full i64 range counts,
+/// float spellings (`1e2`, `-0`) do not, and a duplicated JSON key
+/// keeps the last value (serde_json map semantics — a producer
+/// never emits one). `created_at` comparison is lexicographic,
+/// which is chronological only for the producer's UTC
+/// RFC3339-millis shape: a far-future clock (year 9999) wins every
+/// LWW it enters, a five-digit year sorts BEFORE 9999, an offset
+/// timestamp compares by its wall-clock digits, and an empty
+/// timestamp loses to any real one. No clamp is invented here —
+/// bounding clock skew is a policy decision for the lane that owns
+/// ingest, flagged in the journal.
+#[test]
+fn version_and_created_at_extremes_are_bounded_and_lexicographic() {
+    assert_eq!(
+        extract_version(r#"{"version":-9223372036854775808}"#),
+        Some(i64::MIN)
+    );
+    assert_eq!(
+        extract_version(r#"{"version":9223372036854775807}"#),
+        Some(i64::MAX)
+    );
+    assert_eq!(extract_version(r#"{"version":1e2}"#), None);
+    assert_eq!(extract_version(r#"{"version":-0}"#), None);
+    assert_eq!(extract_version(r#"{"version":1,"version":99}"#), Some(99));
+    assert_eq!(extract_version(r#"{"version":99,"version":1}"#), Some(1));
+
+    // i64::MIN is a real version: it beats a missing one and loses
+    // to -1, at any recency.
+    let local = item_with_payload(
+        "2025-06-01T10:00:00.000Z",
+        "product.updated",
+        r#"{"version":-9223372036854775808}"#,
+    );
+    let remote = item_with_payload("2025-06-01T12:00:00.000Z", "product.updated", "{}");
+    assert_eq!(resolve_version_lww(&local, &remote).winner.id, local.id);
+    let remote = item_with_payload(
+        "2025-06-01T09:00:00.000Z",
+        "product.updated",
+        r#"{"version":-1}"#,
+    );
+    assert_eq!(resolve_version_lww(&local, &remote).winner.id, remote.id);
+
+    for (local_ts, remote_ts, local_wins) in [
+        ("9999-12-31T23:59:59.999Z", "2025-06-01T10:00:00.000Z", true),
+        (
+            "10000-01-01T00:00:00.000Z",
+            "9999-12-31T23:59:59.999Z",
+            false,
+        ),
+        // 12:00+07:00 is 05:00Z — earlier than 10:00Z — but the
+        // digits sort later, and digits are what is compared.
+        (
+            "2025-06-01T12:00:00+07:00",
+            "2025-06-01T10:00:00.000Z",
+            true,
+        ),
+        ("", "2025-06-01T10:00:00.000Z", false),
+        ("2025-06-01T10:00:00.000Z", "", true),
+    ] {
+        let local = make_item(local_ts, "unknown.action");
+        let remote = make_item(remote_ts, "unknown.action");
+        let winner = resolve_lww(&local, &remote).winner;
+        assert_eq!(
+            winner.id == local.id,
+            local_wins,
+            "created_at {local_ts:?} vs {remote_ts:?}"
+        );
+    }
 }

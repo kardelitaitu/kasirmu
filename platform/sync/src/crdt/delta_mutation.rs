@@ -77,10 +77,22 @@ impl DeltaMutation {
     /// Fails closed: a payload missing `movement_id`, `sku`, `quantity`,
     /// `terminal_id` or `clock` is rejected rather than defaulted, because a
     /// defaulted delta would apply a wrong quantity to the wrong product.
+    /// An empty `movement_id` or `sku` is likewise rejected: the producer
+    /// always mints both, and an empty movement id is not an identity the
+    /// merge could dedupe on (distinct movements would collapse into one).
     /// Unknown extra fields are ignored, so a newer peer can extend the
     /// payload without breaking an older reader.
     pub fn try_from_json(value: &Value) -> Result<Self, DeltaError> {
-        serde_json::from_value(value.clone()).map_err(DeltaError::from)
+        let delta: Self = serde_json::from_value(value.clone())?;
+        for (field, identity) in [
+            ("movement_id", delta.movement_id.as_str()),
+            ("sku", delta.sku.as_str()),
+        ] {
+            if identity.trim().is_empty() {
+                return Err(DeltaError::EmptyIdentity(field));
+            }
+        }
+        Ok(delta)
     }
 }
 
@@ -92,7 +104,8 @@ pub struct MergeOutcome {
     /// `movement_id`s that arrived more than once — the replays that were
     /// collapsed. Recorded so callers can log or audit them.
     pub duplicates: Vec<String>,
-    /// Saturating sum of [`DeltaMutation::quantity`] over `applied`.
+    /// Exact sum of [`DeltaMutation::quantity`] over `applied`,
+    /// clamped to the i64 range once at the end.
     pub total_quantity: i64,
 }
 
@@ -109,6 +122,9 @@ pub enum DeltaError {
     /// Required field missing or of the wrong type.
     #[error("invalid delta payload: {0}")]
     InvalidPayload(#[from] serde_json::Error),
+    /// An identity field (`movement_id`, `sku`) was empty.
+    #[error("invalid delta payload: {0} must not be empty")]
+    EmptyIdentity(&'static str),
 }
 
 /// Merge local and remote deltas into one deterministic, idempotent set.
@@ -124,8 +140,17 @@ pub enum DeltaError {
 pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeOutcome {
     let mut first_seen: BTreeMap<String, DeltaMutation> = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    // An empty movement id names no movement, so there is no identity to
+    // dedupe on: collapsing distinct empty-id movements into one would
+    // silently drop stock facts. They are kept individually (parsing
+    // rejects them; this covers directly constructed deltas).
+    let mut anonymous: Vec<DeltaMutation> = Vec::new();
 
     for delta in local.iter().chain(remote.iter()) {
+        if delta.movement_id.trim().is_empty() {
+            anonymous.push(delta.clone());
+            continue;
+        }
         *counts.entry(delta.movement_id.clone()).or_insert(0) += 1;
         // First occurrence wins; the deltas are the same movement, so there is
         // nothing to reconcile — only a duplicate to drop.
@@ -135,6 +160,7 @@ pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeO
     }
 
     let mut applied: Vec<DeltaMutation> = first_seen.into_values().collect();
+    applied.extend(anonymous);
     applied.sort_by(|a, b| {
         a.clock
             .cmp(&b.clock)
@@ -147,9 +173,14 @@ pub fn merge_deltas(local: &[DeltaMutation], remote: &[DeltaMutation]) -> MergeO
         .map(|(movement_id, _)| movement_id)
         .collect();
 
-    let total_quantity = applied
-        .iter()
-        .fold(0_i64, |acc, delta| acc.saturating_add(delta.quantity));
+    // Sum exactly in i128 and clamp once: a saturating i64 fold makes the
+    // total depend on where saturation happened (MAX + MAX − MAX folded
+    // saturatingly reads 0; the movements sum to MAX). No in-memory delta
+    // count can overflow i128.
+    let exact_total = applied.iter().fold(0_i128, |acc, delta| {
+        acc.saturating_add(i128::from(delta.quantity))
+    });
+    let total_quantity = exact_total.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
 
     MergeOutcome {
         applied,
