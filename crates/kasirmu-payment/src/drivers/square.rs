@@ -146,6 +146,15 @@ struct SquareErrorDetail {
     detail: Option<String>,
 }
 
+/// Which operation a payment response answers — decides what counts as
+/// success in [`SquarePaymentProcessor::payment_result`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaymentOp {
+    Authorize,
+    Capture,
+    Void,
+}
+
 impl SquarePaymentProcessor {
     /// Create a new Square payment processor with the given API key and location ID.
     ///
@@ -376,8 +385,19 @@ impl SquarePaymentProcessor {
     }
 
     /// Extract success status and amount from payment data.
-    fn payment_result(data: &PaymentData) -> Result<(bool, Money), PaymentError> {
-        let success = data.status == "COMPLETED" || data.status == "APPROVED";
+    ///
+    /// Success is operation-specific: one shared predicate
+    /// (`COMPLETED | APPROVED`) made a successful cancel (`CANCELED`)
+    /// report `success: false` and a capture still `APPROVED` report
+    /// `success: true` — booked as captured while only authorized.
+    /// Authorize succeeds on the hold (`APPROVED`, or already
+    /// `COMPLETED`); capture only on `COMPLETED`; void only on `CANCELED`.
+    fn payment_result(data: &PaymentData, op: PaymentOp) -> Result<(bool, Money), PaymentError> {
+        let success = match op {
+            PaymentOp::Authorize => data.status == "COMPLETED" || data.status == "APPROVED",
+            PaymentOp::Capture => data.status == "COMPLETED",
+            PaymentOp::Void => data.status == "CANCELED",
+        };
         let amount = Self::to_money(data.amount_money.amount, &data.amount_money.currency)?;
         Ok((success, amount))
     }
@@ -407,7 +427,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Authorize)?;
 
         Ok(PaymentResult {
             success,
@@ -427,7 +447,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentResult {
             success,
@@ -493,7 +513,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Void)?;
 
         Ok(PaymentResult {
             success,
@@ -513,7 +533,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (_, amount) = Self::payment_result(&payment)?;
+        let (_, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentReceipt {
             transaction_id: payment.id,

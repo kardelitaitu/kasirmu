@@ -117,6 +117,15 @@ struct StripeErrorDetail {
     code: Option<String>,
 }
 
+/// Which operation an intent response answers — decides what counts as
+/// success in [`StripePaymentProcessor::intent_result`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntentOp {
+    Authorize,
+    Capture,
+    Void,
+}
+
 impl StripePaymentProcessor {
     /// Create a new Stripe payment processor with the given secret key.
     ///
@@ -363,8 +372,24 @@ impl StripePaymentProcessor {
     }
 
     /// Extract success status and amount from an intent response.
-    fn intent_result(intent: &PaymentIntentResponse) -> Result<(bool, Money), PaymentError> {
-        let success = intent.status == "succeeded" || intent.status == "requires_capture";
+    ///
+    /// Success is operation-specific: one shared predicate
+    /// (`succeeded | requires_capture`) made a successful cancel report
+    /// `success: false` and a capture still in `requires_capture` report
+    /// `success: true` — booked as captured while only authorized.
+    /// Authorize succeeds on the hold (`requires_capture`, or already
+    /// `succeeded`); capture only on `succeeded`; void only on `canceled`.
+    fn intent_result(
+        intent: &PaymentIntentResponse,
+        op: IntentOp,
+    ) -> Result<(bool, Money), PaymentError> {
+        let success = match op {
+            IntentOp::Authorize => {
+                intent.status == "succeeded" || intent.status == "requires_capture"
+            }
+            IntentOp::Capture => intent.status == "succeeded",
+            IntentOp::Void => intent.status == "canceled",
+        };
         // PAY-STRIPE-ZERO: a manual-capture intent reports `amount_received: 0`
         // until it is captured, and `Some(0)` is distinguishable from absent —
         // `unwrap_or` therefore preferred that 0 and `authorize` returned
@@ -400,7 +425,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Authorize)?;
 
         Ok(PaymentResult {
             success,
@@ -428,7 +453,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentResult {
             success,
@@ -500,7 +525,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Void)?;
 
         Ok(PaymentResult {
             success,
@@ -521,7 +546,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (_, amount) = Self::intent_result(&intent)?;
+        let (_, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentReceipt {
             transaction_id: intent.id,

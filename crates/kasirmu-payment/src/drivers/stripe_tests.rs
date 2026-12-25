@@ -188,7 +188,8 @@ fn stripe_intent_result_succeeded() {
         currency: "usd".into(),
         status: "succeeded".into(),
     };
-    let (success, money) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    let (success, money) =
+        StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(success);
     assert_eq!(money.minor_units, 1000);
 }
@@ -202,7 +203,8 @@ fn stripe_intent_result_requires_capture() {
         currency: "usd".into(),
         status: "requires_capture".into(),
     };
-    let (success, money) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    let (success, money) =
+        StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(success);
     assert_eq!(money.minor_units, 2000);
 }
@@ -216,7 +218,7 @@ fn stripe_intent_result_canceled() {
         currency: "usd".into(),
         status: "canceled".into(),
     };
-    let (success, _) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    let (success, _) = StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(!success);
 }
 
@@ -346,7 +348,8 @@ fn stripe_authorize_reports_the_authorized_amount_before_capture() {
     // every pre-capture receipt read zero.
     let json = r#"{"id":"pi_auth_zero","amount":5000,"amount_received":0,"currency":"usd","status":"requires_capture"}"#;
     let intent = StripePaymentProcessor::parse_intent(json).unwrap();
-    let (success, amount) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    let (success, amount) =
+        StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(success, "requires_capture is a successful authorization");
     assert_eq!(amount.minor_units, 5000);
 }
@@ -355,7 +358,58 @@ fn stripe_authorize_reports_the_authorized_amount_before_capture() {
 fn stripe_capture_reports_the_received_amount_once_it_is_non_zero() {
     let json = r#"{"id":"pi_captured","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#;
     let intent = StripePaymentProcessor::parse_intent(json).unwrap();
-    let (success, amount) = StripePaymentProcessor::intent_result(&intent).unwrap();
+    let (success, amount) =
+        StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(success);
     assert_eq!(amount.minor_units, 5000);
+}
+
+// ── Operation-specific status mapping ─────────────────────────
+// `intent_result` used one success predicate (succeeded|requires_capture)
+// for authorize, capture AND void: a successful cancel reported
+// success:false, and a capture that was still requires_capture reported
+// success:true — money booked as captured while only authorized.
+
+async fn stripe_intent_op(op: &str, status: &str) -> PaymentResult {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let body = format!(
+        r#"{{"id":"pi_op","amount":5000,"amount_received":0,"currency":"usd","status":"{status}"}}"#
+    );
+    Mock::given(method("POST"))
+        .and(path(format!("/payment_intents/pi_op/{op}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    match op {
+        "capture" => proc.capture("pi_op").await.unwrap(),
+        "cancel" => proc.void("pi_op").await.unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn stripe_void_of_a_canceled_intent_is_success() {
+    let result = stripe_intent_op("cancel", "canceled").await;
+    assert!(result.success, "a canceled intent is a successful void");
+}
+
+#[tokio::test]
+async fn stripe_capture_still_requiring_capture_is_not_success() {
+    let result = stripe_intent_op("capture", "requires_capture").await;
+    assert!(
+        !result.success,
+        "requires_capture means authorized only — not captured"
+    );
+}
+
+#[tokio::test]
+async fn stripe_capture_succeeded_is_success_and_void_succeeded_is_not() {
+    assert!(stripe_intent_op("capture", "succeeded").await.success);
+    assert!(
+        !stripe_intent_op("cancel", "succeeded").await.success,
+        "voiding an already-succeeded intent did not void anything"
+    );
 }

@@ -114,7 +114,8 @@ fn square_payment_result_completed() {
         },
         created_at: None,
     };
-    let (success, money) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, money) =
+        SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(success);
     assert_eq!(money.minor_units, 1000);
 }
@@ -130,7 +131,7 @@ fn square_payment_result_approved() {
         },
         created_at: None,
     };
-    let (success, _) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(success);
 }
 
@@ -145,7 +146,7 @@ fn square_payment_result_failed() {
         },
         created_at: None,
     };
-    let (success, _) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(!success);
 }
 
@@ -285,4 +286,57 @@ fn a_completed_or_approved_square_refund_is_success() {
     }
     let failed = SquarePaymentProcessor::refund_result(&square_refund("FAILED")).unwrap();
     assert!(!failed.success, "a FAILED refund is not success");
+}
+
+// ── Operation-specific status mapping ─────────────────────────
+// `payment_result` used one success predicate (COMPLETED|APPROVED) for
+// authorize, capture AND void: a successful cancel (CANCELED) reported
+// success:false, and a capture still APPROVED reported success:true.
+
+async fn square_payment_op(op: &str, status: &str) -> PaymentResult {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let body = format!(
+        r#"{{"payment":{{"id":"sq_op","status":"{status}","amount_money":{{"amount":5000,"currency":"USD"}}}}}}"#
+    );
+    Mock::given(method("POST"))
+        .and(path(format!("/payments/sq_op/{op}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    match op {
+        "complete" => proc.capture("sq_op").await.unwrap(),
+        "cancel" => proc.void("sq_op").await.unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn square_void_of_a_canceled_payment_is_success() {
+    let result = square_payment_op("cancel", "CANCELED").await;
+    assert!(result.success, "a CANCELED payment is a successful void");
+}
+
+#[tokio::test]
+async fn square_capture_still_approved_is_not_success() {
+    let result = square_payment_op("complete", "APPROVED").await;
+    assert!(
+        !result.success,
+        "APPROVED means authorized only — not captured"
+    );
+}
+
+#[tokio::test]
+async fn square_capture_completed_is_success_and_void_completed_is_not() {
+    assert!(square_payment_op("complete", "COMPLETED").await.success);
+    assert!(
+        !square_payment_op("cancel", "COMPLETED").await.success,
+        "voiding a COMPLETED payment did not void anything"
+    );
 }
