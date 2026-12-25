@@ -30,6 +30,7 @@ const numericParityProblems = fn('numericParityProblems');
 const claimProblems = fn('claimProblems');
 const extractReferencedKeys = fn('extractReferencedKeys');
 const dictChains = fn('dictChains');
+const typeShapeProblems = fn('typeShapeProblems');
 
 // --- Array-length parity -------------------------------------------------
 want('equal arrays pass', arrayLengthProblems({ a: [1, 2] }, { a: ['x', 'y'] }, []), []);
@@ -62,6 +63,13 @@ want(
   mentions(arrayLengthProblems({ a: [{ b: [1] }] }, { a: [{ b: [1, 2] }] }, []), 'a[0].b'),
   true,
 );
+
+// --- Type-shape parity -------------------------------------------------------
+want('same shapes pass', typeShapeProblems({ a: 'x', b: [1, { c: true }] }, { a: 'y', b: [2, { c: false }] }), []);
+want('string vs number leaf named', mentions(typeShapeProblems({ a: '1' }, { a: 1 }), 'a en=string id=number'), true);
+want('string vs boolean/null named', mentions(typeShapeProblems({ a: 'x', b: 'y' }, { a: true, b: null }), 'TYPE SHAPE'), true);
+want('array element object vs string named', mentions(typeShapeProblems({ a: [{ q: 'x' }] }, { a: ['x'] }), 'a[0] en=object id=string'), true);
+want('object vs array named', mentions(typeShapeProblems({ a: { b: 'x' } }, { a: ['x'] }), 'a en=object id=array'), true);
 
 // --- Numeric-token parity --------------------------------------------------
 want('identical numbers pass', numericParityProblems({ a: '14 days' }, { a: '14 hari' }, []), []);

@@ -4,10 +4,13 @@
 // found.
 //
 // Scope and skips (each deliberate):
-//   • INTERNAL links: only `href=` links on generated .html pages are
-//     checked. Fragments, query strings, and every other external scheme
-//     (http/https elsewhere, mailto:, tel:, data:, javascript:, //-relative)
-//     are ignored by that pass.
+//   • INTERNAL links: `href=` and `src=` references on generated .html
+//     pages are checked, including absolute own-host URLs (kasir.mu /
+//     www.kasir.mu — canonical/hreflang shape, previously skipped as
+//     "external") and fragment targets (the id/name must exist on the
+//     target page). Query strings and genuinely external schemes
+//     (http/https elsewhere, mailto:, tel:, data:, javascript:) are
+//     ignored by that pass. Worker-served /__oz/* paths are not files.
 //   • EXTERNAL release/download links — a SECOND pass, below. An absolute
 //     `https://github.com/<owner>/<repo>/releases…` href IS fetched (HEAD,
 //     redirects followed, 2 attempts, 15s timeout). This is the one external
@@ -106,6 +109,85 @@ function classifyStatus(status) {
   return 'broken';
 }
 
+const OWN_HOSTS = new Set(['kasir.mu', 'www.kasir.mu']);
+
+/**
+ * Normalize one href/src reference to {abs, fragment} when it names a
+ * dist surface, {external} when another pass owns it, or null to skip.
+ * Own-host absolute/protocol-relative URLs are internal; fragment-only
+ * refs target the page itself. Pure for the self-test.
+ */
+function normalizeRef(ref, pageUrl) {
+  const raw = String(ref ?? '').trim();
+  if (!raw || raw.includes('${')) return null;
+  if (/^(?:mailto:|tel:|data:|blob:|javascript:)/i.test(raw)) return null;
+  let pathPart = raw;
+  let fragment = '';
+  const hashAt = raw.indexOf('#');
+  if (hashAt >= 0) {
+    fragment = raw.slice(hashAt + 1);
+    pathPart = raw.slice(0, hashAt);
+  }
+  try { fragment = decodeURIComponent(fragment); } catch { /* keep raw */ }
+  if (/^(?:https?:)?\/\//i.test(pathPart)) {
+    let u;
+    try { u = new URL(pathPart.startsWith('//') ? `https:${pathPart}` : pathPart); } catch { return null; }
+    if (!OWN_HOSTS.has(u.hostname.toLowerCase())) return { external: raw };
+    pathPart = u.pathname;
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(pathPart)) {
+    return { external: raw };
+  }
+  pathPart = pathPart.split('?')[0].replaceAll('\\', '/');
+  if (!pathPart) return { abs: pageUrl, fragment };
+  const pageDir = posix.dirname(pageUrl) + '/';
+  const abs = pathPart.startsWith('/')
+    ? posix.normalize(pathPart)
+    : posix.normalize(posix.join(pageDir, pathPart));
+  return { abs, fragment };
+}
+
+/** Every fragment target a page offers: id= and legacy name= anchors. */
+function idsInHtml(html) {
+  const ids = new Set();
+  for (const m of html.matchAll(/(?<![-\w])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi)) {
+    ids.add(m[1] ?? m[2]);
+  }
+  return ids;
+}
+
+/**
+ * Fragment verdict against a page-id map (url -> Set, directory forms
+ * included by caller): null when the fragment resolves (or is the
+ * browser-special #top / target is not a built HTML page), else the
+ * missing fragment name.
+ */
+function missingFragment(abs, fragment, pageIds) {
+  if (!fragment || fragment.toLowerCase() === 'top') return null;
+  const ids = pageIds.get(abs) ?? pageIds.get(abs.replace(/\/$/, '')) ?? pageIds.get(`${abs.replace(/\/$/, '')}/`);
+  if (!ids) return null;
+  return ids.has(fragment) ? null : fragment;
+}
+
+/** Every resolvable URL form for built file URLs: file, directory forms
+ * of index pages, and clean-URL forms of plain .html pages (/404/ and
+ * /404 for /404.html — the canonical shape the 404 page itself uses). */
+function resolvableUrls(fileUrls) {
+  const ok = new Set();
+  for (const url of fileUrls) {
+    ok.add(url);
+    if (url.endsWith('/index.html')) {
+      const dir = url.slice(0, -'index.html'.length);
+      ok.add(dir);
+      ok.add(dir.replace(/\/$/, ''));
+    } else if (url.endsWith('.html')) {
+      const clean = url.slice(0, -'.html'.length);
+      ok.add(clean);
+      ok.add(`${clean}/`);
+    }
+  }
+  return ok;
+}
+
 /** Liveness proof for the two pure helpers above — no network, no dist/. */
 function runSelfTest() {
   const cases = [
@@ -128,6 +210,19 @@ function runSelfTest() {
     ['429 is unverifiable', classifyStatus(429), 'unverifiable'],
     ['500 is unverifiable', classifyStatus(500), 'unverifiable'],
     ['503 is unverifiable', classifyStatus(503), 'unverifiable'],
+    ['own-host absolute is internal', normalizeRef('https://kasir.mu/en/pricing/#pro', '/id/')?.abs, '/en/pricing/'],
+    ['own-host fragment kept', normalizeRef('https://www.kasir.mu/en/#main', '/id/')?.fragment, 'main'],
+    ['protocol-relative own-host internal', normalizeRef('//kasir.mu/en/docs/', '/id/')?.abs, '/en/docs/'],
+    ['other host external', normalizeRef('https://example.com/en/', '/id/')?.external, 'https://example.com/en/'],
+    ['fragment-only targets page', normalizeRef('#main', '/en/index.html')?.abs, '/en/index.html'],
+    ['relative fragment resolved', normalizeRef('../pricing/#pro', '/en/docs/index.html')?.abs, '/en/pricing/'],
+    ['mailto skipped', normalizeRef('mailto:sales@kasir.mu', '/en/'), null],
+    ['ids extracted both quotes', [...idsInHtml('<h2 id="a"></h2><a name=\'b\'></a>')].sort().join(','), 'a,b'],
+    ['missing fragment named', missingFragment('/en/', 'nope', new Map([['/en/', new Set(['main'])]])), 'nope'],
+    ['present fragment passes', missingFragment('/en/', 'main', new Map([['/en/', new Set(['main'])]])), null],
+    ['#top always resolves', missingFragment('/en/', 'top', new Map([['/en/', new Set()]])), null],
+    ['clean-url form resolves', resolvableUrls(['/404.html']).has('/404/'), true],
+    ['directory form resolves', resolvableUrls(['/en/index.html']).has('/en'), true],
   ];
   let bad = 0;
   for (const [name, got, want] of cases) {
@@ -161,19 +256,8 @@ const portalPresent = existsSync(join(DIST, 'docs-portal'));
 
 // The set of every resolvable URL in dist/: the full URL of every file,
 // plus the directory forms of every /index.html page.
-const ok = new Set();
-for (const p of all) {
-  const url = toUrl(p);
-  ok.add(url);
-  if (p.endsWith('.html') && url.endsWith('/index.html')) {
-    const dir = url.slice(0, -'index.html'.length); // keeps the trailing /
-    ok.add(dir);
-    ok.add(dir.replace(/\/$/, ''));
-  }
-}
+const ok = resolvableUrls(all.map(toUrl));
 
-const isExternal = (h) => /^(?:[a-z]+:)?\/\//i.test(h) || /^(?:mailto:|tel:|data:|javascript:)/i.test(h);
-const isTemplateLiteral = (h) => h.includes('${');
 const isGeneratedPortalAsset = (abs) => abs.startsWith(PORTAL + '/assets/');
 
 const isRustdocIdentifierLink = (abs) =>
@@ -181,6 +265,22 @@ const isRustdocIdentifierLink = (abs) =>
 const isPortalLink = (abs) => abs === PORTAL || abs.startsWith(PORTAL + '/');
 
 const broken = [];
+// Fragment targets per built page, keyed by file URL and directory forms.
+const pageIds = new Map();
+for (const p of pages) {
+  const url = toUrl(p);
+  const ids = idsInHtml(readFileSync(p, 'utf8'));
+  pageIds.set(url, ids);
+  if (url.endsWith('/index.html')) {
+    const dir = url.slice(0, -'index.html'.length);
+    pageIds.set(dir, ids);
+    pageIds.set(dir.replace(/\/$/, ''), ids);
+  } else if (url.endsWith('.html')) {
+    const clean = url.slice(0, -'.html'.length);
+    pageIds.set(clean, ids);
+    pageIds.set(`${clean}/`, ids);
+  }
+}
 // Distinct external release/download targets -> every page that links each
 // one (a Set, so the summary counts pages rather than only the first page
 // where the URL was seen). Storing the pages lets a failure name the CTA
@@ -189,35 +289,37 @@ const releaseTargets = new Map();
 for (const p of pages) {
   const html = readFileSync(p, 'utf8');
   const pageUrl = toUrl(p);
-  const pageDir = posix.dirname(pageUrl) + '/'; // e.g. /en/docs/welcome/ -> /en/docs/welcome/
-  const re = /href="([^"]+)"/g;
+  const re = /(?<![-\w])(href|src)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
   let m;
   while ((m = re.exec(html))) {
-    let h = m[1];
-    if (h.startsWith('#') || isTemplateLiteral(h)) continue;
-    if (isExternal(h)) {
-      // The internal pass cannot resolve an absolute URL. If it is a release
-      // or download CTA, queue it for the external pass instead of dropping it.
-      const target = releaseTarget(h);
-      if (target) {
-        if (!releaseTargets.has(target)) releaseTargets.set(target, new Set());
-        releaseTargets.get(target).add(pageUrl);
+    const attrName = m[1].toLowerCase();
+    const h = m[2] ?? m[3];
+    const ref = normalizeRef(h, pageUrl);
+    if (!ref) continue;
+    if (ref.external) {
+      if (attrName === 'href') {
+        const target = releaseTarget(h);
+        if (target) {
+          if (!releaseTargets.has(target)) releaseTargets.set(target, new Set());
+          releaseTargets.get(target).add(pageUrl);
+        }
       }
       continue;
     }
-    h = h.split(/[#?]/)[0].replaceAll('\\', '/');
-    if (!h) continue;
-    const abs = h.startsWith('/')
-      ? posix.normalize(h)
-      : posix.normalize(posix.join(pageDir, h));
-    if (abs === '/' || isGeneratedPortalAsset(abs) || isRustdocIdentifierLink(abs)) continue;
+    const { abs, fragment } = ref;
+    if (abs === '/' || abs.startsWith('/__oz/') || isGeneratedPortalAsset(abs) || isRustdocIdentifierLink(abs)) continue;
     // Portal links are only checkable when the portal is in this build.
     if (isPortalLink(abs) && !portalPresent) continue;
+    if (pageUrl.endsWith('/docs-portal/print.html')) continue;
     if (!ok.has(abs) && !ok.has(abs.replace(/\/$/, ''))) {
-      // mdBook's print.html flattens all pages to portal root; relative
-      // links from subpages resolve incorrectly from print.html. Skip.
-      if (pageUrl.endsWith('/docs-portal/print.html')) continue;
-      broken.push(`${pageUrl} -> ${m[1]} (resolved ${abs})`);
+      broken.push(`${pageUrl} -> ${h} (resolved ${abs})`);
+      continue;
+    }
+    // Fragment targets are href semantics; an SVG sprite src fragment
+    // names a symbol inside the asset, not a page id.
+    if (attrName === 'href') {
+      const missing = missingFragment(abs, fragment, pageIds);
+      if (missing) broken.push(`${pageUrl} -> ${h} (no id/name "${missing}" on ${abs})`);
     }
   }
 }

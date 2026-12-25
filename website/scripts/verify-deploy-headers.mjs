@@ -98,7 +98,7 @@ export function cspPromoteWiringCase(runMain, tomlWith, assert) {
  * X-Frame-Options DENY, no-referrer), failed promoted-mode verify for
  * lacking hashes it must never need. Kinds: marketing (full _headers
  * values), admin (stricter worker values), redirect (3xx to apex),
- * generic (legacy presence checks, for extra origins/fixtures).
+ * generic (extra origins/fixtures and any future declared host: root must answer 2xx/3xx — a generic 404 used to pass as merely reachable).
  */
 export function probePlanFor(origin) {
   let host;
@@ -121,6 +121,12 @@ export function statusProblem(kind, status, headers) {
     if (!(status >= 300 && status < 400)) return `expected 3xx redirect to apex, got ${status}`;
     const loc = String(headers?.location ?? '');
     return /^https:\/\/kasir\.mu(\/|$)/.test(loc) ? null : `redirect location is not the apex: ${loc || '(missing)'}`;
+  }
+  // Future/extra routes have no matrix yet, but their root is still a
+  // declared surface: 404/401/403 is not a working route merely because
+  // the host answered. 2xx/3xx remain the generic pass shape.
+  if (kind === 'generic' && !(status >= 200 && status < 400)) {
+    return `expected 2xx/3xx for generic route, got ${status}`;
   }
   return null;
 }
@@ -252,6 +258,15 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         const adm = { ...admin, 'content-security-policy': "default-src *; script-src 'self' https://evil.example; frame-ancestors *" };
         const a = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.startsWith('https://admin.') ? { status: 200, headers: adm } : byUrl(u) });
         assert(a.exit === 1 && /content-security-policy/.test(a.stderr), a.stderr);
+      },
+    },
+    {
+      name: 'WIRING: future generic route 404 fails, redirect shape passes',
+      run: async () => {
+        const nf = await runMain({ toml: tomlWith('routes = ["future.kasir.mu/*"]'), fetchStatus: async () => 404 });
+        assert(nf.exit === 1 && /generic route, got 404/.test(nf.stderr), nf.stderr);
+        const redir = await runMain({ toml: tomlWith('routes = ["future.kasir.mu/*"]'), fetchStatus: async () => 302 });
+        assert(redir.exit === 0, redir.stderr);
       },
     },
     {

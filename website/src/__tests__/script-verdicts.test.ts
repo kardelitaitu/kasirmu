@@ -58,8 +58,10 @@ describe('check-budgets verdicts', () => {
     expect((pageJsRefs(html) as Record<string, string[]>)['en/index.html']).toEqual(['_astro/a.js']);
     const pageBudgets = [{ label: 'home js', pattern: /^en\/index\.html$/, max: 15 }];
     expect(evaluatePageJs(html, { '_astro/a.js': 20 }, pageBudgets)).toHaveLength(1);
-    // A referenced chunk missing from the gzip map counts as 0, not a crash.
-    expect(evaluatePageJs(html, {}, pageBudgets)).toEqual([]);
+    // A referenced chunk missing from dist is named, not counted as 0.
+    expect(evaluatePageJs(html, {}, pageBudgets).map((v: { budget: string }) => v.budget)).toEqual([
+      'missing chunk _astro/a.js',
+    ]);
   });
 
   it('closure guard: dynamic import is deferred, static capture fails', () => {
@@ -77,7 +79,7 @@ describe('check-budgets verdicts', () => {
     ]);
     expect(evaluateClosures(ok, sources, { '_astro/a.js': 10, '_astro/b.js': 10 }, [])).toEqual([]);
     const captured = { 'en/login/index.html': '<script src="/_astro/c.js"></script>' };
-    const v = evaluateClosures(captured, sources, { '_astro/c.js': 10 }, []);
+    const v = evaluateClosures(captured, sources, { '_astro/c.js': 10, '_astro/account-deferred.H.js': 10 }, []);
     expect(v.map((x: { budget: string }) => x.budget)).toEqual(['deferred chunk captured']);
     expect(exitCodeFor(v)).toBe(1);
   });

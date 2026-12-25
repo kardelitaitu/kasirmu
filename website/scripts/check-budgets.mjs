@@ -76,6 +76,11 @@ export function pageJsRefs(htmlByRel) {
 export function evaluatePageJs(htmlByRel, gzipByRel, budgets) {
   const violations = [];
   for (const [rel, refs] of Object.entries(pageJsRefs(htmlByRel))) {
+    // A referenced chunk absent from dist is a broken page, not 0 bytes:
+    // ?? 0 let a missing seed shrink every total and pass.
+    for (const ref of refs) {
+      if (!(ref in gzipByRel)) violations.push({ rel, gzip: 0, budget: `missing chunk ${ref}`, max: 0 });
+    }
     const gzip = refs.reduce((sum, ref) => sum + (gzipByRel[ref] ?? 0), 0);
     for (const budget of budgets) {
       if (!budget.pattern.test(rel)) continue;
@@ -124,9 +129,9 @@ export function transitiveClosures(htmlByRel, chunkSources) {
     const stack = [...seeds];
     while (stack.length) {
       const chunk = stack.pop();
-      if (seen.has(chunk) || !(chunk in graph)) continue;
-      seen.add(chunk);
-      stack.push(...graph[chunk]);
+      if (seen.has(chunk)) continue;
+      seen.add(chunk); // missing chunks stay in closure so verdicts name them
+      if (chunk in graph) stack.push(...graph[chunk]);
     }
     out[rel] = [...seen];
   }
@@ -137,6 +142,11 @@ export function transitiveClosures(htmlByRel, chunkSources) {
 export function evaluateClosures(htmlByRel, chunkSources, gzipByRel, budgets = CLOSURE_BUDGETS) {
   const violations = [];
   for (const [rel, closure] of Object.entries(transitiveClosures(htmlByRel, chunkSources))) {
+    for (const chunk of closure) {
+      if (!(chunk in chunkSources) || !(chunk in gzipByRel)) {
+        violations.push({ rel, gzip: 0, budget: `missing chunk ${chunk}`, max: 0 });
+      }
+    }
     const captured = closure.filter((chunk) => DEFERRED_CHUNK.test(chunk));
     for (const chunk of captured) {
       violations.push({ rel, gzip: gzipByRel[chunk] ?? 0, budget: 'deferred chunk captured', max: 0 });
@@ -229,6 +239,31 @@ function selfTest() {
       [{ label: 'pricing closure gzip', pattern: /pricing/, max: 100 }],
     ).map((v) => [v.rel, v.gzip, v.budget]),
     [['en/pricing/index.html', 110, 'pricing closure gzip']],
+  );
+  want(
+    'missing referenced chunk is named, not counted as zero',
+    evaluatePageJs({ 'en/index.html': '<script src="/_astro/gone.js"></script>' }, {}, pageBudgets).map((v) => v.budget),
+    ['missing chunk _astro/gone.js'],
+  );
+  want(
+    'missing imported chunk is named in closure verdict',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' },
+      { '_astro/a.js': 'import "./gone.js";' },
+      { '_astro/a.js': 10 },
+      [],
+    ).map((v) => v.budget),
+    ['missing chunk _astro/gone.js'],
+  );
+  want(
+    'chunk present in source but absent from gzip map is named',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' },
+      { '_astro/a.js': 'export const a = 1;' },
+      {},
+      [],
+    ).map((v) => v.budget),
+    ['missing chunk _astro/a.js'],
   );
   want('no violations exits 0', exitCodeFor([]), 0);
   want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);

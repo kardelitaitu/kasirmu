@@ -104,6 +104,37 @@ export function arrayLengthProblems(en, id, allowlist = ARRAY_LENGTH_ALLOWLIST) 
   return problems;
 }
 
+/** Value category for shape parity; null is its own shape, not object. */
+function shapeOf(v) {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'array';
+  return typeof v;
+}
+
+/**
+ * Type-shape parity at every aligned path. Flat-key parity cannot see
+ * en a="x" vs id a=123/true/null, nor array elements changing from
+ * objects to strings at the same length — both render wrong (or crash
+ * a .map over objects) while keys and lengths agree.
+ */
+export function typeShapeProblems(en, id) {
+  const problems = [];
+  const walk = (a, b, path) => {
+    const [sa, sb] = [shapeOf(a), shapeOf(b)];
+    if (sa !== sb) {
+      problems.push(`TYPE SHAPE: ${path || '(root)'} en=${sa} id=${sb}`);
+      return;
+    }
+    if (Array.isArray(a)) {
+      for (let i = 0; i < Math.min(a.length, b.length); i++) walk(a[i], b[i], `${path}[${i}]`);
+    } else if (isPlainObject(a)) {
+      for (const k of Object.keys(a)) if (k in b) walk(a[k], b[k], path ? `${path}.${k}` : k);
+    }
+  };
+  walk(en, id, '');
+  return problems;
+}
+
 /**
  * Numeric tokens in a string, normalised across locale formatting:
  * thousands groups (separator + exactly 3 digits, repeated) lose their
@@ -291,6 +322,7 @@ function main() {
   for (const k of idKeys) if (!enKeys.has(k)) problems.push(`PARITY: id-only key: ${k}`);
 
   // Claim-guard foundation: array lengths, numeric tokens, wider claim scan.
+  problems.push(...typeShapeProblems(en, id));
   problems.push(...arrayLengthProblems(en, id));
   problems.push(...numericParityProblems(en, id));
   const claimFiles = [

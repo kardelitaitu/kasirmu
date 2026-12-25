@@ -172,13 +172,15 @@ export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generi
   // fakes in the self-test — a bare status / error string, which carries no
   // header evidence and so raises no header problems.
   const status = last !== null && typeof last === 'object' ? last.status : last;
-  const problems = last !== null && typeof last === 'object'
-    ? [
-        ...(statusProblem(kind, status, last.headers) ? [statusProblem(kind, status, last.headers)] : []),
-        ...headerProblems(status, last.headers, { promote, kind }),
-        ...kindHeaderProblems(kind, status, last.headers, { promote }),
-      ]
-    : [];
+  // Status shape applies even to a bare-status probe; only header
+  // evidence needs the object form. (Generic 404 passed before this.)
+  const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : kind === 'generic' ? statusProblem(kind, status, {}) : null;
+  const problems = [
+    ...(shape ? [shape] : []),
+    ...(last !== null && typeof last === 'object'
+      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote })]
+      : []),
+  ];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 

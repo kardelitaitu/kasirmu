@@ -15,7 +15,7 @@ import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 // The old double-quote-only, unanchored form made a single-quoted canonical
 // invisible and let data-* attributes shadow the real one.
 export const attr = (tag, name) =>
-  tag.match(new RegExp(`(?<![-\\w])${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined);
+  tag.match(new RegExp(`(?<![-\\w])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i'))?.slice(1).find((v) => v !== undefined);
 export const all = (html, re) => [...html.matchAll(re)].map((m) => m[0]);
 
 export const decode = (text) =>
@@ -35,19 +35,23 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
   // The directory form is what the head checks compare against; carrying it on
   // the record keeps every check agreeing on "this page's own URL".
   if (rec) rec.path = dirUrl(url);
-  const links = all(html, /<link\b[^>]*>/g);
-  const metas = all(html, /<meta\b[^>]*>/g);
-  const canonical = links.filter((t) => attr(t, 'rel') === 'canonical').map((t) => attr(t, 'href'));
-  const ogUrl = metas.filter((t) => attr(t, 'property') === 'og:url').map((t) => attr(t, 'content'));
+  const links = all(html, /<link\b[^>]*>/gi);
+  const metas = all(html, /<meta\b[^>]*>/gi);
+  const relHas = (t, tok) => (attr(t, 'rel') ?? '').toLowerCase().split(/\s+/).includes(tok);
+  const canonical = links.filter((t) => relHas(t, 'canonical')).map((t) => attr(t, 'href'));
+  const ogUrl = metas.filter((t) => (attr(t, 'property') ?? '').toLowerCase() === 'og:url').map((t) => attr(t, 'content'));
   const alternates = links
-    .filter((t) => attr(t, 'rel') === 'alternate')
-    .map((t) => ({ lang: attr(t, 'hreflang'), href: attr(t, 'href') }));
-  const robots = attr(metas.find((t) => attr(t, 'name') === 'robots') ?? '', 'content') ?? '';
+    .filter((t) => relHas(t, 'alternate'))
+    .map((t) => ({ lang: attr(t, 'hreflang')?.toLowerCase(), href: attr(t, 'href') }));
+  const metaValues = (name) => metas.filter((t) => (attr(t, 'name') ?? '').toLowerCase() === name).map((t) => attr(t, 'content') ?? '');
+  const robotsTags = metaValues('robots');
+  const descriptions = metaValues('description');
+  const robots = robotsTags[0] ?? '';
   // The body as a crawler's structured-data validator would read it: no scripts,
   // no tags, whitespace collapsed — used to prove structured data describes
   // content that is actually on the page.
   const body = collapse(
-    decode(html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+    decode(html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
   // `<main>` only, for check 11. The body also carries the header nav and the
   // footer sitemap — about 130 words that are on every page — so measuring
@@ -58,9 +62,9 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
   // HTML before this script ever sees a build, and because a heading inside
   // `<noscript>`, `<template>` or a comment is what the extractor has to strip.
   const headings = renderedHeadings(html);
-  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/.exec(html)?.[1] ?? html;
+  const mainHtml = /<main[^>]*>([\s\S]*?)<\/main>/i.exec(html)?.[1] ?? html;
   const main = collapse(
-    decode(mainHtml.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<[^>]+>/g, ' ')),
+    decode(mainHtml.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ')),
   );
   return {
     file,
@@ -78,30 +82,32 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
     ogUrl,
     alternates,
     robots,
+    robotsTags,
+    descriptions,
     // Every <title> in the document, not just the first. The old form used
     // `.match(...)` WITHOUT /g, so a second <title> was invisible to this gate --
     // planted and measured 2026-10-24: a page carrying two titles still reported
     // "SEO/HEAD OK" at exit 0, while this file's own header claims titles are
     // "unique site-wide". A non-global match cannot see a duplicate, and a gate whose
     // header claims an invariant it cannot observe is worse than one that omits it.
-    title: html.match(/<title[^>]*>([^<]*)<\/title>/)?.[1] ?? '',
-    titles: [...html.matchAll(/<title[^>]*>([^<]*)<\/title>/g)].map((m) => decode(m[1])),
-    description: attr(metas.find((t) => attr(t, 'name') === 'description') ?? '', 'content') ?? '',
+    title: html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? '',
+    titles: [...html.matchAll(/<title[^>]*>([^<]*)<\/title>/gi)].map((m) => decode(m[1])),
+    description: descriptions[0] ?? '',
     // Any attribute order/quoting: a script whose type is ld+json, however
     // the tag is written — the old prefix form missed id-before-type.
-    ld: [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
-      .filter((m) => attr(`<script${m[1]}>`, 'type') === 'application/ld+json')
+    ld: [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
+      .filter((m) => (attr(`<script${m[1]}>`, 'type') ?? '').trim().toLowerCase() === 'application/ld+json')
       .map((m) => m[2]),
     faqItems: (html.match(/class="faq-item/g) ?? []).length,
     headings,
     body,
     // Footer markup only, for check 8. Everything before the first `<footer` is
     // the page proper, which has no locale-copy invariant of its own here.
-    footer: html.slice(html.indexOf('<footer')),
+    footer: html.slice(Math.max(0, html.search(/<footer/i))),
     // The docs article proper, for check 9 — the shared docs layout wraps the
     // rendered markdown in <article>, so this is the reader's body text and not
     // the sidebar, header or footer that surround it.
-    articleHtml: html.slice(html.indexOf('<article'), html.indexOf('</article>') + 1),
+    articleHtml: html.slice(Math.max(0, html.search(/<article/i)), html.search(/<\/article>/i) + 1),
   };
   };
 }
@@ -208,6 +214,22 @@ function selfTest() {
   want('single-quoted canonical is seen', page2.canonical, ['/y/']);
   want('title with attributes is seen', page2.titles, ['T']);
   want('ld+json with id before type is seen', page2.ld, ['{"@type":"Thing"}']);
+
+  const page3 = createParsePage({
+    builtUrl: (file) => '/index.html', dirUrl: (url) => url,
+    classify: () => ({ kind: 'home' }), renderedHeadings: () => [],
+    readFileSync: () =>
+      '<HTML><HEAD><TITLE>Up</TITLE><LINK REL="Alternate Canonical" HREF="/z/">' +
+      '<META NAME="Description" CONTENT="one"><meta name="description" content="two">' +
+      '<META NAME="ROBOTS" CONTENT="noindex"><meta name="robots" content="index">' +
+      '<link rel="ALTERNATE" hreflang="EN" href="/en/">' +
+      '<SCRIPT TYPE="Application/LD+JSON">{"@type":"Thing"}</SCRIPT></HEAD><body>x</body></HTML>',
+  })('/tmp/fake3.html');
+  want('uppercase title/canonical seen', [page3.titles, page3.canonical], [['Up'], ['/z/']]);
+  want('duplicate descriptions exposed', page3.descriptions, ['one', 'two']);
+  want('duplicate robots exposed', page3.robotsTags, ['noindex', 'index']);
+  want('hreflang case normalised', page3.alternates.map((a) => a.lang), [undefined, 'en']);
+  want('uppercase ld+json seen', page3.ld, ['{"@type":"Thing"}']);
 
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;
