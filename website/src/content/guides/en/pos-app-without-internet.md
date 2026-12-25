@@ -20,7 +20,7 @@ order: 2
      and says outright that nothing leaves the device on its own.
      VERIFIED AND KEPT: the local SQLite store, ESC/POS printing, the cash-drawer auto-kick on cash
      - tenders (`hasCashTender`, ui/src/features/sales/PaymentModal.tsx:1676), open bills and store credit,
-     - and the offline grace period (`expires_at` + 14 days, crates/kasirmu-core/src/license_verification.rs:388).
+     - and the offline grace period (`expires_at` + 14 days, crates/kasirmu-license/src/lib.rs:396).
      NOT re-measured: the 50 ms lookup and "tens of thousands of SKUs" capacity figures.
 -->
 
