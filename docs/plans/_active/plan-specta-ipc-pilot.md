@@ -1,0 +1,13 @@
+# Specta IPC pilot — currency + categories
+
+Approved by Adikara 2026-12-25 (reverses the 2026-09-16 no-codegen ruling for this pilot scope). Exact pins: specta =2.0.0-rc.28, tauri-specta =2.0.0-rc.28, specta-typescript 0.0.15. (The prep pinned rc.27 / 0.0.14, but tauri-specta rc.27 is absent/yanked on crates.io as of 2026-12-25, so the nearest available exact pin is used; specta-typescript 0.0.15 is the version pairing specta rc.28.)
+
+## Exit criteria (written before implementation)
+
+1. Pilot commands (currency, exchange-rates scoped, categories scoped) are collected by a tauri-specta Builder in each shell and dispatched through its invoke handler; all other commands keep dispatching through the existing generate_handler! list unchanged.
+2. Generated bindings are committed at ui/src/api/generated/desktop.ts and ui/src/api/generated/tablet.ts, header-marked do-not-edit, one file per shell (tablet must not promise desktop-only commands).
+3. **Make-or-break:** every generated command function calls loggedInvoke (timing + ERR-06 normalization + IPC timeout), never raw @tauri-apps/api/core invoke. If this cannot be achieved, the pilot is reverted and ts-rs is the fallback.
+4. Money/integer fields crossing IPC are TS number (dangerously_cast_bigints_to_number); values must stay within the JS safe-integer bound (|v| <= 2^53 - 1), which POS minor-unit amounts satisfy by construction. Dates remain ISO strings.
+5. Hand-written interfaces in ui/src/api/currency.ts that the generator now owns are deleted and re-exported from the generated bindings; no call-site behaviour changes.
+6. Drift gate scripts/verify/verify-ipc-bindings.py is wired required (gates.json + check.sh + dev-ci), regenerates via scripts/dev/gen-ipc-bindings.sh, byte-diffs committed bindings, and its self-test plants drift (renamed field / dropped command / raw-invoke import) and proves red.
+7. Existing gates stay green: ipc-parity, shell-registration, invoke-parity, shell-size ratchet (growth offset or attributed), UI typecheck + currency/category tests, both shells cargo check.

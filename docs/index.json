@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1024,
+ "count": 1025,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4345,6 +4345,18 @@
     "7. Log"
    ],
    "keywords": "cargo check exit gate green kasirmu lane npm pass passed row run scripts step test verify",
+   "token": "plan"
+  },
+  {
+   "path": "docs/plans/_active/plan-specta-ipc-pilot.md",
+   "class": "in-flight",
+   "title": "Specta IPC pilot — currency + categories",
+   "lines": 14,
+   "headings": [
+    "Specta IPC pilot — currency + categories",
+    "Exit criteria (written before implementation)"
+   ],
+   "keywords": "api bindings call check commands committed desktop dev drift exact existing generated invoke shell src tauri",
    "token": "plan"
   },
   {
