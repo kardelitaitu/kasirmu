@@ -255,6 +255,11 @@ function main() {
     return;
   }
   const files = walk(DIST);
+  if (files.filter((f) => f.endsWith('.html')).length < 50) {
+    console.log('check-budgets: dist population below floor (50 HTML) — empty/stale dist cannot pass');
+    process.exitCode = 1;
+    return;
+  }
   const entries = files.map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
   const gzipByRel = Object.fromEntries(entries.map((e) => [e.rel, e.gzip]));
   const htmlByRel = Object.fromEntries(

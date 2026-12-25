@@ -249,7 +249,10 @@ function notSignedIn(): Response {
  * claim.
  */
 async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
-  const url = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/me';
+  // Authorization, not just authentication: /web/me answers 200 for any
+  // customer tenant, so probe an admin-only route (adminAuth on the
+  // licence server checks the admin tenant). perPage=1 keeps it cheap.
+  const url = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/admin/tenants?perPage=1';
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -282,9 +285,9 @@ function setCookieHeader(token: string, maxAge: number, domain?: string): string
 }
 
 /** Set-Cookie expiring the session cookie in one scope (see setCookieHeader). */
-function clearCookieHeader(domain?: string): string {
+function clearCookieHeader(domain?: string, name: string = COOKIE_NAME): string {
   const scope = domain ? `Domain=${domain}; ` : '';
-  return `${COOKIE_NAME}=; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  return `${name}=; ${scope}Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
 }
 
 /**
@@ -392,6 +395,9 @@ function logoutResponse(opts: {
   });
   for (const scope of opts.cookieScopes) {
     headers.append('Set-Cookie', clearCookieHeader(scope));
+    // Legacy cookie is still read on every gate; logout must expire it in
+    // the same scopes or a legacy browser stays signed in after logout.
+    headers.append('Set-Cookie', clearCookieHeader(scope, LEGACY_COOKIE_NAME));
   }
   if (opts.hintDomain) {
     headers.append('Set-Cookie', signedInHintHeader(opts.hintDomain, false));
@@ -521,7 +527,19 @@ let cspReportCount = 0;
 async function handleCspReport(request: Request): Promise<Response> {
   if (request.method !== 'POST') return new Response(null, { status: 405 });
   try {
-    const text = (await request.text()).slice(0, 4096);
+    // Stream-cap the body: never buffer an unbounded attacker payload.
+    const reader = request.body?.getReader();
+    let text = '';
+    if (reader) {
+      const decoder = new TextDecoder();
+      while (text.length < 4096) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+      await reader.cancel().catch(() => {});
+      text = text.slice(0, 4096);
+    }
     const parsed = JSON.parse(text) as Record<string, unknown>;
     // report-uri shape: {"csp-report": {...}}; report-to shape: [{body:{...}}]
     const raw = Array.isArray(parsed)
@@ -537,7 +555,8 @@ async function handleCspReport(request: Request): Promise<Response> {
     const now = Date.now();
     if (now - cspReportWindowStart > 60_000) { cspReportWindowStart = now; cspReportCount = 0; }
     if (cspReportCount++ < 60) {
-      console.log(`csp-report-only directive=${directive} blocked=${blocked} doc=${docPath}`);
+      const clean = (v: string) => v.replace(/[^\w.:/-]/g, '_');
+      console.log(`csp-report-only directive=${clean(directive)} blocked=${clean(blocked)} doc=${clean(docPath)}`);
     }
   } catch { /* garbage body: still 204, browsers must not retry */ }
   return new Response(null, { status: 204 });

@@ -719,7 +719,7 @@ describe('Cloudflare Worker — worker.ts', () => {
         // they were ever called (they are mocked 200 below).
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
-          if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+          if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
             return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
           }
           return new Response(JSON.stringify({ ok: true, data: [] }), { status: 200 });
@@ -734,7 +734,7 @@ describe('Cloudflare Worker — worker.ts', () => {
         expect(await res.json(), path).toEqual({ error: 'not signed in' });
         // Exactly one outbound call — the session check — and no upstream relay.
         expect(fetchMock.mock.calls.length, path).toBe(1);
-        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.test.kasir.mu/api/v1/web/me');
+        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1');
         const init = fetchMock.mock.calls[0][1] as RequestInit;
         expect((init.headers as Record<string, string>).Authorization, path).toBe('Bearer probe-not-a-real-token');
       }
@@ -743,7 +743,7 @@ describe('Cloudflare Worker — worker.ts', () => {
     it('relays to the provider when the license server accepts the session', async () => {
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url === 'https://license.test.kasir.mu/api/v1/web/me') {
+        if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
           return new Response(JSON.stringify({ tenant: { id: 'tenant-1' } }), { status: 200 });
         }
         return new Response(JSON.stringify({ data: [] }), { status: 200 });
@@ -757,11 +757,25 @@ describe('Cloudflare Worker — worker.ts', () => {
       expect(res.status).toBe(200);
       const urls = fetchMock.mock.calls.map((c) => String(c[0]));
       expect(urls).toEqual([
-        'https://license.test.kasir.mu/api/v1/web/me',
+        'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1',
         'https://api.northflank.com/v1/projects/oz-pos/services/cloud',
       ]);
       const upstreamInit = fetchMock.mock.calls[1][1] as RequestInit;
       expect((upstreamInit.headers as Record<string, string>).Authorization).toBe('Bearer nf-key');
+    });
+
+    it('rejects a valid customer session that is not admin-authorized', async () => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/admin/tenants')) return new Response('{}', { status: 403 });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const res = await worker.fetch(new Request('https://admin.kasir.mu/__oz/nf-logs', {
+        headers: { Cookie: 'kasirmu_session=customer.jwt.token' },
+      }), { ...mockEnv, NF_API_KEY: 'nf-test-key' });
+      expect(res.status).toBe(401);
+      expect(fetchMock.mock.calls.length).toBe(1);
     });
 
     it('fails closed when the session check cannot reach the license server', async () => {
