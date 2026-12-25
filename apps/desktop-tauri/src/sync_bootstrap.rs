@@ -218,7 +218,7 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
 /// Two homes and one rule: the device may already be registered in the global
 /// identity DB (`set_features` auto-register) or only in the store's own DB —
 /// or in neither. In neither, this bootstrap mirrors the hostname into the
-/// global table ([`Store::ensure_terminal_addressable`], the same mirror the
+/// global table ([`kasirmu_core::db::Store::ensure_terminal_addressable`], the same mirror the
 /// memo publish path uses), so the pairing names a row that exists and can be
 /// resolved again on every later launch. A device with no resolvable row and
 /// no mirrorable identity falls back to the legacy random UUID, which keeps
