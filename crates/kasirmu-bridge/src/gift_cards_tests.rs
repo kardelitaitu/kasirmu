@@ -219,3 +219,254 @@ async fn top_up_gift_card_scoped_forwards_the_currency_it_was_given() {
         "expected a currency refusal to reach the caller, got: {err}"
     );
 }
+
+// ── Slice 10: scoped doors lifecycle + refusals ─────────────────────
+
+fn slice10_seed_store_user(bridge: &crate::testing::TestBridge, token: &str) {
+    let store_id = bridge
+        .sessions()
+        .read()
+        .unwrap()
+        .get(token)
+        .map(|s| s.store_id.clone())
+        .expect("session registered");
+    let conn = bridge.db_manager().open_store(&store_id).unwrap();
+    let guard = conn.lock().unwrap();
+    guard
+        .execute_batch(
+            "INSERT OR IGNORE INTO roles (id, name, description, permissions, created_at, updated_at)
+             VALUES ('role-owner', 'Owner', 'Owner role', '[\"*\"]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id, created_at, updated_at)
+             VALUES ('staff-1', 'staff-1', 'hash', 'staff-1', 'role-owner',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at, subtotal_minor, tax_total_minor)
+             VALUES ('sale-slice10', 5000, 'IDR', 0, 'completed',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 5000, 0);",
+        )
+        .expect("seed store user and sale");
+}
+
+fn slice10_input(number: &str, amount: i64) -> kasirmu_core::gift_card::IssueGiftCardInput {
+    kasirmu_core::gift_card::IssueGiftCardInput {
+        card_number: number.into(),
+        initial_amount_minor: amount,
+        currency: "IDR".into(),
+        issued_to: Some("slice10".into()),
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    }
+}
+
+#[tokio::test]
+async fn gift_card_scoped_lifecycle_issue_read_topup_freeze_redeem() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::gift_card::GiftCardFilter;
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new();
+    let issue = bridge.token_granting(permissions::GIFTCARDS_ISSUE).await;
+    let manage = bridge.token_granting(permissions::GIFTCARDS_MANAGE).await;
+    let redeem = bridge.token_granting(permissions::GIFTCARDS_REDEEM).await;
+    slice10_seed_store_user(&bridge, &issue);
+    let ctx = bridge.ctx();
+
+    let issued = issue_gift_card_scoped(&ctx, slice10_input("GC-S10", 10_000), &issue)
+        .await
+        .expect("issue");
+    assert_eq!(issued.card.current_balance_minor, 10_000);
+    assert_eq!(issued.card.status, "active");
+
+    let got = get_gift_card_scoped(&ctx, "GC-S10", &manage)
+        .await
+        .expect("get")
+        .expect("card present");
+    assert_eq!(got.card.card_number, "GC-S10");
+    assert!(!got.transactions.is_empty(), "issue txn recorded");
+
+    let listed = list_gift_cards_scoped(
+        &ctx,
+        GiftCardFilter {
+            status: Some("active".into()),
+            ..Default::default()
+        },
+        &manage,
+    )
+    .await
+    .expect("list");
+    assert!(listed.iter().any(|c| c.card.card_number == "GC-S10"));
+    let none_listed = list_gift_cards_scoped(
+        &ctx,
+        GiftCardFilter {
+            search: Some("no-such-card-xyz".into()),
+            ..Default::default()
+        },
+        &manage,
+    )
+    .await
+    .expect("list filtered");
+    assert!(none_listed.is_empty());
+
+    let topped = top_up_gift_card_scoped(&ctx, "GC-S10", 5_000, "IDR", &issue)
+        .await
+        .expect("top up");
+    assert_eq!(topped.card.current_balance_minor, 15_000);
+
+    let frozen = freeze_gift_card_scoped(&ctx, "GC-S10", &manage)
+        .await
+        .expect("freeze");
+    assert_eq!(frozen.status, "frozen");
+    assert!(
+        redeem_gift_card_scoped(&ctx, "GC-S10", 1_000, "IDR", "sale-slice10", &redeem)
+            .await
+            .is_err(),
+        "frozen card must not redeem"
+    );
+
+    let unfrozen = unfreeze_gift_card_scoped(&ctx, "GC-S10", &manage)
+        .await
+        .expect("unfreeze");
+    assert_eq!(unfrozen.status, "active");
+
+    let spent = redeem_gift_card_scoped(&ctx, "GC-S10", 4_000, "IDR", "sale-slice10", &redeem)
+        .await
+        .expect("redeem");
+    assert_eq!(spent.card.current_balance_minor, 11_000);
+
+    let balance = get_gift_card_balance_scoped(&ctx, "GC-S10", &manage)
+        .await
+        .expect("balance")
+        .expect("present");
+    assert_eq!(balance.balance_minor, 11_000);
+    assert_eq!(balance.currency, "IDR");
+    assert_eq!(balance.status, "active");
+}
+
+#[tokio::test]
+async fn gift_card_scoped_refusals_permissions_unknown_and_invalid_amounts() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::gift_card::GiftCardFilter;
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new();
+    let issue = bridge.token_granting(permissions::GIFTCARDS_ISSUE).await;
+    let manage = bridge.token_granting(permissions::GIFTCARDS_MANAGE).await;
+    slice10_seed_store_user(&bridge, &issue);
+    let ctx = bridge.ctx();
+    issue_gift_card_scoped(&ctx, slice10_input("GC-S10-R", 2_000), &issue)
+        .await
+        .expect("seed card");
+
+    // Permission split: MANAGE cannot create stored money, ISSUE cannot read it.
+    for result in [
+        issue_gift_card_scoped(&ctx, slice10_input("GC-S10-X", 100), &manage)
+            .await
+            .map(|_| ()),
+        top_up_gift_card_scoped(&ctx, "GC-S10-R", 100, "IDR", &manage)
+            .await
+            .map(|_| ()),
+        redeem_gift_card_scoped(&ctx, "GC-S10-R", 100, "IDR", "sale-slice10", &manage)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "manage-only token must be denied, got {result:?}"
+        );
+    }
+    assert!(matches!(
+        get_gift_card_scoped(&ctx, "GC-S10-R", &issue).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_gift_cards_scoped(&ctx, GiftCardFilter::default(), &issue).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_gift_card_balance_scoped(&ctx, "GC-S10-R", &issue).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        freeze_gift_card_scoped(&ctx, "GC-S10-R", &issue).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Invalid session on every door shape.
+    assert!(matches!(
+        get_gift_card_scoped(&ctx, "GC-S10-R", "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        issue_gift_card_scoped(&ctx, slice10_input("GC-S10-Y", 100), "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Unknown card: reads are None, writes refuse.
+    assert!(
+        get_gift_card_scoped(&ctx, "GC-GHOST", &manage)
+            .await
+            .expect("get ghost")
+            .is_none()
+    );
+    assert!(
+        get_gift_card_balance_scoped(&ctx, "GC-GHOST", &manage)
+            .await
+            .expect("balance ghost")
+            .is_none()
+    );
+    assert!(
+        freeze_gift_card_scoped(&ctx, "GC-GHOST", &manage)
+            .await
+            .is_err()
+    );
+    assert!(
+        unfreeze_gift_card_scoped(&ctx, "GC-GHOST", &manage)
+            .await
+            .is_err()
+    );
+    assert!(
+        top_up_gift_card_scoped(&ctx, "GC-GHOST", 100, "IDR", &issue)
+            .await
+            .is_err()
+    );
+
+    // Invalid issuance: duplicate, non-positive, blank number.
+    assert!(
+        issue_gift_card_scoped(&ctx, slice10_input("GC-S10-R", 100), &issue)
+            .await
+            .is_err()
+    );
+    assert!(
+        issue_gift_card_scoped(&ctx, slice10_input("GC-S10-Z", 0), &issue)
+            .await
+            .is_err()
+    );
+    assert!(
+        issue_gift_card_scoped(&ctx, slice10_input("GC-S10-Z", -5), &issue)
+            .await
+            .is_err()
+    );
+    assert!(
+        issue_gift_card_scoped(&ctx, slice10_input("  ", 100), &issue)
+            .await
+            .is_err()
+    );
+
+    // Over-balance and non-positive redemption refuse, balance untouched.
+    let redeem = bridge.token_granting(permissions::GIFTCARDS_REDEEM).await;
+    assert!(
+        redeem_gift_card_scoped(&ctx, "GC-S10-R", 2_001, "IDR", "sale-slice10", &redeem)
+            .await
+            .is_err()
+    );
+    assert!(
+        redeem_gift_card_scoped(&ctx, "GC-S10-R", 0, "IDR", "sale-slice10", &redeem)
+            .await
+            .is_err()
+    );
+    let balance = get_gift_card_balance_scoped(&ctx, "GC-S10-R", &manage)
+        .await
+        .expect("balance")
+        .expect("present");
+    assert_eq!(balance.balance_minor, 2_000, "refusals must not move money");
+}
