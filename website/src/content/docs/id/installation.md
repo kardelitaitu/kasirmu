@@ -18,13 +18,12 @@ Inti offline-first yang sama berjalan di semua platform:
 | macOS 12 atau lebih baru              | Segera hadir  |
 | Linux (x86_64, glibc 2.31+ — Ubuntu 20.04 dan lebih baru) | Segera hadir |
 | Android (tablet & ponsel)             | Segera hadir  |
-| iOS (tablet & ponsel)                 | Segera hadir  |
 
 RAM 4 GB dan ruang disk kosong 1 GB disarankan. Windows memakai runtime
 WebView2 yang sudah tersedia di Windows 10 dan 11.
 
 > **Catatan:** Windows satu-satunya platform yang tersedia saat ini. macOS,
-> Linux, Android, dan iOS sedang dalam pengerjaan dan akan muncul di sini
+> Linux, dan Android sedang dalam pengerjaan dan akan muncul di sini
 > saat penginstalnya mulai dipublikasikan.
 
 ## Unduh dan pasang

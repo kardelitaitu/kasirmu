@@ -18,13 +18,12 @@ The same offline-first core runs on every platform:
 | macOS 12 or newer                     | Coming soon |
 | Linux (x86_64, glibc 2.31+ — Ubuntu 20.04 and newer) | Coming soon |
 | Android (tablets & phones)            | Coming soon |
-| iOS (tablets & phones)                | Coming soon |
 
 4 GB RAM and 1 GB of free disk space are recommended. Windows uses the
 WebView2 runtime, which ships with Windows 10 and 11.
 
 > **Note:** Windows is the only platform shipping today. macOS, Linux,
-> Android, and iOS are in progress and will appear here when their
+> and Android are in progress and will appear here when their
 > installers start publishing.
 
 ## Download and install

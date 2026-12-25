@@ -32,7 +32,7 @@ retail. Every feature keeps working with no internet connection — sales,
 shifts, stock, and settings all write to the local database first, then sync
 to the cloud the moment the connection returns.
 
-It ships for Windows today, with macOS, Linux, Android, and iOS on the way,
+It ships for Windows today, with macOS, Linux, and Android on the way,
 and speaks both English and Bahasa Indonesia out of the box.
 
 ## What makes it different

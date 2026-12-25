@@ -18,16 +18,15 @@ const pageTitle = t(locale, 'download.title');
 const appVersion = pkg.version;
 const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
 const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
-// Only Windows ships today; the other four are on the roadmap and render a
+// Only Windows ships today; the other three are on the roadmap and render a
 // "coming soon" badge instead of a download link. Flip `ready` to true when
 // a platform's installers start publishing (website-plan.md §8).
-type Platform = 'windows' | 'macos' | 'linux' | 'android' | 'ios';
+type Platform = 'windows' | 'macos' | 'linux' | 'android';
 const platforms: { name: string; label: string; platform: Platform; ready: boolean }[] = [
   { name: 'Windows', label: 'Windows 10/11', platform: 'windows', ready: true },
   { name: 'macOS', label: 'macOS 12+', platform: 'macos', ready: false },
   { name: 'Linux', label: 'Linux (glibc 2.31+)', platform: 'linux', ready: false },
   { name: 'Android', label: t(locale, 'download.platformAndroid'), platform: 'android', ready: false },
-  { name: 'iOS', label: t(locale, 'download.platformIos'), platform: 'ios', ready: false },
 ];
 const reqList = (dict(locale).download as { requirements: string[] }).requirements;
 // The three-step stepper was the last block on this page carrying inline

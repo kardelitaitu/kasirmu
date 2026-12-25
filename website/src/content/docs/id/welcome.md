@@ -32,7 +32,7 @@ ritel. Semua fitur tetap berjalan tanpa koneksi internet — transaksi, shift,
 stok, dan pengaturan ditulis ke database lokal lebih dulu, lalu tersinkron ke
 cloud begitu koneksi kembali.
 
-Tersedia untuk Windows saat ini, dengan macOS, Linux, Android, dan iOS dalam
+Tersedia untuk Windows saat ini, dengan macOS, Linux, dan Android dalam
 perjalanan, dan langsung mendukung bahasa Inggris dan Bahasa Indonesia.
 
 ## Apa yang membuatnya berbeda

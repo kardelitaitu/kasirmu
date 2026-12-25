@@ -63,7 +63,6 @@ const NOTIFY_PLATFORMS: Record<string, string> = {
   macos: 'macOS',
   linux: 'Linux',
   android: 'Android',
-  ios: 'iOS',
 };
 
 export default function ContactForm({ labels }: Props) {
