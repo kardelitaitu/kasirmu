@@ -28,7 +28,7 @@
   },
   "_targets": {
     "_note": "Goal targets by risk tier (Adikara, 2026-12-25): Critical 90, Platform/API 85, Modules/support 80, foundation 97. Targets are the bar the foundation goal is judged against; floors below are the enforced ratchet (measured minus 2). A floor below target is honest, not a failure -- raising it toward target is the work.",
-    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license"],
+    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
     "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
@@ -59,6 +59,8 @@
     "floors_not_lowered": "foundation (97), kasirmu-core (81) and modules-inventory (76) keep their 2026-09-27 workspace-measured floors. Their per-crate diagnostics (95.56 / 73.92 / 92.12) are not evidence to lower or raise: the canonical workspace run decides."
   },
   "_not_floored": {
+    "kasirmu-test-support": "EXEMPT by tier ruling 2026-12-26: test-support code exists to serve other crates tests, so flooring it would grade the harness rather than shipped behaviour and incentivise covering fixtures instead of product paths. Measured 98.95 line pct at ruling time; recorded for visibility, deliberately no floor and no tier target.",
+    "kasirmu-cloud": "Critical tier, target 90 (tier ruling 2026-12-26; apps/cloud-server). No floor yet: floor only after a canonical-protocol measurement (phantom-clean, twice identical denominators) so the first floor is measured minus 2 rather than aspirational.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
   "_rebaseline_2026_12_25_checkpoint": {
@@ -253,6 +255,11 @@
       "kasirmu-media": "none -> 96.4 (new floor, Modules/support target 80)"
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_tier_rulings_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Tier rulings recorded: kasirmu-test-support is exempt from flooring (see _not_floored rationale; measured 98.95 at ruling time). kasirmu-cloud (apps/cloud-server) joins the Critical tier at target 90 with no floor yet, pending canonical measurement.",
+    "floors_changed": "none"
   },
   "_measured_ui": {
     "date": "2026-10-28",
