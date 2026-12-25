@@ -49,3 +49,6 @@ embed-resource = { workspace = true }
 # cannot DELETE from it, so a fixture there is never cleaned up and a stale one
 # makes the next create fail with PermissionDenied (os error 5).
 kasirmu-test-support = { path = "../kasirmu-test-support" }
+# Fixture writes only: tests plant an orphan sale line and a damaged page in a
+# scratch store, then assert `db check` reports them instead of dying.
+rusqlite = { workspace = true }

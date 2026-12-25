@@ -188,9 +188,21 @@ fn integrity_findings(conn: &Connection, quick: bool) -> Result<Vec<serde_json::
     let mut stmt = conn.prepare(pragma)?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
     for row in rows {
-        let detail = row?;
-        if detail != "ok" {
-            findings.push(serde_json::json!({"check": "integrity", "detail": detail}));
+        match row {
+            Ok(detail) if detail != "ok" => {
+                findings.push(serde_json::json!({"check": "integrity", "detail": detail}));
+            }
+            Ok(_) => {}
+            // A damaged page can stop the pragma mid-scan. That IS a finding:
+            // returning Err here would discard everything already reported and
+            // print a bare runtime error instead of a findings array.
+            Err(error) => {
+                findings.push(serde_json::json!({
+                    "check": "integrity",
+                    "detail": format!("integrity check stopped early: {error}"),
+                }));
+                break;
+            }
         }
     }
 
@@ -204,7 +216,16 @@ fn integrity_findings(conn: &Connection, quick: bool) -> Result<Vec<serde_json::
         ))
     })?;
     for row in rows {
-        let (table, rowid, parent, fk) = row?;
+        let (table, rowid, parent, fk) = match row {
+            Ok(found) => found,
+            Err(error) => {
+                findings.push(serde_json::json!({
+                    "check": "foreign_key",
+                    "detail": format!("foreign-key check stopped early: {error}"),
+                }));
+                break;
+            }
+        };
         findings.push(serde_json::json!({
             "check": "foreign_key",
             "detail": format!(

@@ -16,6 +16,7 @@ next: none | perf: N/A
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
+use rusqlite::OpenFlags;
 
 use crate::cli::*;
 use crate::error::CliError;
@@ -346,7 +347,7 @@ pub(crate) fn open_store_existing(path: &str, lane: &str) -> Result<Connection> 
 /// only reads the package, never the target schema) can pass the path guard
 /// without the schema check — the README promises dry-run stays available on
 /// an unmigrated file.
-fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
+fn require_existing_path(path: &str, lane: &str) -> Result<()> {
     if !std::path::Path::new(path).is_file() {
         let hint = if lane == "backup" {
             "Point --db at the live database file."
@@ -357,7 +358,28 @@ fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
             "kasir {lane} reads an existing store and never creates one: no database exists at {path}. --db defaults to var/kasir.db; opening a missing path would create an empty database, and the command would then report on a file it had just made. {hint} Nothing was created, read, or written."
         );
     }
+    Ok(())
+}
+
+/// Open an existing store through [`require_existing_path`], then writable.
+fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
+    require_existing_path(path, lane)?;
     open_db(path)
+}
+
+/// Open an existing store read-only for diagnostics that must not mutate it.
+///
+/// `db status` and `db check` only read; a writable open sets WAL and would
+/// fail outright on a damaged file, turning a diagnosable finding into
+/// `database disk image is malformed` with no report. Unreadable pages still
+/// surface as findings (see `integrity_findings`), never as a silent pass.
+fn open_existing_read_only(path: &str, lane: &str) -> Result<Connection> {
+    require_existing_path(path, lane)?;
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {path} read-only"))
 }
 
 /// Core tables every migrated kasir.mu store carries (all created by the
@@ -511,7 +533,15 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
             );
         }
         Command::Migrate(_) | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
-        Command::Db(_) => open_existing_path(path, lane_name(command)),
+        // Diagnostics split: vacuum writes, status/check must not. A corrupt
+        // file cannot be opened read-write at all (setting WAL fails), so a
+        // writable open hid the very findings `db check` exists to report.
+        Command::Db(args) => match &args.action {
+            DbAction::Vacuum { .. } => open_existing_path(path, lane_name(command)),
+            DbAction::Status | DbAction::Check { .. } => {
+                open_existing_read_only(path, lane_name(command))
+            }
+        },
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
         // A variance report over a file the command just created would read as a
         // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.

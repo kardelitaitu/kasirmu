@@ -714,6 +714,67 @@ fn db_check_is_clean_on_a_migrated_store() {
 }
 
 #[test]
+fn db_check_reports_foreign_key_violations() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Foreign keys are off by default on a fresh rusqlite connection, so this
+    // orphan row is exactly the class of damage `foreign_key_check` exists to
+    // catch: a sale line whose sale is not in the store.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO sale_lines \
+         (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, tax_minor, tenant_id) \
+         VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
+    )
+    .expect("plant orphan sale line");
+    drop(conn);
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let findings: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["check"] == "foreign_key"
+                && finding["detail"].as_str().unwrap().contains("sale_lines")),
+        "expected a sale_lines foreign-key finding, got {findings}"
+    );
+}
+
+#[test]
+fn db_check_reports_a_damaged_page_instead_of_dying() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Corrupt the payload of page 2 (offset 2 * 4096 + 100). Diagnostics now
+    // open read-only, so the tree walk reaches the damage and reports it;
+    // before that, setting WAL on the WritABLE open failed first and `db
+    // check` printed a bare runtime error with no findings.
+    let mut bytes = std::fs::read(store.db_path()).unwrap();
+    let start = 2 * 4096 + 100;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(store.db_path(), bytes).unwrap();
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let findings: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = findings.as_array().expect("findings array");
+    assert!(!findings.is_empty(), "damage must not pass as clean");
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["check"] == "integrity"),
+        "expected integrity findings, got {findings:?}"
+    );
+}
+
+#[test]
 fn db_vacuum_is_a_dry_run_until_confirmed() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);
