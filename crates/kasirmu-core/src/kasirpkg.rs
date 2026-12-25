@@ -30,6 +30,10 @@
 //!   but their header is NOT authenticated.
 //! - zstd compression runs before encryption (optimal compression ratio).
 //! - Each export uses a fresh random salt and random nonce.
+//! - Import is BOUNDED (H4): the file size is capped before it is read,
+//!   the payload is decoded through a zstd stream wrapped in a
+//!   byte-limited reader, and every collection is row-capped. A crafted
+//!   package therefore cannot expand without bound into memory.
 
 use std::collections::HashMap;
 
@@ -68,6 +72,36 @@ const NONCE_LEN: usize = 12;
 
 /// AES-256 key length (256 bits = 32 bytes).
 const KEY_LEN: usize = 32;
+
+// ── Import bounds (H4) ────────────────────────────────────────────────
+
+/// Largest `.kasirpkg` file accepted on import: the 512-byte header block
+/// plus the AES-GCM ciphertext, which is the compressed payload plus its
+/// tag.
+///
+/// 64 MiB is two orders of magnitude above a real store's backup (a large
+/// catalogue compresses to a few MiB) while keeping the ciphertext, its
+/// decrypted copy and the decompression buffer inside a sane memory
+/// envelope on a tablet. The check runs on the file's metadata, BEFORE
+/// `fs::read` — a refused package costs no allocation of its own body.
+pub const MAX_COMPRESSED_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Largest decompressed JSON payload accepted on import.
+///
+/// The zstd stream is decoded through `Read::take`, so a package whose
+/// frames expand past this is refused WITHOUT ever materialising the
+/// expansion — this is the zip-bomb defence, not a post-hoc length check.
+pub const MAX_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Largest number of rows accepted in any one collection.
+///
+/// The decompressed cap above already bounds the JSON text, but a payload
+/// built from minimal rows (`null`, `{}`) still buys tens of millions of
+/// `serde_json::Value` entries out of 256 MiB, each costing far more in
+/// memory than its bytes in the file, and the import arms then walk them
+/// row by row. One million rows per collection is far past any real store
+/// and keeps the insertion phase bounded too.
+pub const MAX_ROWS_PER_COLLECTION: usize = 1_000_000;
 
 // ── Header types ──────────────────────────────────────────────────────
 
@@ -127,6 +161,127 @@ pub struct KasirpkgPayload {
     /// Settings rows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Vec<serde_json::Value>>,
+}
+
+/// The three bounds every import runs under.
+///
+/// Production always uses [`ImportLimits::default`], which is exactly the
+/// public constants above. Tests build smaller ones so a zip bomb can be
+/// proven with a megabyte instead of a gibibyte, and so the row cap can be
+/// crossed with two rows instead of a million.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ImportLimits {
+    /// Cap on the whole file (header + ciphertext), in bytes.
+    pub compressed_bytes: u64,
+    /// Cap on the decompressed JSON, in bytes.
+    pub decompressed_bytes: u64,
+    /// Cap on the rows of any one collection.
+    pub rows_per_collection: usize,
+}
+
+impl Default for ImportLimits {
+    fn default() -> Self {
+        Self {
+            compressed_bytes: MAX_COMPRESSED_PACKAGE_BYTES,
+            decompressed_bytes: MAX_DECOMPRESSED_BYTES,
+            rows_per_collection: MAX_ROWS_PER_COLLECTION,
+        }
+    }
+}
+
+/// Build the typed refusal for a crossed bound.
+fn limit_error(limit: &str, actual: u64, cap: u64) -> CoreError {
+    CoreError::PackageLimitExceeded {
+        limit: limit.to_owned(),
+        actual,
+        cap,
+    }
+}
+
+/// Refuse a package whose size is past [`MAX_COMPRESSED_PACKAGE_BYTES`].
+///
+/// A caller that reads a package off disk should call this with
+/// `fs::metadata(path).len()` BEFORE `fs::read`: the parser can only refuse
+/// an oversized buffer once the allocation has already happened, so the
+/// cheap stat is the part that keeps a 4 GiB file from being loaded at all.
+///
+/// # Errors
+///
+/// [`CoreError::PackageLimitExceeded`] naming the compressed-size bound.
+pub fn check_package_size(size: u64) -> Result<(), CoreError> {
+    check_package_size_against(size, MAX_COMPRESSED_PACKAGE_BYTES)
+}
+
+fn check_package_size_against(size: u64, cap: u64) -> Result<(), CoreError> {
+    if size > cap {
+        return Err(limit_error("compressed package size (bytes)", size, cap));
+    }
+    Ok(())
+}
+
+/// Decode a zstd stream, refusing to produce more than `cap` bytes.
+///
+/// The decoder is wrapped in `Read::take(cap + 1)`, so libzstd itself is
+/// never asked for more than one byte past the cap; the extra byte is what
+/// tells a payload of exactly `cap` bytes apart from a larger one. Nothing
+/// is appended to `out` once the cap would be crossed, so its length never
+/// exceeds `cap` (its capacity only doubles up to the first power of two
+/// above `cap`) — the bomb is refused instead of expanded.
+fn decompress_bounded(compressed: &[u8], cap: u64) -> Result<Vec<u8>, CoreError> {
+    use std::io::{ErrorKind, Read};
+
+    let decoder = zstd::stream::read::Decoder::new(std::io::Cursor::new(compressed))
+        .map_err(|e| CoreError::Internal(format!("zstd decompress: {e}")))?;
+    let mut limited = decoder.take(cap.saturating_add(1));
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match limited.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let produced = out.len() as u64 + n as u64;
+                if produced > cap {
+                    return Err(limit_error(
+                        "decompressed payload size (bytes)",
+                        produced,
+                        cap,
+                    ));
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(CoreError::Internal(format!("zstd decompress: {e}"))),
+        }
+    }
+    Ok(out)
+}
+
+/// Refuse a parsed payload whose collections are past the row cap.
+///
+/// Runs after the JSON is bounded by [`decompress_bounded`]; this second
+/// gate exists because minimal rows cost far more as `serde_json::Value`
+/// than as bytes, so a payload inside the byte cap can still be enormous
+/// as a row set.
+fn check_row_counts(payload: &KasirpkgPayload, cap: usize) -> Result<(), CoreError> {
+    let collections: [(&str, usize); 6] = [
+        ("products", payload.products.len()),
+        ("categories", payload.categories.len()),
+        ("sales", payload.sales.as_ref().map_or(0, Vec::len)),
+        ("customers", payload.customers.as_ref().map_or(0, Vec::len)),
+        ("users", payload.users.as_ref().map_or(0, Vec::len)),
+        ("settings", payload.settings.as_ref().map_or(0, Vec::len)),
+    ];
+    for (name, rows) in collections {
+        if rows > cap {
+            return Err(limit_error(
+                &format!("rows in the {name} collection"),
+                rows as u64,
+                cap as u64,
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ── Export / Import functions ─────────────────────────────────────────
@@ -262,14 +417,39 @@ pub fn export_kasirpkg(
 ///
 /// Returns the header (plaintext metadata) and the decrypted payload.
 ///
+/// Import is bounded (H4): [`MAX_COMPRESSED_PACKAGE_BYTES`] on the file,
+/// [`MAX_DECOMPRESSED_BYTES`] on the decoded JSON, and
+/// [`MAX_ROWS_PER_COLLECTION`] on every collection.
+///
 /// # Errors
 ///
-/// Returns `CoreError::Internal` if decryption fails (wrong password or
-/// corrupt data).
+/// [`CoreError::PackageLimitExceeded`] when the package crosses one of
+/// those bounds, and `CoreError::Internal` if decryption or decompression
+/// fails (wrong password or corrupt data).
 pub fn import_kasirpkg(
     data: &[u8],
     password: &str,
 ) -> Result<(KasirpkgHeader, KasirpkgPayload), CoreError> {
+    import_kasirpkg_with_limits(data, password, ImportLimits::default())
+}
+
+/// [`import_kasirpkg`] with explicit bounds.
+///
+/// `pub(crate)` rather than public: the only reason it takes parameters is
+/// that the sibling tests must prove the refusals with megabyte-scale
+/// fixtures instead of gibibyte ones. Every production caller goes through
+/// [`import_kasirpkg`] and therefore through the documented constants.
+pub(crate) fn import_kasirpkg_with_limits(
+    data: &[u8],
+    password: &str,
+    limits: ImportLimits,
+) -> Result<(KasirpkgHeader, KasirpkgPayload), CoreError> {
+    // 0. Bound the file BEFORE touching the header or the ciphertext. The
+    //    cheaper metadata check belongs to the caller (`check_package_size`,
+    //    called on `fs::metadata` before `fs::read`); this one covers every
+    //    other path into the parser, including an in-memory length.
+    check_package_size_against(data.len() as u64, limits.compressed_bytes)?;
+
     if data.len() < HEADER_LEN {
         return Err(CoreError::Internal("file too short: missing header".into()));
     }
@@ -341,13 +521,19 @@ pub fn import_kasirpkg(
             CoreError::Internal("decryption failed: wrong password or corrupt data".into())
         })?;
 
-    // 5. Decompress with zstd.
-    let decompressed = zstd::decode_all(std::io::Cursor::new(&compressed))
-        .map_err(|e| CoreError::Internal(format!("zstd decompress: {e}")))?;
+    // 5. Decompress with zstd THROUGH a byte-limited reader (H4). The
+    //    decompressed payload is never materialised past the cap: a
+    //    crafted package is refused at the bound, not after expanding.
+    let decompressed = decompress_bounded(&compressed, limits.decompressed_bytes)?;
 
     // 6. Deserialize payload.
     let payload: KasirpkgPayload = serde_json::from_slice(&decompressed)
         .map_err(|e| CoreError::Internal(format!("JSON deserialize: {e}")))?;
+
+    // 7. Bound the row counts (H4). The JSON is already bounded by step 5;
+    //    this keeps a payload made of minimal rows from exhausting memory
+    //    during insertion.
+    check_row_counts(&payload, limits.rows_per_collection)?;
 
     Ok((header, payload))
 }
@@ -359,3 +545,7 @@ mod tests;
 #[cfg(test)]
 #[path = "kasirpkg_password_tests.rs"]
 mod password_tests;
+
+#[cfg(test)]
+#[path = "kasirpkg_bounds_tests.rs"]
+mod bounds_tests;

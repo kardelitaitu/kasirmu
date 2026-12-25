@@ -189,6 +189,27 @@ pub enum CoreError {
     /// An operation exceeded its rate limit.
     #[error("rate limited: {0}")]
     RateLimited(String),
+
+    /// A `.kasirpkg` package crossed one of the import bounds (H4 of the
+    /// 2026-12-26 security remediation): the compressed file size, the
+    /// decompressed payload size, or the rows in one collection.
+    ///
+    /// The variant is deliberately separate from
+    /// [`CoreError::Validation`] so the caller can tell "this backup is
+    /// too large to import safely" apart from "this backup is malformed",
+    /// and it names the bound in `limit` rather than leaving the reader to
+    /// guess which cap fired.
+    #[error("kasirpkg import refused: {limit} exceeds its limit ({actual} > {cap})")]
+    PackageLimitExceeded {
+        /// The bound that was hit, with its unit — e.g.
+        /// `"compressed package size (bytes)"` or
+        /// `"rows in the products collection"`.
+        limit: String,
+        /// The observed size (bytes) or count (rows).
+        actual: u64,
+        /// The configured cap for that bound.
+        cap: u64,
+    },
 }
 
 impl From<kasirmu_export::ExportError> for CoreError {
@@ -323,6 +344,12 @@ impl CoreError {
                 CoreErrorKind::InsufficientStockAtLocation
             }
             CoreError::RateLimited(_) => CoreErrorKind::RateLimited,
+            // An over-limit package is a refusal about the caller's input,
+            // so it keeps the `Validation` wire kind (like
+            // `TopologyValidation` above) instead of growing the
+            // front-end `subKind` set for a condition the UI handles the
+            // same way: tell the operator the file cannot be imported.
+            CoreError::PackageLimitExceeded { .. } => CoreErrorKind::Validation,
         }
     }
 }

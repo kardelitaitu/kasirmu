@@ -529,6 +529,22 @@ async fn export_data_direct(
     })
 }
 
+/// Read a `.kasirpkg` file, refusing it on its metadata size BEFORE the
+/// bytes are pulled into memory (H4).
+///
+/// `check_package_size` is the parser's own bound, applied here to the
+/// file length: the parser can only refuse a buffer it has already been
+/// given, so this stat is what keeps a crafted multi-gigabyte package
+/// from being read at all. Both import doors (preview and import) go
+/// through this one helper so they cannot drift apart.
+fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
+    let size = std::fs::metadata(path)
+        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?
+        .len();
+    kasirmu_core::kasirpkg::check_package_size(size)?;
+    std::fs::read(path).map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
+}
+
 /// Import preview.
 pub async fn import_preview(
     ctx: &BridgeCtx<'_>,
@@ -540,8 +556,9 @@ pub async fn import_preview(
         .await?;
     // C-1: Contain input path — reject path traversal.
     validate_contained_path(&args.file_path)?;
-    let data = std::fs::read(&args.file_path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    // H4: bounded before the read, not after it — an oversized package is
+    // refused on its metadata and never enters memory.
+    let data = read_package_file(&args.file_path)?;
     let (header, payload) = import_kasirpkg(&data, &args.password)?;
 
     // Same gates, same order, same messages as `import_data` — the preview's
@@ -800,8 +817,9 @@ pub async fn import_data(
         .await?;
     // C-1: Contain input path — reject path traversal.
     validate_contained_path(&args.file_path)?;
-    let data = std::fs::read(&args.file_path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))?;
+    // H4: bounded before the read, not after it — the preview door and
+    // this one must refuse the same file for the same reason.
+    let data = read_package_file(&args.file_path)?;
     let (_header, payload) = import_kasirpkg(&data, &args.password)?;
 
     let conn = ctx.lock_global().await;
