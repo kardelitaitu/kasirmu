@@ -159,8 +159,8 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         disabled={loading}
         className={
           variant === 'primary'
-            ? 'block w-full rounded-md bg-accent px-4 py-2.5 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90 disabled:opacity-60'
-            : 'block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30 disabled:opacity-60'
+            ? 'flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90 disabled:opacity-60'
+            : 'flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30 disabled:opacity-60'
         }
       >
         {loading ? '…' : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}

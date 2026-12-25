@@ -17,6 +17,8 @@ export const PRICING_LABELS = [
   'pricingPage.billing.yearly',
   'pricingPage.billing.yearlyNote',
   'pricingPage.mostPopular',
+  'pricingPage.included',
+  'pricingPage.notIncluded',
   ...CHECKOUT_LABELS,
 ] as const;
 
@@ -103,15 +105,15 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
               onClick={() => setBilling(btn.key)}
               aria-pressed={billing === btn.key}
               className={[
-                'relative z-10 flex-1 rounded-lg px-4 py-[5px] font-semibold transition-opacity duration-200 text-center whitespace-nowrap',
-                billing === btn.key ? 'text-on-primary opacity-100' : 'text-muted opacity-50 hover:opacity-100',
+                'relative z-10 flex min-h-11 flex-1 items-center justify-center rounded-lg px-4 py-2 font-semibold transition-colors duration-200 text-center whitespace-nowrap',
+                billing === btn.key ? 'text-on-primary' : 'text-muted hover:text-ink',
               ].join(' ')}
             >
               {btn.label}
               {'note' in btn && btn.note && (
                 <span
                   className={[
-                    'ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap',
+                    'ml-1.5 rounded-full px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap',
                     billing === 'yearly' ? 'bg-white/20 text-on-primary' : 'bg-accent/15 text-link',
                   ].join(' ')}
                 >
@@ -153,7 +155,7 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
               className={[
                 'relative flex scroll-mt-24 flex-col rounded-2xl p-6 h-full transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)] hover:shadow-lg',
                 tier.highlight
-                  ? 'border-2 border-primary bg-surface shadow-md popular-glow-border scale-[1.02] z-10'
+                  ? 'border-2 border-primary bg-surface shadow-md scale-[1.02] z-10'
                   : 'border border-ink/10 bg-surface/50 hover:border-ink/20',
               ].join(' ')}
             >
@@ -170,7 +172,7 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                   pricing page, which is exactly what h2 means. */}
               <h2 className="text-lg font-semibold">{tier.name}</h2>
               {/* Row 2: Price */}
-              <div className="mt-4 min-h-[58px] flex flex-col justify-start">
+              <div className="mt-4 min-h-[58px] xl:min-h-[76px] flex flex-col justify-start">
                 {/* The price string comes from the tier data, which is already
                     locale-specific ('Custom' / 'Kustom') — the old
                     `isEnterprise ? 'Custom' : price.price` override hard-coded
@@ -178,9 +180,9 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                     comparison table below it, which reads the same data.
                     Enterprise declares an empty period, so the period span
                     renders for every other tier without a special case. */}
-                <p className="text-2xl font-bold whitespace-nowrap">
-                  {price.price}
-                  {price.period && <span className="text-xs font-normal text-muted"> {price.period}</span>}
+                <p className="flex flex-wrap items-baseline gap-x-1.5 text-2xl font-bold tabular-nums tracking-tight">
+                  <span className="whitespace-nowrap">{price.price}</span>
+                  {price.period && <span className="whitespace-nowrap text-xs font-normal text-muted">{price.period}</span>}
                 </p>
                 {billing === 'yearly' && !isFree && !isEnterprise ? (
                   <p className="mt-1 text-xs text-muted leading-tight">{t(labels, 'pricingPage.billing.billedYearly')}</p>
@@ -199,6 +201,9 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                     <span aria-hidden="true" className={f.included ? 'text-link' : 'text-muted/50'}>
                       {f.included ? '✓' : '✗'}
                     </span>
+                    <span className="sr-only">
+                      {t(labels, f.included ? 'pricingPage.included' : 'pricingPage.notIncluded')}:
+                    </span>
                     {f.label}
                   </li>
                 ))}
@@ -208,14 +213,14 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                 {isFree ? (
                   <a
                     href={downloadHref}
-                    className="block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
+                    className="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}
                   </a>
                 ) : isEnterprise ? (
                   <a
                     href={contactHref}
-                    className="block w-full rounded-md border border-ink/15 px-4 py-2.5 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
+                    className="flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30"
                   >
                     {tier.cta}
                   </a>

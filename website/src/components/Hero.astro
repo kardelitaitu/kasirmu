@@ -32,11 +32,12 @@ const badge = t(locale, 'hero.badge');
 
 <section class="mx-auto max-w-7xl px-4 pb-16 pt-20 text-center sm:pt-28">
   <div class="mb-6 inline-flex items-center justify-center">
-    <div style="display: inline-flex; align-items: center; background: rgba(255, 74, 0, 0.1); border: 1px solid rgba(255, 74, 0, 0.3); color: #c2410c; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 12px; font-weight: 600; padding: 4px 12px; border-radius: 9999px; gap: 6px; user-select: none;">
-      <!-- YC-style Orange Dot -->
-      <span style="width: 6px; height: 6px; background-color: #c2410c; border-radius: 50%;"></span>
+    <div class="inline-flex select-none items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-1 text-xs font-semibold text-link">
+      <!-- YC-style dot, in the primary token (accent aliases to primary;
+           the old inline orange bypassed tokens, Inter, and dark theme) -->
+      <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
       <span>{badge}</span>
-    </div><span style="opacity: 0.5; margin-left: 6px; font-size: 14px; vertical-align: middle;">😎</span>
+    </div><span aria-hidden="true" class="ml-1.5 align-middle text-sm opacity-50">😎</span>
   </div>
   <h1 class="mx-auto max-w-3xl text-4xl font-bold tracking-tight sm:text-6xl">
     {t(locale, 'hero.title')}

@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import PricingGrid, { PRICING_LABELS } from '../PricingGrid';
 import type { PricingTier } from '../../content/pricing/types';
 import { labelMap } from '../../i18n';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,7 +37,10 @@ const mockTiersUSD: PricingTier[] = [
       monthly: { price: '$9.99', period: '/month', priceId: 'pri_pro_monthly', variantPrice: '$7.99', variantPriceId: 'pri_pro_ab' },
       yearly: { price: '$99', period: '/year', priceId: 'pri_pro_yearly' },
     },
-    features: [{ label: 'Unlimited Terminals', included: true }],
+    features: [
+      { label: 'Unlimited Terminals', included: true },
+      { label: 'Lua scripting', included: false },
+    ],
   },
 ];
 
@@ -70,42 +75,42 @@ const mockTiersIDR: PricingTier[] = [
   },
 ];
 
+async function renderGrid(
+  locale = 'en',
+  tiers = locale === 'id' ? mockTiersIDR : mockTiersUSD,
+) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  await act(async () => {
+    root.render(
+      <PricingGrid
+        locale={locale}
+        labels={labelMap(locale, PRICING_LABELS)}
+        tiers={tiers}
+        downloadHref={`/${locale}/download`}
+        contactHref={`/${locale}/support`}
+      />,
+    );
+  });
+
+  return {
+    container,
+    unmount: async () => {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
 describe('PricingGrid Component', () => {
   beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
   });
-
-  async function renderGrid(
-    locale = 'en',
-    tiers = locale === 'id' ? mockTiersIDR : mockTiersUSD,
-  ) {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <PricingGrid
-          locale={locale}
-          labels={labelMap(locale, PRICING_LABELS)}
-          tiers={tiers}
-          downloadHref={`/${locale}/download`}
-          contactHref={`/${locale}/support`}
-        />,
-      );
-    });
-
-    return {
-      container,
-      unmount: async () => {
-        await act(async () => {
-          root.unmount();
-        });
-        container.remove();
-      },
-    };
-  }
 
   it('renders annual pricing by default ($99 for Pro)', async () => {
     const { container, unmount } = await renderGrid('en');
@@ -227,3 +232,66 @@ describe('PricingGrid Component', () => {
   });
 });
 
+describe('PricingGrid visual parity + a11y (Batch 4 lane C)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  it('names inclusion in words for screen readers, not only glyphs', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const srWords = Array.from(container.querySelectorAll('.sr-only')).map((el) => el.textContent);
+    expect(srWords).toContain('Included:');
+    expect(srWords).toContain('Not included:');
+    await unmount();
+  });
+
+  it('gives the billing toggle a 44px target without dimming the inactive label', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const monthlyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Monthly'));
+    expect(monthlyBtn?.className).toContain('min-h-11');
+    expect(monthlyBtn?.className).not.toContain('opacity-50');
+    await unmount();
+  });
+
+  it('renders tabular prices that can wrap the period instead of overflowing the xl column', async () => {
+    const { container, unmount } = await renderGrid('id', mockTiersIDR);
+    const price = Array.from(container.querySelectorAll('p')).find((el) => el.textContent?.includes('Rp 990.000'));
+    expect(price?.className).toContain('tabular-nums');
+    expect(price?.className).toContain('flex-wrap');
+    expect(price?.className).not.toContain('whitespace-nowrap');
+    await unmount();
+  });
+
+  it('aligns free/enterprise CTAs to the preview card h-11 height', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const downloadLink = container.querySelector('a[href="/en/download"]');
+    expect(downloadLink?.className).toContain('h-11');
+    await unmount();
+  });
+});
+
+describe('pricing/download source parity (astro surfaces)', () => {
+  const read = (rel: string) => readFileSync(join(import.meta.dirname, rel), 'utf-8');
+
+  it('preview card shares the grid card dialect', () => {
+    const src = read('../PricingPreviewCard.astro');
+    expect(src).toContain('rounded-2xl');
+    expect(src).toContain('border-2 border-primary');
+    expect(src).toContain('text-2xl font-bold tabular-nums');
+    expect(src).toContain("pricingPage.included");
+    expect(src).toContain("pricingPage.notIncluded");
+    expect(src).toContain('sr-only');
+  });
+
+  it('pricing and download h1s use the polished treatment', () => {
+    for (const rel of ['../../pages/[locale]/pricing.astro', '../../pages/[locale]/download.astro']) {
+      expect(read(rel)).toContain('<h1 class="text-4xl font-bold tracking-tight sm:text-5xl">');
+    }
+  });
+
+  it('only the ready download platform card lifts on hover', () => {
+    const src = read('../../pages/[locale]/download.astro');
+    expect(src).toContain("p.ready ? 'hover:border-ink/20 hover:shadow-md hover:-translate-y-0.5'");
+  });
+});
