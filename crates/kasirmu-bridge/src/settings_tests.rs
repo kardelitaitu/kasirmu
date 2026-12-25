@@ -2892,3 +2892,102 @@ async fn settle_credit_refuses_a_sale_whose_receivable_was_written_off() {
         "a refused settlement must not have stamped the tender row"
     );
 }
+
+// ── Typed-value gate at the generic local doors ─────────────────────
+//
+// The receiving door refuses/canonicalises garbage typed values from
+// peers; the generic local batch (and its single-write twin) must not
+// write locally what every peer would refuse.
+
+/// One garbage typed row aborts the whole batch before any write —
+/// commit anyway to prove the refusal was pre-flight, not rollback.
+#[test]
+fn batch_write_refuses_garbage_typed_value_and_writes_nothing() {
+    let conn = fresh_conn();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = run_set_settings_batch(
+        &tx,
+        &HashMap::from([
+            ("store.name".to_string(), "My Store".to_string()),
+            ("credit.max_limit".to_string(), "-1".to_string()),
+        ]),
+        "term-1",
+    )
+    .unwrap_err();
+    tx.commit().unwrap();
+    assert!(
+        err.to_string().contains("credit.max_limit"),
+        "refusal names the typed key: {err:?}"
+    );
+    assert_eq!(
+        Settings::get(&conn, "store.name").unwrap(),
+        None,
+        "one garbage row aborts the batch, sibling included"
+    );
+    assert_eq!(Settings::get(&conn, "credit.max_limit").unwrap(), None);
+}
+
+/// A spelling variant lands canonicalised and the returned written map
+/// — what replication is offered — carries the canonical value, not
+/// the posted bytes. Unknown keys and a large logo pass verbatim.
+#[test]
+fn batch_write_canonicalises_typed_values_and_admits_open_namespace() {
+    let conn = fresh_conn();
+    let logo = "B".repeat(100_000);
+    let tx = conn.unchecked_transaction().unwrap();
+    let written = run_set_settings_batch(
+        &tx,
+        &HashMap::from([
+            ("currency.default".to_string(), " idr ".to_string()),
+            ("tax.rounding_mode".to_string(), "truncate".to_string()),
+            ("future.feature_flag".to_string(), "on".to_string()),
+            ("store.logo".to_string(), logo.clone()),
+        ]),
+        "term-1",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        Settings::get(&conn, "currency.default").unwrap().as_deref(),
+        Some("IDR")
+    );
+    assert_eq!(
+        written.get("currency.default").map(String::as_str),
+        Some("IDR"),
+        "the enqueue map carries the value as written (canonical)"
+    );
+    assert_eq!(
+        Settings::get(&conn, "future.feature_flag")
+            .unwrap()
+            .as_deref(),
+        Some("on"),
+        "unknown keys stay admitted locally"
+    );
+    assert_eq!(
+        Settings::get(&conn, "store.logo").unwrap().as_deref(),
+        Some(logo.as_str()),
+        "a large logo is legitimate free text, no size cap"
+    );
+}
+
+/// The single-write twin applies the same gate: garbage refuses,
+/// a spelling variant returns (and stores) the canonical value, a
+/// padded key and an empty terminal refuse.
+#[test]
+fn single_write_refuses_garbage_and_returns_canonical_typed_value() {
+    let conn = fresh_conn();
+    run_set_setting(&conn, "currency.default", "rp", "term-1")
+        .expect_err("garbage currency must refuse at the single door too");
+    assert_eq!(Settings::get(&conn, "currency.default").unwrap(), None);
+    let effective = run_set_setting(&conn, "currency.default", " eur ", "term-1").unwrap();
+    assert_eq!(effective, "EUR", "returns the value as written");
+    assert_eq!(
+        Settings::get(&conn, "currency.default").unwrap().as_deref(),
+        Some("EUR")
+    );
+    run_set_setting(&conn, " store.name", "Planted", "term-1")
+        .expect_err("a padded key must refuse");
+    run_set_setting(&conn, "store.name", "Planted", "")
+        .expect_err("an empty terminal_id must refuse");
+    assert_eq!(Settings::get(&conn, "store.name").unwrap(), None);
+}

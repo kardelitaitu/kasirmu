@@ -358,11 +358,11 @@ pub async fn set_setting(
     let conn = state.db.lock().await;
     let store = kasirmu_core::db::Store::new(&conn);
     require_permission_for_user(&store, &user_id, permissions::SETTINGS_EDIT)?;
-    run_set_setting(&conn, &key, &value, &terminal_id)?;
+    let written = run_set_setting(&conn, &key, &value, &terminal_id)?;
     // SYNC-10 parity: enqueue the change so the tablet's sync daemon
     // pushes it to the cloud (and the desktop's pull re-applies it).
     // Warn-and-continue — the local write already committed.
-    if let Err(e) = enqueue_settings_update(&store, &key, &value, &terminal_id) {
+    if let Err(e) = enqueue_settings_update(&store, &key, &written, &terminal_id) {
         tracing::warn!(key = %key, error = %e, "failed to enqueue settings.update sync item");
     }
     Ok(())
@@ -396,7 +396,7 @@ fn run_set_setting(
     key: &str,
     value: &str,
     terminal_id: &str,
-) -> Result<(), AppError> {
+) -> Result<String, AppError> {
     // The rule AND the wording belong to the producer in platform-core, exactly
     // like the credential door under it: `manager_owned_key_refusal` answers
     // `None` for a key nobody owns and the refusal for one somebody does. No
@@ -425,6 +425,11 @@ fn run_set_setting(
     } else {
         value
     };
+    // The tracked funnel applies the typed-value gate (the same rule
+    // the sync receiving door asks) and hands back the value AS
+    // WRITTEN — canonicalised for typed keys, merged for
+    // `smtp_config`. Callers enqueue exactly this, never the posted
+    // bytes (SYNC-10, the bridge funnel's discipline).
     Ok(Settings::set_tracked(conn, key, value, terminal_id)?)
 }
 
@@ -777,11 +782,11 @@ pub async fn set_setting_scoped(
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
     let store = kasirmu_core::db::Store::new(&db_guard);
-    run_set_setting(&db_guard, &key, &value, &terminal_id)?;
+    let written = run_set_setting(&db_guard, &key, &value, &terminal_id)?;
     // SYNC-10 parity: enqueue the change so the tablet's sync daemon
     // pushes it to the cloud (and the desktop's pull re-applies it).
     // Warn-and-continue — the local write already committed.
-    if let Err(e) = enqueue_settings_update(&store, &key, &value, &terminal_id) {
+    if let Err(e) = enqueue_settings_update(&store, &key, &written, &terminal_id) {
         tracing::warn!(key = %key, error = %e, "failed to enqueue settings.update sync item");
     }
     Ok(())

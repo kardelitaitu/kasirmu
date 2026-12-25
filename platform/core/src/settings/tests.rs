@@ -739,18 +739,25 @@ fn set_tracked_survives_missing_delta_table() {
     assert!(Settings::get_version(&conn, "receipt.footer", "term-a").is_err());
 }
 
-/// Empty terminal_id is valid — `set_tracked` should not panic or error.
+/// Empty terminal_id refuses (2026-12-25, local-door alignment with
+/// the sync receiving door): it stamps the delta ledger with no
+/// origin. Both shells substitute `"unknown"` when no terminal is
+/// provisioned, so no legitimate write carries an empty identity.
+/// This reverses the previous pin that empty was a valid identifier.
 #[test]
 fn set_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
-    Settings::set_tracked(&conn, "store.name", "Shop", "").unwrap();
-    assert_eq!(
-        Settings::get(&conn, "store.name").unwrap(),
-        Some("Shop".into())
+    let err = Settings::set_tracked(&conn, "store.name", "Shop", "")
+        .expect_err("an empty terminal_id must refuse");
+    assert!(
+        err.to_string().contains("terminal_id"),
+        "refusal names the field: {err}"
     );
+    assert_eq!(Settings::get(&conn, "store.name").unwrap(), None);
     assert_eq!(
         Settings::get_version(&conn, "store.name", "").unwrap(),
-        Some(1)
+        None,
+        "no delta is stamped for a refused write"
     );
 }
 
@@ -1441,18 +1448,18 @@ fn settings_updated_at_changes_on_overwrite() {
     assert_ne!(ts1, ts2, "updated_at should change on overwrite");
 }
 
-/// `set_batch_tracked` with an empty terminal_id should work
-/// — empty string is a valid terminal identifier.
+/// `set_batch_tracked` with an empty terminal_id refuses batch-wide
+/// before any write — same alignment as `set_tracked_empty_terminal_id`
+/// above, reversing the previous pin.
 #[test]
 fn set_batch_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
     let rows: Vec<(String, String)> =
         vec![("bt.k1".into(), "v1".into()), ("bt.k2".into(), "v2".into())];
-    Settings::set_batch_tracked(&conn, &rows, "").unwrap();
-    assert_eq!(Settings::get(&conn, "bt.k1").unwrap(), Some("v1".into()));
-    assert_eq!(Settings::get(&conn, "bt.k2").unwrap(), Some("v2".into()));
-    assert_eq!(Settings::get_version(&conn, "bt.k1", "").unwrap(), Some(1));
-    assert_eq!(Settings::get_version(&conn, "bt.k2", "").unwrap(), Some(1));
+    Settings::set_batch_tracked(&conn, &rows, "")
+        .expect_err("an empty terminal_id must refuse the batch");
+    assert_eq!(Settings::get(&conn, "bt.k1").unwrap(), None);
+    assert_eq!(Settings::get(&conn, "bt.k2").unwrap(), None);
 }
 
 /// Stress test: 1,000 consecutive `write_delta` calls on the same

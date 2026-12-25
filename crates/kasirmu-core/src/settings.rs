@@ -1437,9 +1437,32 @@ impl Settings {
         key: &str,
         value: &str,
         terminal_id: &str,
-    ) -> Result<(), CoreError> {
+    ) -> Result<String, CoreError> {
         Ok(platform_core::settings::Settings::set_tracked(
             conn,
+            key,
+            value,
+            terminal_id,
+        )?)
+    }
+
+    /// The typed-value gate as a question, returning the value to
+    /// store (canonicalised where the typed reader re-parses it).
+    ///
+    /// Delegates to platform-core, which owns the one definition both
+    /// settings doors apply: the local tracked funnel enforces it per
+    /// row, and the sync receiving door asks it here (this crate is
+    /// platform-sync's only path to platform-core, so the re-export
+    /// costs no new dependency edge — the [`IngestPolicy`] shape).
+    /// Hazard keys are not decided here; callers ask their policy
+    /// first, exactly as the receiving door does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] naming the field (`key`,
+    /// `terminal_id`, or `value`) when the write must refuse.
+    pub fn validated_value(key: &str, value: &str, terminal_id: &str) -> Result<String, CoreError> {
+        Ok(platform_core::settings::Settings::validated_value(
             key,
             value,
             terminal_id,

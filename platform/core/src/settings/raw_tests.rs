@@ -1005,3 +1005,160 @@ fn delta_versions_stay_gapless_under_concurrent_connections() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// ── Typed-value gate at the local tracked door ──────────────────────
+//
+// The receiving door (platform-sync settings.update ingest) refuses or
+// canonicalises garbage typed values; the local generic doors funnel
+// through `set_tracked`/`set_tracked_in_tx`, so the same gate must live
+// here or a local batch writes what every peer then refuses — and the
+// local readers see the garbage in the meantime.
+
+/// Money-typed keys: garbage currency / credit limit / rounding mode
+/// must refuse at the local door and write nothing (no row, no delta),
+/// keeping any pre-existing value.
+#[test]
+fn set_tracked_refuses_garbage_typed_values_and_writes_nothing() {
+    let conn = fresh_with_delta();
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, "IDR").unwrap();
+    for (key, value) in [
+        (keys::DEFAULT_CURRENCY, "rp"),
+        (keys::DEFAULT_CURRENCY, ""),
+        ("store.default_currency", "US"),
+        (keys::RATE_SYNC_BASE_CURRENCY, "dollar"),
+        (keys::CREDIT_MAX_LIMIT, "-1"),
+        (keys::CREDIT_MAX_LIMIT, "5,000"),
+        (keys::CREDIT_MAX_LIMIT, "unlimited"),
+        (keys::CREDIT_MAX_LIMIT, ""),
+        (keys::TAX_ROUNDING_MODE, "bankers"),
+        (keys::TAX_ROUNDING_MODE, ""),
+    ] {
+        let err = Settings::set_tracked(&conn, key, value, "term-a")
+            .expect_err("garbage typed value must refuse locally");
+        assert!(
+            err.to_string().contains(key),
+            "refusal names the key {key}: {err}"
+        );
+        assert_eq!(
+            Settings::get_version(&conn, key, "term-a").unwrap(),
+            None,
+            "a refused {key} write must not stamp a delta"
+        );
+    }
+    assert_eq!(
+        Settings::get(&conn, keys::DEFAULT_CURRENCY)
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused currency keeps the pre-existing value"
+    );
+    assert_eq!(Settings::get(&conn, keys::CREDIT_MAX_LIMIT).unwrap(), None);
+    assert_eq!(Settings::get(&conn, keys::TAX_ROUNDING_MODE).unwrap(), None);
+}
+
+/// Spelling variants a legitimate producer can emit land canonicalised,
+/// exactly as the receiving door stores them — never verbatim.
+#[test]
+fn set_tracked_canonicalises_typed_values() {
+    let conn = fresh_with_delta();
+    Settings::set_tracked(&conn, keys::DEFAULT_CURRENCY, " usd ", "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::DEFAULT_CURRENCY)
+            .unwrap()
+            .as_deref(),
+        Some("USD")
+    );
+    Settings::set_tracked(&conn, keys::CREDIT_MAX_LIMIT, " 7500 ", "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::CREDIT_MAX_LIMIT)
+            .unwrap()
+            .as_deref(),
+        Some("7500")
+    );
+    Settings::set_tracked(&conn, keys::TAX_ROUNDING_MODE, "truncate", "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::TAX_ROUNDING_MODE)
+            .unwrap()
+            .as_deref(),
+        Some("truncate")
+    );
+    // The delta ledger carries the canonical value too: it is the
+    // origin record peers reconstruct from.
+    let delta: String = conn
+        .query_row(
+            "SELECT value FROM setting_updated WHERE key = ?1",
+            rusqlite::params![keys::DEFAULT_CURRENCY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(delta, "USD", "delta stamps the canonical value");
+}
+
+/// Identity shape: a padded or empty key writes a row no reader reads;
+/// an empty terminal_id stamps the delta with no origin. Both refuse
+/// locally, matching the receiving door. (This deliberately reverses
+/// the old empty-terminal pins in `settings::tests`.)
+#[test]
+fn set_tracked_refuses_padded_or_empty_key_and_empty_terminal() {
+    let conn = fresh_with_delta();
+    for (key, terminal) in [
+        (" store.name", "term-a"),
+        ("store.name ", "term-a"),
+        ("", "term-a"),
+        ("store.name", ""),
+        ("store.name", "  "),
+    ] {
+        Settings::set_tracked(&conn, key, "Planted", terminal)
+            .expect_err("padded/empty key or empty terminal must refuse");
+    }
+    assert_eq!(Settings::get(&conn, " store.name").unwrap(), None);
+    assert_eq!(Settings::get(&conn, "store.name").unwrap(), None);
+}
+
+/// The namespace stays open locally too: unknown keys and free-text
+/// values — including a legitimately large `store.logo` — pass
+/// verbatim. Value validation must not become an allow-list or a cap.
+#[test]
+fn set_tracked_admits_unknown_keys_and_large_free_text_verbatim() {
+    let conn = fresh_with_delta();
+    Settings::set_tracked(&conn, "future.feature_flag", "on", "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "future.feature_flag")
+            .unwrap()
+            .as_deref(),
+        Some("on")
+    );
+    let logo = "A".repeat(200_000);
+    Settings::set_tracked(&conn, keys::STORE_LOGO, &logo, "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_LOGO).unwrap().as_deref(),
+        Some(logo.as_str()),
+        "a large logo lands byte-identical, no invented size cap"
+    );
+    Settings::set_tracked(&conn, "future.note", "", "term-a").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "future.note").unwrap().as_deref(),
+        Some(""),
+        "an empty free-text value is still a legitimate write"
+    );
+}
+
+/// The batch form refuses batch-wide BEFORE any write, like the
+/// credential pre-flight: one garbage typed row aborts the batch and
+/// the innocent sibling is not written either.
+#[test]
+fn set_batch_tracked_refuses_garbage_typed_row_before_any_write() {
+    let conn = fresh_with_delta();
+    let rows: Vec<(String, String)> = vec![
+        (keys::STORE_NAME.to_string(), "ok".to_string()),
+        (keys::CREDIT_MAX_LIMIT.to_string(), "-5".to_string()),
+    ];
+    Settings::set_batch_tracked(&conn, &rows, "term-a")
+        .expect_err("a batch with a garbage typed row must refuse");
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap(),
+        None,
+        "the refusal is pre-flight, not per-row"
+    );
+    assert_eq!(Settings::get(&conn, keys::CREDIT_MAX_LIMIT).unwrap(), None);
+}

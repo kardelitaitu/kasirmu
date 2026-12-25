@@ -5255,6 +5255,7 @@ version = "0.0.43"
 dependencies = [
  "argon2",
  "chrono",
+ "foundation",
  "hex",
  "kasirmu-crypto",
  "kasirmu-test-support",

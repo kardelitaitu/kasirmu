@@ -13,6 +13,13 @@ workspace = true
 
 [dependencies]
 kasirmu-crypto = { workspace = true }
+# 2026-12-25 (local settings door validation): the tracked-settings funnel
+# canonicalises currency-typed values through `foundation::Currency`, the
+# one parser every producer door applies, so the local door and the sync
+# receiving door cannot drift on what a currency code is. Foundation is
+# the bottom tier (kernel/startup/sync already depend on it) and does not
+# depend on this crate, so the edge is acyclic.
+foundation = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

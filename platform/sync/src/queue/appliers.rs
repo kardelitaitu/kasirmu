@@ -503,60 +503,18 @@ pub(super) fn refuse_empty_settings_key(payload: &SettingsUpdatePayload) -> Resu
 /// the key, so a refused hazard/credential key keeps its established
 /// warn-and-consume semantics instead of quarantining.
 ///
-/// Producer evidence (2026-12-25): the typed local doors emit exact
-/// keys, a real terminal id, canonical currency codes (the
-/// store-settings door parses `Currency` before writing), a
-/// non-negative integer `credit.max_limit`, and `half_up`/`truncate`
-/// for `tax.rounding_mode` (validating setter). The generic batch door
-/// can write arbitrary strings locally and replicate them, which is
-/// exactly why the receiving door checks: a planted garbage
-/// `currency.default` re-denominates the store into a code no reader
-/// round-trips, a negative `credit.max_limit` reads as NO ceiling at
-/// checkout (the `> 0` gate), garbage there errors the getter and
-/// blocks credit sales, and an unknown rounding mode silently falls
-/// back at read time. A whitespace-padded key writes a distinct row
-/// no reader reads, receipted as applied; an empty `terminal_id`
-/// stamps the delta ledger with no origin (origin stamps proper are
-/// the G3 lane; this only refuses the empty identity).
-///
-/// Unknown keys and free-text values pass through verbatim: the
-/// namespace is deliberately open (exclusion policy), and values like
-/// `store.logo` are legitimately large, so no size cap is invented.
+/// The rule itself lives in platform-core
+/// (`Settings::validated_value`, asked here through the `kasirmu_core`
+/// facade — this crate has no platform-core edge) and is the SAME
+/// gate the local tracked funnel enforces, so the writing door and
+/// the receiving door cannot drift: since 2026-12-25 a generic local
+/// batch can no longer write garbage typed values that peers would
+/// refuse while local readers saw them. Producer evidence and the
+/// open-namespace / no-size-cap reasoning live with the rule.
 pub(super) fn validated_settings_value(
     payload: &SettingsUpdatePayload,
 ) -> Result<String, CoreError> {
-    if payload.key.trim() != payload.key {
-        return Err(CoreError::Validation {
-            field: "key",
-            message: format!("settings key {:?} is whitespace-padded", payload.key),
-        });
-    }
-    refuse_empty_identity("terminal_id", &payload.terminal_id)?;
-    let value = payload.value.as_str();
-    let invalid = |what: &str| CoreError::Validation {
-        field: "value",
-        message: format!("settings {} value {value:?} is not {what}", payload.key),
-    };
-    match payload.key.as_str() {
-        "currency.default" | "store.default_currency" | "rate_sync.base_currency" => {
-            parse_pull_currency("value", value).map(|c| c.to_string())
-        }
-        "credit.max_limit" => {
-            let limit: i64 = value
-                .trim()
-                .parse()
-                .map_err(|_| invalid("a non-negative integer"))?;
-            if limit < 0 {
-                return Err(invalid("a non-negative integer"));
-            }
-            Ok(limit.to_string())
-        }
-        "tax.rounding_mode" => match value {
-            "half_up" | "truncate" => Ok(value.to_string()),
-            _ => Err(invalid("half_up or truncate")),
-        },
-        _ => Ok(payload.value.clone()),
-    }
+    Settings::validated_value(&payload.key, &payload.value, &payload.terminal_id)
 }
 
 /// Identity gate for `complete_sale`: a present-but-empty sale_id keys

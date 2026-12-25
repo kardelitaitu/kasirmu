@@ -67,7 +67,7 @@ pub enum CoreError {
 
     /// A platform infrastructure error.
     #[error("platform error: {0}")]
-    Platform(#[from] platform_core::PlatformError),
+    Platform(platform_core::PlatformError),
 
     /// Adding two [`crate::Money`] values overflowed `i64`.
     #[error("money overflow: {left} {currency} + {right}")]
@@ -189,6 +189,22 @@ pub enum CoreError {
     /// An operation exceeded its rate limit.
     #[error("rate limited: {0}")]
     RateLimited(String),
+}
+
+impl From<platform_core::PlatformError> for CoreError {
+    fn from(e: platform_core::PlatformError) -> Self {
+        match e {
+            // A validation refusal at a platform door (the tracked
+            // settings funnel's typed-value gate) is the caller's
+            // invalid input, not a platform fault: keep the field and
+            // the Validation kind the sync receiving door has always
+            // raised for the same rule.
+            platform_core::PlatformError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
+            other => Self::Platform(other),
+        }
+    }
 }
 
 impl From<platform_core::CurrencyError> for CoreError {
