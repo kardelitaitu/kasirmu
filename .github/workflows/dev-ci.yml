@@ -976,6 +976,13 @@ jobs:
   # WHY PUSH-ONLY: a release build is a much colder compile than the debug one,
   # and taxing every PR with it was ruled not worth the guarantee. Drift is
   # caught at merge rather than at review — a real trade, recorded as one.
+  # RULESET NOTE (2026-12-25): "Release Bridge Tests" IS a required status
+  # check in the branch ruleset, but on a PR this job reports "skipped",
+  # which satisfies the gate without running anything. That is deliberate,
+  # not an oversight: the context stays required so a push to main can
+  # never silently lose the job (a rename/removal would strand the check),
+  # while PRs are not taxed the cold release compile. Do not read a green
+  # PR check here as release-profile evidence — it is none.
   #
   # WHY NOT A SCHEDULE: `schedule:` here would run ALL TEN jobs nightly, and
   # this workflow costs ~75 runner-minutes per run (measured on PR #95). That
