@@ -20,6 +20,7 @@ tidak pernah memotong hasil penjualan Anda.
 [README teknis](./README-technical.md)
 
 [![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
+[![Release](https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB)](https://github.com/kardelitaitu/kasirmu/releases/latest)
 [![Dibangun dengan Rust dan Tauri v2](https://img.shields.io/badge/dibangun%20dengan-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F)](./README-technical.md)
 [![Lisensi: proprietary](https://img.shields.io/badge/lisensi-proprietary-147EFB?style=flat&labelColor=24292F)](./LICENSE)
 
