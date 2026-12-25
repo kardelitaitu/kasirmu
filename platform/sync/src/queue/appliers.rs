@@ -62,7 +62,12 @@ pub(super) fn remote_sync_admits(key: &str) -> bool {
 pub(super) struct SalePayload {
     #[serde(default)]
     pub(super) sale_id: Option<String>,
-    #[serde(default)]
+    /// REQUIRED, deliberately without `#[serde(default)]` — same reasoning
+    /// as `SaleLinePayload::qty` below. Both producers (the settlement
+    /// outbox and `SaleSyncEnqueuer`) always send `line_items`; with a
+    /// default, a payload that lost the key deserialized to an empty vec,
+    /// deducted NOTHING, and was receipted as applied. An explicitly empty
+    /// array is still a legitimate zero-line sale.
     pub(super) line_items: Vec<SaleLinePayload>,
 }
 
@@ -239,6 +244,36 @@ pub(super) struct StockMovementPayload {
     pub(super) created_at: String,
 }
 
+/// Refuse a stock movement whose identity fields are empty.
+///
+/// The producer always mints `id`/`item_id`/`store_id`, so an empty one
+/// is payload drift. An empty `id` is worse than malformed:
+/// `remote_effect_key` keys the receipt on it, so every empty-id
+/// movement shares the effect key `stock_movement:` and the SECOND
+/// distinct movement is suppressed as an already-applied redelivery —
+/// its delta silently lost (measured 2026-12-25: the first empty-id
+/// movement applied `Ok(true)`). Permanent Validation, before any
+/// ledger row or receipt is written.
+pub(super) fn refuse_empty_stock_movement_identity(
+    payload: &StockMovementPayload,
+) -> Result<(), CoreError> {
+    for (field, value) in [
+        ("id", payload.id.as_str()),
+        ("item_id", payload.item_id.as_str()),
+        ("store_id", payload.store_id.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message: format!(
+                    "invalid pull payload: stock.movement requires a non-empty {field}"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Default originating terminal for remote settings items whose payload
 /// omits `terminal_id` (older servers / relay terminals).
 pub(super) fn default_sync_terminal() -> String {
@@ -284,22 +319,21 @@ pub(super) struct RefundPayload {
     /// (`refunds.sale_id REFERENCES sales(id)`), so a refund can only be
     /// replicated where the sale already exists.
     pub(super) sale_id: String,
-    /// Refund total in minor units.
-    #[serde(default)]
+    /// Refund total in minor units. REQUIRED, deliberately without
+    /// `#[serde(default)]`: `enqueue_refund_outbox_in_tx` always sends it,
+    /// and a defaulted 0 passes the money cap trivially while the lines
+    /// still credit stock — a refund row worth nothing that restocks the
+    /// goods, receipted as applied. The fields below are required for the
+    /// same reason: the producer sends every one of them, so absence is
+    /// drift that must dead-letter visibly, not a plausible empty value.
     pub(super) total_minor: i64,
     /// Refund currency (ISO-4217).
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) reason: String,
-    #[serde(default)]
     pub(super) note: String,
     /// Staff member who processed the refund on the originator.
-    #[serde(default)]
     pub(super) processed_by: String,
-    #[serde(default)]
     pub(super) created_at: String,
-    #[serde(default)]
     pub(super) lines: Vec<RefundLinePayload>,
 }
 
@@ -308,19 +342,12 @@ pub(super) struct RefundPayload {
 pub(super) struct RefundLinePayload {
     /// The refund line's own primary key, minted on the originator.
     pub(super) id: String,
-    #[serde(default)]
     pub(super) sale_line_id: String,
-    #[serde(default)]
     pub(super) sku: String,
-    #[serde(default)]
     pub(super) qty: i64,
-    #[serde(default)]
     pub(super) unit_minor: i64,
-    #[serde(default)]
     pub(super) line_minor: i64,
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) created_at: String,
     /// The location the originator deducted these units from. Absent on older
     /// senders and on legacy sales; the credit then lands at the canonical
@@ -354,13 +381,15 @@ pub(super) struct PaymentPayload {
     /// FK to the sale. Also a real foreign key, so a payment can only be
     /// replicated where the sale already exists.
     pub(super) sale_id: String,
-    #[serde(default)]
+    /// REQUIRED fields, deliberately without `#[serde(default)]`:
+    /// `enqueue_payment_recorded_outbox_in_tx` always sends all four, and a
+    /// defaulted `amount_minor` of 0 passes the `>= 0` guard in
+    /// `insert_payment_in_tx`, inserting a zero tender the shift close
+    /// reads back as money received. The gateway/idempotency options below
+    /// keep their defaults — a cash tender legitimately carries none.
     pub(super) method: String,
-    #[serde(default)]
     pub(super) amount_minor: i64,
-    #[serde(default)]
     pub(super) currency: String,
-    #[serde(default)]
     pub(super) created_at: String,
     #[serde(default)]
     pub(super) gateway_reference: Option<String>,
@@ -533,12 +562,20 @@ pub(super) fn sale_completed_here_in_tx(
 /// apply. A non-envelope payload is emitted verbatim, so a top-level null
 /// still reaches the arm's deserialiser and is reported as the malformed
 /// item it is.
-pub(super) fn envelope_deltas(payload: &Value) -> Vec<Value> {
+///
+/// A present but non-array `extra` REFUSES the whole envelope: the only
+/// producer (`resolve_stock_crdt`) writes `extra` as an array of surplus
+/// deltas, so any other shape is payload drift. Reading it as "no surplus"
+/// silently dropped whatever fact it carried and receipted the delivery
+/// as applied (measured 2026-12-25, `Ok(true)` with the extra delta
+/// lost). Permanent Validation, before any side lands, so the item
+/// quarantines visibly instead of losing a stock movement.
+pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> {
     let is_envelope = payload.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
     let mut out: Vec<Value> = Vec::new();
     if !is_envelope {
         out.push(payload.clone());
-        return out;
+        return Ok(out);
     }
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut push = |side: &Value, out: &mut Vec<Value>| {
@@ -556,12 +593,19 @@ pub(super) fn envelope_deltas(payload: &Value) -> Vec<Value> {
             push(side, &mut out);
         }
     }
-    if let Some(extras) = payload.get("extra").and_then(|e| e.as_array()) {
+    if let Some(extra) = payload.get("extra") {
+        let Some(extras) = extra.as_array() else {
+            return Err(CoreError::Validation {
+                field: "payload",
+                message: "invalid pull payload: crdt_delta extra must be an array of deltas"
+                    .to_string(),
+            });
+        };
         for extra in extras {
             push(extra, &mut out);
         }
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
@@ -569,7 +613,17 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     // The CRDT merge envelope carries two sub-effects in one item — see the
     // module note above on why it cannot carry one key.
     let is_crdt_envelope = value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
-    let field = |name: &str| -> Option<&str> { value.get(name).and_then(|v| v.as_str()) };
+    // An EMPTY identity field names no effect: keying the receipt on it
+    // would make every such item share one effect key (`stock_movement:`,
+    // `refund:`), suppressing later distinct effects as redeliveries.
+    // The arms refuse empty identities themselves; this keeps the receipt
+    // honest even for an arm that does not.
+    let field = |name: &str| -> Option<&str> {
+        value
+            .get(name)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+    };
     match action {
         "complete_sale" => Some(format!("sale:{}:deduct", field("sale_id")?)),
         "finalize_sale" => Some(format!("sale:{}:finalize", field("sale_id")?)),
@@ -596,6 +650,69 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     }
 }
 
+/// Refuse a refund whose total is negative, on either apply path.
+///
+/// Neither bound downstream catches it. The cumulative money cap only
+/// asks whether SUM(total_minor) stays under the sale total, and a
+/// negative total lowers that sum. On the sale-present path the schema
+/// CHECK (`refunds.total_minor >= 0`) eventually stops the row, but as a
+/// Db error — transient under `CoreError::is_permanent`, so the poison
+/// item burns its retry budget instead of quarantining on first failure
+/// like every other malformed payload. On the absent-sale path there is
+/// no row to check at all: the lines credited stock and the delivery was
+/// receipted as applied, for a refund worth less than nothing
+/// (measured 2026-12-25, `applied: true` for total_minor = -500). No
+/// producer mints a negative refund total; the originator's own spend
+/// reversal already treats one as corrupt
+/// (`reverse_customer_spend_on_refund` clamps it rather than crediting
+/// the customer). Permanent Validation, before any row or stock moves.
+/// Refuse a refund carrying negative LINE money, on either apply path.
+///
+/// The line-level twin of [refuse_negative_refund_total]. Sale-present,
+/// the schema CHECKs (`refund_lines.unit_minor >= 0`,
+/// `line_minor >= 0`) stop the row only as a Db error — transient under
+/// `CoreError::is_permanent`, so the poison item burns its retry budget
+/// instead of quarantining on first failure. Absent-sale there is no
+/// row to check: the line credited stock and the delivery was receipted
+/// for a refund line worth less than nothing (measured 2026-12-25,
+/// `applied: true`). No producer mints negative line money — the
+/// originator derives both fields from the sale line it refunds — while
+/// zero is legitimate (a free or fully price-overridden line), so only
+/// negatives refuse. Permanent Validation, before any row or stock
+/// moves; every line is checked, so a refusal is never partial.
+fn refuse_negative_refund_line_money(payload: &RefundPayload) -> Result<(), CoreError> {
+    for line in &payload.lines {
+        for (field, value) in [
+            ("refund_line.unit_minor", line.unit_minor),
+            ("refund_line.line_minor", line.line_minor),
+        ] {
+            if value < 0 {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "refund line {} carries a negative {field} ({value}); refusing to apply it",
+                        line.id
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refuse_negative_refund_total(payload: &RefundPayload) -> Result<(), CoreError> {
+    if payload.total_minor < 0 {
+        return Err(CoreError::Validation {
+            field: "total",
+            message: format!(
+                "refund {} carries a negative total ({}); refusing to apply it",
+                payload.id, payload.total_minor
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Replicate a refund - its rows and its effects - where the sale EXISTS.
 ///
 /// Called only after the refunds.id probe said this refund is absent here,
@@ -617,6 +734,8 @@ pub(super) fn apply_refund_with_sale_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
+    refuse_negative_refund_total(payload)?;
+    refuse_negative_refund_line_money(payload)?;
     // TENANT: read from the LOCAL SALE row this arm already required to exist
     // (the caller probes `sales` before dispatching here, and `refunds.sale_id`
     // is a real FK to it) — the same source the originator's create_refund
@@ -1157,18 +1276,35 @@ pub(super) fn insert_payment_in_tx(
 /// — the same fallback `credit_refund_to_default_location` takes for a legacy
 /// sale with no `deduction_locations`.
 ///
-/// A negative or zero quantity is skipped, not credited backwards: the
-/// `refund_lines.qty CHECK (qty > 0)` bound is unavailable on this path
-/// because there is no row to constrain.
+/// A negative or zero quantity REFUSES the whole refund, exactly as the
+/// sale-present path refuses it: the `refund_lines.qty CHECK (qty > 0)`
+/// bound is unavailable on this path because there is no row to
+/// constrain, and skipping the line instead credited the remaining
+/// lines, receipted the delivery as applied, and recorded the effect —
+/// so the lost line could never be re-delivered (the effect ledger
+/// suppresses the same refund id). Measured 2026-12-25: a two-line
+/// absent-sale refund with one qty-0 line returned `applied: true`.
+/// Validation runs over EVERY line before any credit, so a refusal
+/// leaves stock untouched rather than half-applied.
 pub(super) fn credit_refund_effect_without_sale(
     tx: &rusqlite::Transaction<'_>,
     payload: &RefundPayload,
 ) -> Result<(), CoreError> {
-    let store = Store::new(tx);
+    refuse_negative_refund_total(payload)?;
+    refuse_negative_refund_line_money(payload)?;
     for line in &payload.lines {
         if line.qty <= 0 {
-            continue;
+            return Err(CoreError::Validation {
+                field: "refund_line.qty",
+                message: format!(
+                    "refund line {} carries a non-positive qty ({})",
+                    line.id, line.qty
+                ),
+            });
         }
+    }
+    let store = Store::new(tx);
+    for line in &payload.lines {
         let location = line
             .location_id
             .as_deref()

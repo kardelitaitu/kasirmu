@@ -819,6 +819,9 @@ async fn full_sync_cycle_completes_under_one_second() {
         "name": "Perf Product",
         "price_minor": 1000,
         "currency": "USD",
+        "category_id": null,
+        "barcode": null,
+        "initial_stock": 10,
     })
     .to_string();
     store_a

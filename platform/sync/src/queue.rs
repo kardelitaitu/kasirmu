@@ -52,8 +52,8 @@ use appliers::{
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
     payment_already_applied, record_refund_effect, refund_already_applied,
-    refund_effect_already_applied, remote_effect_key, remote_sync_admits,
-    sale_completed_here_in_tx,
+    refund_effect_already_applied, refuse_empty_stock_movement_identity, remote_effect_key,
+    remote_sync_admits, sale_completed_here_in_tx,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -491,7 +491,7 @@ impl SyncQueue {
                     apply_stock_adjustment_delta_in_tx(tx, &sub)?;
                     Ok(())
                 };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(delta)?;
                 }
             }
@@ -505,9 +505,8 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
-                if !sku.is_empty()
-                    && let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
+                let sku = product_delete_sku(&payload)?;
+                if let Err(error) = Store::new(tx).delete_product_in_tx(tx, sku)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -533,7 +532,19 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
-                let initial_stock = payload["initial_stock"].as_i64().unwrap_or(0);
+                // `initial_stock` is a required field of the producer event,
+                // so a missing or non-integer value is payload drift.
+                // Defaulting it to 0 would invent a PLAUSIBLE stock level no
+                // downstream guard can distinguish from data (the store only
+                // rejects negative stock), landing the product here with
+                // silently wrong inventory and receipting the delivery.
+                let initial_stock =
+                    payload["initial_stock"].as_i64().ok_or_else(|| CoreError::Validation {
+                        field: "payload",
+                        message:
+                            "invalid pull payload: product.created requires an integer initial_stock"
+                                .to_string(),
+                    })?;
                 // The `ProductCreated` domain event has no `product_type` field
                 // (`foundation/src/events.rs`), so the enqueuer cannot send one
                 // and the key is legitimately absent on every payload this arm
@@ -541,7 +552,7 @@ impl SyncQueue {
                 // identity comparison reject a faithful replay of any non-retail
                 // product as a same-SKU-different-payload conflict, dead-lettering
                 // the item. Absent is passed through as absent.
-                let product_type = payload["product_type"].as_str();
+                let product_type = optional_payload_str(&payload, "product_type")?;
                 Store::new(tx).create_product_if_absent_with_tx(
                     tx,
                     sku,
@@ -550,8 +561,8 @@ impl SyncQueue {
                         minor_units: price_minor,
                         currency: currency_parsed,
                     },
-                    payload["category_id"].as_str(),
-                    payload["barcode"].as_str(),
+                    optional_payload_str(&payload, "category_id")?,
+                    optional_payload_str(&payload, "barcode")?,
                     initial_stock,
                     product_type,
                 )?;
@@ -569,6 +580,7 @@ impl SyncQueue {
                                 field: "payload",
                                 message: format!("invalid pull payload: {e}"),
                             })?;
+                        refuse_empty_stock_movement_identity(&m)?;
                         Store::new(tx).insert_stock_movement_in_tx(
                             tx,
                             &m.id,
@@ -581,7 +593,7 @@ impl SyncQueue {
                             &m.created_at,
                         )
                     };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(&delta)?;
                 }
             }
@@ -774,7 +786,7 @@ impl SyncQueue {
                     tx.commit()?;
                     Ok(())
                 };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(delta)?;
                 }
                 Ok(())
@@ -787,9 +799,8 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let sku = payload["sku"].as_str().unwrap_or("");
-                if !sku.is_empty()
-                    && let Err(error) = store.delete_product(sku)
+                let sku = product_delete_sku(&payload)?;
+                if let Err(error) = store.delete_product(sku)
                     && !matches!(error, CoreError::NotFound { .. })
                 {
                     return Err(error);
@@ -894,6 +905,7 @@ impl SyncQueue {
                                 field: "payload",
                                 message: format!("invalid pull payload: {e}"),
                             })?;
+                        refuse_empty_stock_movement_identity(&m)?;
                         store.insert_stock_movement(
                             &m.id,
                             &m.item_id,
@@ -905,7 +917,7 @@ impl SyncQueue {
                             &m.created_at,
                         )
                     };
-                for delta in envelope_deltas(&payload) {
+                for delta in envelope_deltas(&payload)? {
                     apply_one(&delta)?;
                 }
                 Ok(())
@@ -1060,6 +1072,48 @@ fn settings_change_of(item: &OfflineQueueItem) -> Option<(String, String)> {
         return None;
     }
     Some((payload.key, payload.terminal_id))
+}
+
+/// The sku a `product.deleted` payload names, or a refusal.
+///
+/// The producer always sends `sku`, so a missing, empty, or non-string
+/// value is payload drift, not a deletion that is already satisfied.
+/// Refusing (permanent `Validation`, quarantined on first failure)
+/// keeps the item visible in the dead-letter queue; silently consuming
+/// it would receipt the delivery and leave the product sellable here
+/// with no trace. A sku naming a product this terminal never had is
+/// still a benign no-op at the call sites.
+fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
+    match payload["sku"].as_str() {
+        Some(sku) if !sku.is_empty() => Ok(sku),
+        _ => Err(CoreError::Validation {
+            field: "payload",
+            message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
+        }),
+    }
+}
+
+/// An optional string field of a `product.created` payload, or a refusal.
+///
+/// Absent and JSON null both mean "not carried" — the producer serializes
+/// its `Option` fields as null, and `product_type` is legitimately absent
+/// on every payload. A present non-string value is payload drift:
+/// reading it as absent would silently drop the category/barcode (or skip
+/// the product-type comparison) and receipt the loss as success.
+fn optional_payload_str<'a>(
+    payload: &'a Value,
+    field: &'static str,
+) -> Result<Option<&'a str>, CoreError> {
+    match payload.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(_) => Err(CoreError::Validation {
+            field: "payload",
+            message: format!(
+                "invalid pull payload: product.created {field} must be a string or null"
+            ),
+        }),
+    }
 }
 
 impl Default for SyncQueue {

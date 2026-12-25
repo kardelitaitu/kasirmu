@@ -14186,3 +14186,102 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** RetailModals 20 (two new cases, both red first); the three retail suites plus the theme and CSS gates 142; typecheck, eslint and verify-scoped-reads clean.
 
 **Remaining risks / follow-ups:** the retail close handler still relies on React state for re-entry rather than a synchronous ref; the counted-cash input is type=number; a shift closed before this fix has only expectedCashMinor persisted, not the breakdown.
+
+## 2026-12-25 — Coverage continuation: daemon page + conflict winner
+
+**Problem:** platform-sync unit coverage sat at 60.0%; daemon_tick pulled-page anchor/settings/quarantine behaviour and the remote-winner local apply were unpinned. Module crates checked for the 90 tier: modules-tax 93.6%, modules-currency 96.4% (crate-only) — already above target, so sync remains the gap.
+
+**Solution:** Tests for clean-page anchor advance + settings event collection, validation-failure quarantine with anchor advance and surfaced error, and remote conflict winner value landing locally with receipt (mutation-proven).
+
+**Commits:** 7f41be1bd, 4726e0656.
+
+**Test counts:** platform-sync re-measured 61.7% (3637/5892) crate-only unit run.
+
+**Remaining risks / follow-ups:** pg_daemon/daemon async loops and pg_transport remain the denominator; integration-counted measurement is the path to the 90 critical tier.
+
+## 2026-12-25 — queue.rs TDD round: winner refusal pinned, sku-less deletion refused
+
+**Problem:** Two unpinned refusal paths in `platform/sync/src/queue.rs`, the largest file gap in the per-crate coverage baseline (465/1051 lines). (1) When a remote conflict winner's applier refused with a non-`Validation` error, nothing pinned that `apply_resolution` propagates it — swallowing it would mark the conflict resolved while the terminal keeps the losing value, the exact defect SYNC-REMOTE-WINS-DROPS-THE-WINNER-01 fixed for the success path. (2) A `product.deleted` payload with a missing, empty, or non-string `sku` was silently consumed and receipted (`unwrap_or("")` plus an empty guard), leaving the product sellable with no dead-letter trace; the producer always sends `sku`, so absence is payload drift, and the `product.created` arm already refuses drift via invalid sentinels.
+
+**Solution:** (1) Pinning test: remote winner `product.created` conflicting with the local row must return `CoreError::Conflict`, write no receipt, and leave the local row untouched — mutation-proven by temporarily swallowing the error in `apply_remote_winner_locally`, which fails the test. (2) Red first (`{}` returned `Ok(true)`), then a shared `product_delete_sku` helper used by both the atomic and legacy arms: missing/empty/non-string sku refuses as permanent `Validation` (quarantined on first failure); a sku naming a product this terminal never had remains a benign no-op.
+
+**Commits:** db80c25d3.
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 611 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync`; `scripts/tests/test-tdd.sh` without `--test` dies on `FILTER_ARGS[@]: unbound variable` under this Mac's bash, filtered runs work). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json`): queue.rs 44.24% (465/1051) → 45.02% (475/1055); platform-sync 65.58% → 65.71%.
+
+**Remaining risks / follow-ups:** The line-coverage denominator counts comment lines: queue.rs at HEAD is 1081 lines, 1050 non-blank, 336 of them comments, and llvm-cov reports `lines.count = 1051` — so even covering every executable line caps this file near ~72%, and a 90% crate target is unreachable under this metric for comment-heavy crates no matter how good the tests are. The coverage-floor definition needs to decide whether it grades executable lines only (regions/functions, or a comment-excluding count) before more rounds chase the number. Legacy `apply_remote` `product.created`/`product.deleted` arms remain largely uncovered by design (non-production mirror).
+
+## 2026-12-25 — queue.rs TDD round 2: product.created drift refused, not defaulted
+
+**Problem:** The live `product.created` arm in `platform/sync/src/queue.rs` still had plausible-value defaults the sku-less-deletion round did not reach. `initial_stock` defaulted to 0 when missing or non-integer (`unwrap_or(0)`), and the optional `category_id`/`barcode`/`product_type` fields were read with `.as_str()`, so a present non-string value was silently read as absent. The producer (`ProductCreated` event via `InventorySyncEnqueuer`) always sends an integer `initial_stock` and string-or-null optionals, so both shapes are payload drift — yet the arm created the product with silently wrong stock (or without its barcode) and receipted the delivery as applied. No downstream guard can catch a defaulted 0: the store only rejects negative stock.
+
+**Solution:** Red first — both new tests returned `Ok(true)` and created the product. Then the smallest Green: `initial_stock` must be an integer or the arm refuses as permanent `Validation` (quarantined on first failure, like the sku-less deletion), and a shared `optional_payload_str` helper refuses a present non-string `category_id`/`barcode`/`product_type` while keeping absent/null as "not carried" (`product_type` is legitimately absent on every payload). Two test fixtures that omitted `initial_stock` (`queue_payload_tests.rs` product payload, the PERF-SKU integration payload) were corrected to the producer shape. The legacy `apply_remote` mirror arm was deliberately left alone, per its recorded non-production status.
+
+**Commits:** b7e768d79.
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 613 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`): queue.rs 45.02% (475/1055) → 45.91% (494/1076); platform-sync 65.71% → 65.79%.
+
+**Remaining risks / follow-ups:** The same plausible-default pattern may exist in other pull arms that parse untyped `Value` payloads (the typed-struct arms refuse drift at deserialization). Legacy `apply_remote` `product.created` defaults remain uncovered by design (non-production mirror). The comment-lines-in-denominator metric caveat from the previous round still stands for the coverage-floor definition.
+
+## 2026-12-25 — pull-arm plausible-default audit: typed defaults refused, not defaulted
+
+**Problem:** The two queue.rs rounds found plausible-value defaults in the untyped `product.*` arms; the follow-up audit checked every other pull arm. The typed arms were not clean: `#[serde(default)]` on fields the outbox producers always send turned a missing key into a plausible value that passed downstream guards and receipted as applied. `SalePayload.line_items` defaulted to an empty vec (deducted nothing, silent stock inflation); `RefundPayload.total_minor` defaulted to 0 (passed the money cap while the lines still credited stock — restocking for a zero-value refund) and `lines` to empty (header recorded, receivable shrunk, no stock credited); refund-line fields defaulted likewise (`qty` was caught by the downstream non-positive guard, the rest were not); `PaymentPayload.amount_minor` defaulted to 0 (passed the `>= 0` guard, inserting a zero tender the shift close reads as money received). Producers verified: settlement outbox + `SaleSyncEnqueuer` always send `line_items`; `enqueue_refund_outbox_in_tx` and `enqueue_payment_recorded_outbox_in_tx` send every defaulted field. Not bugs, deliberately kept: `SalePayload.sale_id` (legacy payloads, origin guard only), `StockAdjustmentPayload.location_id` and refund-line `location_id` (older senders legitimately omit), `SettingsUpdatePayload.terminal_id` (older servers), payment gateway/idempotency options (cash tenders carry none), `product.created` sku/name/price/currency invalid sentinels caught at the storage boundary, conflict-resolver missing version/status fallbacks (documented fail-safe ranks), and the legacy `apply_remote` `product.created` plausible defaults (`Unknown`/0/`USD`/`retail`, non-production mirror, noted not churned).
+
+**Solution:** Red first — four new tests in `queue_payload_tests.rs` all returned `applied: true` (complete_sale without `line_items`, refund without `total_minor`, refund without `lines`, payment without `amount_minor`). Then removed `#[serde(default)]` from every producer-always-sent field in `SalePayload`, `RefundPayload`, `RefundLinePayload`, and `PaymentPayload`, with the reasoning recorded on the structs like `SaleLinePayload.qty`. Missing keys now refuse at deserialization as permanent `Validation` (quarantined on first failure); explicitly empty `line_items`/`lines` arrays remain legitimate. Two fixtures corrected to producer shape: the SYNC-SNAPSHOT-SERDE-DEFAULTS-01 qty pin now asserts the earlier deserialization refusal, and the sale-status-DAG conflict fixture carries `line_items: []`.
+
+**Commits:** 23382e585.
+
+**Test counts:** 4 new tests in `queue_payload_tests.rs`; platform-sync full crate 617 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`): platform-sync 68.04% (3893/5722), regions 65.20% — the denominator dropped from 5917 because removing the serde defaults shrank the derive-generated region span in appliers.rs (886 → 691), so the percentage jump is mostly metric, not new coverage; covered lines are unchanged from round 2.
+
+**Remaining risks / follow-ups:** `envelope_deltas`/`flatten_stock_deltas` silently ignore a present non-array `extra` (own-produced envelope shape, lower risk; fixing needs a `Result` signature through both delta arms). Legacy `apply_remote` defaults remain by design. The comment-lines-in-denominator metric caveat stands, now joined by derive-generated lines moving the denominator when attributes change.
+
+## 2026-12-25 — appliers.rs TDD round: negative refund total and non-positive line qty refused on both paths
+
+**Problem:** Two refusal paths in `platform/sync/src/queue/appliers.rs` disagreed with the bounds that should catch them. (1) A negative refund `total_minor`: the cumulative money cap only asks whether SUM(total_minor) stays under the sale total, and a negative total lowers that sum. On the sale-present path the only stop was the schema CHECK (`refunds.total_minor >= 0`) surfacing as a Db error — transient under `CoreError::is_permanent`, so the poison item burned its retry budget instead of quarantining on first failure. On the absent-sale path there is no row to check: measured `applied: true` for total_minor = -500, lines credited, delivery receipted, for a refund worth less than nothing. (2) A non-positive refund line qty: sale-present refuses it, absent-sale silently SKIPPED the line — a two-line refund with one qty-0 line credited the good line, receipted as applied, and recorded the effect, so the lost line could never be re-delivered (the effect ledger suppresses the same refund id). A partial effect receipted as a whole one.
+
+**Solution:** Red first for both (absent-sale negative total and qty-0 line each returned `applied: true`). A shared `refuse_negative_refund_total` guard at the head of both `apply_refund_with_sale_in_tx` and `credit_refund_effect_without_sale` refuses as permanent Validation (field `total`) before any row or stock moves. `credit_refund_effect_without_sale` now validates every line's qty > 0 before crediting any line, refusing with the same `refund_line.qty` Validation the sale-present path uses; the old skip-and-continue comment is replaced with the measured reason. Zero totals remain legitimate (not refused without producer evidence); the envelope `extra` follow-up was deliberately not taken this round.
+
+**Commits:** this round's fix commit (see git log; journal committed separately).
+
+**Test counts:** 2 new tests in `queue_tests.rs`; platform-sync full crate 619 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Coverage, per-crate diagnostic (`cargo llvm-cov -p platform-sync --all-features --json --summary-only`, run twice, identical): appliers.rs covered lines 500 → 522, platform-sync 3893 → 3915; but the appliers denominator read 1071 (crate 6102, 64.16%) against the audit round's 691 (crate 5722, 68.04%) at the same HEAD plus this round's ~56 added lines — the denominator movement is unexplained metric instability (comment/derive span counting), so percentages across the two rounds are not comparable and no coverage drop is claimed.
+
+**Remaining risks / follow-ups:** `envelope_deltas`/`flatten_stock_deltas` still silently drop a present non-array `extra`. Refund line money fields (`unit_minor`/`line_minor`) are CHECK-guarded on the sale-present path (Db error, transient) and unchecked on the absent-sale path, where they move no stock — same classification question as the negative total, lower impact. The llvm-cov denominator instability above joins the comment-lines caveat for the coverage-floor definition: covered-line deltas are the honest per-round signal until the metric is pinned.
+
+
+## 2026-12-25 — crdt envelope extra: non-array refused, not dropped
+
+**Problem:** The audit round's remaining follow-up. A `crdt_delta` envelope whose `extra` is present but not an array was read as "no surplus" in both places that walk the envelope: `envelope_deltas` (the four stock arms) applied the local/remote sides and receipted the delivery, silently dropping whatever fact `extra` carried; `flatten_stock_deltas` (conflict re-merge) dropped it before any authority saw it. The only producer, `resolve_stock_crdt`, writes `extra` as an array, so a non-array value is payload drift — the same fail-open shape as the sku-less deletion and the plausible defaults.
+
+**Solution:** Red first on both paths: the atomic apply returned `Ok(true)` with the extra delta lost, and a re-merge winner came back missing delta C. `envelope_deltas` now returns `Result` and refuses a present non-array `extra` as permanent Validation (field `payload`) before any side lands, so the item quarantines visibly; all four callers propagate. `flatten_stock_deltas` preserves a non-array `extra` as a side instead of dropping it — the resolver's job is to lose no fact, and the applier remains the authority on malformed shapes (its deserialiser refuses a preserved side that is not a delta).
+
+**Commits:** b2e2f3196.
+
+**Test counts:** 2 new tests (`queue_tests.rs`, `conflict_tests.rs`); scoped `test-tdd.sh -p platform/sync --test non_array_extra` 2 passed, `--test crdt` 80 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Refund line money fields (`unit_minor`/`line_minor`) remain CHECK-guarded/transient sale-present and unchecked absent-sale. A present `extra: null` now refuses like any other non-array shape; no producer writes it, so that is drift by the same reasoning.
+
+
+## 2026-12-25 — refund line money: negative unit/line minor refused on both paths
+
+**Problem:** The appliers round's remaining follow-up, the line-level twin of the negative refund total. Negative `unit_minor`/`line_minor` on a refund line: sale-present, the schema CHECKs stop the row only as a Db error — transient under `CoreError::is_permanent`, so the poison item burns its retry budget instead of quarantining; absent-sale, no row exists to check, so the line credited stock and the delivery was receipted for a refund line worth less than nothing.
+
+**Solution:** Red first (absent-sale returned `applied: true`). A shared `refuse_negative_refund_line_money` guard beside `refuse_negative_refund_total` at the head of both `apply_refund_with_sale_in_tx` and `credit_refund_effect_without_sale` refuses any negative line money as permanent Validation (`refund_line.unit_minor` / `refund_line.line_minor`), checking every line before any row or stock moves. Zero stays legitimate — a free or fully price-overridden line — since no producer evidence refuses it.
+
+**Commits:** 79fde33e8.
+
+**Test counts:** 1 new test in `queue_tests.rs` (both fields × both paths); scoped `--test negative_line_money` 1 passed, `--test refund` 33 passed. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** The negative-money family in the refund arm is now closed at total and line level. Other arms' money fields (payment amount already refuses missing; a negative payment amount is bounded by its `>= 0` guard) were not re-audited this round.
+
+
+## 2026-12-25 — stock.movement empty identity: refused, not receipt-shared
+
+**Problem:** A `stock.movement` payload with empty `id`/`item_id`/`store_id` applied cleanly. The producer always mints all three, so empty is drift — and an empty `id` is worse than malformed: `remote_effect_key` keys the C3 receipt on it, so every empty-id movement shares the effect key `stock_movement:` and the second distinct movement is suppressed as an already-applied redelivery, its delta silently lost.
+
+**Solution:** Red first (empty-id movement returned `Ok(true)`). A shared `refuse_empty_stock_movement_identity` validator in both stock.movement arms (atomic and legacy) refuses empty/whitespace identity fields as permanent Validation before any ledger row or receipt. Defence in depth: `remote_effect_key` now treats an empty identity field as naming no effect, so no arm can mint a shared `refund:`/`payment:`/`stock_movement:` receipt key even if it forgets to refuse the payload itself.
+
+**Commits:** b97412a71.
+
+**Test counts:** 1 new test in `queue_tests.rs` (all three identity fields); scoped `--test empty_identity_fields` 1 passed, `--test stock_movement` 7 passed; full crate 623 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`) — the batch's four new tests over the previous 619.
+
+**Remaining risks / follow-ups:** Empty identity fields in other arms (refund/payment `id`, sale `sale_id`) are now receipt-safe via the effect-key guard but not yet refused at the arm; their durable-row probes still key on the empty id. Same-id-different-content stock movements still surface as a transient Db UNIQUE error on the atomic path (and silent keep-first on the legacy path) rather than a permanent conflict.
