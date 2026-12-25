@@ -3100,15 +3100,24 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
       expect(screen.getByText('Test Item')).toBeInTheDocument();
     });
 
+    // The trim handler is registered by an effect keyed on the cart lines;
+    // flush passive effects so the listener closing over the scanned line
+    // is the one bound before the event fires.
+    await act(async () => {});
+
     // Dispatch memory trim event
     act(() => {
       window.dispatchEvent(new CustomEvent('kasirmu:trimMemory', { detail: { level: 80 } }));
     });
 
-    const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
-    expect(stored).not.toBeNull();
-    const parsed = JSON.parse(stored!);
-    expect(parsed.lines.some((l: { sku: string }) => l.sku === 'ITEM-001')).toBe(true);
+    // The trim handler persists from state an effect mirrors after render,
+    // so wait for the write rather than reading storage in the same tick.
+    await waitFor(() => {
+      const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
+      expect(stored).not.toBeNull();
+      const parsed = JSON.parse(stored!);
+      expect(parsed.lines.some((l: { sku: string }) => l.sku === 'ITEM-001')).toBe(true);
+    });
 
     localStorage.removeItem(`pos-active-draft:${STORE_ID}`);
   });
