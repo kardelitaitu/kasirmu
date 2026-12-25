@@ -44,12 +44,19 @@ struct ColumnDecl {
     /// Canonical token form of the `DEFAULT` expression, outer parentheses
     /// removed.
     default: Option<String>,
+    /// Whether the declaration carries a constraint `pragma_table_info`
+    /// does not record — `CHECK`, `REFERENCES`, `GENERATED`, `COLLATE`,
+    /// `UNIQUE`, `PRIMARY KEY`, a named `CONSTRAINT`, … Agreement on the
+    /// recorded type, nullability and default proves nothing about such a
+    /// constraint, so a declaration carrying one is never proved.
+    unrecorded_constraint: bool,
 }
 
 impl ColumnDecl {
     /// Whether an existing column carries exactly this declaration.
     fn matches(&self, existing: &ColumnInfo) -> bool {
-        self.type_name == existing.type_name
+        !self.unrecorded_constraint
+            && self.type_name == existing.type_name
             && self.not_null == existing.not_null
             && self.default == existing.default
     }
@@ -166,22 +173,39 @@ fn parse_column_decl(tokens: &[Token<'_>]) -> ColumnDecl {
         type_end += 1;
     }
 
+    // Only top-level `NOT NULL` and `DEFAULT` are recorded. Anything else
+    // the constraint keywords name — at the top level, so a `NOT NULL`
+    // inside a `CHECK (…)` or a `DEFAULT (CASE …)` is not mistaken for
+    // the column's own — is a constraint the catalogue cannot vouch for.
     let mut not_null = false;
     let mut default = None;
+    let mut unrecorded_constraint = false;
+    let mut depth = 0i32;
     let mut cursor = type_end;
     while cursor < tokens.len() {
-        if is_word(&tokens[cursor], "NOT")
+        let token = &tokens[cursor];
+        if token.kind == TokenKind::Punct && token.value == "(" {
+            depth += 1;
+        } else if token.kind == TokenKind::Punct && token.value == ")" {
+            if depth == 0 {
+                unrecorded_constraint = true; // unbalanced: not a plain declaration
+            } else {
+                depth -= 1;
+            }
+        } else if depth == 0
+            && is_word(token, "NOT")
             && tokens.get(cursor + 1).is_some_and(|t| is_word(t, "NULL"))
         {
             not_null = true;
             cursor += 2;
             continue;
-        }
-        if is_word(&tokens[cursor], "DEFAULT") {
+        } else if depth == 0 && is_word(token, "DEFAULT") {
             let end = expression_end(tokens, cursor + 1);
             default = Some(canonical(strip_outer_parens(&tokens[cursor + 1..end])));
             cursor = end;
             continue;
+        } else if depth == 0 && is_column_constraint_keyword(token) && !is_word(token, "NULL") {
+            unrecorded_constraint = true;
         }
         cursor += 1;
     }
@@ -190,6 +214,7 @@ fn parse_column_decl(tokens: &[Token<'_>]) -> ColumnDecl {
         type_name: canonical(&tokens[..type_end]),
         not_null,
         default,
+        unrecorded_constraint,
     }
 }
 
@@ -312,8 +337,10 @@ fn column_info(
 ///
 /// * `ALTER TABLE … ADD COLUMN` — `pragma_table_info` reports the existing
 ///   column's declared type, nullability and default. That is an
-///   authoritative record of the definition the statement asked for, so a
-///   difference in any of the three is a real divergence and is surfaced.
+///   authoritative record of those three, so a difference in any of them
+///   is a real divergence and is surfaced — and a declaration carrying a
+///   constraint the catalogue does not record (`CHECK`, `REFERENCES`,
+///   `GENERATED`, …) is never proved at all.
 /// * `CREATE INDEX` / `CREATE TRIGGER` / `CREATE VIEW` — `sqlite_master.sql`
 ///   holds the statement verbatim, so the stored text and the script's text
 ///   are compared token for token.
@@ -407,6 +434,9 @@ fn seed_rows_already_present(
     let Some(seed) = parse_ignore_seed(tokens) else {
         return Ok(false);
     };
+    if seed.end != tokens.len() {
+        return Ok(false); // an upsert/`RETURNING` tail: not the plain seed shape
+    }
 
     // The key the seed is identified by, and the absence half of the proof.
     let keys = primary_key_columns(conn, &seed.table)?;
@@ -415,11 +445,17 @@ fn seed_rows_already_present(
     }
     let mut absent: Vec<String> = Vec::new();
     let mut present = 0usize;
-    for name in &seed.columns {
-        if column_info(conn, &seed.table, name)?.is_some() {
-            present += 1;
-        } else {
-            absent.push(name.clone());
+    for (name, state) in
+        seed.columns
+            .iter()
+            .zip(seed_column_states(conn, &seed.table, &seed.columns)?)
+    {
+        match state {
+            SeedColumnState::Ordinary => present += 1,
+            SeedColumnState::Absent => absent.push(name.clone()),
+            // A generated column is present, and naming it is itself the
+            // error `OR IGNORE` does not swallow — never excused here.
+            SeedColumnState::Generated => return Ok(false),
         }
     }
     if absent.is_empty() || present == 0 {
@@ -475,6 +511,14 @@ pub(super) fn insert_would_insert_nothing(
     };
     if seed.end != tokens.len() {
         return Ok(false); // something follows the rows: not the plain seed shape
+    }
+    if seed_column_states(conn, &seed.table, &seed.columns)?
+        .iter()
+        .any(|state| *state != SeedColumnState::Ordinary)
+    {
+        // Naming a generated or absent column raises, and `OR IGNORE`
+        // does not swallow that — a duplicate key must not skip it.
+        return Ok(false);
     }
     if has_insert_trigger(conn, &seed.table)? {
         return Ok(false); // the attempt could fire a trigger, so it is not a no-op
@@ -679,6 +723,49 @@ fn unique_constraints(conn: &Connection, table: &str) -> Result<Vec<Vec<String>>
     Ok(constraints)
 }
 
+/// What a column a seed names is, in the table it names it on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeedColumnState {
+    /// An ordinary column the seed can insert into.
+    Ordinary,
+    /// A generated (or otherwise hidden) column: present, but naming it in
+    /// an `INSERT` raises instead of inserting.
+    Generated,
+    /// No such column — the stale reference the post-error proof excuses,
+    /// and a refusal before execution.
+    Absent,
+}
+
+/// Classify each column a seed names against `pragma_table_xinfo`, which —
+/// unlike `pragma_table_info` — also reports generated columns, marked
+/// hidden. A pseudo-column such as `rowid` is reported by neither and so
+/// reads as absent: refusing it costs a skip, never a wrong one.
+fn seed_column_states(
+    conn: &Connection,
+    table: &str,
+    columns: &[String],
+) -> Result<Vec<SeedColumnState>, PlatformError> {
+    let mut statement = conn.prepare("SELECT name, hidden FROM pragma_table_xinfo(?1)")?;
+    let mut rows = statement.query(params![table])?;
+    let mut known: Vec<(String, i64)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        known.push((row.get(0)?, row.get(1)?));
+    }
+    Ok(columns
+        .iter()
+        .map(|column| {
+            match known
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(column))
+            {
+                Some((_, 0)) => SeedColumnState::Ordinary,
+                Some(_) => SeedColumnState::Generated,
+                None => SeedColumnState::Absent,
+            }
+        })
+        .collect())
+}
+
 /// Whether the table carries a trigger that a discarded insert could still fire.
 ///
 /// Textual, and deliberately conservative: a trigger that only fires on `UPDATE`
@@ -753,23 +840,31 @@ fn split_top_level(tokens: &[Token<'_>], start: usize, end: usize) -> Vec<(usize
 /// The value of a one-token literal in a `VALUES` entry, or `None` when the entry
 /// is an expression whose value cannot be read without evaluating it (a function
 /// call, a concatenation, a `strftime(…)` timestamp). An unprovable key value is
-/// never guessed at: the caller does not skip.
+/// never guessed at: the caller does not skip. A string literal's doubled
+/// quotes are unescaped — `'o''brien'` is the value `o'brien`, and looking
+/// the row up under the doubled spelling would miss it.
 fn seed_literal(tokens: &[Token<'_>], start: usize, end: usize) -> Option<Value> {
     match end - start {
         1 => {
             let token = tokens.get(start)?;
             match token.kind {
-                TokenKind::Str => Some(Value::Text(token.value.to_string())),
+                TokenKind::Str => Some(Value::Text(token.value.replace("''", "'"))),
                 TokenKind::Word => token.value.parse::<i64>().ok().map(Value::Integer),
                 TokenKind::Quoted | TokenKind::Punct => None,
             }
         }
-        2 if tokens[start].kind == TokenKind::Punct && tokens[start].value == "-" => tokens
-            [end - 1]
-            .value
-            .parse::<i64>()
-            .ok()
-            .map(|value| Value::Integer(-value)),
+        // A signed integer is `-` and a bare number: `-'5'` is an
+        // expression SQLite evaluates, not a literal this proof reads.
+        2 if tokens[start].kind == TokenKind::Punct
+            && tokens[start].value == "-"
+            && tokens[end - 1].kind == TokenKind::Word =>
+        {
+            tokens[end - 1]
+                .value
+                .parse::<i64>()
+                .ok()
+                .map(|value| Value::Integer(-value))
+        }
         _ => None,
     }
 }

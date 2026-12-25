@@ -34,12 +34,17 @@ pub(super) fn split_statements(sql: &str) -> Vec<&str> {
     let mut statements = Vec::new();
     let mut start = 0usize;
     let mut index = 0usize;
-    // Inside a `CREATE TRIGGER` body, `BEGIN` and `CASE` open a level and
-    // `END` closes one. The `;` that ends the statement is the first one seen
-    // at level zero *after* the body's own `END` has closed it.
+    // A trigger body is `BEGIN <statement>; … END`, so the `END` that
+    // closes it is the one whose previous significant token is a `;`.
+    // Counting `BEGIN`/`CASE`/`END` words instead would misread the bare
+    // column names SQLite allows — `SET end = 1` closing the body early,
+    // `SET begin = 1` opening a level the real `END` never closes — and a
+    // `CASE … END` never follows a `;`, so it needs no level of its own.
+    // The `;` that ends the statement is the first one seen after that
+    // closing `END`.
     let mut in_trigger = false;
-    let mut trigger_depth = 0i32;
     let mut trigger_body_closed = false;
+    let mut previous_was_semicolon = false;
     let mut lead: Vec<&str> = Vec::with_capacity(3);
 
     while index < sql.len() {
@@ -56,18 +61,23 @@ pub(super) fn split_statements(sql: &str) -> Vec<&str> {
         let ch = rest.chars().next().expect("index is on a char boundary");
         if ch == '\'' {
             index = skip_quoted(sql, index, '\'').1;
+            previous_was_semicolon = false;
         } else if ch == '"' || ch == '`' {
             index = skip_quoted(sql, index, ch).1;
+            previous_was_semicolon = false;
         } else if ch == '[' {
             index = skip_bracket(sql, index).1;
+            previous_was_semicolon = false;
         } else if ch == ';' {
-            if !in_trigger || (trigger_depth == 0 && trigger_body_closed) {
+            if !in_trigger || trigger_body_closed {
                 statements.push(&sql[start..index + 1]);
                 start = index + 1;
                 in_trigger = false;
-                trigger_depth = 0;
                 trigger_body_closed = false;
                 lead.clear();
+                previous_was_semicolon = false;
+            } else {
+                previous_was_semicolon = true;
             }
             index += 1;
         } else if is_identifier_char(ch) {
@@ -83,13 +93,8 @@ pub(super) fn split_statements(sql: &str) -> Vec<&str> {
             }
             let word = &sql[word_start..index];
             if in_trigger {
-                if word.eq_ignore_ascii_case("BEGIN") || word.eq_ignore_ascii_case("CASE") {
-                    trigger_depth += 1;
-                } else if word.eq_ignore_ascii_case("END") && trigger_depth > 0 {
-                    trigger_depth -= 1;
-                    if trigger_depth == 0 {
-                        trigger_body_closed = true;
-                    }
+                if previous_was_semicolon && word.eq_ignore_ascii_case("END") {
+                    trigger_body_closed = true;
                 }
             } else {
                 if lead.len() < 3 {
@@ -99,7 +104,11 @@ pub(super) fn split_statements(sql: &str) -> Vec<&str> {
                     in_trigger = true;
                 }
             }
+            previous_was_semicolon = false;
         } else {
+            if !ch.is_whitespace() {
+                previous_was_semicolon = false;
+            }
             index += ch.len_utf8();
         }
     }
