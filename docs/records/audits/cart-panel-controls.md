@@ -80,4 +80,6 @@ the specs that cover them, so nothing is lost by leaving this one out.
 > is a one-line navigation button and it is reachable, so it is
 a candidate for a round that wants a small win rather than another investigation.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists (2 tests), testids present; "2 of 10" denominator is a dated count, retired. Dated body and pins left as written.

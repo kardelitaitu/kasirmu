@@ -1880,3 +1880,12 @@ not rulings, remain there.
   93 desktop / 92 tablet commands (reports `af8693dd7`, band shims
   `819916370`), plus finalize_sale/void_pending_sale. Read §46/§47 counts
   as dated. Criterion-7 acceptance pass for the pilot plan still owed.
+
+## 49. Specta criterion-7 acceptance (2026-12-25) — correction forward; §48 stands as the 93/92 record
+
+- edc/qris/local-payment landed after §48 (`996428604`); registry is
+  **115 desktop / 113 tablet**. Criterion-7 acceptance pass run and green
+  (bindings/drift/parity/registration/invoke/typecheck/tests/cargo check;
+  22 shell-size lines attributed not offset) — evidence in
+  `plan-specta-ipc-pilot.md` acceptance addendum. Archive-as-earned awaits
+  maintainer ratification of the expanded scope or a successor plan.

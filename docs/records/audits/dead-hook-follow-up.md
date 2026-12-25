@@ -74,4 +74,6 @@ An observable that belongs to THIS interval. Options, none attempted far enough 
 coverage is largely redundant with two production suites except the cleanup case above; its
 draft-persistence coverage (6 cases) was not examined this round.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** SUPERSEDED by dead-hook-removal.md — posScreenHooks module deleted. Read that first. Dated body and pins left as written.

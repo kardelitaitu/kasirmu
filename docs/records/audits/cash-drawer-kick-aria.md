@@ -72,4 +72,6 @@ the store; this round proves the screen's route into it.
 | `tsc` / `eslint` | 0 / 0 |
 | Full UI suite | 12,693 passed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: toggle via SwitchToggle, spec + component test exist. Dated body and pins left as written.

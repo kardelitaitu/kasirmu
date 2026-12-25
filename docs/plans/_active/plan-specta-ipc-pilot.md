@@ -29,3 +29,29 @@ reports domains landed after the addendum above (reports `af8693dd7`,
 band shims `819916370`), plus finalize_sale/void_pending_sale. The
 "expansion needs a ruling" line above is overtaken by those landings;
 criterion 7 acceptance pass still owed before archive-as-earned.
+
+## Criterion-7 acceptance addendum 2026-12-25 (Doc Auditor)
+
+Registry is now **115 desktop / 113 tablet** commands across currency,
+categories, audit, customers, products, analytics, inventory, reports, edc,
+qris and local-payment domains plus KDS events (edc/qris/local-payment
+`996428604` landed after the 93/92 addendum; desktop-only
+`currency_info_scoped`, `edc_terminal_status`). Generated bindings are
+committed, header-marked, `loggedInvoke`-routed with zero raw
+`@tauri-apps/api/core` references; drift gate `verify-ipc-bindings.py` is
+required (gates.json + check.sh + dev-ci).
+
+Criterion-7 legs run 2026-12-25, all green (working tree, unrelated dirty
+files in license-server/foundation/journal paths — acceptance stamp carries
+that caveat): verify-ipc-bindings ok (115+113) with 13 planted-drift
+self-test cases caught and `--regen` byte-identical; ipc-parity OK (needs
+python3.12); shell-registration OK (107 documented divergences);
+invoke-parity 421 invokes / 0 violations; shell-size ratchet exactly at
+ceiling (bridge 26667, desktop_commands 7224, mobile_commands 11085) with
+**22 lines of extraction-pairing debt attributed, not offset** — criterion 7
+permits "offset or attributed", the debt is named here; UI typecheck exit 0;
+currency/category tests 6 files / 83 passed; both shells cargo check exit 0.
+
+Gap is documentary only: expansion past the original pilot scope has in fact
+occurred (through local-payment). Archive-as-earned needs the maintainer to
+ratify that scope or split a successor plan for remaining domains.

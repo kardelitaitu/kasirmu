@@ -84,4 +84,6 @@ someone who owns the products surface:
 | restaurant-POS connection | none — 0 grep hits in `features/restaurant` and `features/sales` |
 | Tree | no source changed this round |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Already superseded (banner 2026-12-22); verified still accurate. Dated body and pins left as written.

@@ -132,4 +132,6 @@ call site grepped.**
 Net: §4 is CLOSED, and the record's own §2/§3 caveats stand unchanged (the legacy keys
 are still read as fallback, and `resto_rcpt_*` keys are still per-user).
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Own addenda close §1/§4; §2/§3 stand (`resto_rcpt_*` still referenced). Pins drifted, body is dated record. Dated body and pins left as written.

@@ -70,4 +70,6 @@ So the deliverable this round is the missing coverage plus the measurement that 
 was real. The dead-file removal is left as a scoped, evidence-backed next step rather than a
 deletion made on the assumption that tests without production consumers are worthless.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** SUPERSEDED by dead-hook-removal.md — finding subject deleted. Read that first. Dated body and pins left as written.

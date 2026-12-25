@@ -68,4 +68,6 @@ F6 `pos.*` mirror belongs to the interaction pair only.
 | eslint | 0 |
 | Full UI suite | 12,703 passed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Screen denominators are dated literal counts, retired as current claims; pin drifted. Re-derive before quoting. Dated body and pins left as written.

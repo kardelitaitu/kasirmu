@@ -44,7 +44,7 @@ Tujuan pemrosesan mencakup:
 2. Mengautentikasi hak akses masuk (*login*) pengguna dan mencegah akses tidak sah;
 3. Mengirimkan notifikasi tagihan langganan, pembaruan versi perangkat lunak, dan bantuan teknis layanan pelanggan;
 4. Menyalurkan data pemrosesan pembayaran secara aman ke mitra Penyelenggara Jasa Pembayaran (PJP) berizin Bank Indonesia;
-5. Memenuhi kewajiban penyimpanan data pembukuan dan perpajakan sesuai peraturan perundang-undangan Republik Indonesia.
+5. Memenuhi kewajiban penyimpanan catatan penagihan dan pembukuan Perusahaan sendiri sesuai peraturan perundang-undangan Republik Indonesia (lihat §4.3 dan catatan RESERVED di dalamnya).
 
 ---
 
@@ -62,12 +62,20 @@ Tujuan pemrosesan mencakup:
    * Akses ke basis data produksi dibatasi secara ketat berdasarkan prinsip hak akses minimum (*Principle of Least Privilege*).
 2. **Lokasi Penyimpanan Data (*Data Residency*)**:
    Data transaksi dan identitas pengguna disimpan pada infrastruktur cloud berstandar industri dengan pusat data regional yang mematuhi standar perlindungan data nasional Indonesia.
-3. **Periode Retensi Data**:
-   Kami menyimpan data transaksi selama akun Merchant berstatus aktif dan sekurang-kurangnya selama 5 (lima) tahun setelah penutupan akun guna memenuhi ketentuan retensi dokumen pembukuan perpajakan sesuai UU Ketentuan Umum dan Tata Cara Perpajakan (UU KUP).
+3. **Periode Retensi Data (dibedakan menurut kelas data)**:
+   a. **Data akun dan identitas Merchant** — disimpan selama akun aktif; setelah permintaan penghapusan terverifikasi, dihapus atau dianonimkan dalam jangka waktu yang wajar (umumnya paling lama 30 hari), kecuali catatan yang wajib disimpan menurut hukum.
+   b. **Catatan penagihan langganan dan dokumen perpajakan Perusahaan** (faktur, bukti pembayaran langganan, catatan lisensi) — disimpan oleh Perusahaan sesuai kewajiban pembukuan dan perpajakan yang berlaku bagi Perusahaan. *[RESERVED — COUNSEL: jangka waktu pasti dan titik awal hitungnya.]*
+   c. **Data operasional Merchant** (transaksi penjualan, katalog, stok, laporan) — salinan utama berada pada perangkat Merchant (*offline-first*) dan berada dalam penguasaan Merchant; salinan yang disinkronkan ke cloud disimpan selama akun aktif dan dihapus atas permintaan terverifikasi melalui tindakan operator (penghapusan tidak otomatis), kecuali kewajiban hukum mengharuskan penyimpanan lebih lama. Kasir.mu **tidak** menjanjikan penyimpanan data operasional Merchant selama jangka waktu tertentu setelah penutupan akun.
+   d. **Data pribadi pelanggan akhir Merchant** — diproses semata-mata atas instruksi Merchant (mis. pengiriman struk); retensinya mengikuti instruksi dan kebijakan Merchant sebagai pengendali data atas data tersebut.
+   e. **Log audit (*audit trail*)** — disimpan sesuai jenjang paket: Plus 90 hari, Pro 180 hari, Premium 365 hari, Enterprise 1.095 hari; paket Gratis/OneTime tidak memiliki hak retensi log audit.
+   f. **Data sinkronisasi dan log teknis** — antrean sinkronisasi cloud dan catatan pengiriman laporan disimpan paling lama 90 hari; log server disimpan dalam jangka waktu terbatas (umumnya paling lama 90 hari) lalu dihapus atau dianonimkan; memo yang diarsipkan dihapus setelah 30 hari.
+   g. **Cadangan (*backup*)** — salinan cadangan dapat mempertahankan data untuk jangka waktu tambahan yang terbatas untuk pemulihan bencana setelah penghapusan pada sistem utama, kemudian dibersihkan sesuai jendela retensi cadangan yang berlaku.
+
+   *[RESERVED — COUNSEL, UU KUP obligor: siapa yang memikul kewajiban retensi dokumen pembukuan sekurang-kurangnya 5 (lima) tahun menurut UU KUP atas (i) pembukuan usaha Merchant sendiri — Merchant sebagai Wajib Pajak atas usahanya, dengan data primer di perangkatnya — dan (ii) pembukuan Perusahaan atas pendapatan langganannya; apakah Perusahaan wajib, dilarang, atau tidak berkewajiban menyimpan data operasional Merchant selama 5 tahun setelah penutupan akun; dan titik awal hitung jangka waktu tersebut. Sampai ditentukan penasihat hukum, dokumen ini tidak menyatakan Perusahaan menyimpan data transaksi Merchant sekurang-kurangnya 5 tahun setelah penutupan akun, karena tidak ada mekanisme kode yang menegakkan janji tersebut (retensi audit tertinggi 3 tahun; prune sinkronisasi cloud 90 hari).]*
 
    <!-- docs-auditor 2026-10-08 — OPERATOR NOTE, not part of the published instrument:
-        the sentence above states a POLICY OBLIGATION tied to UU KUP; it is not a
-        description of an enforced software mechanism. What the code actually does
+        the split-by-data-class clauses above replace the former unenforceable
+        5-year service promise (removed 2026-12-25); deletion remains operator-run. What the code actually does
         today (verified): the cloud server prunes SYNC data at 90 days —
         archive_stock_movements(90) and offline_queue deletion, both in
         apps/cloud-server/src/prune.rs:20,66,74 — while transaction history lives in

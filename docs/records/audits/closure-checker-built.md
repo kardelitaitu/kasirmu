@@ -91,4 +91,6 @@ correct-looking forms differ.
 | `PosScreen.tsx` | restored byte-identical to HEAD |
 | Full UI suite | 12,707 passed, 0 failed |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Status changed: checker moved to `scripts/checks/check-state-closure-after-await.py` and is wired advisory in check.sh/gates.json — no longer wired to nothing. Dated body and pins left as written.

@@ -81,4 +81,6 @@ When the thing under test is one of several sharing a class, address it by testi
 captured before the action, or by a unique attribute — and prefer `.poll()` when the claim is
 that something CHANGED.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: named spec exists, `.first()` uses still in audited form. Conclusion stands. Dated body and pins left as written.

@@ -87,4 +87,6 @@ can charge, on a path where round 106 already showed the consequences of guessin
 | Course bar | absent live, correct: `courseFiringEnabled` unset resolves to `false` (round 105) |
 | Tree | `ui/src` clean; scratch script deleted; Vite stopped |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** SUPERSEDED by cash-presets-wired.md (round 122 repaired round 120). Read that first. Dated body and pins left as written.

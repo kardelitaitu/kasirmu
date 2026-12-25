@@ -387,8 +387,8 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
 # (`offline.rs:28,41`) never matched CITE-as-root-path, so ~235 pins were
 # invisible. Measured precision of naive grading ~50%; with unique-suffix
 # resolution + stamp/history exclusion the STRONG tier was 8/8 on the
-# runbook/ARCHITECTURE/agent-gates sample. Advisory ONLY: rows never affect
-# exit code. Promotion criteria: strong tier >=90% precision on a
+# runbook/ARCHITECTURE/agent-gates sample. Symbol rows are advisory only;
+# ADV-OOR (unique-resolved past EOF) is exit-affecting, ADV-OOR? is not. Promotion criteria: strong tier >=90% precision on a
 # hand-adjudicated sample across two runs AND strong backlog cleared.
 ADV_CITE = re.compile(
     r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)`")
@@ -409,6 +409,28 @@ def _file_index(root):
         if p.is_file():
             idx.setdefault(p.name, []).append(p)
     return idx
+
+def _ancestor_unique(root, doc_rel, cands):
+    """Resolve an ambiguous shorthand pin by citing-doc ancestry.
+
+    Walk the doc's ancestor directories deepest-first, excluding repo
+    root; the first ancestor containing any candidate decides -- resolve
+    iff exactly one candidate sits under it. Docs under docs/ therefore
+    never resolve (no candidate under docs/), refusing desktop/mobile
+    twin pins. Never applied to no-candidate pins: external dependency
+    paths (tauri-cli-2.11.4/src/mobile/mod.rs) must stay unresolved --
+    basename fallback would pin them onto a same-named repo file.
+    Simulated at HEAD 2026-12-25: ambiguous 29 -> 17, resolved 12,
+    file resolution 12/12 by context, zero new symbol accusations.
+    """
+    rels = [c.relative_to(root).as_posix() for c in cands]
+    parts = doc_rel.split("/")[:-1]
+    for depth in range(len(parts), 0, -1):
+        anc = "/".join(parts[:depth])
+        under = [c for c, r in zip(cands, rels) if r.startswith(anc + "/")]
+        if under:
+            return under[0] if len(under) == 1 else None
+    return None
 
 # Clause-scope anchors (advisory, 2026-12-25 adjudication: 0/12 true).
 # Asymmetric: whole-segment anchors may exculpate (any near anchor wins,
@@ -433,7 +455,7 @@ def _clause_scope(segment, pin):
 def advisory(root, docs):
     """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
     index = _file_index(root)
-    rows, counts = [], {"parsed": 0, "unique": 0, "ambiguous": 0,
+    rows, counts = [], {"parsed": 0, "unique": 0, "ancestor": 0, "ambiguous": 0,
                         "no-candidate": 0, "historical": 0, "no-anchor": 0,
                         "strong": 0, "weak": 0, "oor": 0, "gone": 0, "ok": 0}
     cache = {}
@@ -463,11 +485,17 @@ def advisory(root, docs):
                 if not cands:
                     counts["no-candidate"] += 1
                     continue
+                ancestor_resolved = False
                 if len(cands) > 1:
-                    counts["ambiguous"] += 1
-                    continue
-                counts["unique"] += 1
-                tp = cands[0]
+                    tp = _ancestor_unique(root, rel, cands)
+                    if tp is None:
+                        counts["ambiguous"] += 1
+                        continue
+                    ancestor_resolved = True
+                    counts["ancestor"] += 1
+                else:
+                    counts["unique"] += 1
+                    tp = cands[0]
                 trel = tp.relative_to(root).as_posix()
                 if trel not in cache:
                     cache[trel] = tp.read_text(
@@ -492,8 +520,13 @@ def advisory(root, docs):
                     end = int(part.split("-")[1]) if "-" in part else n
                     if n > len(tlines) or end > len(tlines):
                         counts["oor"] += 1
+                        # Ancestor-resolved past-EOF is ADV-OOR? (question
+                        # tier, never exit-affecting): this population is
+                        # enriched for dated README count-notes HIST_WORDS
+                        # misses (desktop README src/lib.rs:845-1340).
                         rows.append((rel, i + 1, m.group(0), trel,
-                                     "ADV-OOR", "", len(tlines)))
+                                     "ADV-OOR?" if ancestor_resolved
+                                     else "ADV-OOR", "", len(tlines)))
                         continue
                     if anchors and _grade_anchors_named(
                             tlines, anchors, n, end, prefix=True)[0] == "OK":
@@ -625,6 +658,25 @@ def main() -> int:
             ("sym_here" in _clause_scope("`sym_here`, cited at `x.rs:10`", "`x.rs:10`"), True),
             ("other_sym" in _clause_scope("`other_sym`: no hits. Both flows (`x.rs:10` x)", "`x.rs:10`"), False),
         ]
+        # Ancestor-unique units (2026-12-25): synthetic paths, no tree.
+        class _P:
+            def __init__(self, rel): self._rel = rel
+            def relative_to(self, root): return pathlib.PurePath(self._rel)
+        _c = lambda *rs: [_P(r) for r in rs]
+        _au = _ancestor_unique
+        unit += [
+            (_au(root, "crates/foo/README.md",
+                 _c("crates/foo/src/lib.rs", "crates/bar/src/lib.rs"))._rel,
+             "crates/foo/src/lib.rs"),
+            (_au(root, "crates/foo/README.md",
+                 _c("crates/foo/src/lib.rs", "crates/foo/tests/lib.rs")), None),
+            (_au(root, "docs/operations/x.md",
+                 _c("apps/a/src/state.rs", "apps/b/src/state.rs")), None),
+            (_au(root, "README.md", _c("crates/foo/src/lib.rs")), None),
+            (_au(root, "crates/foobar/README.md",
+                 _c("crates/foo/src/lib.rs", "crates/foobar/src/lib.rs"))._rel,
+             "crates/foobar/src/lib.rs"),
+        ]
         for got_u, want_u in unit:
             if got_u != want_u:
                 bad += 1
@@ -646,7 +698,22 @@ def main() -> int:
             adv_rows, adv_counts = advisory(root, [doc])
         finally:
             doc.unlink()
-        adv_ok = (adv_counts["oor"] >= 1
+        # Ancestor integration: ambiguous pin in a per-crate doc resolves
+        # via ancestry; past-EOF ancestor row is ADV-OOR? not ADV-OOR;
+        # external no-candidate pin never ancestor-resolves.
+        adoc = root / "crates" / "kasirmu-core" / "SELFTEST-ADV.md"
+        adoc.write_text("`lib.rs:999999` `zz_anchor`\n\n\n"
+                        "`tauri-cli-2.11.4/src/mobile/mod.rs:343` `zz_anchor`\n",
+                        encoding="utf-8")
+        try:
+            a_rows, a_counts = advisory(root, [adoc])
+        finally:
+            adoc.unlink()
+        adv_ok = (a_counts["ancestor"] == 1
+                  and a_counts["no-candidate"] == 1
+                  and any(r[4] == "ADV-OOR?" for r in a_rows)
+                  and not any(r[4] == "ADV-OOR" for r in a_rows)
+                  and adv_counts["oor"] >= 1
                   and adv_counts["ambiguous"] >= 1
                   and adv_counts["historical"] >= 1
                   and all("lib.rs" not in r[2] for r in adv_rows)
@@ -694,7 +761,8 @@ def main() -> int:
     print("  suppressed  : %d  (explicit `dead-ref: ok:` -- a decision, not a gap)"
           % counts["SUPPRESSED"])
     adv_rows, adv_counts = advisory(root, docs)
-    print("  advisory    : parsed %(parsed)d unique %(unique)d ambiguous "
+    print("  advisory    : parsed %(parsed)d unique %(unique)d ancestor "
+          "%(ancestor)d ambiguous "
           "%(ambiguous)d no-candidate %(no-candidate)d historical "
           "%(historical)d no-anchor %(no-anchor)d ok %(ok)d | "
           "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "

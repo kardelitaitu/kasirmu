@@ -422,23 +422,24 @@ match store.complete_sale_with_resolved_shortfalls(&tx, &sale_data, &resolution_
 
 **5.3 Void & Refund Inverse Flow:**
 
-When a sale is voided (manager-canceled before payment captured) or refunded (after payment captured), `sales.deduction_locations` JSON is parsed in REVERSE order (last deduction first; FIFO oldest-credit per row, reverse chronological across rows: see ADR-18 §13 finding 33).
+When a pending sale is voided or a completed sale is refunded, `sales.deduction_locations` is consumed under the split credit rule below (see ADR-18 §6c / §13 finding 33 as corrected 2026-12-25).
 
-**FIFO oldest-credit semantics (precise):** For each line, the deductions list represents the order in which stock was CONSUMED at sale-completion time, with the FIRST entry being the OLDEST deduction-delta. On void/refund, credits are issued in the SAME order (oldest deduction-delta gets credited FIRST). This means: if the cashier split `CHO-001` 5x as `2 @ store-inventory` (executed first) + `3 @ warehouse-a` (executed second), the void returns `2 @ store-inventory` first, then `3 @ warehouse-a`. The oldest deduction-delta is credited first because that reflects the order in which the customer's POS saw the deduction.
+**Split credit rule (ratified 2026-12-25, correction-forward — supersedes every unqualified "FIFO oldest-credit" statement in this document set).** Stock credit on refund follows the sale line's recorded `deduction_locations`, and the walk direction depends on refund completeness. (a) A refund that credits the line's full deducted quantity with nothing credited before it walks the deductions **forward, oldest deduction first**, restoring each entry in full; a pending-sale void likewise restores every entry in full, forward (an active-sale void does not adjust inventory). (b) Every other refund — a partial refund, including one that completes the line after earlier partials — walks the deductions **in reverse, most recent deduction first**, skipping the units already credited by prior refunds and by earlier lines of the same refund (ingredient offsets scale by `qty_per_unit`), crediting `min(entry.qty - skipped, remaining)` per entry. A sequence of partial refunds therefore **telescopes**: per location it credits exactly what that location deducted, never more. "FIFO" without the full/partial qualifier does not describe this rule and must not be used for it. Implementation: `crates/kasirmu-core/src/db/refunds/credit.rs:316-379` (ingredients `:221-306`); pending void: `crates/kasirmu-core/src/db/sales_lifecycle.rs:900-1037`.
+
+Example (2 @ store-inventory deducted first, 3 @ warehouse-a second): a full refund or pending void restores 2 @ store-inventory and 3 @ warehouse-a; a partial refund of 2 credits 2 @ warehouse-a and 0 @ store-inventory; partials of 2+2+1 credit warehouse-a 2, then warehouse-a 1 + store-inventory 1, then store-inventory 1 — totalling exactly 3 and 2.
 
 ```rust
-for line in &sale.deduction_locations.lines {
-    for deduction in line.deductions.iter() {  // FIFO: oldest-deduction first
-        adjust_stock_at_location_with_reason(
-            tx,
-            &line.sku,
-            +deduction.qty,           // opposite sign of original
-            &deduction.location_id,   // SAME location as original
-            Some(if is_refund { "refund" } else { "void" }),
-            Some(&original_inventory_transaction_id),
-            terminal_id,
-            user_id,
-        )?;
+// credit.rs:316-379 shape
+if already_credited == 0 && refund_qty >= total_deducted {
+    for entry in deductions.iter() {          // forward, oldest first, full qty
+        credit(entry.location_id, entry.qty)?;
+    }
+} else {
+    let mut skip = already_credited;          // prior refunds + earlier lines
+    for entry in deductions.iter().rev() {    // reverse, most recent first
+        let credit = (entry.qty - skip).min(remaining);
+        skip = skip.saturating_sub(entry.qty);
+        if credit > 0 { credit(entry.location_id, credit)?; }
     }
 }
 ```
@@ -547,7 +548,7 @@ The existing pattern adds three new entries:
 | `complete_sale_partial_shortfall_rolls_back_sale_row` | multi-binding insufficient primary → no sale row persists |
 | `complete_sale_with_resolved_shortfalls_writes_deduction_locations` | primary + fallback split → JSON correctly captures both |
 | `void_sale_credits_back_to_original_deduction_source` | void of mixed-source sale → each location credited its share |
-| `refund_credits_back_to_original_in_fifo_order` | FIFO oldest-credit per ADR-18 §13-33 |
+| `refund_credits_split_location_full_refund_forward_fifo`, `refund_credits_split_location_partial_refund_reverse_order`, `partial_refunds_telescope_to_the_full_split_location_credit` | split credit rule per ADR-18 §6c as corrected 2026-12-25 (full forward; partial reverse with offset, telescoping) |
 | `concurrent_complete_sale_serialized_by_begin_immediate` | two threads attempt same SKU; one succeeds, other sees qty=0 |
 | `rebuild_stock_summary_aggregates_per_location` | migration 092 runtime behavior with seeded multi-location data |
 
@@ -569,7 +570,7 @@ The existing pattern adds three new entries:
 
 ## Cross-links
 
-- **ADR-18**: Multi-Location Inventory — provides the schema foundation (migrations 078–091) and the §6 design this ADR operationalizes. Cross-reference every §13 finding; especially §13-31 (gating), §13-32 (v2 amend shifts), §13-33 (void FIFO), §13-34 (received_partial), §13-36 (canonical UUIDs), §13-37 (workspace rename).
+- **ADR-18**: Multi-Location Inventory — provides the schema foundation (migrations 078–091) and the §6 design this ADR operationalizes. Cross-reference every §13 finding; especially §13-31 (gating), §13-32 (v2 amend shifts), §13-33 (split credit rule, corrected 2026-12-25), §13-34 (received_partial), §13-36 (canonical UUIDs), §13-37 (workspace rename).
 - **ADR-6**: FastPINOverlay — provides the cashier-override PIN pattern re-used in §5.1's bind-prompt and §3's resolution panel.
 - **ADR-7**: Scoped commands (`complete_sale_scoped`) — the per-store variants of `complete_sale` that this ADR's commands must mirror.
 - **ADR-4**: Workspace-type/instance separation — `workspace_instances.bound_location_id` (082) and `workspace_inventory_locations` (083) are the data anchors for the resolver.
@@ -597,7 +598,7 @@ The ADR is "complete" (can move from Proposed → Accepted) when:
 | 19-4 | `resolve_primary_location`, `resolve_all_locations`, `resolve_location_chain_for_sku`, `get_default_location_id` implemented | ✅ **Implemented** |
 | 19-5 | `PartialStockResult` + `CompleteSaleResult` discriminators shipped; UI renders both | ✅ **Implemented** |
 | 19-6 | `deduction_locations` JSON column populated on every successful commit | ✅ **Implemented** |
-| 19-7 | Void + refund inverse flow credits original deduction source per FIFO oldest-credit | ✅ **Implemented** |
+| 19-7 | Void + refund inverse flow credits original deduction source per the split credit rule (§5.3 as corrected 2026-12-25) | ✅ **Implemented** |
 | 19-8 | `BEGIN IMMEDIATE` atomicity enforced; concurrent sales serialize via SQLite write lock | ✅ **Implemented** |
 | 19-9 | §5.1 cart-start location lock implemented; `add_line` rejects on unbound cart | ✅ **Implemented** |
 | 19-10 | 11+ behavior-level cargo tests pass (per §16.2 table) | ✅ **Implemented** |

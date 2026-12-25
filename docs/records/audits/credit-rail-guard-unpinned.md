@@ -77,4 +77,6 @@ Recording the gap with the exact precondition is worth more than a hurried case.
 | `tsc` | 0 |
 | `PaymentModal.tsx` | restored; `scratch-kill.py` deleted; tree clean but for another lane's file |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** SUPERSEDED by credit-guard-unreachable.md (round 115 corrected round 114). Read that first. Dated body and pins left as written.

@@ -76,7 +76,7 @@ Kasir.mu menyediakan integrasi pembayaran QRIS dan EDC/kartu. Di Indonesia, indu
 * **Strategi Aman Kasir.mu**:
   * Kasir.mu beroperasi murni sebagai **Penyedia Platform Teknologi Kasir (*Point of Sale Software Provider / Merchant Enabler*)**.
   * Kasir.mu **TIDAK PERNAH** menampung, mengendapkan, atau mengelola dana hasil penjualan merchant (*No Fund Pooling / No Escrow*).
-  * Seluruh pemrosesan pembayaran nontunai (QRIS Dinamis, Kartu Debit/Kredit) diintegrasikan langsung dengan mitra PJP berizin resmi dari Bank Indonesia (misal: **Midtrans / PT Midtrans**, **Xendit / PT Sinar Digital Terdepan**, atau Bank Penerbit).
+  * Seluruh pemrosesan pembayaran nontunai (QRIS Dinamis, Kartu Debit/Kredit) diintegrasikan langsung dengan mitra PJP berizin resmi dari Bank Indonesia (**Midtrans / PT Midtrans** untuk QRIS Dinamis, atau Bank Penerbit untuk EDC). Xendit tidak terintegrasi dan tidak disebut sebagai mitra sampai integrasi serta perjanjian kemitraannya benar-benar ada.
   * **Alur Dana Langsung**:
     $$\text{Konsumen} \xrightarrow{\text{Bayar via QRIS/EDC}} \text{Mitra PJP Berizin BI} \xrightarrow{\text{Settlement Langsung}} \text{Rekening Bank Merchant}$$
   * Kasir.mu hanya menerima panggilan API (*webhook notification*) bahwa pembayaran berhasil untuk menandai nota kasir lunas.

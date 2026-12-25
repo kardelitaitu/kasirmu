@@ -44,6 +44,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.0.43] — 2026-12-22
 
+- **Docs correction (2026-12-25):** earlier entries' "FIFO oldest-credit" / "FIFO refund reversal" phrasing (0.0.12 and the ADR-19 entry) is superseded by the ratified split credit rule: full refunds and pending-sale voids restore forward, oldest deduction first; partial refunds credit in reverse, most recent deduction first, offset by units already credited so a sequence of partials telescopes to the full per-location credit. No behaviour changed; the code (`crates/kasirmu-core/src/db/refunds/credit.rs`) already implemented the split rule. See ADR-19 §5.3 as corrected.
+
 Per-release notes not authored for 0.0.43 — the release-notes set has no 0.0.43 file (it stops at CHANGELOG-0.0.36). The bump script's default pointer to `docs/records/releases/CHANGELOG-0.0.43.md` was replaced inline 2026-12-22 rather than fabricating an empty stub; re-derive the set with `ls docs/records/releases/`.
 
 ---

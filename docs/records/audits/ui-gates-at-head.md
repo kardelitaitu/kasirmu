@@ -42,4 +42,6 @@ The Rust legs are in `rust-gates-at-head.md`. The `static-gates` job's ~40 steps
 `npm ci --no-audit --no-fund --ignore-scripts`, which is an environment step rather than
 an assertion.
 
-> last audited 13-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Scripts moved (`scripts/verify/…`, `scripts/checks/…`); exhaustive-deps cap is now 0 (lowered 2026-10-22), lint warnings 58 per check.sh comment; vitest counts are a dated sample, retired as current claims. Dated body and pins left as written.

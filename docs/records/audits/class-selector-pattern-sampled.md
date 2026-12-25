@@ -62,4 +62,6 @@ when it is about "an element matching this class" and a state that was already t
 every failing case was the same: address the subject uniquely — by testid, by captured index, or by
 a stable attribute — and assert the change with `.poll()`.
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Dated sample; rule statement is the durable content. Counts retired. Dated body and pins left as written.

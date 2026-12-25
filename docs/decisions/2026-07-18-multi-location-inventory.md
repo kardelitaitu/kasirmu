@@ -749,10 +749,10 @@ exactly. This column is `NULL` for single-location sales.
 
 > **Partial refund of split-location line (added by post-decision review — see §13 finding 33):**
 > When a sale deducts e.g. 3 units split 2+1 across locations and the customer
-> refunds exactly 1 unit, the policy is stated as **FIFO oldest deduction**
-> yet described as reversing the most recent deduction location — those are
-> opposite orders. Flagged 2026-12-25 for an owner ruling; not silently
-> relabelled here. The `deduction_locations` JSON
+> refunds exactly 1 unit, credit follows the split credit rule below
+> (ratified 2026-12-25; the earlier "FIFO oldest deduction" label was the
+> error, the reverse walk for partials was the behaviour). The
+> `deduction_locations` JSON
 > column is **nested by sale_line** (so each inner array is single-SKU and
 > no per-entry `sku` is needed):
 >
@@ -770,10 +770,11 @@ exactly. This column is `NULL` for single-location sales.
 > }
 > ```
 >
-> Refund of qty `n` for sale_line `L`: walk `lines[L].deductions` in reverse,
-> credit `min(entry.qty, remaining_n)` to `entry.location_id`, decrement
-> `remaining_n`, stop when 0. Refunds larger than the original sale qty are
-> rejected at the back-end (`CoreError::Validation`).
+> **Split credit rule (ratified 2026-12-25, correction-forward — supersedes every unqualified "FIFO oldest-credit" statement in this document set).** Stock credit on refund follows the sale line's recorded `deduction_locations`, and the walk direction depends on refund completeness. (a) A refund that credits the line's full deducted quantity with nothing credited before it walks the deductions **forward, oldest deduction first**, restoring each entry in full; a pending-sale void likewise restores every entry in full, forward (an active-sale void does not adjust inventory). (b) Every other refund — a partial refund, including one that completes the line after earlier partials — walks the deductions **in reverse, most recent deduction first**, skipping the units already credited by prior refunds and by earlier lines of the same refund (ingredient offsets scale by `qty_per_unit`), crediting `min(entry.qty - skipped, remaining)` per entry. A sequence of partial refunds therefore **telescopes**: per location it credits exactly what that location deducted, never more. "FIFO" without the full/partial qualifier does not describe this rule and must not be used for it. Implementation: `crates/kasirmu-core/src/db/refunds/credit.rs:316-379` (ingredients `:221-306`); pending void: `crates/kasirmu-core/src/db/sales_lifecycle.rs:900-1037`.
+>
+> Refunds larger than the original sale qty are rejected at the back-end
+> (`CoreError::Validation`). The 2026-12-25 flag on this callout is resolved
+> by the split credit rule above.
 >
 > *Schema revised by post-decision review addressing finding 33: prior v1
 > kept a flat array with a per-entry `sku` field. Once nested by sale_line,
@@ -1454,7 +1455,7 @@ this is the consolidated audit table for traceability.
 |---|-------|----------|------------|
 | 31 | Section 6's two-command flow opens `BEGIN IMMEDIATE` *after* `create_payments` — but `crates/oz-core/src/payment.rs` `Payment` carries `gateway_reference`, `gateway_status`, `gateway_response` populated by caller before `complete_sale`. Card capture has succeeded in the outside world before the server checks stock. A rollback leaves the customer's money captured with no sale row. | 🔴 Critical | New "Stock Reservation (Pending Sale)" pattern callout in §6a above. Stock must be reserved and a pending sale row created *before* payment capture to avoid stranded funds during concurrent checkout races. Belongs in a separate ADR-20 (Payment-Capture Ordering; corrected 2026-12-25 — ADR-19 is sale-deduction) once promotional discussion is complete. |
 | 32 | Section 6d's BOM example splits burgers with integer deltas only. No rule for fractional splits (e.g. 1 burger split 0.6/0.4). Specified rounding drops 0.4 to 0, silently under-deducting. | 🟡 Medium | "BOM split-fraction rounding rule" callout in §6b: cashier specifies integer quantities per location; fractional splits rejected by the back-end with the constraint surfaced in the UI. Banker's rounding to cashier's favor when proportional ingredients must scale to integers. |
-| 33 | Section 6c `deduction_locations JSON` refund flow does not address partial refund of a split-location line (e.g. 3 units split 2+1 across locations, customer refunds exactly 1). | 🟡 Medium | "Partial refund of split-location line" callout added to §6c: **FIFO oldest deduction** policy — refund iterates `deduction_locations` array in reverse, crediting one unit at a time per location until refund-qty satisfied. JSON schema documented. |
+| 33 | Section 6c `deduction_locations JSON` refund flow does not address partial refund of a split-location line (e.g. 3 units split 2+1 across locations, customer refunds exactly 1). | 🟡 Medium | "Partial refund of split-location line" callout added to §6c: **FIFO oldest deduction** policy — refund iterates `deduction_locations` array in reverse, crediting one unit at a time per location until refund-qty satisfied. JSON schema documented. **Corrected 2026-12-25:** the label and the walk contradicted each other; the ratified rule is the split credit rule in §6c (full forward oldest-first; partial reverse most-recent-first with already-credited offset, telescoping). |
 | 34 | Section 7 step 6 introduces `received_partial` status that conflicts with `stock_transfers` CHECK constraint `('draft','pending','in_transit','received','cancelled')` in `migrations/047_stock_transfers.sql:10`. Real DB crash on first partial-receive insert. | 🔴 Critical | Migration amendment shown in §7 above: rename-and-recreate the table with extended CHECK. FK columns get full `DEFAULT '01926b3a-0000-7000-8000-000000000001'` (canonical default-location UUID seeded by migration 078). |
 | 35 | The post-migration advisory (Section 12 item 15) adds `(location_id, product_id)` index on `inventory` but no equivalent on `stock_movements`. Per-location audit queries (Section 9) and reconciliation will full-scan the ledger. | 🟢 Low | Added `idx_stock_movements_location_created` (complementary to migration 063's per-item index — non-overlapping) and `idx_stock_movements_archive_location_created` amendments to §2b. No composite `(item_id, location_id, created_at)` because cross-direction queries are rare in audit dashboards. |
 | 36 | Sections 2a and 7 used literal strings `'default'` and `'<transit-location-id>'` as seed location IDs. Collides with any third-party data import (CSV, custom seed script, mirror) writing a row with `id = 'default'` — silently breaks FK constraints. | 🟢 Low | §2a amended to seed stable UUIDs (`01926b3a-…-001` for default, `-002` for transit). Application-layer resolver at startup: app resolves by `name` once and caches the UUIDs in memory. |

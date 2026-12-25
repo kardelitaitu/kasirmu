@@ -150,8 +150,9 @@ pub fn void_pending_sale(
 ) -> Result<(), CoreError>;
 ```
 
-Reads the `deduction_locations` JSON (per ADR-19 §5.3 FIFO oldest-credit) and
-credits each line's deductions back to their original source locations.
+Reads the `deduction_locations` JSON and restores every entry in full to its
+original source location, forward in recorded order (the full-restore arm of
+the split credit rule, ADR-19 §5.3 as corrected 2026-12-25).
 
 ---
 
@@ -359,7 +360,7 @@ without coupling add/remove to stock changes.
 
 - **ADR-18 §13 Finding #31** — The gating requirement that prompted this ADR.
 - **ADR-19 §5.1** — Cart-start location lock (`deduction_location_id` on `active_carts`).
-- **ADR-19 §5.3** — FIFO oldest-credit reverse deduction for void/refund.
+- **ADR-19 §5.3** — split credit rule for void/refund (full forward oldest-first; partial reverse most-recent-first with offset).
 - **ADR-6** — FastPINOverlay for cashier override during shortfall resolution.
 - **ADR-7** — Scoped command pattern for `create_pending_sale_scoped` et al.
 - **ADR-4** — Workspace-type/instance separation (deduction location is per-instance).

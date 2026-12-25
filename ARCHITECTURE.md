@@ -146,7 +146,7 @@ kasir.mu/
 │   (planned, not yet a crate: accounting, warehouse, restaurant, ecommerce — and of the 14 on disk, purchasing/promotions/giftcards/kitchen are still stubs with no domain logic)
 │
 ├─ integrations/      External adapters (planned; today in crates/kasirmu-hal, crates/kasirmu-payment)
-│   ├─ payments/       (cash, stripe, midtrans, xendit)
+│   ├─ payments/       (cash, stripe, square, midtrans, paddle)
 │   ├─ hardware/       (printers, scanners, cash-drawers, customer displays, scales, EDC terminals)
 │   ├─ messaging/      (whatsapp, email, telegram)
 │   ├─ shipping/

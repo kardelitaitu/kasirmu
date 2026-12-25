@@ -64,4 +64,6 @@ appears.
 | assign a course (the chip) | 205 |
 | fire a course / fire all | **206** |
 
-> last audited 14-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
+
+> **Re-audit 2026-12-25:** Verified: spec exists (3 tests). Dated body and pins left as written.
