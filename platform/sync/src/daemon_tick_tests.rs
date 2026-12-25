@@ -608,3 +608,53 @@ async fn http_harness_pull_transport_error_retains_anchor_then_recovers() {
         Some("2026-01-03T00:00:00.000Z")
     );
 }
+#[tokio::test]
+async fn http_harness_short_push_results_leave_trailing_item_pending_and_surface() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-1");
+    enqueue_local(&db, "local-2");
+    // Server answers ONE outcome for TWO items: the trailing item was
+    // never acknowledged, so it must stay pending and the shortfall
+    // must surface — absorbing it into a clean cycle would strand it.
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1, "only acknowledged outcomes count");
+    assert_eq!(s.pending_count, 1);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("unacknowledged")),
+        "short results surface in daemon status: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let statuses: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, status FROM offline_queue ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        statuses,
+        vec![
+            ("local-1".to_string(), "synced".to_string()),
+            ("local-2".to_string(), "pending".to_string()),
+        ]
+    );
+}
