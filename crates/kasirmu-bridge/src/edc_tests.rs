@@ -359,3 +359,163 @@ async fn a_card_amount_must_be_positive() {
         .unwrap();
     assert!(ok.success);
 }
+
+// ── Slice 4: decline / timeout mapping + permission refusals ────────
+
+#[tokio::test]
+async fn edc_decline_is_a_result_not_an_error_and_timeout_maps_typed() {
+    let tb = TestBridge::new();
+    let cashier = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+    ctx.registry
+        .register_terminal(
+            "declining",
+            Arc::new(
+                kasirmu_hal::drivers::edc::LoopbackEdcTerminal::from_address(
+                    "loopback://decline?reason=insufficient-funds",
+                ),
+            ),
+        )
+        .await;
+    ctx.registry
+        .register_terminal(
+            "quiet",
+            Arc::new(
+                kasirmu_hal::drivers::edc::LoopbackEdcTerminal::from_address("loopback://timeout"),
+            ),
+        )
+        .await;
+
+    // A host decline is a completed transaction with success=false —
+    // it must NOT surface as a BridgeError (the UI shows the reason).
+    let declined = edc_sale(&ctx, &cashier, 50_000, "IDR", Some("declining"), None)
+        .await
+        .expect("decline is a result, not an error");
+    assert!(!declined.success);
+    assert!(declined.auth_code.is_none());
+    assert!(
+        declined.message.contains("insufficient"),
+        "decline reason must reach the operator: {}",
+        declined.message
+    );
+
+    // A timeout is a typed Hardware error — the outcome is UNKNOWN,
+    // which is exactly what distinguishes it from a decline.
+    let timed_out = edc_sale(&ctx, &cashier, 50_000, "IDR", Some("quiet"), None).await;
+    assert!(
+        matches!(
+            timed_out,
+            Err(BridgeError::Hardware {
+                sub_kind: HalErrorKind::Timeout,
+                ..
+            })
+        ),
+        "timeout must map to Hardware/Timeout: {timed_out:?}"
+    );
+    let settle_timeout = edc_settle(&ctx, &cashier, Some("quiet")).await;
+    assert!(matches!(
+        settle_timeout,
+        Err(BridgeError::Hardware {
+            sub_kind: HalErrorKind::Timeout,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn edc_money_commands_refuse_without_their_own_permission() {
+    let tb = TestBridge::new();
+    // Cashier can sell but not refund/void; guest can do none of it.
+    let cashier = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let guest = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry.register_terminal("edc-1", driver).await;
+
+    assert!(matches!(
+        edc_sale(&ctx, &guest, 1000, "IDR", Some("edc-1"), None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        edc_refund(&ctx, &cashier, "txn-1", 1000, "IDR", Some("edc-1")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        edc_void(&ctx, &cashier, "txn-1", Some("edc-1")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // Terminal administration is SETTINGS_EDIT, not a cashier right.
+    assert!(matches!(
+        create_edc_terminal_scoped(
+            &ctx,
+            &cashier,
+            CreateEdcTerminalArgs {
+                name: "X".into(),
+                connection_type: "wired".into(),
+                transport: "serial".into(),
+                address: "COM1".into(),
+                vendor: None,
+                model: None,
+                is_active: None,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_edc_terminal_scoped(&ctx, &cashier, "edc-1").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        edc_terminal_status_scoped(&ctx, "bad-token", Some("edc-1")).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn edc_bad_currency_and_refund_amount_refuse_before_terminal() {
+    let tb = TestBridge::new();
+    let cashier = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let refunder = tb
+        .token_granting(kasirmu_core::permissions::SALES_REFUND)
+        .await;
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_success();
+    ctx.registry
+        .register_terminal("edc-1", driver.clone())
+        .await;
+
+    assert!(matches!(
+        edc_sale(&ctx, &cashier, 1000, "ID", Some("edc-1"), None).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        edc_refund(&ctx, &refunder, "txn-1", 0, "IDR", Some("edc-1")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        edc_refund(&ctx, &refunder, "txn-1", -500, "IDR", Some("edc-1")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert_eq!(
+        driver.sale_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "refused amounts must never reach the terminal"
+    );
+    assert_eq!(
+        driver
+            .refund_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}

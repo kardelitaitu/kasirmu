@@ -407,3 +407,125 @@ async fn list_all_features_scoped_agrees_with_global_toggle() {
         .expect("kds feature exists");
     assert!(kds_scoped.enabled);
 }
+
+// ── Slice 4: entitlement/permission denial + bulk atomicity ─────────
+
+#[tokio::test]
+async fn feature_toggles_refuse_without_settings_edit() {
+    let tb = crate::testing::TestBridge::new();
+    let reader = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    assert!(matches!(
+        set_feature(
+            &ctx,
+            &reader,
+            SetFeatureArgs {
+                key: "kitchen-display".into(),
+                enabled: true
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        set_features_bulk(
+            &ctx,
+            &reader,
+            SetFeaturesBulkArgs {
+                keys: vec!["kitchen-display".into()],
+                enabled: true
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        set_feature(
+            &ctx,
+            "bad-token",
+            SetFeatureArgs {
+                key: "kitchen-display".into(),
+                enabled: true
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // The refusals changed nothing.
+    let listed = list_all_features(&ctx).await.unwrap();
+    assert!(
+        !listed
+            .features
+            .iter()
+            .find(|f| f.key == "kitchen-display")
+            .unwrap()
+            .enabled
+    );
+}
+
+#[tokio::test]
+async fn bulk_toggle_with_unknown_key_is_atomic() {
+    let tb = crate::testing::TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = tb.ctx();
+
+    let err = set_features_bulk(
+        &ctx,
+        &token,
+        SetFeaturesBulkArgs {
+            keys: vec!["kitchen-display".into(), "not-a-real-feature".into()],
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("an unknown key in the batch must refuse the batch");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+
+    // Atomic: the valid key earlier in the batch was NOT persisted.
+    let listed = list_all_features(&ctx).await.unwrap();
+    assert!(
+        !listed
+            .features
+            .iter()
+            .find(|f| f.key == "kitchen-display")
+            .unwrap()
+            .enabled,
+        "bulk refusal must roll back the whole transaction"
+    );
+
+    // Empty batch is a no-op success; a clean batch applies.
+    let noop = set_features_bulk(
+        &ctx,
+        &token,
+        SetFeaturesBulkArgs {
+            keys: vec![],
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!noop.features.is_empty());
+    let applied = set_features_bulk(
+        &ctx,
+        &token,
+        SetFeaturesBulkArgs {
+            keys: vec!["kitchen-display".into()],
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        applied
+            .features
+            .iter()
+            .find(|f| f.key == "kitchen-display")
+            .unwrap()
+            .enabled
+    );
+}

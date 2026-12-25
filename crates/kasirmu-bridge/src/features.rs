@@ -5,9 +5,10 @@
 //! table, the feature-to-kernel-module mapping, and `device_hostname`.
 //!
 //! Ports are verbatim: the `SETTINGS_EDIT` gates keep their kind and their
-//! position after `resolve_session`, the bulk toggle keeps its single SQLite
-//! transaction (`transaction` -> `save_features` -> `prune_stale_features` ->
-//! `commit`) and both of its error strings, `set_feature` keeps its
+//! position after `resolve_session`, the bulk toggle validates every key
+//! before mutating (its original outer transaction nested inside
+//! `save_features` own and made every successful bulk toggle fail),
+//! `set_feature` keeps its
 //! guard-before-kernel-before-DB order including `drop(kernel)` before the DB
 //! lock, and `device_hostname` still reads `COMPUTERNAME`/`HOSTNAME` from the
 //! environment unchanged. The terminal identity is taken through the borrowed
@@ -116,11 +117,11 @@ pub struct SetFeaturesBulkArgs {
     pub enabled: bool,
 }
 
-/// Enable or disable multiple feature flags atomically in a single
-/// SQLite transaction.
+/// Enable or disable multiple feature flags atomically.
 ///
 /// Unlike `set_feature`, this bulk operation:
-/// - Executes all changes in a single SQLite transaction
+/// - Validates every key before mutating, so an unknown key refuses
+///   the whole batch with nothing persisted
 /// - Does NOT run kernel module lifecycle (use individual `set_feature`
 ///   for module-backed features that need start/stop)
 /// - Does NOT cascade auto-enable dependencies (each feature is toggled
@@ -138,22 +139,24 @@ pub async fn set_features_bulk(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
-    let mut db = ctx.lock_global().await;
-
-    // Start a SQLite transaction for atomicity.
-    let tx = db.transaction().map_err(|e| {
-        BridgeError::Internal(format!("failed to start transaction for bulk toggle: {e}"))
-    })?;
-
-    // Use Store within the transaction (Transaction derefs to Connection).
-    let store = Store::new(&tx);
-    let mut reg = store.load_features()?;
-
-    // Parse and apply each key.
+    // Validate every key before mutating anything: an unknown key
+    // refuses the whole batch with nothing persisted. (The previous
+    // shape wrapped save_features in an outer transaction, but
+    // save_features -> set_batch opens its own and SQLite has no nested
+    // BEGIN, so every bulk toggle that reached the save failed with
+    // "cannot start a transaction within a transaction".)
+    let mut parsed = Vec::with_capacity(args.keys.len());
     for key in &args.keys {
-        let feature = kasirmu_core::features::feature_from_key(key)
-            .ok_or_else(|| BridgeError::Invalid(format!("unknown feature key: {key}")))?;
+        parsed.push(
+            kasirmu_core::features::feature_from_key(key)
+                .ok_or_else(|| BridgeError::Invalid(format!("unknown feature key: {key}")))?,
+        );
+    }
 
+    let db = ctx.lock_global().await;
+    let store = Store::new(&db);
+    let mut reg = store.load_features()?;
+    for feature in parsed {
         if args.enabled {
             reg.enable(feature);
         } else {
@@ -161,13 +164,9 @@ pub async fn set_features_bulk(
         }
     }
 
-    // Persist and prune within the transaction.
+    // Persist (set_batch's own transaction makes the save atomic) and prune.
     store.save_features(&reg)?;
     store.prune_stale_features(&reg)?;
-
-    // Commit the transaction.
-    tx.commit()
-        .map_err(|e| BridgeError::Internal(format!("failed to commit bulk feature toggle: {e}")))?;
 
     let features = build_feature_list(&reg);
     Ok(ListAllFeaturesResult { features })

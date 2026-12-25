@@ -415,3 +415,213 @@ async fn the_gate_still_denies_a_session_without_audit_view() {
         assert!(owner_tier.is_ok(), "{:?}", owner_tier.err());
     }
 }
+
+// ── Slice 4: entitlement denial + query bounds ──────────────────────
+
+#[tokio::test]
+async fn audit_surfaces_refuse_below_premium_even_for_owner() {
+    // Free loads in both profiles; Plus is denied in debug and fails
+    // closed to Free in release — either way PermissionDenied, and the
+    // message names the Premium requirement.
+    for tier in ["plus", "pro"] {
+        let bridge = app_for("user-owner", "role-owner", tier);
+        let ctx = bridge.ctx();
+        let denied = list_audit_log_scoped(
+            &ctx,
+            "tok",
+            ListAuditLogScopedArgs {
+                limit: 10,
+                outcome: None,
+                query: None,
+                before_created_at: None,
+                before_id: None,
+            },
+        )
+        .await;
+        match denied {
+            Err(BridgeError::PermissionDenied(msg)) => {
+                assert!(msg.contains("Premium"), "{tier}: {msg}");
+            }
+            other => panic!("{tier} must be entitlement-denied, got {other:?}"),
+        }
+        assert!(matches!(
+            export_audit_log_scoped(
+                &ctx,
+                "tok",
+                ExportAuditLogArgs {
+                    outcome: None,
+                    query: None
+                },
+            )
+            .await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            mark_audit_reviewed_scoped(
+                &ctx,
+                "tok",
+                MarkAuditReviewedArgs {
+                    reviewed_through_created_at: "2026-01-01T00:00:00.000Z".into(),
+                    reviewed_through_id: "a-1".into(),
+                },
+            )
+            .await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+    }
+    // Free: the desktop dev upgrade promotes an active Free row to
+    // Premium in debug builds only; release denies it like Plus/Pro.
+    let free = app_for("user-owner", "role-owner", "free");
+    let free_page = list_audit_log_scoped(
+        &free.ctx(),
+        "tok",
+        ListAuditLogScopedArgs {
+            limit: 10,
+            outcome: None,
+            query: None,
+            before_created_at: None,
+            before_id: None,
+        },
+    )
+    .await;
+    if cfg!(debug_assertions) {
+        assert!(free_page.is_ok(), "dev upgrade: {free_page:?}");
+    } else {
+        assert!(
+            matches!(free_page, Err(BridgeError::PermissionDenied(_))),
+            "release Free must be denied: {free_page:?}"
+        );
+    }
+    let bridge = app_for("user-owner", "role-owner", "premium");
+    assert!(matches!(
+        list_audit_log_scoped(
+            &bridge.ctx(),
+            "bad-token",
+            ListAuditLogScopedArgs {
+                limit: 10,
+                outcome: None,
+                query: None,
+                before_created_at: None,
+                before_id: None,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[test]
+fn normalize_day_bound_refuses_garbage_and_rolls_the_month() {
+    assert_eq!(
+        normalize_day_bound("2026-01-31", false).unwrap(),
+        "2026-01-31T00:00:00.000Z"
+    );
+    // Exclusive end bound: whole end day included via next midnight.
+    assert_eq!(
+        normalize_day_bound("2026-01-31", true).unwrap(),
+        "2026-02-01T00:00:00.000Z"
+    );
+    assert_eq!(
+        normalize_day_bound(" 2026-12-31 ", true).unwrap(),
+        "2027-01-01T00:00:00.000Z"
+    );
+    for bad in ["", "31-01-2026", "2026-13-01", "2026-02-30", "yesterday"] {
+        assert!(
+            matches!(
+                normalize_day_bound(bad, false),
+                Err(BridgeError::Invalid(_))
+            ),
+            "{bad:?} must refuse"
+        );
+    }
+}
+
+#[tokio::test]
+async fn security_event_query_bounds_clamp_and_cursor() {
+    let conn = seeded_conn("premium");
+    for i in 0..205 {
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
+             VALUES (?1, 'user-owner', 'login', NULL, NULL, '', ?2, ?3)",
+            rusqlite::params![
+                format!("a-{i:04}"),
+                if i % 5 == 0 { "failure" } else { "success" },
+                format!("2026-01-01T{:02}:{:02}:00.000Z", i / 60, i % 60),
+            ],
+        )
+        .unwrap();
+    }
+    // A business row must never leak into the security page.
+    conn.execute(
+        "INSERT INTO audit_log (id, user_id, action, details, outcome, created_at)
+         VALUES ('biz-1', 'user-owner', 'sale.completed', '', 'success', '2026-01-02T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "tok".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let ctx = bridge.ctx();
+    let page = |limit: u64, outcome: Option<String>, before: Option<(String, String)>| {
+        let ctx = bridge.ctx();
+        async move {
+            list_security_events_scoped(
+                &ctx,
+                "tok",
+                ListSecurityEventsScopedArgs {
+                    limit,
+                    outcome,
+                    query: None,
+                    before_created_at: before.as_ref().map(|b| b.0.clone()),
+                    before_id: before.map(|b| b.1),
+                },
+            )
+            .await
+        }
+    };
+
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release fail-closed leg: bounds are unreachable, denial is clean.
+        assert!(matches!(
+            page(10, None, None).await,
+            Err(BridgeError::PermissionDenied(_))
+        ));
+        return;
+    }
+
+    // limit 0 clamps to 1; limit above the cap clamps to 200.
+    let one = page(0, None, None).await.unwrap();
+    assert_eq!(one.items.len(), 1);
+    assert_eq!(one.total, 205);
+    assert!(one.has_more);
+    let capped = page(10_000, None, None).await.unwrap();
+    assert_eq!(capped.items.len(), 200);
+    assert!(capped.has_more);
+    assert!(capped.items.iter().all(|e| e.action == "login"));
+
+    // Keyset cursor walks strictly older; last page has no successor.
+    let last = capped.items.last().unwrap();
+    let rest = page(200, None, Some((last.created_at.clone(), last.id.clone())))
+        .await
+        .unwrap();
+    assert_eq!(rest.items.len(), 5);
+    assert!(!rest.has_more);
+    assert!(rest.items.iter().all(|e| e.created_at < last.created_at));
+
+    // Outcome filter bounds the total, not just the page.
+    let failures = page(200, Some("failure".into()), None).await.unwrap();
+    assert_eq!(failures.total, 41);
+    assert!(failures.items.iter().all(|e| e.outcome == "failure"));
+    let _ = ctx;
+}
