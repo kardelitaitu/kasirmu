@@ -455,16 +455,28 @@ impl PluginManager {
                     .map_err(|e| PluginError::Lua(e.to_string()))?;
             }
             if perms.contains(&Permission::CartRead) {
-                // oz.register_hook — owner-scoped (PLG-04)
+                // oz.register_hook — owner-scoped (PLG-04). Registering the
+                // identical (event, plugin, func_name) again is an
+                // idempotent no-op, mirroring the oz.on bridge dedupe:
+                // otherwise one event fires the handler twice (e.g. its
+                // discount applied twice). Distinct func_names, other
+                // plugins using the same name, and other events are
+                // separate registrations and all fire.
                 let hn = hook_names.clone();
                 let owner = plugin_id.clone();
                 let register_hook_fn = lua
                     .create_function(move |_, (event, func_name): (String, String)| {
                         if let Ok(mut guard) = hn.lock() {
-                            guard.entry(event).or_default().push(HookRef {
-                                plugin_id: owner.clone(),
-                                func_name,
-                            });
+                            let hooks = guard.entry(event).or_default();
+                            let duplicate = hooks
+                                .iter()
+                                .any(|hook| hook.plugin_id == owner && hook.func_name == func_name);
+                            if !duplicate {
+                                hooks.push(HookRef {
+                                    plugin_id: owner.clone(),
+                                    func_name,
+                                });
+                            }
                         }
                         Ok(())
                     })

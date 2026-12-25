@@ -596,6 +596,59 @@ oz.register_hook("sale.before_complete", "hook_b")
     assert_eq!(discounts[1].percent, 10);
 }
 
+#[test]
+fn register_hook_duplicate_same_plugin_event_and_name_fires_once() {
+    // Registering the identical (event, plugin, func_name) twice must be an
+    // idempotent no-op, mirroring the oz.on bridge dedupe: otherwise one
+    // sale applies the handler's discount twice.
+    let lua = r#"
+function on_sale(sale)
+    oz.apply_discount("cart", 5)
+end
+oz.register_hook("sale.before_complete", "on_sale")
+oz.register_hook("sale.before_complete", "on_sale")
+"#;
+    let (_dir, plugins_root) = create_plugin_dir("dup-hook", lua, &["cart:read", "cart:write"]);
+    let mgr = PluginManager::new(&plugins_root).unwrap();
+
+    mgr.fire_sale_before_complete(&[line("X", 1, 100, "USD")], 100, "USD", "u1")
+        .unwrap();
+
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(
+        discounts.len(),
+        1,
+        "duplicate registration must not double-fire the hook"
+    );
+    assert_eq!(discounts[0].percent, 5);
+}
+
+#[test]
+fn register_hook_same_name_on_different_events_fires_per_event() {
+    // Dedupe is scoped to the event: the same plugin registering the same
+    // function name for two different events is two registrations.
+    let lua = r#"
+function on_event(arg)
+    oz.apply_discount("cart", 7)
+end
+oz.register_hook("custom.one", "on_event")
+oz.register_hook("custom.two", "on_event")
+"#;
+    let (_dir, plugins_root) =
+        create_plugin_dir("two-events-hook", lua, &["cart:read", "cart:write"]);
+    let mgr = PluginManager::new(&plugins_root).unwrap();
+
+    mgr.fire_event("custom.one", mlua::Value::Nil).unwrap();
+    mgr.fire_event("custom.two", mlua::Value::Nil).unwrap();
+
+    let discounts = mgr.drain_pending_discounts();
+    assert_eq!(
+        discounts.len(),
+        2,
+        "same name on different events must fire once per event"
+    );
+}
+
 // ── Delegation method tests ────────────────────────────────────────
 
 #[test]
