@@ -22,7 +22,45 @@ const BUDGETS = [
   { label: 'homepage HTML gzip', pattern: /^(id|en)\/index\.html$/, max: 25_000 },
   { label: 'any HTML gzip', pattern: /\.html$/, max: 40_000 },
   { label: 'stylesheet gzip', pattern: /\.css$/, max: 20_000 },
+  // Per-file JS ceiling: react-dom is 64.6 KB gzip today; a new chunk
+  // heavier than that is a deliberate decision, not an accident.
+  { label: 'JS chunk gzip', pattern: /\.js$/, max: 70_000 },
 ];
+
+// Per-page JS totals (sum of referenced _astro chunks, gzip): marketing
+// pages ship no React (~8 KB), island pages 78-88 KB. The homepage row
+// is what trips if React ever lands on it.
+const PAGE_JS_BUDGETS = [
+  { label: 'homepage JS gzip', pattern: /^(id|en)\/index\.html$/, max: 15_000 },
+  { label: 'any page JS gzip', pattern: /\.html$/, max: 95_000 },
+];
+
+/**
+ * Referenced _astro JS chunks per HTML page: rel -> [chunk rels].
+ * Pure so the self-test can grade it without a build on disk.
+ */
+export function pageJsRefs(htmlByRel) {
+  const out = {};
+  for (const [rel, html] of Object.entries(htmlByRel)) {
+    const refs = new Set();
+    for (const m of html.matchAll(/(?:src|href)="\/?(_astro\/[\w.-]+\.js)"/g)) refs.add(m[1]);
+    out[rel] = [...refs];
+  }
+  return out;
+}
+
+/** Page JS verdicts: one row per over-budget page/class pair. Pure. */
+export function evaluatePageJs(htmlByRel, gzipByRel, budgets) {
+  const violations = [];
+  for (const [rel, refs] of Object.entries(pageJsRefs(htmlByRel))) {
+    const gzip = refs.reduce((sum, ref) => sum + (gzipByRel[ref] ?? 0), 0);
+    for (const budget of budgets) {
+      if (!budget.pattern.test(rel)) continue;
+      if (gzip > budget.max) violations.push({ rel, gzip, budget: budget.label, max: budget.max });
+    }
+  }
+  return violations;
+}
 
 /**
  * The budget verdict for a set of built files: one row per over-budget pair.
@@ -64,6 +102,27 @@ function selfTest() {
     2,
   );
   want('a path no budget names is untouched', evaluate([{ rel: 'x.js', gzip: 999 }], budgets), []);
+  const pageBudgets = [
+    { label: 'home js', pattern: /^en\/index\.html$/, max: 15 },
+    { label: 'page js', pattern: /\.html$/, max: 95 },
+  ];
+  const html = {
+    'en/index.html': '<script src="/_astro/a.js"></script><link href="/_astro/a.js">',
+    'en/pricing/index.html': '<script src="/_astro/a.js"></script><script src="/_astro/b.js"></script>',
+  };
+  want('page JS refs dedupe per page', pageJsRefs(html)['en/index.html'], ['_astro/a.js']);
+  want(
+    'homepage JS over budget is named',
+    evaluatePageJs(html, { '_astro/a.js': 20, '_astro/b.js': 10 }, pageBudgets).map((v) => [v.rel, v.budget]),
+    [['en/index.html', 'home js']],
+  );
+  want(
+    'island page within page JS budget passes',
+    evaluatePageJs(html, { '_astro/a.js': 60, '_astro/b.js': 30 }, pageBudgets).filter(
+      (v) => v.rel.includes('pricing'),
+    ),
+    [],
+  );
   want('no violations exits 0', exitCodeFor([]), 0);
   want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
@@ -88,8 +147,15 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const entries = walk(DIST).map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
-  const violations = evaluate(entries, BUDGETS);
+  const files = walk(DIST);
+  const entries = files.map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
+  const gzipByRel = Object.fromEntries(entries.map((e) => [e.rel, e.gzip]));
+  const htmlByRel = Object.fromEntries(
+    files
+      .filter((path) => path.endsWith('.html'))
+      .map((path) => [relative(DIST, path), readFileSync(path, 'utf8')]),
+  );
+  const violations = [...evaluate(entries, BUDGETS), ...evaluatePageJs(htmlByRel, gzipByRel, PAGE_JS_BUDGETS)];
   for (const v of violations) {
     console.log(
       `  over budget: ${v.rel} ${(v.gzip / 1000).toFixed(1)} KB gzip > ${v.max / 1000} KB (${v.budget})`,

@@ -315,11 +315,14 @@ const login = getRelativeLocaleUrl(locale, 'login');
          h-11 w-11 matches ThemeToggle's and SearchTrigger's 44px boxes.
          SearchModal portals to
          document.body and returns null while closed, so the trigger's only
-         layout footprint is its button square. -->
+         layout footprint is its button square. client:visible (the header is
+         always in view) hydrates as soon as the trigger paints instead of
+         waiting for an idle callback, so the search shortcut is live
+         earlier; the download itself is unchanged. -->
     <div class="flex items-center gap-2.5">
       {
         searchDocs ? (
-          <SearchTrigger client:idle locale={locale} labels={searchLabels} docs={searchDocs} />
+          <SearchTrigger client:visible locale={locale} labels={searchLabels} docs={searchDocs} />
         ) : (
           <span class="h-11 w-11" aria-hidden="true" />
         )

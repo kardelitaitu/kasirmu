@@ -21,7 +21,9 @@ const formLabels = labelMap(locale, SUPPORT_LABELS);
     </div>
 
     <div class="mx-auto mt-10 max-w-2xl">
-      <ContactForm client:idle labels={formLabels} />
+      <!-- client:visible: see contact.astro — defer React until the form
+           approaches the viewport instead of paying it on idle. -->
+      <ContactForm client:visible labels={formLabels} />
       <p class="mt-4 text-center text-sm text-muted">
         {t(locale, 'support.emailLabel')}:{' '}
         <a href={`mailto:${email}`} class="footer-link relative text-link transition-colors duration-200 hover:text-primary-hover">

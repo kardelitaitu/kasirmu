@@ -43,7 +43,11 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
 
     <div class="mx-auto mt-10 max-w-2xl">
       <h2 class="mb-4 text-center text-xl font-bold">{t(locale, 'contact.formTitle')}</h2>
-      <ContactForm client:idle labels={formLabels} />
+      <!-- client:visible, not idle: the form sits below the hero, so React
+           (~70 KB gzip with the form chunk) downloads only when the form
+           approaches the viewport; on tall screens that is immediately,
+           which also hydrates sooner than an idle callback would. -->
+      <ContactForm client:visible labels={formLabels} />
     </div>
 
     <div class="mt-14">
