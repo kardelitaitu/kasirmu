@@ -97,10 +97,15 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 `scripts/verify/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
-deliberate `--emit-baseline` commit. Current ceiling: **41631 lines across 182 files**
-(`scripts/core-size-baseline.json`; re-measured live 2026-12-22 — `python3
-scripts/verify/verify-core-size.py` reports 41631 vs ceiling 41631, headroom 0, exit 0, split
-db 28350/28350 + non-db 13281/13281. QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
+deliberate `--emit-baseline` commit. Current ceiling: **42182 lines across 176 files**
+(`scripts/core-size-baseline.json`; 2026-12-25, zero headroom, split db 30323 +
+non-db 11859). Core-ceiling policy E: non-db raises only extraction-paired
+(topology → foundation and licence → kasirmu-license ratcheted it 13358 → 11859);
+db raises only with named attribution (30102 → 30323, +221 attributed in the
+baseline); ceiling is derived db + non-db. Shell/bridge ceilings live in
+`scripts/shell-size-baseline.json` (bridge 26714, desktop 8456, mobile 12281);
+a shell raise must pair with a bridge extraction. (Recurrence #6 of this page's
+own "prose ceiling has no gate" lesson — quote the baseline, not this number.) QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
 history (raised 2026-12-22 — 41603 → 41631, +28 attributable to round 20's CRDT writer
 (db/offline/crdt.rs +27, db/offline.rs +1); before that 41439 → 41603, +164 attributable to four
 0.0.43 bug fixes: db/tables.rs +97, db/roles.rs +41, db/kds_orders.rs +15,
@@ -198,9 +203,10 @@ Everything the firewall was built to enforce is now mechanical:
 | `namespace-governance` | No module source touches a foreign table without a declared dependency + grant marker (strict). |
 | `capability-parity` | Manifest `capabilities` match ownership + dependencies. |
 | `ownership-map-parity` | `ownership.rs` matches `modules/ownership.json`. |
-| `core-size-ratchet` | `crates/kasirmu-core` does not grow past its ceiling. |
+| `core-size-ratchet` | `crates/kasirmu-core` does not grow past its ceiling (policy E). |
+| `shell-size-ratchet` | Bridge/desktop/mobile command trees do not grow past `scripts/shell-size-baseline.json`; shell raises extraction-paired. |
 
-All four are `status: required` in `scripts/gates.json` and run from `scripts/check.sh`
+All five are `status: required` in `scripts/gates.json` and run from `scripts/check.sh`
 (checkers under `scripts/`); the static-gates CI job is `dev-ci.yml` / `static-gates`.
 
 ---

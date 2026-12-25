@@ -292,7 +292,7 @@ strict layering rule — the dependency edges below show the real order:
 
 | Tier | What belongs there |
 |---|---|
-| `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors. No I/O. |
+| `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors, topology validation + workspace types (moved from kasirmu-core 2026-12-25). No I/O. |
 | `platform/` | The application machinery: migrations and pool (`core`), module lifecycle (`kernel`), startup wiring (`startup`), offline sync (`sync`), the single-instance guard. |
 | `modules/` | The 14 business verticals. Each is a self-contained shell that registers with the kernel. |
 | `crates/` | Everything else that is a library: hardware, security, payments, Lua, reporting, the API surface, the command bridge. This tier spans the whole range — `kasirmu-crypto` is a leaf, `kasirmu-bridge` sits near the shells. |

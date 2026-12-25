@@ -64,7 +64,7 @@
    "path": "docs/architecture/codebase-map.md",
    "class": "generated",
    "title": "Codebase map — what each component is, and what it depends on",
-   "lines": 114,
+   "lines": 115,
    "headings": [
     "Codebase map — what each component is, and what it depends on",
     "The five tiers",
@@ -97,7 +97,7 @@
    "path": "docs/architecture/module-namespace-firewall.md",
    "class": "claims",
    "title": "Module namespace firewall — completion criteria",
-   "lines": 209,
+   "lines": 215,
    "headings": [
     "Module namespace firewall — completion criteria",
     "1. One table, one owner",
@@ -109,7 +109,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "keywords": "above baseline ceiling check core crates declared dependency fails file foreign four gates grant inventory json kasirmu kernel manifest map modules ownership path phase platform ratchet runs scripts size src stock stok verify write",
+   "keywords": "above baseline bridge ceiling check core crates declared dependency file foreign gates grant inventory json kasirmu kernel manifest map modules ownership path phase platform ratchet runs scripts shell size src stock stok verify write",
    "audited": "2026-10-19"
   },
   {
@@ -2200,7 +2200,7 @@
    "path": "docs/decisions/2026-10-24-adr67-core-size-ratchet-measurement.md",
    "class": "claims",
    "title": "ADR-67: The core-size ratchet",
-   "lines": 292,
+   "lines": 305,
    "headings": [
     "ADR-67: The core-size ratchet",
     "1. Context — what the ratchet was for, and whether that job is done",
@@ -2213,9 +2213,10 @@
     "6. Consequences",
     "7. What this ADR does NOT claim",
     "8. Implementation record — D2 shipped, and what measuring it changed",
-    "9. Re-verified 2026-12-08 (docs-auditor) — and what the ratchet has done since"
+    "9. Re-verified 2026-12-08 (docs-auditor) — and what the ratchet has done since",
+    "10. Implementation record (2026-12-25)"
    ],
-   "keywords": "against api baseline budget ceiling crate crates every file five four gate json kasirmu line lines makes modules movable non number path raise raises scripts src still store test toko topology total whole",
+   "keywords": "against baseline budget ceiling crate crates every file five foundation four gate json kasirmu line lines makes modules movable non number path raise raises scripts src still store test toko topology total whole",
    "audited": "2026-12-08"
   },
   {

@@ -2,13 +2,14 @@
 num: 67
 area: architecture
 title: "ADR-67: The core-size ratchet — what it can and cannot measure, and the ruling it needs"
-status: D2 Implemented (2026-10-24, 4054871f9) — the two-budget split is live and graded on both halves; D1 and D3 await an owner ruling
+status: D2 Implemented (2026-10-24); D3 executed 2026-12-25 (64f788535); D1 superseded by core-ceiling policy E (b6dfee7d8)
 ---
 
 # ADR-67: The core-size ratchet
 
-**Status:** D2 **implemented** 2026-10-24 (`4054871f9`) — see §8. D1 and D3 remain proposals
-awaiting an owner ruling; nothing in the code depends on them.
+**Status:** D2 **implemented** 2026-10-24 (`4054871f9`) — see §8. D3 **executed**
+2026-12-25 (`64f788535`, topology → foundation); D1 superseded by core-ceiling
+policy E (`b6dfee7d8`) — see §10.
 **Date:** 2026-10-24
 **Recorded against:** branch `0.0.41` at `3002ac2db`
 **Related:** Phase 3 P3.4 / plan section 11.1 (which introduced the ratchet), ADR-21 (modular scaffolding), ADR-61 / C26 (loyalty + inventory types moved to `foundation`), ADR-66 (centralized topology authoring), `docs/records/findings/2026-10-24-kasirmu-core-over-size-ceiling.md`.
@@ -289,3 +290,15 @@ topology_matrix` lane. The gate's own `--self-test` was not run either.
      NOT MEASURED: the byte-plant DRIFT behaviour §3.1 describes, the `topology_matrix` cargo lane,
      and the gate's `--self-test`. -->
 > last audited 08-12-26 by docs-auditor
+
+## 10. Implementation record (2026-12-25)
+
+D3 executed: topology + workspace_type moved to `foundation/` (`64f788535`,
+`315cd72c4`); licence verification extracted to new crate `kasirmu-license`.
+Non-db ceiling ratcheted 13358 → 11859 by those extractions; db ceiling 30323
+with named attribution; derived ceiling 42182 across 176 files
+(`scripts/core-size-baseline.json`). Policy E: non-db raises only
+extraction-paired, db raises only with named attribution. Shell/bridge ratchet
+landed beside it (`102fa8d76`, `scripts/shell-size-baseline.json`: bridge 26714,
+desktop 8456, mobile 12281; shell raises extraction-paired). §9's dated text
+above is retained as record; its "D3 was not executed" no longer holds.

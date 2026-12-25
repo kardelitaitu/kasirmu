@@ -432,6 +432,7 @@ kasir.mu/
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (legacy-psk-v1 + noise-psk-v1)
 │   ├─ kasirmu-local-api/   Loopback REST API server for the register (embeds the kasirmu-api router on 127.0.0.1)
+│   ├─ kasirmu-license/     Licence verification/CRL/server-origin (extracted from core 2026-12-25; core re-exports, `license_cache` SQLite half stays in core)
 │   ├─ kasirmu-logging/     Structured logging setup
 │   ├─ kasirmu-lua/         Lua scripting integration
 │   ├─ kasirmu-media/       Media/image handling
@@ -441,7 +442,7 @@ kasir.mu/
 │   ├─ qris-core/           QRIS (EMVCo MPM) payload parse/build/decode/render for Indonesia
 │   ├─ kasirmu-reporting/   Report generation (CSV export, menu engineering, margins)
 │   ├─ kasirmu-security/    Auth, hashing, encryption
-│   └─ kasirmu-test-support/ Shared test fixtures/helpers (the 18th crate — the `name` field, `crates/kasirmu-test-support/Cargo.toml:2`; absent from this tree until the 2026-12-08 pass, which is why this list read 17 while the package count below read 18)
+│   └─ kasirmu-test-support/ Shared test fixtures/helpers
 │
 ├─ foundation/src/    Reusable zero-business-logic code
 │   ├─ contracts.rs    Core traits (Module, Service, EventHandler, DomainEvent)
@@ -462,6 +463,8 @@ kasir.mu/
 │   ├─ sku.rs          SKU value object
 │   ├─ tax.rs          Tax value objects
 │   ├─ terminal.rs     Terminal value objects
+│   ├─ topology.rs     Topology graph semantic validation + vendored topologySemantics.json (moved from core 2026-12-25)
+│   ├─ workspace_type.rs Workspace type keys
 │   └─ validation.rs   Validation utilities
 │
 ├─ ui/                Frontend (React/TypeScript)
@@ -486,7 +489,7 @@ kasir.mu/
 │
 ├─ ARCHITECTURE.md    This file
 ├─ AGENTS.md           AI agent configuration
-└─ Cargo.toml          Workspace definition — 41 packages resolve from the glob members (18 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, and 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`) — the counts move whenever a crate lands, which is why the command, not the number, is the contract
+└─ Cargo.toml          Workspace definition — 42 packages resolve from the glob members (19 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), and 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`) — the counts move whenever a crate lands, which is why the command, not the number, is the contract
 ```
 
 ---
@@ -665,7 +668,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 > Win32 mutex is FFI by definition. It is now in both places, and every component's
 > own README is reachable from
 > [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md). The
-> module list (14) and the workspace count (41 packages: 18 crates, 14 modules,
+> module list (14) and the workspace count (42 packages: 19 crates, 14 modules,
 > 5 platform dirs, `foundation`, 3 apps) were re-derived this pass and are correct.
 
 ### modules/ (Business Modules)

@@ -33,7 +33,7 @@ Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (1 majo
 
 Domain models, SQLite persistence, and migrations for kasir.mu. Every other crate builds on types defined here.
 
-## Public modules (73 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-12-09)
+## Public modules (69 — `grep -c '^pub mod ' crates/kasirmu-core/src/lib.rs`, measured 2026-12-09)
 
 | Module | Key types |
 |--------|-----------|
