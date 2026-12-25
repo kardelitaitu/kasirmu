@@ -787,7 +787,15 @@ pub fn should_poll_crl(
         Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
             Ok(dt) => {
                 let age = now.signed_duration_since(dt.with_timezone(&chrono::Utc));
-                age.num_seconds() >= ttl_secs
+                // Due when older than the TTL — and when further in
+                // the FUTURE than the TTL. A small negative age is
+                // clock skew on a just-written stamp; a large one
+                // means the stamp was written by a clock set ahead
+                // (since corrected, or a future-dated backup), and
+                // waiting for wall-clock to catch up would freeze
+                // revocation checks for the whole skew. Polling
+                // restamps with the corrected clock.
+                age.num_seconds() >= ttl_secs || age.num_seconds() < -ttl_secs
             }
             Err(_) => true,
         },

@@ -129,13 +129,33 @@ fn a_stamp_older_than_the_ttl_polls() {
 }
 
 #[test]
-fn a_stamp_in_the_future_skips_the_poll() {
-    // Clock skew on a restored backup: the age is NEGATIVE, which is below
-    // every TTL, so the daemon must not treat it as due (that would poll every
-    // tick until wall-clock time caught up).
+fn a_stamp_slightly_in_the_future_skips_the_poll() {
+    // Small clock skew: the age is NEGATIVE but within the TTL, so the
+    // stamp is plausibly a just-written check from a clock moments
+    // ahead; treating it as due would poll every tick until wall-clock
+    // time caught up.
     let now = at(1_000_000);
-    let checked = at(1_000_000 + 3_600);
+    let checked = at(1_000_000 + 60);
     assert!(!should_poll_crl(Some(&checked.to_rfc3339()), now, TTL));
+}
+
+#[test]
+fn a_stamp_far_in_the_future_polls_rather_than_freezing_revocation() {
+    // A stamp further ahead than the TTL cannot be ordinary skew: the
+    // clock was set ahead when it was written (or a backup came from a
+    // future-dated device) and has since been corrected. Skipping
+    // until wall-clock catches up would freeze revocation checks for
+    // the whole skew — a year-ahead stamp blinds the terminal to a
+    // revoked device for a year. Poll instead: a successful poll
+    // restamps with the corrected clock and the freeze ends.
+    let now = at(1_000_000);
+    for ahead in [TTL + 1, 3_600, 365 * 24 * 3_600] {
+        let checked = at(1_000_000 + ahead);
+        assert!(
+            should_poll_crl(Some(&checked.to_rfc3339()), now, TTL),
+            "stamp {ahead}s in the future must not suppress polling"
+        );
+    }
 }
 
 #[test]
