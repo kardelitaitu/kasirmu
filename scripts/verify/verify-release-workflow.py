@@ -113,9 +113,10 @@ _UPDATER_ARCHIVE_RE = re.compile(
     r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
     r"|release-assets/\*\.app\.tar\.gz"
     r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)"
-    # The CLI release archive is the second legitimate `.tar.gz`: Phase 4 of
-    # plan-cli-production-readiness ships `kasir-<version>-<target>.tar.gz`
-    # plus its sidecar SHA-256. Only the build/package spellings this workflow
+    # The internal CLI archive is the second legitimate `.tar.gz`:
+    # cli-package builds `kasir-<version>-<target>.tar.gz` plus its sidecar
+    # SHA-256 as an internal workflow artifact (ADR-79 D-CLI: never a
+    # published release asset). Only the build/package spellings this workflow
     # emits are exempt (the inventory names each target, e.g.
     # `kasir-*-linux-x86_64.tar.gz`); any other `.tar` still fails the rule.
     r"|\$NAME\.tar\.gz"

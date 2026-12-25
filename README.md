@@ -39,8 +39,8 @@
 |---|---|
 | **What it is** | Offline-first point-of-sale for retail, cafés, restaurants, and multi-location chains |
 | **Server infrastructure cost** | **Under 1% of gross revenue** (vs. 10%–30% for conventional cloud POS / inventory SaaS) |
-| **Supported platforms** | **Windows 10/11 (Production-ready)**; Android tablet APK & Linux (In active development) |
-| **Merchant hardware CapEx** | **$0** — Bring Your Own Device (BYOD); runs on existing Windows PCs & laptops (Android in dev) |
+| **Supported platforms** | Pilot: **Windows 10/11 (production-ready)**, **macOS** (signed+notarized) and **Android tablet** (signed APK, sideload/closed track) — ADR-79 D-PLATFORM. Linux is built/published for developers/operators, not pilot-promised; iOS/iPad out for beta |
+| **Merchant hardware CapEx** | **$0** — Bring Your Own Device (BYOD); runs on existing Windows PCs, Macs and Android tablets |
 | **Monetization model** | Flat-rate SaaS (Free forever, $4.99 Plus, $9.99 Pro, $39.99 Premium); capacity-gated, zero feature hostage-taking |
 | **Sales commission** | **0%** — we never charge a transaction fee or a cut of merchant turnover |
 | **Payment integrations** | Static and dynamic QRIS on every plan (including Free); Midtrans e-wallet/cards from Plus (WIP, not yet enforced); Stripe cards from Pro (WIP) |
@@ -331,7 +331,7 @@ The kasir.mu platform is architected around a structured 20-phase master roadmap
 ### Transparent gap disclosure (v0.0.43 current state)
 
 We believe in radical transparency:
-- **Platform readiness (Windows-only production today):** As of today, the **Windows 10/11 desktop application is the only working production-ready build**. The Android tablet APK (`apps/mobile-tauri`) and Linux builds are in active development (application shell and UI are scaffolded, with physical device testing and hardware binding currently in progress).
+- **Platform readiness (ADR-79 D-PLATFORM):** **Windows 10/11 is the production-ready build.** macOS (universal, signed+notarized) and the Android tablet APK (signed, sideload/closed track) are **pilot platforms** — promised to the pilot cohort behind their signing gates, not yet production-proven at scale. Linux builds are published for developers/operators with **no pilot or merchant-support promise**. iOS/iPad is out for beta. The `kasir` CLI is internal-only and is not a published download.
 - **No full accounting ledger yet (Phase 8):** The system provides revenue, COGS, gross-profit, shift cash tracking, and purchase order history. A full general ledger (chart of accounts, journal entries) is currently scheduled for Phase 8.
 - **Scaffolded vertical stubs:** Purchasing history is live, but four domain modules (`purchasing`, `promotions`, `giftcards`, `kitchen`) are currently structured as frontend or core-delegated modules rather than standalone domain services (the KDS screen in `ui/src/features/kds/` is frontend-only today).
 - **Deferred features:** Custom cloud report builder and voice checkout remain intentionally deferred.
@@ -343,7 +343,7 @@ We believe in radical transparency:
 ### Prerequisites
 - [Rust](https://rustup.rs/) (1.88+ — `rust-version = "1.88"` in `Cargo.toml`)
 - [Node.js](https://nodejs.org/) (22+ LTS; local `.nvmrc` and live CI workflows select **26**)
-- OS: **Windows 10/11 (Primary production platform)**; macOS or Linux for development
+- OS: **Windows 10/11 (primary production platform)**; macOS (pilot platform) or Linux (developer/operator) also build
 
 ### 4-step setup
 

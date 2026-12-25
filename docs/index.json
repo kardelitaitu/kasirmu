@@ -2506,7 +2506,7 @@
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
    "class": "claims",
    "title": "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
-   "lines": 159,
+   "lines": 209,
    "headings": [
     "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
     "1. Context",
@@ -2517,9 +2517,12 @@
     "G7 - Platform matrix for beta and pilot",
     "G8 - Plugin signing",
     "ARCH-01 - drain implementation rulings (extends ADR-69)",
-    "3. Consequences"
+    "3. Consequences",
+    "4. Clarifying decisions (2026-12-25, delegated by owner)",
+    "D-CLI - G7.4 stands; cli-package becomes internal-only",
+    "D-PLATFORM - pilot platform matrix, canonical"
    ],
-   "keywords": "android any artifact build cli cloud cutover dev entry incremental installs ios key lands manual merchant migration mode option owner post question record rejected release required restore schema signed slice unsigned update"
+   "keywords": "android any artifact build built cloud cutover desktop entry installs ios key lands macos merchant migration operator option post promised published recovery rejected release restore schema signed slice support unsigned update workflow"
   },
   {
    "path": "docs/decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md",
@@ -2632,7 +2635,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev events every exchange full images install inventory json kasirmu lib limit list live memos never openapi panel pengguna penjualan permission plan pos post preset primary products pull push rates reference register reports returns revision router row sales scope scripts secret served settings src status stok store sync table tablet tauri tenant toko topology users valid",
+   "keywords": "against any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev events every exchange full images install internal inventory json kasirmu lib limit list live memos never openapi panel penjualan permission plan pos post preset primary products pull push rates reference register reports returns revision router row sales scope scripts secret served settings src status stok store sync table tablet tauri tenant toko topology valid",
    "audited": "2026-12-09"
   },
   {
@@ -3135,7 +3138,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier click complete conf dev file github ios json kasir keystore main mobile msi name never policy pos production push retired runs tablet tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore main mobile msi name never output pos push retired runs tablet tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3884,7 +3887,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker citations claims cli clippy comment copy coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs nextest nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker citations claims cli clippy comment copy coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration nextest nightly nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {

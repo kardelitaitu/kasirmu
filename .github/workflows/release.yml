@@ -710,13 +710,15 @@ jobs:
           retention-days: 30
 
   # ── RELEASE-04/06/08/09: assemble signed manifest, attest, publish ──
-  # ── Phase 4: a downloadable `kasir` for the three desktop hosts ─────
+  # ── Internal `kasir` recovery build (ADR-79 G7.4 + D-CLI) ───────────
   #
-  # The CLI is the recovery tool an operator reaches for when the GUI will
-  # not start, so it cannot only exist inside the app bundles. Each target
-  # gets one archive plus a sidecar SHA-256; release-publish folds them into
-  # the same release and into SHA256SUMS.txt. Unsigned (D4 shipped unsigned
-  # plus checksum); the archive is the trust boundary, not a code signature.
+  # The CLI is internal-only for beta: no archive is attached to the
+  # published release or promised to merchants. This job still packages
+  # the three targets because support needs a recovery binary when a GUI
+  # will not start, but the output is an `internal-cli-*` workflow
+  # artifact (collaborator-visible, 30-day retention) that
+  # release-publish neither needs nor downloads; its inventory gate fails
+  # if a `kasir-*` archive ever reaches the release assets.
   cli-package:
     name: CLI Package (${{ matrix.target }})
     needs: release-validate
@@ -821,10 +823,11 @@ jobs:
           ls -la "$ARCHIVE" "$ARCHIVE.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Prefixed `desktop-` so the publish job's existing download pattern
-          # (which must exclude the unsigned windows candidate) picks the CLI
-          # archives up in the same pass; the files inside are named `kasir-*`.
-          name: desktop-cli-${{ matrix.target }}
+          # Deliberately NOT `desktop-*`: release-publish downloads that
+          # pattern, and D-CLI forbids CLI archives in the published
+          # release. Internal artifact only.
+          name: internal-cli-${{ matrix.target }}
+          retention-days: 30
           path: |
             kasir-*.${{ matrix.archive }}
             kasir-*.${{ matrix.archive }}.sha256
@@ -1024,11 +1027,6 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           find artifacts -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.exe' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
-          # The CLI archives are the same class of operator asset as the
-          # installers above; their sidecars are attached only after
-          # SHA256SUMS.txt is generated, so the manifest hashes binaries, not
-          # checksum files.
-          find artifacts -type f \( -name 'kasir-*.tar.gz' -o -name 'kasir-*.zip' \) -exec cp {} release-assets/ \;
           # The macOS updater PAYLOAD is not a convenience copy: it is the file the
           # client downloads and installs, and the manifest's only macOS URL points
           # at it. Omitting it publishes a manifest that 404s on every Mac, which is
@@ -1047,7 +1045,6 @@ jobs:
           # `curl -fsSL .../releases/latest/download/install.sh | bash`.
           cp ops/install/install.sh ops/install/uninstall.sh release-assets/
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
-          find artifacts -type f -name 'kasir-*.sha256' -exec cp {} release-assets/ \;
           echo "Release asset inventory:"
           ls -la release-assets/
 
@@ -1077,14 +1074,12 @@ jobs:
             echo "::error::no macOS updater payload in release assets — the manifest's darwin URLs would 404"
             exit 1
           fi
-          # The CLI is a first-class release artifact (Phase 4): one archive per
-          # supported target, each with its own checksum. A `cli-package` leg
-          # that uploads nothing is an error there, but a download-pattern or
-          # staging regression would otherwise publish a release with no `kasir`.
-          cli_archives=$(find release-assets -maxdepth 1 -type f \( -name 'kasir-*-linux-x86_64.tar.gz' -o -name 'kasir-*-macos-universal.tar.gz' -o -name 'kasir-*-windows-x86_64.zip' \) | wc -l)
-          cli_checksums=$(find release-assets -maxdepth 1 -type f -name 'kasir-*.sha256' | wc -l)
-          if [ "$cli_archives" -ne 3 ] || [ "$cli_checksums" -ne 3 ]; then
-            echo "::error::expected 3 CLI archives + 3 checksums, found $cli_archives + $cli_checksums"
+          # ADR-79 G7.4 + D-CLI: the CLI is internal-only for beta. No
+          # `kasir-*` archive or checksum may reach the published release;
+          # a staging regression that copies one in fails here.
+          cli_assets=$(find release-assets -maxdepth 1 -type f -name 'kasir-*' | wc -l)
+          if [ "$cli_assets" -ne 0 ]; then
+            echo "::error::CLI asset(s) in release assets ($cli_assets) - D-CLI forbids publishing the internal CLI"
             exit 1
           fi
           echo "Release inventory OK: $(ls release-assets | wc -l) asset(s)"
@@ -1108,9 +1103,8 @@ jobs:
       # job finishes, so android.yml runs its own attestation step over both
       # files (scripts/verify/verify-release-workflow.py grades that coverage too).
       # Leaving any class out ships a file that can be swapped without breaking
-      # provenance for the rest. The CLI archives and their checksums are in the
-      # same release and are attested here too; the checksum files themselves
-      # are covered by the attested SHA256SUMS.txt.
+      # provenance for the rest. CLI archives are not release assets at all
+      # (ADR-79 D-CLI), so nothing CLI-shaped is attested here.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1128,8 +1122,6 @@ jobs:
             release-assets/uninstall.ps1
             release-assets/install.sh
             release-assets/uninstall.sh
-            release-assets/kasir-*.tar.gz
-            release-assets/kasir-*.zip
 
       # RELEASE-08/09: verify the release contains the required assets, then
       # flip draft → published. Runs after attestation so the asset list is final.
@@ -1144,10 +1136,9 @@ jobs:
           for required in latest.json beta.json SHA256SUMS.txt install.ps1 uninstall.ps1 install.sh uninstall.sh; do
             grep -qx "$required" /tmp/attached.txt || { echo "::error::release asset missing after upload: $required"; exit 1; }
           done
-          attached_cli=$(grep -Ec '^kasir-.*\.(tar\.gz|zip)$' /tmp/attached.txt || true)
-          attached_cli_sums=$(grep -Ec '^kasir-.*\.sha256$' /tmp/attached.txt || true)
-          if [ "$attached_cli" -ne 3 ] || [ "$attached_cli_sums" -ne 3 ]; then
-            echo "::error::release carries $attached_cli CLI archive(s) and $attached_cli_sums checksum(s), expected 3 + 3"
+          attached_cli=$(grep -Ec '^kasir-' /tmp/attached.txt || true)
+          if [ "$attached_cli" -ne 0 ]; then
+            echo "::error::release carries $attached_cli CLI asset(s) - ADR-79 D-CLI forbids publishing the internal CLI"
             exit 1
           fi
 

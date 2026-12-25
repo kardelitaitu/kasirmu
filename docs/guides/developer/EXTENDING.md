@@ -493,7 +493,7 @@ details: [crates/kasirmu-lua/README.md](../../../crates/kasirmu-lua/README.md).
 
 ## 9. `kasir` CLI (local batch scripting)
 
-> **Internal-only for beta (ADR-79 G7.4).** The CLI is not promised externally; this section documents the internal/operator tool. (A `cli-package` release job exists — tension with G7.4 flagged in ci-pipeline.md, owner decision pending.)
+> **Internal-only for beta (ADR-79 G7.4 + D-CLI).** The CLI is not promised externally and no archive is published; the `cli-package` job produces internal workflow artifacts for support/recovery only. This section documents the internal/operator tool.
 
 
 Migrations, backup/restore, CSV export, encrypted `.kasirpkg` export/import,

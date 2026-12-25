@@ -156,3 +156,53 @@ by this ADR**, and each ruling names the timing that makes it blocking.
 - Each ruling is implemented by its own slice with its own tests; this ADR
   closes the decision, not the work. Findings tied to these gates stay open
   until their slice lands and is proven.
+
+## 4. Clarifying decisions (2026-12-25, delegated by owner)
+
+Adikara delegated two tensions the documentation audit flagged against this
+ADR ("you decide it", 2026-12-25). Decided here, correction-forward; the
+rulings above stand as written.
+
+### D-CLI - G7.4 stands; `cli-package` becomes internal-only
+
+G7.4 rejected shipping an unsigned CLI artifact with checksums (option B)
+for the beta. The `cli-package` job that landed afterwards did exactly
+that: unsigned `kasir` archives attached to the published release, with the
+publish inventory hard-requiring 3 archives + 3 checksums. That is
+reversed. **No CLI archive is attached to a published release, listed in
+release notes, or promised to merchants.** The job is retained only as an
+internal recovery-tool build: it uploads `internal-cli-*` workflow
+artifacts (collaborator-visible, 30-day retention) so support can reach a
+`kasir` binary when a GUI will not start, without a merchant-facing
+download. `release-publish` neither needs it nor downloads it, and its
+inventory/attached-asset gates now fail if any `kasir-*` archive reaches
+the release - the absence is enforced, not conventional. Rationale: an
+unsigned binary on the public release page is a merchant promise and a
+trust-boundary downgrade beside signed installers, for a tool whose
+contract (exit codes, JSON lanes) is still hardening; internal availability
+preserves the recovery value at none of that risk. Revisit only when the
+CLI is promised externally, with signing (G7.4 option C) decided then.
+
+### D-PLATFORM - pilot platform matrix, canonical
+
+Built, published, supported and pilot-promised are four different verbs;
+docs must not conflate them. Canonical matrix for beta/pilot:
+
+| Platform | Built | Published | Pilot-promised | Notes |
+|---|---|---|---|---|
+| Windows 10/11 desktop | yes | signed installer + updater | **yes** | production-ready; signing is a pilot-entry gate (G7.2) |
+| macOS desktop (universal) | yes | signed+notarized installer + updater | **yes** | pilot platform, not "coming soon"; notarization gate G7.2 |
+| Android tablet | yes | signed APK, sideload or closed track | **yes** | G7.3; not Play Store, not phone-first |
+| Linux desktop | yes | AppImage/.deb + updater keys | **no** | developer/operator platform; published for operators, no pilot installs, no merchant support promise |
+| iOS/iPad | no | no | **no** | out for beta (G7.1) |
+| `kasir` CLI | yes | **no** (internal workflow artifact only) | **no** | D-CLI above |
+
+Rationale: G7.2/G7.3 already named Windows, macOS and Android as the
+signed pilot shape; the "coming soon"/omitted/development labels for macOS
+and Android contradicted the signing gates built for them. Linux was never
+ruled in or out; it stays built and published because operators and
+developers use it and the updater/inventory machinery already carries it,
+but it is not promised to pilot merchants - no signing gate, no hardware
+validation claim, no support commitment. Any doc or website line implying
+Linux or iOS pilot support, or macOS/Android absence, is drift against
+this table.

@@ -59,24 +59,19 @@ exactly one JSON document under `--format json`; their prose moves to stderr.
 `--output`. The JSON key sets are frozen by `tests/cli_black_box.rs`; a change is a
 CLI contract change.
 
-## Installing a release build
+## Installing (internal tool)
 
-Releases attach `kasir-<version>-<target>.tar.gz` (`.zip` on Windows) plus a
-per-asset `.sha256` and a `SHA256SUMS.txt` covering every binary asset. The
-builds are **unsigned** — the checksum is the trust boundary, not a code
-signature (D4 in the CLI production-readiness plan). The Linux archive is built
-on Ubuntu 22.04, so it needs glibc 2.35 or newer; macOS is a universal binary
-(Apple Silicon + Intel), Windows is x86-64.
-
-```bash
-VERSION=0.0.43
-TARGET=linux-x86_64            # or macos-universal, windows-x86_64
-curl -LO "https://github.com/<owner>/<repo>/releases/download/v$VERSION/kasir-$VERSION-$TARGET.tar.gz"{,.sha256}
-sha256sum -c "kasir-$VERSION-$TARGET.tar.gz.sha256"
-tar xzf "kasir-$VERSION-$TARGET.tar.gz"
-install -m 755 kasir ~/.local/bin/kasir
-kasir --version               # kasir 0.0.43
-```
+The CLI is **internal-only for beta** (ADR-79 G7.4 + D-CLI): no `kasir`
+archive is attached to a published release and none is promised to
+merchants. Support/recovery builds are the `internal-cli-<target>`
+workflow artifacts of the `cli-package` job in `release.yml`
+(collaborator-visible, 30-day retention): download the artifact for the
+target (`linux-x86_64` tar.gz, `macos-universal` tar.gz,
+`windows-x86_64` zip), verify its `.sha256` sidecar, extract, and run.
+The builds are **unsigned** — internal distribution plus checksum is the
+trust boundary, which is exactly why they are not published. The Linux
+archive is built on Ubuntu 22.04, so it needs glibc 2.35 or newer; macOS
+is a universal binary (Apple Silicon + Intel), Windows is x86-64.
 
 `cargo install --path crates/kasirmu-cli --locked` builds from a checkout; it
 needs `sccache` on PATH because the workspace sets it as the rustc wrapper.

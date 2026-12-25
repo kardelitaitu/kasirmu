@@ -94,7 +94,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
 - **Desktop Release Automated Build — LIVE**: `.github/workflows/release.yml` runs on a `v*` tag
   push and compiles the Tauri desktop installers (Linux, Windows MSI, macOS), signs the updater
   manifests, attests provenance and publishes the GitHub Release. Its jobs are `release-validate`,
-  `release-build`, `cli-package` and `release-publish` (the `cli-package` job's unsigned `kasir` archives sit in tension with ADR-79 G7.4; see `docs/operations/ci-pipeline.md`). It was restored desktop-only by `3b10ea3a2` on 2026-09-04
+  `release-build`, `cli-package` and `release-publish` (`cli-package` output is an internal workflow artifact only — ADR-79 D-CLI forbids CLI archives in the published release; see `docs/operations/ci-pipeline.md`). It was restored desktop-only by `3b10ea3a2` on 2026-09-04
   after `23c963303` had retired it; mobile was never part of the restoration — the file's own header
   names `android.yml.bak` as never part of this file (`.github/workflows/release.yml:24`).
 - **Android Automated Build — RESTORED 2026-09-22.** `.github/workflows/android.yml#android-build`

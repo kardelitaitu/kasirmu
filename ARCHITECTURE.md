@@ -22,7 +22,7 @@ codebase from a flat monolith to the modular architecture described below.
 - **Offline First** — POS works without internet. Cloud is optional, sync is eventual.
 - **Modular** — Every feature is a self-contained module with its own backend + frontend.
 - **Rust First** — Core business logic, database, and API are all Rust.
-- **Multi-Platform** — Windows, Linux, Android Tablet. iOS/iPad is out for beta (ADR-79): no build, TestFlight track or support promise.
+- **Multi-Platform** — Pilot-promised: Windows, macOS, Android tablet (signed; ADR-79 G7.2/G7.3). Linux is built/published for developers/operators with no pilot promise. iOS/iPad is out for beta (ADR-79 G7.1): no build, TestFlight track or support promise. Canonical matrix: ADR-79 D-PLATFORM.
 - **Feature Toggle System** — Modules are enabled/disabled at runtime.
 - **Multi-Store Ready** — Architecture supports single store, multi-store, and franchise.
 - **Sync Ready** — Offline-first with eventual consistency.
@@ -116,7 +116,7 @@ kasir.mu/
 │
 ├─ apps/              Deployable applications
 │   ├─ cloud-server/    Cloud HTTP API (axum, for hosted tenants)
-│   ├─ desktop-tauri/   Windows + Linux (keyboard/mouse, Tauri v2)
+│   ├─ desktop-tauri/   Windows + macOS + Linux (keyboard/mouse, Tauri v2; Linux not pilot-promised)
 │   ├─ license-server/  License activation & validation (Go)
 │   ├─ mobile-tauri/    Android tablet (touch, Tauri v2; iOS out for beta, ADR-79)
 │   └─ unified/         Containerized all-in-one deployment (Caddy + supervisord)
@@ -394,7 +394,7 @@ kasir.mu/
 │   │       ├─ main.rs
 │   │       └─ state.rs
 │   ├─ license-server/  License activation & validation (Go)
-│   ├─ mobile-tauri/   Android + iPad (touch-optimized shell)
+│   ├─ mobile-tauri/   Android tablet (touch-optimized shell; iOS/iPad out for beta, ADR-79)
 │   │   └─ src/
 │   │       ├─ commands/  (shared with desktop-tauri)
 │   │       └─ same structure
@@ -427,7 +427,7 @@ kasir.mu/
 │   ├─ kasirmu-core/        Database migrations, domain types, Store, sync_client, events
 │   ├─ kasirmu-api/         HTTP API server (axum) — now injects config via AppState
 │   ├─ kasirmu-bridge/      Headless command middleware (BridgeCtx, BridgeError) shared by the desktop and tablet IPC shims
-│   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4: not promised externally; see ci-pipeline cli-package tension) for data import/export and maintenance
+│   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4 + D-CLI: not published, internal workflow artifact only) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (legacy-psk-v1 + noise-psk-v1)

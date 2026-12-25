@@ -48,7 +48,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 [ Step 1: Device Link ] ──→ [ Step 2: Store Profile ] ──→ [ Step 3: Tax Preset ] ──→ [ Step 4: Hardware Check ] ──→ [ Step 5: First Sale ]
 ```
 
-**Install (ADR-79):** Desktop = signed Windows/macOS build (signing is a pilot-entry gate, G7.2). Android tablet = signed APK via sideload or closed track (G7.3) — not Play Store. No iOS/iPad build exists for the pilot (G7.1); do not promise one.
+**Install (ADR-79 D-PLATFORM, canonical):** Pilot-promised platforms are Windows 10/11 desktop (production-ready), macOS desktop (signed+notarized; signing is a pilot-entry gate, G7.2) and Android tablet (signed APK via sideload or closed track, G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
 
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).
