@@ -198,3 +198,454 @@ async fn timeout_wrapping_slow_terminal_operation() {
     let err = resilient.sale(idr(10000), None).await.unwrap_err();
     assert!(matches!(err, HalError::Timeout(50)));
 }
+
+// ── Fake terminal: scripted outcomes for every operation ─────────────
+// The loopback simulator only produces a few error shapes; the breaker
+// classification table and the concurrent-completion races need a fake
+// that can return any HalError from any of the nine operations, and
+// hold a call open on a gate while other calls complete around it.
+
+use std::collections::VecDeque;
+use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use tokio::sync::Notify;
+
+use crate::traits::edc::{EdcPaymentResult, EdcSettlementResult, TerminalStatus};
+use crate::types::DeviceInfo;
+
+enum FakeOutcome {
+    Ok,
+    Err(HalError),
+    /// Block until the gate is notified, then succeed.
+    GatedOk(Arc<Notify>),
+    /// Block until the gate is notified, then fail.
+    GatedErr(Arc<Notify>, HalError),
+    SlowOk(Duration),
+}
+
+struct FakeTerminal {
+    outcomes: StdMutex<VecDeque<FakeOutcome>>,
+    calls: AtomicUsize,
+}
+
+impl FakeTerminal {
+    fn new(outcomes: Vec<FakeOutcome>) -> Arc<Self> {
+        Arc::new(Self {
+            outcomes: StdMutex::new(outcomes.into()),
+            calls: AtomicUsize::new(0),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    async fn next(&self) -> Result<(), HalError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let outcome = self
+            .outcomes
+            .lock()
+            .expect("fake outcomes")
+            .pop_front()
+            .unwrap_or(FakeOutcome::Ok);
+        match outcome {
+            FakeOutcome::Ok => Ok(()),
+            FakeOutcome::Err(e) => Err(e),
+            FakeOutcome::GatedOk(gate) => {
+                gate.notified().await;
+                Ok(())
+            }
+            FakeOutcome::GatedErr(gate, e) => {
+                gate.notified().await;
+                Err(e)
+            }
+            FakeOutcome::SlowOk(delay) => {
+                tokio::time::sleep(delay).await;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn fake_payment() -> EdcPaymentResult {
+    EdcPaymentResult {
+        success: true,
+        transaction_id: Some("FAKE-1".into()),
+        auth_code: Some("AUTH".into()),
+        card_scheme: None,
+        card_last4: None,
+        message: "approved".into(),
+    }
+}
+
+#[async_trait]
+impl EdcTerminal for FakeTerminal {
+    async fn status(&self) -> Result<TerminalStatus, HalError> {
+        self.next().await?;
+        Ok(TerminalStatus::Ready)
+    }
+    async fn authorize(
+        &self,
+        _amount: Money,
+        _reference: Option<&str>,
+    ) -> Result<String, HalError> {
+        self.next().await?;
+        Ok("FAKE-1".into())
+    }
+    async fn capture(&self, _transaction_id: &str) -> Result<EdcPaymentResult, HalError> {
+        self.next().await?;
+        Ok(fake_payment())
+    }
+    async fn sale(
+        &self,
+        _amount: Money,
+        _reference: Option<&str>,
+    ) -> Result<EdcPaymentResult, HalError> {
+        self.next().await?;
+        Ok(fake_payment())
+    }
+    async fn refund(
+        &self,
+        _transaction_id: &str,
+        _amount: Option<Money>,
+    ) -> Result<EdcPaymentResult, HalError> {
+        self.next().await?;
+        Ok(fake_payment())
+    }
+    async fn void(&self, _transaction_id: &str) -> Result<EdcPaymentResult, HalError> {
+        self.next().await?;
+        Ok(fake_payment())
+    }
+    async fn settle(&self) -> Result<EdcSettlementResult, HalError> {
+        self.next().await?;
+        Ok(EdcSettlementResult {
+            success: true,
+            batch_number: Some("B1".into()),
+            transaction_count: 1,
+            total_amount: None,
+            message: "settled".into(),
+        })
+    }
+    async fn inquiry(&self, _invoice: &str) -> Result<EdcPaymentResult, HalError> {
+        self.next().await?;
+        Ok(fake_payment())
+    }
+    async fn print_receipt(&self, _transaction_id: &str) -> Result<Vec<u8>, HalError> {
+        self.next().await?;
+        Ok(b"receipt".to_vec())
+    }
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo::new("Fake", "EDC", "SN-FAKE")
+    }
+}
+
+const OP_NAMES: [&str; 9] = [
+    "status",
+    "authorize",
+    "capture",
+    "sale",
+    "refund",
+    "void",
+    "settle",
+    "inquiry",
+    "print_receipt",
+];
+
+async fn run_op(resilient: &ResilientEdcTerminal, op: usize) -> Result<(), HalError> {
+    match op {
+        0 => resilient.status().await.map(|_| ()),
+        1 => resilient.authorize(idr(1000), None).await.map(|_| ()),
+        2 => resilient.capture("FAKE-1").await.map(|_| ()),
+        3 => resilient.sale(idr(1000), None).await.map(|_| ()),
+        4 => resilient.refund("FAKE-1", None).await.map(|_| ()),
+        5 => resilient.void("FAKE-1").await.map(|_| ()),
+        6 => resilient.settle().await.map(|_| ()),
+        7 => resilient.inquiry("INV-1").await.map(|_| ()),
+        _ => resilient.print_receipt("FAKE-1").await.map(|_| ()),
+    }
+}
+
+async fn wait_for_calls(fake: &FakeTerminal, expected: usize) {
+    for _ in 0..1000 {
+        if fake.calls() >= expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("fake terminal never reached {expected} calls");
+}
+
+#[tokio::test]
+async fn resilient_all_nine_ops_pass_through_on_success() {
+    let fake = FakeTerminal::new(vec![]);
+    let resilient = ResilientEdcTerminal::with_config(fake.clone(), fast_config(3, 1000, 5000));
+    for op in 0..9 {
+        run_op(&resilient, op)
+            .await
+            .unwrap_or_else(|e| panic!("{} must pass through, got {e:?}", OP_NAMES[op]));
+    }
+    assert_eq!(fake.calls(), 9);
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+    assert_eq!(resilient.device_info().serial, "SN-FAKE");
+    assert!(Arc::ptr_eq(
+        resilient.inner(),
+        &(fake as Arc<dyn EdcTerminal>)
+    ));
+}
+
+#[tokio::test]
+async fn resilient_error_classification_table_for_all_nine_ops() {
+    // Communication failures: the terminal did not answer, so repeated
+    // ones must trip the breaker. NotFound/Usb/Bluetooth belong here —
+    // a terminal that cannot be found or whose transport keeps failing
+    // has not "answered", and treating it as alive both never trips
+    // the breaker and resets the failure count.
+    let transient = [
+        HalError::Timeout(5),
+        HalError::Disconnected,
+        HalError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        HalError::NotFound("terminal".into()),
+        HalError::Usb("transfer failed".into()),
+        HalError::Bluetooth("link lost".into()),
+    ];
+    // The terminal/host answered: surface the real error every time and
+    // never mask it behind a synthetic fail-fast timeout.
+    let answered = [
+        HalError::Protocol("bad frame".into()),
+        HalError::Busy,
+        HalError::Unsupported("no settle".into()),
+        HalError::PermissionDenied("bluetooth".into()),
+    ];
+
+    for op in 0..9 {
+        for err in &transient {
+            let fake = FakeTerminal::new(vec![FakeOutcome::Err(err.clone())]);
+            let resilient =
+                ResilientEdcTerminal::with_config(fake.clone(), fast_config(1, 60_000, 5000));
+            let got = run_op(&resilient, op).await.expect_err("scripted error");
+            assert_eq!(got.kind(), err.kind(), "{} transient {err:?}", OP_NAMES[op]);
+            assert_eq!(
+                resilient.state().await,
+                CircuitState::Open,
+                "{} with {err:?} must trip a threshold-1 breaker",
+                OP_NAMES[op]
+            );
+            let fast = run_op(&resilient, op).await.expect_err("fail fast");
+            assert!(
+                matches!(fast, HalError::Timeout(0)),
+                "{} must fail fast while Open, got {fast:?}",
+                OP_NAMES[op]
+            );
+            assert_eq!(fake.calls(), 1, "fail-fast must not reach the terminal");
+        }
+        for err in &answered {
+            let fake = FakeTerminal::new(vec![FakeOutcome::Err(err.clone())]);
+            let resilient =
+                ResilientEdcTerminal::with_config(fake.clone(), fast_config(1, 60_000, 5000));
+            let got = run_op(&resilient, op).await.expect_err("scripted error");
+            assert_eq!(got.kind(), err.kind(), "{} answered {err:?}", OP_NAMES[op]);
+            assert_eq!(
+                resilient.state().await,
+                CircuitState::Closed,
+                "{} with {err:?} is an answer, not a communication failure",
+                OP_NAMES[op]
+            );
+            run_op(&resilient, op).await.unwrap_or_else(|e| {
+                panic!("{} must reach the terminal again: {e:?}", OP_NAMES[op])
+            });
+            assert_eq!(fake.calls(), 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn resilient_zero_timeout_falls_back_to_the_default_instead_of_failing_every_op() {
+    let fake = FakeTerminal::new(vec![FakeOutcome::SlowOk(Duration::from_millis(30))]);
+    let resilient = ResilientEdcTerminal::with_config(
+        fake,
+        ResilientEdcConfig {
+            failure_threshold: 3,
+            cooldown_duration: Duration::from_secs(15),
+            timeout_duration: Duration::ZERO,
+        },
+    );
+    resilient
+        .sale(idr(1000), None)
+        .await
+        .expect("a zero timeout is an unset config, not an instant deadline");
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+}
+
+#[tokio::test]
+async fn resilient_zero_cooldown_falls_back_to_the_default_instead_of_probing_immediately() {
+    let fake = FakeTerminal::new(vec![FakeOutcome::Err(HalError::Disconnected)]);
+    let resilient = ResilientEdcTerminal::with_config(
+        fake.clone(),
+        ResilientEdcConfig {
+            failure_threshold: 1,
+            cooldown_duration: Duration::ZERO,
+            timeout_duration: Duration::from_secs(5),
+        },
+    );
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::Open,
+        "zero cooldown must not half-open the breaker in the same instant it trips"
+    );
+    let fast = resilient
+        .sale(idr(1000), None)
+        .await
+        .expect_err("fail fast");
+    assert!(matches!(fast, HalError::Timeout(0)));
+    assert_eq!(fake.calls(), 1);
+}
+
+#[tokio::test]
+async fn resilient_zero_threshold_falls_back_to_the_default_instead_of_tripping_on_one_failure() {
+    let fake = FakeTerminal::new(vec![
+        FakeOutcome::Err(HalError::Disconnected),
+        FakeOutcome::Err(HalError::Disconnected),
+        FakeOutcome::Err(HalError::Disconnected),
+    ]);
+    let resilient = ResilientEdcTerminal::with_config(
+        fake,
+        ResilientEdcConfig {
+            failure_threshold: 0,
+            cooldown_duration: Duration::from_secs(15),
+            timeout_duration: Duration::from_secs(5),
+        },
+    );
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::Open,
+        "the default threshold of 3 still trips"
+    );
+}
+
+#[tokio::test]
+async fn resilient_a_stale_success_does_not_close_a_breaker_that_opened_after_it_started() {
+    // Call A is admitted while Closed and hangs. Two later calls fail
+    // and trip the breaker. When A finally succeeds it is evidence
+    // about the era before the trip, not about now: it must not close
+    // the breaker and cancel the cooldown.
+    let gate = Arc::new(Notify::new());
+    let fake = FakeTerminal::new(vec![
+        FakeOutcome::GatedOk(gate.clone()),
+        FakeOutcome::Err(HalError::Timeout(5)),
+        FakeOutcome::Err(HalError::Timeout(5)),
+    ]);
+    let resilient = Arc::new(ResilientEdcTerminal::with_config(
+        fake.clone(),
+        fast_config(2, 80, 5000),
+    ));
+    let stale = {
+        let resilient = resilient.clone();
+        tokio::spawn(async move { resilient.sale(idr(1000), None).await })
+    };
+    wait_for_calls(&fake, 1).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Open);
+
+    gate.notify_one();
+    stale
+        .await
+        .expect("stale task")
+        .expect("the stale call itself succeeded");
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::Open,
+        "a completion from before the trip must not cancel the cooldown"
+    );
+    let fast = resilient
+        .sale(idr(1000), None)
+        .await
+        .expect_err("fail fast");
+    assert!(matches!(fast, HalError::Timeout(0)));
+    assert_eq!(fake.calls(), 3);
+
+    // Nor may it clear the trip instant: after the cooldown the
+    // breaker must still half-open and admit its probe.
+    tokio::time::sleep(Duration::from_millis(110)).await;
+    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+    resilient
+        .sale(idr(1000), None)
+        .await
+        .expect("probe after cooldown");
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+}
+
+#[tokio::test]
+async fn resilient_a_stale_failure_does_not_reopen_or_unwedge_a_half_open_probe() {
+    // Call A hangs from the Closed era. The breaker trips, cools down,
+    // and admits exactly one probe. A then fails: that stale failure
+    // must neither re-open the breaker nor clear the probe-in-flight
+    // flag (which would admit a second concurrent probe).
+    let gate_a = Arc::new(Notify::new());
+    let gate_probe = Arc::new(Notify::new());
+    let fake = FakeTerminal::new(vec![
+        FakeOutcome::GatedErr(gate_a.clone(), HalError::Timeout(5)),
+        FakeOutcome::Err(HalError::Timeout(5)),
+        FakeOutcome::Err(HalError::Timeout(5)),
+        FakeOutcome::GatedOk(gate_probe.clone()),
+    ]);
+    let resilient = Arc::new(ResilientEdcTerminal::with_config(
+        fake.clone(),
+        fast_config(2, 60, 5000),
+    ));
+    let stale = {
+        let resilient = resilient.clone();
+        tokio::spawn(async move { resilient.sale(idr(1000), None).await })
+    };
+    wait_for_calls(&fake, 1).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Open);
+
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    let probe = {
+        let resilient = resilient.clone();
+        tokio::spawn(async move { resilient.sale(idr(1000), None).await })
+    };
+    wait_for_calls(&fake, 4).await;
+    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+
+    // Exactly one probe: a concurrent call fails fast.
+    let fast = resilient
+        .sale(idr(1000), None)
+        .await
+        .expect_err("one probe only");
+    assert!(matches!(fast, HalError::Timeout(0)));
+    assert_eq!(fake.calls(), 4);
+
+    gate_a.notify_one();
+    let stale_err = stale.await.expect("stale task").expect_err("stale failure");
+    assert!(matches!(stale_err, HalError::Timeout(5)));
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::HalfOpen,
+        "a stale failure must not re-open the breaker under its probe"
+    );
+    let fast = resilient
+        .sale(idr(1000), None)
+        .await
+        .expect_err("probe still in flight");
+    assert!(matches!(fast, HalError::Timeout(0)));
+    assert_eq!(fake.calls(), 4, "no second probe may be admitted");
+
+    gate_probe.notify_one();
+    probe.await.expect("probe task").expect("probe succeeds");
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+    resilient
+        .sale(idr(1000), None)
+        .await
+        .expect("recovered terminal serves again");
+}
