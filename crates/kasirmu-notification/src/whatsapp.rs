@@ -416,17 +416,24 @@ impl NotificationClient for WhatsAppClient {
             )
         })?;
 
-        // The signature header format is: "sha256=<hex-encoded-hmac>"
-        let expected_sig = signature_header
-            .strip_prefix("sha256=")
-            .unwrap_or(signature_header);
+        // The signature header format is exactly "sha256=<64 hex>".
+        // Bare hex used to verify too, widening the accepted grammar
+        // beyond Meta's contract for no caller. Malformed signatures
+        // are simply not valid (Ok(false)), never a server error.
+        let Some(expected_sig) = signature_header.strip_prefix("sha256=") else {
+            return Ok(false);
+        };
+        if expected_sig.len() != 64 {
+            return Ok(false);
+        }
 
         let mut mac = HmacSha256::new_from_slice(app_secret.as_bytes())
             .map_err(|e| NotificationError::Config(format!("HMAC init failed: {e}")))?;
         mac.update(payload);
 
-        let expected_bytes = hex::decode(expected_sig)
-            .map_err(|e| NotificationError::Api(format!("invalid hex signature: {e}")))?;
+        let Ok(expected_bytes) = hex::decode(expected_sig) else {
+            return Ok(false);
+        };
 
         Ok(mac.verify_slice(&expected_bytes).is_ok())
     }

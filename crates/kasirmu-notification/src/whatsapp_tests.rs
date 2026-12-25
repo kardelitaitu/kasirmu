@@ -531,3 +531,51 @@ async fn non_json_error_body_still_names_the_http_status() {
         .unwrap_err();
     assert!(err.to_string().contains("502"), "{err}");
 }
+
+#[test]
+fn webhook_signature_requires_sha256_prefix_and_exact_length() {
+    // Meta sends "sha256=<64 hex>". Accepting bare hex (or any length)
+    // widens the accepted grammar beyond the vendor contract for no
+    // caller: nothing in the repo strips the prefix before calling.
+    let secret = "test-secret-key";
+    let payload = b"payload";
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(payload);
+    let hex_sig = hex::encode(mac.finalize().into_bytes());
+    let client = WhatsAppClient::new("123456", "token").with_app_secret(secret);
+    assert!(
+        !client.verify_webhook_signature(payload, &hex_sig).unwrap(),
+        "bare hex without sha256= prefix must not verify"
+    );
+    assert!(
+        !client
+            .verify_webhook_signature(payload, "sha256=abcd")
+            .unwrap(),
+        "short signature must not verify"
+    );
+    assert!(
+        client
+            .verify_webhook_signature(payload, &format!("sha256={hex_sig}"))
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn negative_currency_amount_refuses_before_network() {
+    let (base, mut rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let client = stub_client(base);
+    let err = client
+        .send_template(
+            "+6281234567890",
+            "payment_receipt",
+            &[TemplateParameter::currency("IDR", -50_000)],
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+    assert!(rx.try_recv().is_err(), "negative amount reached network");
+}

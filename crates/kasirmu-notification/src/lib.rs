@@ -251,10 +251,16 @@ pub(crate) fn validate_template_request(
                 {
                     return Err(invalid("currency parameter code is not ISO-4217"));
                 }
-                if param.amount_1000.is_none() {
-                    return Err(invalid(
-                        "currency parameter has no amount (overflow or unset)",
-                    ));
+                match param.amount_1000 {
+                    None => {
+                        return Err(invalid(
+                            "currency parameter has no amount (overflow or unset)",
+                        ));
+                    }
+                    Some(amount) if amount < 0 => {
+                        return Err(invalid("currency parameter amount must not be negative"));
+                    }
+                    Some(_) => {}
                 }
                 if param.text.as_deref().is_none_or(|t| t.is_empty()) {
                     return Err(invalid("currency parameter has no fallback text"));
