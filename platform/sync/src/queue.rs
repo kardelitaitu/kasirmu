@@ -52,8 +52,9 @@ use appliers::{
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
     payment_already_applied, record_refund_effect, refund_already_applied,
-    refund_effect_already_applied, refuse_empty_payment_identity, refuse_empty_refund_identity,
-    refuse_empty_sale_id, refuse_empty_stock_movement_identity, remote_effect_key,
+    refund_effect_already_applied, refuse_empty_complete_sale_identity,
+    refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
+    refuse_empty_settings_key, refuse_empty_stock_movement_identity, remote_effect_key,
     remote_sync_admits, sale_completed_here_in_tx,
 };
 
@@ -445,6 +446,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_complete_sale_identity(&payload)?;
                 // C3 (slice S4) SECONDARY guard: the origin column is absent on
                 // every row written before the schema slice and on any producer
                 // that did not stamp it, so the pre-transaction gate cannot see
@@ -610,6 +612,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_settings_key(&payload)?;
                 // The funnel accessor decides AND warns (key + policy label,
                 // never the value). A false return is a refusal — the row and its
                 // delta are both skipped and the batch continues; an Err is a SQL
@@ -757,6 +760,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_complete_sale_identity(&payload)?;
                 for line in &payload.line_items {
                     store.adjust_stock(&line.sku, -line.qty)?;
                 }
@@ -871,13 +875,19 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             }
                         })?;
-                if !sku.is_empty() && store.get_product(sku).ok().flatten().is_none() {
+                if sku.trim().is_empty() {
+                    return Err(CoreError::Validation {
+                        field: "sku",
+                        message: "sku must not be empty".to_string(),
+                    });
+                }
+                if store.get_product(sku).ok().flatten().is_none() {
                     let price = kasirmu_core::Money {
                         minor_units: price_minor,
                         currency: currency_parsed,
                     };
-                    let category_id = payload["category_id"].as_str();
-                    let barcode = payload["barcode"].as_str();
+                    let category_id = optional_payload_str(&payload, "category_id")?;
+                    let barcode = optional_payload_str(&payload, "barcode")?;
                     let initial_stock = payload["initial_stock"].as_i64().unwrap_or(0);
                     let product_type = payload["product_type"].as_str().unwrap_or("retail");
                     store.create_product(
@@ -935,6 +945,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_settings_key(&payload)?;
                 // Same accessor as the atomic arm, and the ONLY value write
                 // on this arm: a refusal returns false (the accessor warned,
                 // nothing was written) and the early return consumes the item
@@ -1115,7 +1126,17 @@ fn optional_payload_str<'a>(
 ) -> Result<Option<&'a str>, CoreError> {
     match payload.get(field) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value)),
+        Some(Value::String(value)) => {
+            // Present-but-empty names nothing: an empty category_id/barcode
+            // would land as a real identity value on the product row.
+            if value.trim().is_empty() {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be empty"),
+                });
+            }
+            Ok(Some(value))
+        }
         Some(_) => Err(CoreError::Validation {
             field: "payload",
             message: format!(

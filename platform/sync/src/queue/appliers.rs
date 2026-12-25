@@ -130,6 +130,10 @@ pub(super) fn apply_stock_adjustment_delta_in_tx(
     tx: &rusqlite::Transaction<'_>,
     sub: &StockAdjustmentPayload,
 ) -> Result<(), CoreError> {
+    refuse_empty_identity("sku", &sub.sku)?;
+    if let Some(location_id) = &sub.location_id {
+        refuse_empty_identity("location_id", location_id)?;
+    }
     apply_stock_delta_in_tx(tx, &sub.sku, sub.delta, sub.location_id.as_deref(), None)
 }
 
@@ -157,6 +161,7 @@ pub(super) fn apply_sale_line_deduction_in_tx(
     sku: &str,
     qty: i64,
 ) -> Result<(), CoreError> {
+    refuse_empty_identity("sku", sku)?;
     if qty <= 0 {
         return Err(CoreError::Validation {
             field: "qty",
@@ -330,6 +335,27 @@ pub(super) fn refuse_empty_payment_identity(payload: &PaymentPayload) -> Result<
     refuse_empty_sale_id(&payload.sale_id)?;
     if let Some(key) = &payload.idempotency_key {
         refuse_empty_identity("idempotency_key", key)?;
+    }
+    Ok(())
+}
+
+/// Identity gate for `settings.update`/`settings.change`: an empty key
+/// writes a settings row naming nothing and reports a change for it.
+pub(super) fn refuse_empty_settings_key(payload: &SettingsUpdatePayload) -> Result<(), CoreError> {
+    refuse_empty_identity("key", &payload.key)
+}
+
+/// Identity gate for `complete_sale`: a present-but-empty sale_id keys
+/// the receipt on `sale::deduct` (every such sale dedupes against the
+/// others) and an empty line sku deducts against no product. Absent
+/// sale_id stays legitimate (pre-field payloads). All lines checked
+/// before any deduction moves.
+pub(super) fn refuse_empty_complete_sale_identity(payload: &SalePayload) -> Result<(), CoreError> {
+    if let Some(sale_id) = &payload.sale_id {
+        refuse_empty_sale_id(sale_id)?;
+    }
+    for line in &payload.line_items {
+        refuse_empty_identity("sku", &line.sku)?;
     }
     Ok(())
 }
