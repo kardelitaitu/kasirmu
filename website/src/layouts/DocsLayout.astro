@@ -3,6 +3,8 @@ import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import DocSidebar, { type CategoryGroup } from '../components/DocSidebar.astro';
 import SiteHead from '../components/SiteHead.astro';
+import DocsFeatures from '../components/DocsFeatures.astro';
+import ServiceWorkerRegister from '../components/ServiceWorkerRegister.astro';
 import { getRelativeLocaleUrl } from 'astro:i18n';
 import { t } from '../i18n';
 import type { SearchDoc } from '../lib/search-index';
@@ -35,19 +37,8 @@ interface Props {
 const { locale, title, description, updated, entries, currentSlug, headings, searchDocs, ogImage } = Astro.props;
 const toc = (headings ?? []).filter((h) => h.depth >= 2 && h.depth <= 3);
 const docDesc = description ?? t(locale, 'docs.title');
-// The copy button is built by the inline script below, and an `is:inline`
-// script is never bundled — it cannot import the dictionaries, so its three
-// strings arrive as vars (the same route index.astro uses for the language
-// key). Spelled here rather than in English inside the script: the button is
-// visible text on every /id/docs/* page.
-const copyCode = t(locale, 'docs.copyCode');
-const copiedCode = t(locale, 'docs.copiedCode');
-const copyCodeLabel = t(locale, 'docs.copyCodeLabel');
-// The feedback acknowledgement is written into the DOM on click, so it was two
-// inline `isId ? … : 'Thanks…'` ternaries — the last copy on this page still
-// spelled out in the script instead of the dictionaries.
-const feedbackThanksYes = t(locale, 'docs.feedback.thanksYes');
-const feedbackThanksNo = t(locale, 'docs.feedback.thanksNo');
+// Copy-code/feedback strings live in DocsFeatures.astro as data
+// attributes for the external docs-features script.
 // Where a reader goes after reading a doc. The docs are the site's most
 // search-aligned content — people arrive from "how do I …" queries — but until
 // this block every article ended with the feedback widget and no route into the
@@ -234,153 +225,6 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
     </div>
 
     <Footer locale={locale} />
-
-    <script
-      is:inline
-      define:vars={{ copyCode, copiedCode, copyCodeLabel, feedbackThanksYes, feedbackThanksNo }}
-    >
-      (() => {
-        const setupDocsFeatures = () => {
-          // 1. Copy code buttons on pre blocks
-          document.querySelectorAll('.docs-content pre').forEach((pre) => {
-            if (pre.parentElement && pre.parentElement.classList.contains('code-block-wrapper')) return;
-            const wrapper = document.createElement('div');
-            wrapper.className = 'code-block-wrapper';
-            pre.parentNode.insertBefore(wrapper, pre);
-            wrapper.appendChild(pre);
-
-            const btn = document.createElement('button');
-            btn.className = 'copy-code-btn';
-            btn.type = 'button';
-            btn.textContent = copyCode;
-            btn.setAttribute('aria-label', copyCodeLabel);
-            btn.addEventListener('click', async () => {
-              const code = pre.querySelector('code')?.innerText || pre.innerText;
-              try {
-                await navigator.clipboard.writeText(code);
-                btn.textContent = copiedCode;
-                btn.classList.add('text-green-500');
-                setTimeout(() => {
-                  btn.textContent = copyCode;
-                  btn.classList.remove('text-green-500');
-                }, 2000);
-              } catch {}
-            });
-            wrapper.appendChild(btn);
-          });
-
-          // 2. Active TOC scroll spy
-          const headings = Array.from(document.querySelectorAll('.docs-content h2, .docs-content h3'));
-          const tocLinks = Array.from(document.querySelectorAll('[data-toc-link]'));
-          if (headings.length && tocLinks.length) {
-            const onScroll = () => {
-              const scrollPos = window.scrollY + 120;
-              let currentId = '';
-              for (const h of headings) {
-                if (h.offsetTop <= scrollPos) {
-                  currentId = h.id;
-                }
-              }
-              tocLinks.forEach((link) => {
-                const isActive = link.getAttribute('href') === `#${currentId}`;
-                link.classList.toggle('text-link', isActive);
-                link.classList.toggle('font-medium', isActive);
-                link.classList.toggle('text-muted', !isActive);
-              });
-            };
-            window.addEventListener('scroll', onScroll, { passive: true });
-            onScroll();
-          }
-
-          // 3. Feedback buttons
-          const fbWrap = document.querySelector('[data-doc-feedback-wrap]');
-          const btnYes = document.querySelector('[data-doc-feedback-yes]');
-          const btnNo = document.querySelector('[data-doc-feedback-no]');
-          if (fbWrap && btnYes && btnNo) {
-            // Answering replaces the two buttons, which removes the element the
-            // press landed on — an element that no longer exists cannot hold
-            // focus, so it fell to <body> and a keyboard user was restarted at
-            // the top of the page (measured in a browser 2026-09-23 at 390px
-            // and 1440px, en and id: activeElement BODY with no focus
-            // indicator). The acknowledgement takes focus instead: it IS the
-            // outcome, it is read once when focused, and it is deliberately
-            // NOT also a live region — focus plus a live region would announce
-            // the same sentence twice.
-            const acknowledge = (text, tone) => {
-              const ack = document.createElement('span');
-              ack.className = 'text-xs font-semibold ' + tone;
-              ack.textContent = text;
-              ack.tabIndex = -1;
-              fbWrap.replaceChildren(ack);
-              ack.focus();
-            };
-            btnYes.addEventListener('click', () => {
-              acknowledge('✓ ' + feedbackThanksYes, 'text-green-500');
-            });
-            btnNo.addEventListener('click', () => {
-              acknowledge(feedbackThanksNo, 'text-muted');
-            });
-          }
-        };
-
-        setupDocsFeatures();
-        document.addEventListener('astro:page-load', setupDocsFeatures);
-      })();
-    </script>
-    <script is:inline define:vars={{ updateAvailable: t(locale, 'docs.updateAvailable'), updateReload: t(locale, 'docs.updateReload'), updateDismiss: t(locale, 'docs.updateDismiss') }}>
-      // Offline reading for docs/guides (public/sw.js): registered only
-      // from docs/guide pages, deferred to idle so it never competes
-      // with first paint. Scope "/" covers docs<->guide navigation; the
-      // worker itself refuses to cache auth/account/pricing/API.
-      (() => {
-        if (!('serviceWorker' in navigator)) return;
-        // Update prompt: a new worker version activating under an open
-        // docs page offers a reload — never auto-reloads, dismissible,
-        // no animation (reduced-motion safe by construction).
-        const showUpdatePrompt = () => {
-          if (document.getElementById('sw-update-prompt')) return;
-          const bar = document.createElement('div');
-          bar.id = 'sw-update-prompt';
-          bar.setAttribute('role', 'status');
-          bar.style.cssText =
-            'position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:60;display:flex;gap:.75rem;align-items:center;justify-content:center;flex-wrap:wrap;background:#111827;color:#f9fafb;border-radius:.75rem;padding:.5rem 1rem;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.875rem';
-          const text = document.createElement('span');
-          text.textContent = updateAvailable;
-          const reload = document.createElement('button');
-          reload.type = 'button';
-          reload.textContent = updateReload;
-          reload.style.cssText =
-            'min-height:44px;padding:0 1rem;border-radius:.5rem;background:#1170ec;color:#fff;font-weight:600;border:0;cursor:pointer';
-          reload.addEventListener('click', () => window.location.reload());
-          const dismiss = document.createElement('button');
-          dismiss.type = 'button';
-          dismiss.textContent = updateDismiss;
-          dismiss.style.cssText =
-            'min-height:44px;padding:0 1rem;border-radius:.5rem;background:transparent;color:#f9fafb;border:1px solid rgba(249,250,251,.4);cursor:pointer';
-          dismiss.addEventListener('click', () => bar.remove());
-          bar.append(text, reload, dismiss);
-          document.body.append(bar);
-        };
-        const watchForUpdate = (registration) => {
-          if (registration.waiting && navigator.serviceWorker.controller) showUpdatePrompt();
-          registration.addEventListener('updatefound', () => {
-            const installing = registration.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                showUpdatePrompt();
-              }
-            });
-          });
-        };
-        const register = () =>
-          navigator.serviceWorker
-            .register('/sw.js')
-            .then(watchForUpdate)
-            .catch(() => {});
-        if ('requestIdleCallback' in window) requestIdleCallback(register);
-        else window.addEventListener('load', register, { once: true });
-      })();
-    </script>
+    <DocsFeatures locale={locale} />    <ServiceWorkerRegister locale={locale} />
   </body>
 </html>

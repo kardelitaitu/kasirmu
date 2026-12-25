@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { getCollection } from 'astro:content';
 import Base from '../../../layouts/Base.astro';
+import ServiceWorkerRegister from '../../../components/ServiceWorkerRegister.astro';
 import { toSearchDocs } from '../../../lib/search-index';
 import { t, dict } from '../../../i18n';
 
@@ -105,60 +106,5 @@ const subtitle = t(locale, 'docs.hub.subtitle');
         ))
       }
     </div>
-  </section>
-    <script is:inline define:vars={{ updateAvailable: t(locale, 'docs.updateAvailable'), updateReload: t(locale, 'docs.updateReload'), updateDismiss: t(locale, 'docs.updateDismiss') }}>
-      // Offline reading for docs/guides (public/sw.js): registered only
-      // from docs/guide pages, deferred to idle so it never competes
-      // with first paint. Scope "/" covers docs<->guide navigation; the
-      // worker itself refuses to cache auth/account/pricing/API.
-      (() => {
-        if (!('serviceWorker' in navigator)) return;
-        // Update prompt: a new worker version activating under an open
-        // docs page offers a reload — never auto-reloads, dismissible,
-        // no animation (reduced-motion safe by construction).
-        const showUpdatePrompt = () => {
-          if (document.getElementById('sw-update-prompt')) return;
-          const bar = document.createElement('div');
-          bar.id = 'sw-update-prompt';
-          bar.setAttribute('role', 'status');
-          bar.style.cssText =
-            'position:fixed;left:1rem;right:1rem;bottom:1rem;z-index:60;display:flex;gap:.75rem;align-items:center;justify-content:center;flex-wrap:wrap;background:#111827;color:#f9fafb;border-radius:.75rem;padding:.5rem 1rem;box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:.875rem';
-          const text = document.createElement('span');
-          text.textContent = updateAvailable;
-          const reload = document.createElement('button');
-          reload.type = 'button';
-          reload.textContent = updateReload;
-          reload.style.cssText =
-            'min-height:44px;padding:0 1rem;border-radius:.5rem;background:#1170ec;color:#fff;font-weight:600;border:0;cursor:pointer';
-          reload.addEventListener('click', () => window.location.reload());
-          const dismiss = document.createElement('button');
-          dismiss.type = 'button';
-          dismiss.textContent = updateDismiss;
-          dismiss.style.cssText =
-            'min-height:44px;padding:0 1rem;border-radius:.5rem;background:transparent;color:#f9fafb;border:1px solid rgba(249,250,251,.4);cursor:pointer';
-          dismiss.addEventListener('click', () => bar.remove());
-          bar.append(text, reload, dismiss);
-          document.body.append(bar);
-        };
-        const watchForUpdate = (registration) => {
-          if (registration.waiting && navigator.serviceWorker.controller) showUpdatePrompt();
-          registration.addEventListener('updatefound', () => {
-            const installing = registration.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                showUpdatePrompt();
-              }
-            });
-          });
-        };
-        const register = () =>
-          navigator.serviceWorker
-            .register('/sw.js')
-            .then(watchForUpdate)
-            .catch(() => {});
-        if ('requestIdleCallback' in window) requestIdleCallback(register);
-        else window.addEventListener('load', register, { once: true });
-      })();
-    </script>
+  </section>  <ServiceWorkerRegister locale={locale} />
 </Base>

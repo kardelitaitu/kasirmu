@@ -74,30 +74,34 @@ describe('service worker registration', () => {
     'pages/[locale]/[guideSegment]/index.astro',
     'pages/[locale]/[guideSegment]/[...slug].astro',
   ];
+  const component = read('components/ServiceWorkerRegister.astro');
+  const script = read('scripts/service-worker-register.ts');
 
   it('registers deferred (idle/load) from docs and guide pages only', () => {
     for (const file of registering) {
       const src = read(file);
-      expect(src, file).toContain(".register('/sw.js')");
-      expect(src, file).toContain('requestIdleCallback');
+      expect(src, file).toContain('<ServiceWorkerRegister locale={locale} />');
+      // The registration itself lives in the one shared external script,
+      // not copied inline per template.
+      expect(src, file).not.toContain('serviceWorker');
     }
+    expect(component).toContain("import '../scripts/service-worker-register.ts'");
+    expect(script).toContain(".register('/sw.js')");
+    expect(script).toContain('requestIdleCallback');
   });
 
   it('update prompt is localized, dismissible, and never auto-reloads', () => {
-    for (const file of registering) {
-      const src = read(file);
-      expect(src, file).toContain("t(locale, 'docs.updateAvailable')");
-      expect(src, file).toContain("t(locale, 'docs.updateReload')");
-      expect(src, file).toContain("t(locale, 'docs.updateDismiss')");
-      expect(src, file).toContain("'updatefound'");
-      // Only prompts when an existing controller is being replaced,
-      // not on first install.
-      expect(src, file).toContain('navigator.serviceWorker.controller');
-      expect(src, file).toContain('min-height:44px');
-      expect(src, file).toContain("bar.remove()");
-      // Reload happens only from the button click handler.
-      expect(src.match(/location\.reload\(\)/g), file).toHaveLength(1);
-    }
+    expect(component).toContain("t(locale, 'docs.updateAvailable')");
+    expect(component).toContain("t(locale, 'docs.updateReload')");
+    expect(component).toContain("t(locale, 'docs.updateDismiss')");
+    expect(script).toContain("'updatefound'");
+    // Only prompts when an existing controller is being replaced,
+    // not on first install.
+    expect(script).toContain('navigator.serviceWorker.controller');
+    expect(script).toContain('min-height:44px');
+    expect(script).toContain('bar.remove()');
+    // Reload happens only from the button click handler.
+    expect(script.match(/location\.reload\(\)/g)).toHaveLength(1);
   });
 
   it('marketing/auth layout never registers the worker', () => {

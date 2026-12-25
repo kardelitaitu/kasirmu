@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Tests for DocsLayout.astro setupDocsFeatures script.
+ * Tests for the externalised docs-features script (DocsFeatures.astro
+ * carries the strings as data attributes; DocsLayout renders it).
  *
  * The script has 3 features:
  * 1. Copy code buttons — wraps <pre> in .code-block-wrapper, adds copy button
@@ -16,17 +17,24 @@ const LAYOUT_SRC = readFileSync(
   join(__dirname, '../../layouts/DocsLayout.astro'),
   'utf-8'
 );
+const SCRIPT_SRC = readFileSync(
+  join(__dirname, '../../scripts/docs-features.ts'),
+  'utf-8'
+);
+const COMPONENT_SRC = readFileSync(
+  join(__dirname, '../DocsFeatures.astro'),
+  'utf-8'
+);
 
 const EN_DICT = JSON.parse(readFileSync(join(__dirname, '../../i18n/en.json'), 'utf-8'));
 const ID_DICT = JSON.parse(readFileSync(join(__dirname, '../../i18n/id.json'), 'utf-8'));
 
 /**
- * The `define:vars` values DocsLayout hands its inline script, mapped to the
- * dictionary key each one comes from. Astro renders those as declarations ahead
- * of the script body (an `is:inline` script cannot import the dictionaries), so
- * the harness declares them too — read out of the real dictionary, which is
- * what makes the assertions below meaningful: a label that stops coming from the
- * dictionary, or a locale whose string is missing, fails here.
+ * The strings DocsFeatures.astro hands the external script as data
+ * attributes, mapped to the dictionary key each one comes from — read out
+ * of the real dictionary, which is what makes the assertions below
+ * meaningful: a label that stops coming from the dictionary, or a locale
+ * whose string is missing, fails here.
  */
 const LAYOUT_VARS: Record<string, string> = {
   copyCode: 'docs.copyCode',
@@ -42,25 +50,18 @@ function dictValue(dict: Record<string, unknown>, key: string): string {
     .reduce<unknown>((node, part) => (node as Record<string, unknown>)?.[part], dict) as string;
 }
 
-function extractSetupDocsFeatures(): string {
-  const match = LAYOUT_SRC.match(
-    /const setupDocsFeatures\s*=\s*\(\)\s*=>\s*\{([\s\S]*?)\};\s*setupDocsFeatures\(\);/
-  );
-  if (!match) throw new Error('Could not extract setupDocsFeatures from DocsLayout.astro');
-  return match[1].trim();
-}
+import { setupDocsFeatures } from '../../scripts/docs-features';
 
-function injectScript(body: string, locale: 'en' | 'id' = 'en'): void {
+function injectScript(locale: 'en' | 'id' = 'en'): void {
   const dict = locale === 'id' ? ID_DICT : EN_DICT;
-  const vars = Object.entries(LAYOUT_VARS)
-    .map(([name, key]) => `const ${name} = ${JSON.stringify(dictValue(dict, key))};`)
-    .join('\n');
-  const script = document.createElement('script');
-  script.textContent = `(() => { ${vars}\n${body} })();`;
-  document.body.appendChild(script);
+  setupDocsFeatures(
+    Object.fromEntries(
+      Object.entries(LAYOUT_VARS).map(([name, key]) => [name, dictValue(dict, key)]),
+    ) as never,
+  );
 }
 
-describe('DocsLayout.astro setupDocsFeatures', () => {
+describe('docs-features setupDocsFeatures', () => {
   beforeEach(() => {
     // Mock innerText (not available in jsdom)
     Object.defineProperty(Element.prototype, 'innerText', {
@@ -71,79 +72,80 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
 
   describe('source structure', () => {
     it('has setupDocsFeatures function', () => {
-      expect(LAYOUT_SRC).toContain('setupDocsFeatures');
+      expect(SCRIPT_SRC).toContain('export function setupDocsFeatures');
+      expect(LAYOUT_SRC).toContain('<DocsFeatures locale={locale} />');
     });
 
     it('calls setupDocsFeatures on load', () => {
-      expect(LAYOUT_SRC).toContain('setupDocsFeatures();');
+      expect(SCRIPT_SRC).toContain('init();');
     });
 
     it('re-runs on astro:page-load', () => {
-      expect(LAYOUT_SRC).toContain("astro:page-load");
+      expect(SCRIPT_SRC).toContain("astro:page-load");
     });
 
     it('queries .docs-content pre for copy code', () => {
-      expect(LAYOUT_SRC).toContain(".docs-content pre");
+      expect(SCRIPT_SRC).toContain(".docs-content pre");
     });
 
     it('checks parentElement for code-block-wrapper (idempotent)', () => {
-      expect(LAYOUT_SRC).toContain('code-block-wrapper');
+      expect(SCRIPT_SRC).toContain('code-block-wrapper');
     });
 
     it('names the copy button from the injected dictionary strings', () => {
-      expect(LAYOUT_SRC).toContain("setAttribute('aria-label', copyCodeLabel)");
+      expect(SCRIPT_SRC).toContain("setAttribute('aria-label', copyCodeLabel)");
       // The literals these replaced are gone: they shipped English to /id/.
-      expect(LAYOUT_SRC).not.toContain('Copy code to clipboard');
-      expect(LAYOUT_SRC).not.toContain("'✓ Copied'");
+      expect(SCRIPT_SRC).not.toContain('Copy code to clipboard');
+      expect(SCRIPT_SRC).not.toContain("'✓ Copied'");
     });
 
     it('injects exactly the strings its script reads', () => {
-      const declared = LAYOUT_SRC.match(/define:vars=\{\{([^}]*)\}\}/)?.[1] ?? '';
-      const names = declared
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean)
-        .sort();
-      expect(names).toEqual(Object.keys(LAYOUT_VARS).sort());
+      for (const key of Object.values(LAYOUT_VARS)) {
+        expect(COMPONENT_SRC, key).toContain(`t(locale, '${key}')`);
+      }
+      expect(COMPONENT_SRC).toContain("import '../scripts/docs-features.ts'");
+      // No inline executable script remains in the layout (JSON-LD data
+      // blocks aside) — that is the CSP point of the externalisation.
+      expect(LAYOUT_SRC).not.toContain('define:vars');
     });
 
     it('uses navigator.clipboard.writeText', () => {
-      expect(LAYOUT_SRC).toContain('navigator.clipboard.writeText');
+      expect(SCRIPT_SRC).toContain('navigator.clipboard.writeText');
     });
 
     it('queries h2 and h3 for TOC scroll spy', () => {
-      expect(LAYOUT_SRC).toContain('.docs-content h2, .docs-content h3');
+      expect(SCRIPT_SRC).toContain('.docs-content h2, .docs-content h3');
     });
 
     it('queries [data-toc-link] for TOC links', () => {
-      expect(LAYOUT_SRC).toContain('[data-toc-link]');
+      expect(SCRIPT_SRC).toContain('[data-toc-link]');
     });
 
     it('listens to scroll event', () => {
-      expect(LAYOUT_SRC).toContain("addEventListener('scroll'");
+      expect(SCRIPT_SRC).toContain("addEventListener('scroll'");
     });
 
     it('uses passive scroll listener', () => {
-      expect(LAYOUT_SRC).toContain('passive: true');
+      expect(SCRIPT_SRC).toContain('passive: true');
     });
 
     it('queries data-doc-feedback-wrap', () => {
-      expect(LAYOUT_SRC).toContain('[data-doc-feedback-wrap]');
+      expect(SCRIPT_SRC).toContain('[data-doc-feedback-wrap]');
     });
 
     it('queries data-doc-feedback-yes and data-doc-feedback-no', () => {
-      expect(LAYOUT_SRC).toContain('[data-doc-feedback-yes]');
-      expect(LAYOUT_SRC).toContain('[data-doc-feedback-no]');
+      expect(SCRIPT_SRC).toContain('[data-doc-feedback-yes]');
+      expect(SCRIPT_SRC).toContain('[data-doc-feedback-no]');
     });
 
     it('has i18n for Indonesian feedback', () => {
       // The acknowledgement is a dictionary value now, not a `lang === 'id'`
       // ternary inside the script.
-      expect(LAYOUT_SRC).not.toContain('Terima kasih');
+      expect(SCRIPT_SRC).not.toContain('Terima kasih');
       expect(ID_DICT.docs.feedback.thanksYes).not.toBe(EN_DICT.docs.feedback.thanksYes);
       expect(ID_DICT.docs.feedback.thanksNo).not.toBe(EN_DICT.docs.feedback.thanksNo);
       // ...and the script reads it from the injected vars.
-      expect(LAYOUT_SRC).toContain("'✓ ' + feedbackThanksYes");
+      expect(SCRIPT_SRC).toContain("'✓ ' + feedbackThanksYes");
     });
   });
 
@@ -235,8 +237,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(pre);
       document.body.appendChild(content);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       expect(pre.parentElement?.className).toBe('code-block-wrapper');
     });
@@ -248,8 +249,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(pre);
       document.body.appendChild(content);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       const btn = content.querySelector('.copy-code-btn') as HTMLButtonElement;
       expect(btn).toBeTruthy();
@@ -264,7 +264,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(document.createElement('pre'));
       document.body.appendChild(content);
 
-      injectScript(extractSetupDocsFeatures(), 'id');
+      injectScript('id');
 
       const btn = content.querySelector('.copy-code-btn') as HTMLButtonElement;
       expect(btn.textContent).toBe(ID_DICT.docs.copyCode);
@@ -282,8 +282,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(wrapper);
       document.body.appendChild(content);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       expect(content.querySelectorAll('.code-block-wrapper').length).toBe(1);
     });
@@ -301,8 +300,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(pre);
       document.body.appendChild(content);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       const btn = content.querySelector('.copy-code-btn') as HTMLButtonElement;
       await btn.click();
@@ -323,8 +321,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       content.appendChild(pre);
       document.body.appendChild(content);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       const btn = content.querySelector('.copy-code-btn') as HTMLButtonElement;
       await btn.click();
@@ -366,8 +363,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       document.body.appendChild(content);
       document.body.appendChild(toc);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       Object.defineProperty(window, 'scrollY', { value: 200, writable: true });
       window.dispatchEvent(new Event('scroll'));
@@ -405,8 +401,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       document.body.appendChild(toc1);
       document.body.appendChild(toc2);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       Object.defineProperty(window, 'scrollY', { value: 250, writable: true });
       window.dispatchEvent(new Event('scroll'));
@@ -429,8 +424,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       document.body.appendChild(content);
       document.body.appendChild(toc);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       // Verify scroll listener works by scrolling and checking class changes
       expect(toc.classList.contains('text-muted')).toBe(false);
@@ -460,8 +454,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       wrap.appendChild(btnNo);
       document.body.appendChild(wrap);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       btnYes.click();
 
@@ -484,8 +477,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       wrap.appendChild(btnNo);
       document.body.appendChild(wrap);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       btnYes.focus();
       expect(document.activeElement).toBe(btnYes);
@@ -510,8 +502,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       wrap.appendChild(btnNo);
       document.body.appendChild(wrap);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script);
+            injectScript();
 
       btnNo.click();
 
@@ -531,8 +522,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       wrap.appendChild(btnNo);
       document.body.appendChild(wrap);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script, 'id');
+            injectScript('id');
 
       btnYes.click();
 
@@ -550,8 +540,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
       wrap.appendChild(btnNo);
       document.body.appendChild(wrap);
 
-      const script = extractSetupDocsFeatures();
-      injectScript(script, 'id');
+            injectScript('id');
 
       btnNo.click();
 
@@ -560,8 +549,7 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
 
     it('does nothing if feedback elements are missing', () => {
       document.body.innerHTML = '<div>No feedback here</div>';
-      const script = extractSetupDocsFeatures();
-      expect(() => injectScript(script)).not.toThrow();
+            expect(() => injectScript()).not.toThrow();
     });
   });
 });

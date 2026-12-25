@@ -1,0 +1,32 @@
+---
+/**
+ * Docs/guide article enhancements (copy-code, TOC scroll spy, feedback,
+ * guide TOC disclosure) as an external bundled script
+ * (src/scripts/docs-features.ts). Locale strings travel as data
+ * attributes so the script ships no dictionary. variant="guide" runs
+ * only the TOC disclosure; the strings are then omitted.
+ */
+import { t } from '../i18n';
+
+interface Props {
+  locale: string;
+  variant?: 'docs' | 'guide';
+}
+
+const { locale, variant = 'docs' } = Astro.props;
+---
+
+<div
+  hidden
+  data-docs-features
+  data-variant={variant}
+  data-copy-code={variant === 'docs' ? t(locale, 'docs.copyCode') : undefined}
+  data-copied-code={variant === 'docs' ? t(locale, 'docs.copiedCode') : undefined}
+  data-copy-code-label={variant === 'docs' ? t(locale, 'docs.copyCodeLabel') : undefined}
+  data-feedback-thanks-yes={variant === 'docs' ? t(locale, 'docs.feedback.thanksYes') : undefined}
+  data-feedback-thanks-no={variant === 'docs' ? t(locale, 'docs.feedback.thanksNo') : undefined}
+>
+</div>
+<script>
+  import '../scripts/docs-features.ts';
+</script>
