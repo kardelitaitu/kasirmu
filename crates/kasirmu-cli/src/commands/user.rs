@@ -18,6 +18,7 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 
 use crate::cli::{UserAction, UserArgs};
+use crate::error::CliError;
 
 /// Dispatch a user subcommand.
 pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
@@ -74,7 +75,7 @@ pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
             println!("Updated:  {}", u.updated_at);
         }
         None => {
-            println!("User not found: {id}");
+            return Err(CliError::not_found("user", id).into());
         }
     }
     Ok(())
@@ -175,19 +176,19 @@ pub(crate) fn run_user_create(
     validate_phc_pin_hash(pin_hash)?;
     let u = store
         .create_user(username, pin_hash, display_name, role_id)
-        .map_err(|e| match &e {
+        .map_err(|e| match e {
             CoreError::Validation { message, .. } => {
-                if *message == format!("role '{role_id}' does not exist")
+                if message == format!("role '{role_id}' does not exist")
                     && let Some(refusal) = explain_empty_roles_store(store, role_id)
                 {
-                    return refusal;
+                    return CliError::Runtime(refusal);
                 }
-                anyhow::anyhow!("Validation error: {message}")
+                CliError::Validation {
+                    field: "role_id",
+                    message,
+                }
             }
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
+            other => CliError::from_core(&other),
         })?;
 
     println!("Created user: {} ({})", u.display_name, u.username);

@@ -189,3 +189,53 @@ fn in_memory_database_paths_are_refused() {
         stderr(&out)
     );
 }
+
+#[test]
+fn a_missing_get_exits_three_without_a_data_document() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["product", "get", "NOPE"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    assert!(
+        stdout(&out).is_empty(),
+        "a failed lookup must print no data document: {}",
+        stdout(&out)
+    );
+    assert!(
+        stderr(&out).contains("Product not found: NOPE"),
+        "stderr must name the missing entity, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn validation_failures_exit_four() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["product", "create", "SKU-NEG", "Negative", "-5"]);
+    assert_eq!(code(&out), 4, "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).to_ascii_lowercase().contains("price"),
+        "validation refusal must name the field, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn duplicate_state_exits_five() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let created = store.run(&["product", "create", "SKU-DUP", "First", "100"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let duplicate = store.run(&["product", "create", "SKU-DUP", "Second", "200"]);
+    assert_eq!(code(&duplicate), 5, "stderr: {}", stderr(&duplicate));
+    assert!(
+        stderr(&duplicate).contains("Conflict:"),
+        "stderr must name the conflict, got: {}",
+        stderr(&duplicate)
+    );
+}

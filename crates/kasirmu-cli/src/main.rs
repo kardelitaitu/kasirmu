@@ -8,13 +8,19 @@ next: none | perf: N/A
 //!
 //! Delegates to `kasirmu_cli::run`, which parses the clap command tree and
 //! dispatches to the migration, backup, export, and store-maintenance subcommands.
-//! Errors propagate as `anyhow::Result` so the process exit code reflects
-//! failure without a manual `std::process::exit`.
+//! Errors propagate as [`kasirmu_cli::CliError`], whose variant selects the
+//! process exit code (1 runtime, 3 not found, 4 validation, 5 conflict).
 
 #![deny(unsafe_code)]
 
-use anyhow::Result;
+use std::process::ExitCode;
 
-fn main() -> Result<()> {
-    kasirmu_cli::run()
+fn main() -> ExitCode {
+    match kasirmu_cli::run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            error.report();
+            ExitCode::from(error.exit_code())
+        }
+    }
 }

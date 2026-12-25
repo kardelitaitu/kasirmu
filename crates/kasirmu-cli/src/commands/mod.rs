@@ -18,6 +18,7 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
 
 use crate::cli::*;
+use crate::error::CliError;
 use crate::seed_demo::run_seed_demo;
 
 pub(crate) mod backup;
@@ -528,7 +529,7 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
 }
 
 /// Parse CLI arguments and dispatch to the matching subcommand.
-pub fn run() -> Result<()> {
+pub fn run() -> std::result::Result<(), CliError> {
     let cli = Cli::parse();
 
     // No subcommand means "show usage". Do it BEFORE opening anything: the
@@ -536,7 +537,7 @@ pub fn run() -> Result<()> {
     // var/kasir.db just to print help.
     let Some(command) = cli.command else {
         let mut cmd = Cli::command();
-        cmd.print_help()?;
+        cmd.print_help().context("printing help")?;
         println!();
         return Ok(());
     };
@@ -545,7 +546,7 @@ pub fn run() -> Result<()> {
     // pragma and all. See open_for_command.
     let mut conn = open_for_command(&command, &cli.db)?;
 
-    match command {
+    let result: Result<()> = match command {
         Command::Migrate => run_migrate(conn),
         Command::InitDb(args) => run_init_db(&mut conn, &args),
         Command::Product(args) => run_product(&conn, args),
@@ -571,7 +572,8 @@ pub fn run() -> Result<()> {
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),
         Command::Rekey(args) => run_rekey(&conn, &args),
-    }
+    };
+    result.map_err(CliError::classify)
 }
 
 #[cfg(test)]

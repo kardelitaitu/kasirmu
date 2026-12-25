@@ -12,6 +12,6 @@ fn test_core_types_accessible() {
 fn test_modules_compile() {
     // Verify the module tree is reachable.
     let _cli: kasirmu_cli::cli::Cli;
-    let _run: fn() -> anyhow::Result<()> = kasirmu_cli::commands::run;
+    let _run: fn() -> Result<(), kasirmu_cli::CliError> = kasirmu_cli::commands::run;
     let _err: kasirmu_cli::error::CliError;
 }

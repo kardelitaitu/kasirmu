@@ -7,10 +7,10 @@
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 
-use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 
 use crate::cli::{CustomerAction, CustomerArgs};
+use crate::error::CliError;
 
 /// Dispatch a customer subcommand.
 pub(crate) fn run_customer(conn: &Connection, args: CustomerArgs) -> Result<()> {
@@ -82,7 +82,7 @@ pub(crate) fn run_customer_get(store: &Store<'_>, id: &str) -> Result<()> {
             println!("Updated: {}", c.updated_at);
         }
         None => {
-            println!("Customer not found: {id}");
+            return Err(CliError::not_found("customer", id).into());
         }
     }
     Ok(())
@@ -124,10 +124,7 @@ pub(crate) fn run_customer_create(
 
     let c = store
         .create_customer(name, email, phone, notes)
-        .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("{e}"),
-        })?;
+        .map_err(|e| CliError::from_core(&e))?;
 
     println!("Created customer: {} ({})", c.name, c.id);
     Ok(())

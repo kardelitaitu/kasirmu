@@ -11,6 +11,7 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 
 use crate::cli::{CategoryAction, CategoryArgs, InventoryAction, InventoryArgs};
+use crate::error::CliError;
 
 /// Dispatch a category subcommand.
 pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> {
@@ -54,7 +55,7 @@ pub(crate) fn run_category_get(store: &Store<'_>, id: &str) -> Result<()> {
             println!("Colour: {}", c.colour);
         }
         None => {
-            println!("Category not found: {id}");
+            return Err(CliError::not_found("category", id).into());
         }
     }
     Ok(())
@@ -69,13 +70,7 @@ pub(crate) fn run_category_create(
 ) -> Result<()> {
     let cat = store
         .create_category(id, name, colour, "")
-        .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
-        })?;
+        .map_err(|e| CliError::from_core(&e))?;
 
     println!("Created category: {} ({})", cat.name, cat.id);
     Ok(())
@@ -127,7 +122,7 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
             }
         }
         None => {
-            println!("Product not found: {sku}");
+            return Err(CliError::not_found("product", sku).into());
         }
     }
 
@@ -184,9 +179,8 @@ pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> 
     let new_qty = store
         .adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))
         .map_err(|e| match &e {
-            CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("{e}"),
+            CoreError::NotFound { .. } => CliError::not_found("product", sku),
+            _ => CliError::from_core(&e),
         })?;
 
     let verb = if delta >= 0 { "restocked" } else { "sold" };

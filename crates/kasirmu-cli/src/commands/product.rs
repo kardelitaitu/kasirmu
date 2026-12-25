@@ -14,6 +14,7 @@ use kasirmu_core::{CoreError, Currency, Money, ProductType, format_minor};
 
 use crate::cli::{ProductAction, ProductArgs};
 use crate::commands::format_money_with_code;
+use crate::error::CliError;
 
 /// Parse a `--product-type` spelling into the shared [`ProductType`].
 ///
@@ -172,7 +173,7 @@ pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
             println!("Updated:      {}", p.product.updated_at);
         }
         None => {
-            println!("Product not found: {sku}");
+            return Err(CliError::not_found("product", sku).into());
         }
     }
     Ok(())
@@ -218,13 +219,7 @@ pub(crate) fn run_product_create(
     };
     let product = store
         .create_product(sku, name, money, category, barcode, 0, product_type)
-        .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
-        })?;
+        .map_err(|e| CliError::from_core(&e))?;
 
     println!(
         "Created product: {} ({})",
@@ -303,18 +298,12 @@ pub(crate) fn run_product_update(
     let product = store
         .update_product(sku, name, money, cat, bar, ptype.as_deref(), None)
         .map_err(|e| match &e {
-            CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
+            CoreError::NotFound { .. } => CliError::not_found("product", sku),
             // CLI-PRODUCT-UPDATE-CONFLICT-CASE-01: a duplicate barcode (or SKU)
-            // on `update` fell through to `{e}` and printed the core Display
-            // spelling `conflict: product already exists (…)`, while
-            // `product create` and the other CLI lanes print `Conflict: …`.
-            // Same condition, two casings, depending on which verb a
-            // script happened to call.
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
+            // on `update` used to print the core Display spelling
+            // `conflict: product already exists (…)`, while `product create`
+            // printed `Conflict: …`. Same condition, one casing now.
+            _ => CliError::from_core(&e),
         })?;
 
     println!(

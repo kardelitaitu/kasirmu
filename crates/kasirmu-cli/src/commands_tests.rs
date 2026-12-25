@@ -370,7 +370,7 @@ fn run_product_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_product_get(&store, "NONEXISTENT");
-    assert!(result.is_ok());
+    assert_not_found(result, "product");
 }
 
 #[test]
@@ -378,7 +378,7 @@ fn run_category_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_category_get(&store, "cat-missing");
-    assert!(result.is_ok());
+    assert_not_found(result, "category");
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn run_sale_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_sale_get(&store, "00000000-0000-0000-0000-000000000000", "text");
-    assert!(result.is_ok());
+    assert_not_found(result, "sale");
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn run_sale_get_not_found_json() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_sale_get(&store, "00000000-0000-0000-0000-000000000000", "json");
-    assert!(result.is_ok());
+    assert_not_found(result, "sale");
 }
 
 #[test]
@@ -420,7 +420,7 @@ fn run_customer_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_customer_get(&store, "nonexistent");
-    assert!(result.is_ok());
+    assert_not_found(result, "customer");
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn run_user_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_user_get(&store, "nonexistent");
-    assert!(result.is_ok());
+    assert_not_found(result, "user");
 }
 
 // ── Category CRUD ─────────────────────────────────────────────────
@@ -475,6 +475,24 @@ fn run_category_delete_removes() {
     run_category_delete(&store, "cat-xyz").unwrap();
     let cat = store.get_category("cat-xyz").unwrap();
     assert!(cat.is_none());
+}
+
+/// A missing `get` row must surface as a typed not-found (exit 3), not as a
+/// successful print of "not found".
+fn assert_not_found(result: anyhow::Result<()>, entity: &str) {
+    let error = result.expect_err("a missing row must fail");
+    let cli = error
+        .downcast::<CliError>()
+        .expect("the not-found must stay a typed CliError");
+    match &cli {
+        CliError::NotFound { .. } => {}
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert_eq!(cli.exit_code(), 3);
+    assert!(
+        cli.to_string().to_ascii_lowercase().contains(entity),
+        "error must name {entity}: {cli}"
+    );
 }
 
 // ── Product CRUD ──────────────────────────────────────────────────
@@ -632,7 +650,7 @@ fn run_inventory_get_not_found() {
     let conn = setup_in_memory_db();
     let store = make_store(&conn);
     let result = run_inventory_get(&store, "NO-SKU");
-    assert!(result.is_ok());
+    assert_not_found(result, "product");
 }
 
 #[test]

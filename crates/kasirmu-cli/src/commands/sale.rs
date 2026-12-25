@@ -12,6 +12,7 @@ use kasirmu_core::{CoreError, Sale, SaleStatus};
 
 use crate::cli::{SaleAction, SaleArgs};
 use crate::commands::format_money_with_code;
+use crate::error::CliError;
 
 /// Dispatch a sale subcommand.
 pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
@@ -140,11 +141,7 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
             println!("{}", render_sale_get(&sale, format)?);
         }
         None => {
-            if format == "json" {
-                println!("null");
-            } else {
-                println!("Sale not found: {id}");
-            }
+            return Err(CliError::not_found("sale", id).into());
         }
     }
 
@@ -247,9 +244,8 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
         store.update_sale_status(id, to)
     }
     .map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Sale not found: {id}"),
-        CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-        _ => anyhow::anyhow!("{e}"),
+        CoreError::NotFound { .. } => CliError::not_found("sale", id),
+        _ => CliError::from_core(&e),
     })?;
 
     println!(
