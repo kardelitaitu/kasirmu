@@ -1088,6 +1088,45 @@ fn classify_auth_401_matrix() {
     ));
 }
 
+/// Structured error codes decide 401/403 classification; prose in a
+/// `message` field must not override the code the server actually
+/// sent. Substring matching classified `invalid_admin_key` as
+/// expired (refresh overwriting a wrong credential), let a message
+/// mentioning token_expired flip an invalid_token verdict, and let
+/// prose plan_required make an unrelated 403 terminal.
+#[test]
+fn structured_error_code_decides_auth_and_plan_classification() {
+    // A structured code that is not token_expired is a credential
+    // problem, not stale auth: no refresh may overwrite it.
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"invalid_admin_key"}"#),
+        crate::SyncError::AuthInvalid
+    ));
+    // The code wins over prose mentioning another code.
+    assert!(matches!(
+        super::classify_auth_401(
+            r#"{"error":"invalid_token","message":"token_expired: please re-login"}"#
+        ),
+        crate::SyncError::AuthInvalid
+    ));
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"token_expired","message":"invalid_token rejected"}"#),
+        crate::SyncError::AuthExpired
+    ));
+    // 403: only the structured plan_required code is terminal.
+    assert!(super::is_plan_required(r#"{"error":"plan_required"}"#));
+    assert!(!super::is_plan_required(
+        r#"{"error":"forbidden","message":"plan_required for this feature"}"#
+    ));
+    // Legacy non-JSON bodies keep the substring reading (older
+    // servers / proxies), so existing recovery behaviour stands.
+    assert!(matches!(
+        super::classify_auth_401("token_expired"),
+        crate::SyncError::AuthExpired
+    ));
+    assert!(super::is_plan_required("plan_required"));
+}
+
 /// RUST-05 fail-closed: a CONFIGURED api key that cannot become a
 /// bearer header must refuse construction, never silently build an
 /// unauthenticated client. The old `if let Ok(val)` dropped a key

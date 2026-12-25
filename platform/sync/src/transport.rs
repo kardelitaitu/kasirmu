@@ -621,7 +621,7 @@ impl SyncTransport {
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal — no
             // refresh, no retry, no quarantine.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
             }
             // G3.5: 426 upgrade_required is terminal sync-paused.
@@ -709,7 +709,7 @@ impl SyncTransport {
                 return Err(classify_auth_401(&body));
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
             }
             // G3.5: 426 upgrade_required is terminal sync-paused.
@@ -806,7 +806,7 @@ impl SyncTransport {
                 return Err(classify_auth_401(&body));
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
             }
             // G3.5: 426 upgrade_required is terminal sync-paused.
@@ -846,11 +846,48 @@ fn classify_upgrade_required(body: &str) -> SyncError {
     SyncError::UpgradeRequired { min_app_version }
 }
 
+/// The structured `{"error":"<code>"}` code a server sent, when the
+/// body carries one. Producers emit exactly this shape (cloud
+/// `plan_required` / `upgrade_required`, licence `invalid_admin_key`),
+/// so when it is present it — not prose elsewhere in the body —
+/// decides classification.
+fn structured_error_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("error")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether a 403 body is the terminal plan gate (ADR
+/// sync-plan-gating). A structured code decides; only a body with no
+/// structured code (older server / proxy prose) keeps the legacy
+/// substring reading, so a `message` mentioning plan_required can no
+/// longer make an unrelated 403 terminal.
+fn is_plan_required(body: &str) -> bool {
+    match structured_error_code(body) {
+        Some(code) => code == "plan_required",
+        None => body.contains("plan_required"),
+    }
+}
+
 /// Classify a 401 response body (ADR sync-auth-hardening P4): explicit
 /// `token_expired` (or a bare 401 from an older server) maps to
 /// [`SyncError::AuthExpired`]; explicit `invalid_token` / `missing_token`
-/// maps to [`SyncError::AuthInvalid`].
+/// maps to [`SyncError::AuthInvalid`]. A structured code decides when
+/// present — any code other than `token_expired` (e.g.
+/// `invalid_admin_key`) is a credential problem a refresh must not
+/// overwrite, and prose mentioning another code cannot flip the
+/// verdict. Bodies with no structured code keep the legacy substring
+/// reading.
 fn classify_auth_401(body: &str) -> SyncError {
+    if let Some(code) = structured_error_code(body) {
+        return if code == "token_expired" {
+            SyncError::AuthExpired
+        } else {
+            SyncError::AuthInvalid
+        };
+    }
     if body.contains("token_expired") {
         SyncError::AuthExpired
     } else if body.contains("invalid_token") || body.contains("missing_token") {
