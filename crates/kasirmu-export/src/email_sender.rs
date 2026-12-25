@@ -50,7 +50,7 @@ pub const LAST_SENT_KEY: &str = "last_report_sent_at";
 /// # Errors
 ///
 /// Returns a human-readable error string if the host is blank or
-/// whitespace-bearing, the port is 0, exactly one of username/password
+/// carries whitespace/control characters, the port is 0, exactly one of username/password
 /// is set, credentials are configured over plaintext (COR-34), the
 /// relay hostname is invalid, or the TLS handshake setup fails.
 pub fn build_smtp_transport(
@@ -71,8 +71,8 @@ pub fn build_smtp_transport(
     if host.is_empty() {
         return Err("SMTP host must not be empty".into());
     }
-    if host.chars().any(char::is_whitespace) {
-        return Err("SMTP host must not contain whitespace".into());
+    if host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("SMTP host must not contain whitespace or control characters".into());
     }
     if config.port == 0 {
         return Err("SMTP port must be between 1 and 65535".into());

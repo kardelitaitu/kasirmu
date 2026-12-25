@@ -1405,3 +1405,18 @@ fn generate_filtered_report_email_propagates_the_load_error() {
         "got: {err}"
     );
 }
+
+#[test]
+fn smtp_host_with_control_characters_is_refused() {
+    // A NUL/ESC/DEL inside the host cannot resolve, and the host is
+    // echoed into error strings and logs downstream — a control byte
+    // there is log injection as well as a broken config. lettre's
+    // relay builder accepts all of these, so the refusal is ours.
+    for host in ["exam\u{0}ple.com", "exam\u{1b}ple.com", "exam\u{7f}ple.com"] {
+        for (port, use_tls) in [(25, false), (587, true)] {
+            let err = build_smtp_transport(&smtp_full(host, port, use_tls, None, None))
+                .expect_err("a host containing control characters must be refused");
+            assert!(err.contains("host"), "got: {err}");
+        }
+    }
+}
