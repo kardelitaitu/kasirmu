@@ -786,7 +786,171 @@ pub fn should_poll_crl(
     }
 }
 
+/// Where the licence ride-along gets its verdicts.
+///
+/// Injection, not environment: the real source resolves its origin
+/// through `OZ_LICENSE_SERVER_URL` in the process environment, so a
+/// test that pointed the ride-along at a mock by mutating env would
+/// race every parallel test in the process. Production passes
+/// [`RealLicenceSource`] (the same core HTTP calls as before, build
+/// fingerprint `None` — see the ride-along body); tests pass a
+/// script. The credential read, decrypt fallback, verdict cache
+/// write, and CRL TTL gate run for real either way.
+type LicenceStatusFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    kasirmu_core::license_verification::LicenseStatusResponse,
+                    kasirmu_core::CoreError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+type LicenceCrlFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    kasirmu_core::license_verification::CrlResponse,
+                    kasirmu_core::CoreError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+pub(super) trait LicenceSource: Send + Sync {
+    fn status<'a>(
+        &'a self,
+        api_key: &'a str,
+        machine_id: &'a str,
+        hardware_fingerprint: Option<&'a str>,
+        hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a>;
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a>;
+}
+
+/// The production licence source: the core HTTP calls, unchanged.
+struct RealLicenceSource;
+
+impl LicenceSource for RealLicenceSource {
+    fn status<'a>(
+        &'a self,
+        api_key: &'a str,
+        machine_id: &'a str,
+        hardware_fingerprint: Option<&'a str>,
+        hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a> {
+        Box::pin(kasirmu_core::license_verification::check_license_status(
+            api_key,
+            machine_id,
+            None,
+            hardware_fingerprint,
+            hardware_token,
+        ))
+    }
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a> {
+        Box::pin(kasirmu_core::license_verification::fetch_license_crl(None))
+    }
+}
+
+/// Scripted licence answers for the daemon harness (tests only).
+/// Status and CRL answers are FIFO queues of results, so a revoked
+/// verdict, an unreachable server, and a CRL poll are all scripted
+/// entries; call counts are recorded for assertion. An unscripted
+/// call refuses loudly rather than inventing a verdict.
+#[cfg(test)]
+pub(super) struct ScriptedLicenceSource {
+    status_answers: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<
+                kasirmu_core::license_verification::LicenseStatusResponse,
+                kasirmu_core::CoreError,
+            >,
+        >,
+    >,
+    crl_answers: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<kasirmu_core::license_verification::CrlResponse, kasirmu_core::CoreError>,
+        >,
+    >,
+    status_calls: std::sync::atomic::AtomicUsize,
+    crl_calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl ScriptedLicenceSource {
+    pub(super) fn new(
+        status_answers: Vec<
+            Result<
+                kasirmu_core::license_verification::LicenseStatusResponse,
+                kasirmu_core::CoreError,
+            >,
+        >,
+        crl_answers: Vec<
+            Result<kasirmu_core::license_verification::CrlResponse, kasirmu_core::CoreError>,
+        >,
+    ) -> Self {
+        Self {
+            status_answers: std::sync::Mutex::new(status_answers.into()),
+            crl_answers: std::sync::Mutex::new(crl_answers.into()),
+            status_calls: std::sync::atomic::AtomicUsize::new(0),
+            crl_calls: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn status_calls(&self) -> usize {
+        self.status_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn crl_calls(&self) -> usize {
+        self.crl_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl LicenceSource for ScriptedLicenceSource {
+    fn status<'a>(
+        &'a self,
+        _api_key: &'a str,
+        _machine_id: &'a str,
+        _hardware_fingerprint: Option<&'a str>,
+        _hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a> {
+        self.status_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.status_answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            answer.unwrap_or_else(|| {
+                Err(kasirmu_core::CoreError::Internal(
+                    "scripted licence source: no status answer scripted".into(),
+                ))
+            })
+        })
+    }
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a> {
+        self.crl_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.crl_answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            answer.unwrap_or_else(|| {
+                Err(kasirmu_core::CoreError::Internal(
+                    "scripted licence source: no CRL answer scripted".into(),
+                ))
+            })
+        })
+    }
+}
+
 async fn run_license_ride_along(db: &DbConnection) {
+    run_license_ride_along_with(db, &RealLicenceSource).await
+}
+
+async fn run_license_ride_along_with(db: &DbConnection, source: &dyn LicenceSource) {
     // Read the credentials this needs. The api key is stored encrypted
     // (machine-bound); a decrypt failure falls back to the legacy plaintext
     // form exactly as the bridge lane does, so a pre-encryption install is
@@ -877,14 +1041,14 @@ async fn run_license_ride_along(db: &DbConnection) {
     // `mismatch` (§2.2), so this path cannot refuse a renewal. The Android tablet
     // reports its build fingerprint through the bridge's licence-status lane
     // (`kasirmu_bridge::license::check_license_status`), which can reach it.
-    let resp = match kasirmu_core::license_verification::check_license_status(
-        &api_key,
-        &machine_id,
-        None,
-        hardware_fingerprint.as_deref(),
-        hardware_token.as_deref(),
-    )
-    .await
+    let resp = match source
+        .status(
+            &api_key,
+            &machine_id,
+            hardware_fingerprint.as_deref(),
+            hardware_token.as_deref(),
+        )
+        .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -927,7 +1091,7 @@ async fn run_license_ride_along(db: &DbConnection) {
         chrono::Utc::now(),
         DEFAULT_CRL_POLL_INTERVAL_SECS,
     ) {
-        if let Ok(crl_resp) = kasirmu_core::license_verification::fetch_license_crl(None).await {
+        if let Ok(crl_resp) = source.crl().await {
             let is_unchanged = cached_crl_json
                 .as_deref()
                 .map(|cached| cached.trim() == crl_resp.payload.trim())

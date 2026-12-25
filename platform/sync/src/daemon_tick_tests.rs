@@ -658,3 +658,81 @@ async fn http_harness_short_push_results_leave_trailing_item_pending_and_surface
         ]
     );
 }
+
+// ── Licence ride-along (injected source seam) ─────────────────
+//
+// The ride-along's origin resolves through the process environment
+// (OZ_LICENSE_SERVER_URL), so driving it through a tick in-process
+// would race every parallel test. The seam injects the licence
+// source instead: production passes the real HTTP source, tests a
+// script. Everything else — credential read, decrypt fallback,
+// verdict cache write, CRL TTL gate — runs for real.
+
+fn licence_status(
+    status: &str,
+    device_revoked: bool,
+) -> kasirmu_core::license_verification::LicenseStatusResponse {
+    kasirmu_core::license_verification::LicenseStatusResponse {
+        tenant_id: "test-tenant".into(),
+        status: status.into(),
+        tier: "pro".into(),
+        active: status.eq_ignore_ascii_case("active"),
+        device_revoked,
+        hardware_verified: None,
+        hardware_token: None,
+        expires_at: Some("2027-01-01T00:00:00Z".into()),
+        grace_until: None,
+        max_locations: None,
+        max_stores: None,
+    }
+}
+
+fn licence_db() -> DbConnection {
+    use kasirmu_core::settings::keys;
+    seed_db(|conn| {
+        Settings::set(conn, "license.api_key", "test-licence-key").unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        // Fresh CRL stamp: this scenario is the verdict path, not CRL.
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO tenant_subscription
+             (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+              allowed_types_json, signature, signed_payload, updated_at)
+             VALUES ('default', 'pro', 'active', '2027-01-01T00:00:00Z', 2, 1, '[]', 'SIG', '{}',
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    })
+}
+
+#[tokio::test]
+async fn licence_ride_along_records_a_revoked_verdict() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("revoked", true))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(source.crl_calls(), 0, "fresh CRL stamp skips the poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("true"),
+        "the device verdict must reach the cache the session gate reads"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "revoked",
+        "the tenant verdict must refresh the cached row"
+    );
+}
