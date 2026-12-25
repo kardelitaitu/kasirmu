@@ -221,52 +221,165 @@ fn resolve_provider(pkg: &str) -> String {
     }
 }
 
-/// Extract Rupiah amount as integer minor units (`i64`).
+/// Labels marking an Rp figure as something other than the paid amount:
+/// account balance, fees, deductions, cashback. Such figures are ignored
+/// when identifying the payment amount; they never become it.
+const NON_PAYMENT_LABELS: &[&str] = &[
+    "saldo", "balance", "sisa", "biaya", "fee", "admin", "potongan", "cashback",
+];
+
+/// Extract the paid Rupiah amount as integer minor units (`i64`, whole
+/// rupiah).
+///
+/// Every Rp/IDR figure in the text is considered, not just the first:
+/// balance/fee figures (labelled `saldo`, `biaya`, ...) are set aside, and
+/// the remaining figures must agree on exactly one value. Distinct
+/// unlabelled figures are ambiguous — guessing either could confirm the
+/// wrong sale — so the result is `None`. A malformed or fractional
+/// (non-zero sen) payment figure also refuses: whole-rupiah minor units
+/// cannot represent it, and silently rescaling it (the old `Rp 50,50` ->
+/// 5050) inflates the amount a hundredfold.
 pub fn extract_amount(text: &str) -> Option<i64> {
-    // Regex for: Rp 50.000, Rp. 50.000,00, Rp50000, IDR 1,500,000.00
-    let prefix_re = Regex::new(r"(?i)(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)").ok()?;
-    if let Some(caps) = prefix_re.captures(text)
-        && let Some(m) = caps.get(1)
-        && let Some(num) = parse_idr_amount_str(m.as_str())
+    // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
+    let prefix_re = Regex::new(r"(?i)\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)").ok()?;
+    let suffix_re = Regex::new(r"(?i)([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b").ok()?;
+
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    for caps in prefix_re
+        .captures_iter(text)
+        .chain(suffix_re.captures_iter(text))
     {
-        return Some(num);
+        if let Some(m) = caps.get(1) {
+            let span = (m.start(), m.end());
+            if !candidates.contains(&span) {
+                candidates.push(span);
+            }
+        }
     }
-
-    // Suffix regex for: 50.000 Rp, 50000 IDR
-    let suffix_re = Regex::new(
-        r"(?i)([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)\s*(?:rp|idr)",
-    )
-    .ok()?;
-    if let Some(caps) = suffix_re.captures(text)
-        && let Some(m) = caps.get(1)
-        && let Some(num) = parse_idr_amount_str(m.as_str())
-    {
-        return Some(num);
-    }
-
-    None
-}
-
-/// Parse raw numeric IDR string into whole Rupiah minor units (`i64`).
-fn parse_idr_amount_str(raw: &str) -> Option<i64> {
-    let mut clean = raw.trim();
-    if clean.is_empty() {
+    candidates.sort_unstable();
+    if candidates.is_empty() {
         return None;
     }
 
-    // Strip trailing ,00 or .00 (cents)
-    if clean.ends_with(",00") || clean.ends_with(".00") {
-        clean = &clean[..clean.len() - 3];
-    } else if let Some(last_delim) = clean.rfind(['.', ',']) {
-        // If there's a 2-digit decimal suffix like .50 or ,50 following a 3-digit thousand
-        let suffix = &clean[last_delim + 1..];
-        let prefix = &clean[..last_delim];
-        if suffix.len() == 2 && (prefix.contains('.') || prefix.contains(',')) {
-            clean = prefix;
+    let lower = text.to_lowercase();
+    let mut amount: Option<i64> = None;
+    for (i, &(start, end)) in candidates.iter().enumerate() {
+        if is_non_payment_figure(&lower, &candidates, i) {
+            continue;
+        }
+        // A malformed/fractional payment figure poisons the extraction:
+        // falling back to another figure would be guessing.
+        let value = parse_idr_amount_str(&text[start..end])?;
+        match amount {
+            None => amount = Some(value),
+            Some(prev) if prev == value => {}
+            Some(_) => return None,
         }
     }
+    amount
+}
 
-    let digits: String = clean.chars().filter(|c| c.is_ascii_digit()).collect();
+/// Whether the candidate at `index` is labelled as balance/fee/etc.
+///
+/// A label before the figure counts only within its own clause (after the
+/// last `,`, `.`, `;`, `|` or newline since the previous figure), so
+/// `saldo Rp 1.000.000. QRIS masuk Rp 50.000` taints only the first figure.
+/// A label after the figure counts only when it immediately follows and
+/// is not merely introducing the next figure (`Rp 50.000, biaya admin
+/// Rp 1.000` labels the fee, not the payment; `Rp 1.000.000 saldo akhir.
+/// QRIS masuk Rp 50.000` labels the balance). The payment phrase
+/// `saldo masuk` is not a balance label.
+fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize)], index: usize) -> bool {
+    let (start, end) = candidates[index];
+    let seg_start = if index == 0 {
+        0
+    } else {
+        candidates[index - 1].1
+    };
+    let seg_end = candidates.get(index + 1).map_or(lower.len(), |c| c.0);
+    // Byte offsets come from the original text; lowercasing can change
+    // byte lengths for exotic characters, so slice defensively.
+    let before = lower.get(seg_start..start).unwrap_or("");
+    let after = lower.get(end..seg_end).unwrap_or("");
+
+    let clause = before
+        .rsplit(['.', ',', ';', '|', '\n'])
+        .next()
+        .unwrap_or("")
+        .replace("saldo masuk", " ");
+    if NON_PAYMENT_LABELS.iter().any(|l| clause.contains(l)) {
+        return true;
+    }
+
+    let after = after.trim_start_matches([' ', ':', '-']);
+    if after.starts_with("saldo masuk") {
+        return false;
+    }
+    for label in NON_PAYMENT_LABELS {
+        if let Some(rest) = after.strip_prefix(label) {
+            let has_next = index + 1 < candidates.len();
+            // No next figure: trailing label describes this one. With a
+            // next figure, the label describes this one only if a clause
+            // boundary separates it from that figure.
+            if !has_next || rest.contains(['.', ';', '|', '\n']) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parse a numeric IDR token into whole Rupiah minor units (`i64`).
+///
+/// Accepts plain digits, thousands grouping with a consistent `.` or `,`
+/// separator (`50.000`, `1,500,000`), and an optional two-digit fraction
+/// (`50.000,00`) only when the fraction is zero. A non-zero fraction
+/// (`50,50`), malformed grouping (`50.00.000`, `5.0000`), or overflow
+/// returns `None` rather than a rescaled or truncated value.
+fn parse_idr_amount_str(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    {
+        return None;
+    }
+
+    // Split off a two-digit fraction, if present. A three-digit final
+    // group is thousands grouping, handled below.
+    let (int_part, fraction) = match raw.rfind(['.', ',']) {
+        Some(pos) if raw.len() - pos - 1 == 2 => (&raw[..pos], Some(&raw[pos + 1..])),
+        _ => (raw, None),
+    };
+    if let Some(frac) = fraction
+        && frac != "00"
+    {
+        return None;
+    }
+
+    let digits: String = if int_part.contains('.') || int_part.contains(',') {
+        let sep = if int_part.contains('.') { '.' } else { ',' };
+        if int_part.contains(if sep == '.' { ',' } else { '.' }) {
+            return None; // mixed grouping separators
+        }
+        let mut groups = int_part.split(sep);
+        let first = groups.next()?;
+        if first.is_empty() || first.len() > 3 {
+            return None;
+        }
+        let mut digits = first.to_string();
+        for group in groups {
+            if group.len() != 3 {
+                return None;
+            }
+            digits.push_str(group);
+        }
+        digits
+    } else {
+        int_part.to_string()
+    };
+
     digits.parse::<i64>().ok()
 }
 

@@ -388,3 +388,84 @@ fn test_provider_resolved_from_package_not_text() {
     .expect("DANA payment must parse");
     assert_eq!(notif.provider, "DANA");
 }
+
+#[test]
+fn test_amount_ignores_balance_and_fee_figures() {
+    // Balance figure first must not be taken as the paid amount.
+    assert_eq!(
+        extract_amount("Saldo Anda Rp 1.000.000. QRIS masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    // Fee and resulting balance after the payment figure.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000, biaya admin Rp 1.000, saldo akhir Rp 1.049.000"),
+        Some(50_000)
+    );
+    // Balance label after the figure.
+    assert_eq!(
+        extract_amount("Rp 1.000.000 saldo akhir. Pembayaran QRIS Rp 50.000 diterima"),
+        Some(50_000)
+    );
+
+    // Trailing balance clause must not taint the payment figure before it.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000 diterima. Saldo akhir Rp 1.050.000"),
+        Some(50_000)
+    );
+    assert_eq!(
+        extract_amount("Saldo masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    // Same through the full parser.
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA mobile"),
+        "Saldo Rp 2.500.000. QRIS Masuk: Rp 50.000 dari BUDI",
+        1726400000000,
+    )
+    .expect("payment with balance figure must parse");
+    assert_eq!(notif.amount_minor, 50_000);
+}
+
+#[test]
+fn test_amount_ambiguous_multiple_figures_refused() {
+    // Two distinct unlabelled figures: guessing either could confirm the
+    // wrong sale, so refuse.
+    assert_eq!(
+        extract_amount("Pembayaran Rp 50.000 total Rp 50.500 diterima"),
+        None
+    );
+    assert_eq!(
+        extract_amount("Diterima Rp 49.500 dari pembayaran Rp 50.000"),
+        None
+    );
+    // The same figure repeated is unambiguous.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000. Nominal Rp 50.000 diterima"),
+        Some(50_000)
+    );
+    // Only balance/fee figures: nothing was paid.
+    assert_eq!(extract_amount("Saldo Anda Rp 1.000.000"), None);
+    assert_eq!(extract_amount("Biaya admin Rp 1.000"), None);
+}
+
+#[test]
+fn test_amount_fractional_rupiah_never_inflates() {
+    // Indonesian decimal comma: Rp 50,50 is fifty rupiah fifty sen, not 5050.
+    // Whole-rupiah minor units cannot represent it, so refuse.
+    assert_eq!(extract_amount("Pembayaran Rp 50,50 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 50.000,50 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 50.50 diterima"), None);
+    // Zero fraction is the documented wire form and stays exact.
+    assert_eq!(
+        extract_amount("Pembayaran Rp 50.000,00 diterima"),
+        Some(50_000)
+    );
+    assert_eq!(
+        extract_amount("Pembayaran IDR 1,500,000.00 diterima"),
+        Some(1_500_000)
+    );
+    // Malformed grouping must not truncate to a plausible figure.
+    assert_eq!(extract_amount("Pembayaran Rp 50.00.000 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 5.0000 diterima"), None);
+}
