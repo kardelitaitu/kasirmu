@@ -359,13 +359,13 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
      ```
 
      The webhook normalizes Midtrans's `gross_amount` formatting (`"49000.00"` → `49000`) before lookup; an unmapped amount answers 500 so Midtrans retries until the operator fixes the map. **Restaurant Starter bundle (C3.2, optional — add ONLY when the bundle goes live, and the amounts must match the pricing-page display, which is Rp 75.000/mo + Rp 750.000/yr):**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
      ```
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
@@ -736,7 +736,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 **Pre-flight (sandbox):**
 
 - [ ] `MIDTRANS_SERVER_KEY` = `SB-Mid-server-…` from the sandbox dashboard (Settings → Access Keys) and `MIDTRANS_SNAP_URL=https://app.sandbox.midtrans.com` in the secret group (§7.1 step 8).
-- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year`).
+- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year`).
 - [ ] Redeploy and confirm the boot log line: `Midtrans webhook config verified: 6 amount→tier mapping(s)`. The server fails fast (no boot) if the map is malformed or the key is missing.
 - [ ] Sandbox webhook URL set in the Midtrans dashboard (§7.6).
 - [ ] Website Worker: `LICENSE_API_URL` [vars] binding points at the license server (`window.__OZ_CONFIG__.licenseApiUrl` is what the id-locale `CheckoutButton` calls for the snap token).
