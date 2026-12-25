@@ -193,7 +193,10 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
 }
 
 pub(super) mod replay;
-use replay::{ReplayVerdict, replay_verdict, shortfall_basket_key, validated_attempt_id};
+use replay::{
+    ReplayVerdict, replay_on_unique_collision, replay_verdict, shortfall_basket_key,
+    validated_attempt_id,
+};
 
 /// The cart total handed to plugin hooks, refusing an unpriceable cart.
 ///
@@ -750,7 +753,7 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
         // Multi-terminal: terminal_id is passed to complete_sale so that
         // the sale record tracks which terminal processed it. This enables
         // per-terminal reporting and cash drawer isolation.
-        let deduct = store.complete_sale_with_resolved_shortfalls_in_locations(
+        let deduct = match store.complete_sale_with_resolved_shortfalls_in_locations(
             &sale,
             Some(deduction_instance_id),
             &splits,
@@ -759,7 +762,20 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
             &args.resolutions,
             &checkout_applications,
             &stock_locations,
-        )?;
+        ) {
+            Ok(deduct) => deduct,
+            // Lost cross-process race: convert to the winner's receipt and
+            // return before event publishing — nothing new was written.
+            Err(e) => {
+                return replay_on_unique_collision(
+                    &db,
+                    attempt.as_deref(),
+                    Some(basket_key.as_str()),
+                    Some(&args.cart_id),
+                    e.into(),
+                );
+            }
+        };
         (
             Some(deduct.receipt_number),
             deduct.statutory_number,
@@ -1074,7 +1090,7 @@ pub async fn complete_sale_scoped(
         stamp_attempt_split_keys(effective_attempt_id.as_deref(), &mut splits);
         stamp_tender_states(&mut splits);
 
-        let deduct = if stock_locations.is_empty() {
+        let deduct = match if stock_locations.is_empty() {
             // Same primary-location resolution the legacy
             // complete_sale_deduction wrapper performs internally —
             // routed through with_locations so checkout promotions
@@ -1100,7 +1116,7 @@ pub async fn complete_sale_scoped(
                 Some(&session.terminal_id),
                 &checkout_applications,
                 args.tax_estimated.unwrap_or(false),
-            )?
+            )
         } else {
             store.complete_sale_deduction_with_locations_and_estimate(
                 &sale,
@@ -1111,7 +1127,20 @@ pub async fn complete_sale_scoped(
                 Some(&session.terminal_id),
                 &checkout_applications,
                 args.tax_estimated.unwrap_or(false),
-            )?
+            )
+        } {
+            Ok(deduct) => deduct,
+            // Lost cross-process race: convert to the winner's receipt and
+            // return before invoice issuance / event publishing.
+            Err(e) => {
+                return replay_on_unique_collision(
+                    &db,
+                    attempt.as_deref(),
+                    Some(basket_key.as_str()),
+                    Some(&args.cart_id),
+                    e.into(),
+                );
+            }
         };
         let mut statutory_number = deduct.statutory_number;
         let receipt_number = Some(deduct.receipt_number);

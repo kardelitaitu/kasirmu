@@ -27,8 +27,7 @@ use foundation::Percentage;
 use kasirmu_core::db::Store;
 
 use kasirmu_core::location_resolver;
-use kasirmu_core::session::SessionContext;
-use kasirmu_core::{Cart, CartId, CartLine, Currency, Money, PaymentSplitArg};
+use kasirmu_core::{Cart, CartId, CartLine, Currency, Money};
 
 use crate::commands::authz::require_permission_for_session;
 #[cfg(test)]
@@ -618,11 +617,6 @@ pub mod checkout;
 // invisible and the macro would fail with `cannot find __cmd__...`. The glob
 // carries them.
 pub use checkout::*;
-// The COR-7 helpers are module-private (`pub(super)`), so the glob above does not
-// carry them; the hold-order and shortfall commands below call them directly.
-use checkout::{
-    ReplayVerdict, SaleSettlement, normalized_attempt_id, replay_verdict, stamp_attempt_split_keys,
-};
 
 // ── Compute Cart Tax ──────────────────────────────────────────────────
 
@@ -657,412 +651,37 @@ pub async fn compute_cart_tax_scoped(
 
 // ── Complete Sale With Resolved Shortfalls ───────────────────────────
 
-/// Resolve the unit price for a reconstructed shortfall line
-/// (FRONTEND-03 follow-up). Mirrors [`line_unit_price`]: the line's own
-/// currency crosses the IPC boundary so a mismatch is rejected instead of
-/// silently re-stamped to the sale currency.
-fn shortfall_line_unit_price(
-    line_data: &CartLineData,
-    sale_currency: Currency,
-) -> Result<Money, AppError> {
-    let currency = match line_data.unit_price_currency.as_deref() {
-        Some(s) => s
-            .parse::<Currency>()
-            .map_err(|_| AppError::Invalid(format!("invalid unit price currency: {s}")))?,
-        None => sale_currency,
-    };
-    Ok(Money {
-        minor_units: line_data.unit_price_minor,
-        currency,
-    })
-}
-
-/// Decide whether the reconstructed shortfall lines need
-/// `SALES_OVERRIDE_PRICE`: any line priced off catalog, exactly the
-/// comparison `add_line_scoped` makes (unknown SKUs keep the free-text
-/// exemption). Mirrors the bridge door's gate (673d23ab5); this fork
-/// cannot delegate to it without losing the UNIQUE-collision replay
-/// conversion below, which the bridge door does not have.
-fn shortfall_override_required(
-    db: &rusqlite::Connection,
-    args: &CompleteSaleWithResolvedShortfallsArgs,
-) -> Result<bool, AppError> {
-    let currency: Currency = args
-        .currency
-        .parse()
-        .map_err(|_| AppError::Invalid(format!("invalid currency code: {}", args.currency)))?;
-    let store = Store::new(db);
-    for line_data in &args.lines {
-        let unit_price = shortfall_line_unit_price(line_data, currency)?;
-        if let Some(catalog) = kasirmu_bridge::pos::catalog_unit_price(&store, &line_data.sku)
-            .map_err(|e| AppError::Internal(e.to_string()))?
-            && (catalog.currency != unit_price.currency
-                || catalog.minor_units != unit_price.minor_units)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The write half of `complete_sale_with_resolved_shortfalls_scoped`:
-/// cart rebuild from the request body, tax, promotions, split stamping, the
-/// settlement write, and the UNIQUE-index replay conversion. The caller MUST
-/// have run the replay guard under the SAME db lock — the lock is what
-/// closes the same-process double-tap; this fn is deliberately guard-free so
-/// the tests can model the cross-process window where the guard read raced
-/// the winner's commit.
-fn settle_shortfall_resolved(
-    db: &rusqlite::Connection,
-    session: &SessionContext,
-    args: &CompleteSaleWithResolvedShortfallsArgs,
-    attempt_id: Option<&str>,
-    effective_attempt_id: Option<&str>,
-) -> Result<SaleSettlement, AppError> {
-    let store = Store::new(db);
-
-    // ── Reconstruct the Cart from front-end line data ─────────────
-    let currency: kasirmu_core::Currency = args
-        .currency
-        .parse()
-        .map_err(|_| AppError::Invalid(format!("invalid currency code: {}", args.currency)))?;
-
-    let mut cart = kasirmu_core::Cart::new(currency);
-    for line_data in &args.lines {
-        let unit_price = shortfall_line_unit_price(line_data, cart.currency())?;
-        // IPC-QTY-ASSERT-01: `CartLine::new` ASSERTS on a non-positive quantity, so the
-        // tablet panicked the command task where the desktop bridge returns
-        // `BridgeError::Invalid` for the same payload. `try_new` turns it into an error.
-        let mut line = kasirmu_core::CartLine::try_new(
-            kasirmu_core::Sku::new(&line_data.sku),
-            line_data.qty,
-            unit_price,
-        )
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
-        line.set_course(line_data.course.as_deref());
-        line.set_modifiers(line_data.modifiers_json.clone());
-        line.set_note(line_data.note.clone());
-        cart.add_line(line)
-            .map_err(|e| AppError::Invalid(e.to_string()))?;
-    }
-
-    // Apply discount if configured.
-    //
-    // Clamped through the bridge helper, NOT `args.discount_percent as u8`. The
-    // bare cast truncates, and this is the SHORTFALL door -- the one the bridge's
-    // own test was written about: `preview_and_shortfall_doors_treat_a_high_
-    // discount_percent_identically` records that this door once cast raw while the
-    // preview door clamped, so 300 previewed at 100% and charged at 44%, and 256
-    // truncated to 0 and DROPPED the discount entirely. The bridge is fixed
-    // (pos/checkout.rs:404 routes through `checkout_discount_percent`); this copy
-    // of the same door was not, so the tablet and the desktop disagreed for every
-    // wire value above 100.
-    //
-    // Measured: bridge 101/128/200/256/300/357/511/512 all resolve to 100; this
-    // cast resolved them to 101/128/200/0/44/101/255/0. The `> 0` guard and
-    // `Percentage::new`'s own rejection make every value at or below 100 agree, so
-    // only the out-of-range band differed -- and 256 silently discarding the whole
-    // discount is the case that costs the store the money.
-    if args.discount_percent > 0
-        && let Some(pct) = foundation::Percentage::new(
-            kasirmu_bridge::pos::checkout_discount_percent(args.discount_percent) as u8,
-        )
-    {
-        cart.set_discount(pct, args.discount_label.clone());
-    }
-
-    let line_count = cart.line_count();
-
-    let mut sale = kasirmu_core::Sale::from_cart_with_user(&cart, Some(session.user_id.clone()))
-        .ok_or_else(|| AppError::Invalid("cart total overflowed i64".into()))?;
-    sale.payment_method = Some(kasirmu_bridge::pos::PaymentKind::stamped_method(
-        &args.payment_method,
-        args.payment_splits.as_deref(),
-    ));
-    sale.tendered_minor = args.tendered_minor;
-    sale.customer_id = args.customer_id.clone();
-    // CUR-02: record tender-currency metadata when multi-currency checkout
-    // was used. All three are None for single-currency sales.
-    sale.base_currency = args.base_currency.clone();
-    sale.base_total_minor = args.base_total_minor;
-    sale.tender_rate_millionths = args.tender_rate_millionths;
-    sale.tip_minor = args.tip_minor.unwrap_or(0);
-    sale.service_charge_minor = args.service_charge_minor.unwrap_or(0);
-
-    store.compute_sale_tax_for_location(
-        &mut sale,
-        &[],
-        kasirmu_core::Settings::get_tax_rounding_mode(db)?,
-        Some(&tax_scope_now(&store, &session.store_id)),
-    )?;
-
-    // PROMO-3 checkout integration: engine-apply the selected
-    // promotions against the post-tax sale; sale.total is reduced in
-    // place and the application rows persist inside the checkout tx.
-    let checkout_applications = store.compute_checkout_promotions(
-        &mut sale,
-        args.promotion_ids.as_deref().unwrap_or(&[]),
-        chrono::Utc::now(),
-    )?;
-
-    let mut splits = if let Some(ref splits) = args.payment_splits {
-        splits.clone()
-    } else {
-        vec![PaymentSplitArg {
-            method: args.payment_method.clone(),
-            amount_minor: sale.total.minor_units,
-            gateway_reference: args.customer_name.clone(),
-            gateway_status: None,
-            gateway_response: None,
-            idempotency_key: None,
-        }]
-    };
-    // COR-7: one key per split from the attempt id, so a retry of this
-    // submission resolves back to the sale it already created.
-    stamp_attempt_split_keys(effective_attempt_id, &mut splits);
-
-    match store
-        .complete_sale_with_resolved_shortfalls(
-            &sale,
-            Some(&session.instance_id),
-            &splits,
-            &session.user_id,
-            Some(&session.terminal_id),
-            &args.resolutions,
-            &checkout_applications,
-        )
-        .map_err(AppError::from)
-    {
-        Ok(deduct) => Ok(SaleSettlement {
-            result: CompleteSaleResult {
-                sale_id: sale.id.clone(),
-                total: Some(sale.total),
-                line_count,
-                receipt_number: Some(deduct.receipt_number),
-                statutory_number: deduct.statutory_number,
-                stock_warnings: deduct.stock_warnings,
-            },
-            sale: Some(sale),
-        }),
-        Err(e) => {
-            // The re-lookup runs by the BASE attempt id (not the re-key
-            // stem): `replay_verdict` consults the re-keyed key itself, so
-            // the base id resolves a winner settled under either stamping.
-            let receipt = replay_on_unique_collision(&store, attempt_id, Some(&args.cart_id), e)?;
-            Ok(SaleSettlement {
-                result: receipt,
-                sale: None,
-            })
-        }
-    }
-}
-
-/// Convert a lost cross-process idempotency race into a replay receipt.
-///
-/// The UNIQUE index on `payments.idempotency_key` is the only guard that
-/// spans processes (`state.rs`'s tokio Mutex is process-local and no
-/// single-instance guard exists), so a loser that passed the replay guard
-/// before the winner committed still reaches the settlement write and fails
-/// with `UNIQUE constraint failed: payments.idempotency_key`. Surfacing
-/// that as a Db error turns a double-tap into a failed-checkout toast — the
-/// exact failure the replay design exists to eliminate — so the collision is
-/// converted: the replay lookup is re-run by the attempt stem and, when it
-/// resolves to a COMPLETED sale, the winner's receipt is returned exactly as
-/// the `Replayed` verdict does, publishing nothing extra.
-///
-/// Absorbed: only a Db UNIQUE violation on the stamped idempotency key whose
-/// re-lookup resolves to a completed sale. NOT absorbed: any other error
-/// kind, any other UNIQUE violation, and a collision whose re-lookup comes
-/// back `Fresh` (the collided key belongs to something this attempt cannot
-/// name — returning a receipt would mean handing back a stranger's sale) or
-/// `Rekey` (the winner was voided; re-settling would need the re-key dance,
-/// so the original error propagates unchanged).
-fn replay_on_unique_collision(
-    store: &Store,
-    attempt_id: Option<&str>,
-    request_cart_id: Option<&CartId>,
-    err: AppError,
-) -> Result<CompleteSaleResult, AppError> {
-    let AppError::Core {
-        sub_kind: kasirmu_core::CoreErrorKind::Db,
-        message,
-    } = &err
-    else {
-        return Err(err);
-    };
-    if !(message.contains("UNIQUE constraint failed") && message.contains("idempotency_key")) {
-        return Err(err);
-    }
-    match replay_verdict(store, attempt_id, request_cart_id)? {
-        ReplayVerdict::Replayed(receipt) => {
-            tracing::info!(
-                sale_id = %receipt.sale_id,
-                "settlement lost the cross-process idempotency race — returning the winner's receipt"
-            );
-            Ok(receipt)
-        }
-        _ => Err(err),
-    }
-}
-
 /// Complete a sale with cashier-resolved shortfalls (split fulfillment).
 ///
 /// This is the second command in the two-command flow (ADR-19 §6b).
 /// After `complete_sale_scoped` returns a `PartialStockResult` error,
 /// the cashier resolves shortfalls via the Stock Shortfall dialog.
 /// This command re-checks stock at the resolved locations and deducts
-/// accordingly.
+/// accordingly. The front-end passes cart line data since the original
+/// cart was deleted in the first `complete_sale_scoped` call.
+///
+/// Thin shim over the bridge door, like desktop. The tablet fork that
+/// used to live here (~340 lines) could not delegate while the bridge
+/// lacked its UNIQUE-collision replay conversion
+/// (`replay_on_unique_collision` — a lost cross-process idempotency race
+/// converted into the winner's receipt) and deducted through the
+/// single-location variant; both now live in the bridge
+/// (`pos/checkout/replay.rs`, `complete_sale_with_resolved_shortfalls_in_locations`),
+/// so delegating loses nothing and the tablet gains the bridge door's
+/// plugin hooks/tax overrides, tender-state stamping, basket-keyed
+/// re-key epochs, and account revalidation on session resolve. The
+/// price/discount privilege gates the fork mirrored by hand are the
+/// bridge door's own.
 #[command]
 pub async fn complete_sale_with_resolved_shortfalls_scoped(
     session_token: String,
     args: CompleteSaleWithResolvedShortfallsArgs,
     state: State<'_, AppState>,
 ) -> Result<CompleteSaleResult, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
-        .await?;
-
-    // §B read-only lock: a lapsed grace window rejects new sales.
-    //
-    // Only the LOAD is under the lock — it needs the connection. The two
-    // checks below are pure CPU: `verify_signature` parses no key (the embedded
-    // key is cached in a `OnceLock`) and takes no lock, and
-    // `enforce_pos_writable` reads only fields already in memory. Running them
-    // outside the guard releases the process-wide DB mutex ~197 us (release
-    // build) sooner on the hottest path. They still verify the EXACT row read
-    // under the lock — the value is moved out, not re-read — and keep their
-    // original order: signature first, writability second.
-    //
-    // Behavioural difference, stated plainly: a revocation (or a grace-window
-    // expiry) landing in the microseconds between the read and the check no
-    // longer pre-empts THIS checkout. The next command sees it. Zero change to
-    // what is accepted from a given row.
-    let sub = {
-        let db = state.db.lock().await;
-        kasirmu_core::TenantSubscription::load(&db, "default")?
-            .ok_or_else(|| AppError::Internal("default tenant subscription not found".into()))?
-    };
-    sub.verify_signature()?;
-    sub.enforce_pos_writable()?;
-
-    // ── COR-7: replay guard + settlement under ONE lock ─────────────
-    // This is the path the guard matters most on: the command rebuilds its
-    // cart from the request body and carries a synthetic `resolved-<ts>`
-    // cart id, so unlike `complete_sale_scoped` it has no cart to run out of
-    // and would otherwise re-sell the same basket on every retry.
-    //
-    // The guard and the write share one lock span.
-    // `?` so a colon-bearing attempt id is refused before any key is stamped;
-    // see `normalized_attempt_id` in pos/checkout.rs for why `:` is refused at all.
-    let attempt = normalized_attempt_id(args.attempt_id.as_deref())?;
-    let conn_arc = state.resolve_store(&session_token)?;
-    // The reconstructed lines and discount are caller-supplied, so they
-    // need the privileges the cart doors demanded: SALES_OVERRIDE_PRICE
-    // for an off-catalog price, SALES_DISCOUNT for a nonzero discount —
-    // the bridge door's gates (673d23ab5), which this fork had not
-    // received. Decided after the replay guard (a retry answered from
-    // the existing receipt moves no new money) with the store lock
-    // released for the permission checks, which read the global DB;
-    // the guard then re-runs under the settlement lock, so the window
-    // the release opens cannot double-settle.
-    let needs_override = {
-        let db = conn_arc
-            .lock()
-            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-        let store = Store::new(&db);
-        if let ReplayVerdict::Replayed(receipt) =
-            replay_verdict(&store, attempt.as_deref(), Some(&args.cart_id))?
-        {
-            tracing::info!(
-                sale_id = %receipt.sale_id,
-                "shortfall retry replayed an existing attempt — returning the original receipt"
-            );
-            return Ok(receipt);
-        }
-        shortfall_override_required(&db, &args)?
-    };
-    if needs_override {
-        require_permission_for_session(
-            &state,
-            &session,
-            kasirmu_core::permissions::SALES_OVERRIDE_PRICE,
-        )
-        .await?;
-    }
-    if kasirmu_bridge::pos::checkout_discount_percent(args.discount_percent) > 0 {
-        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_DISCOUNT)
-            .await?;
-    }
-    let settlement = {
-        let db = conn_arc
-            .lock()
-            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-        let store = Store::new(&db);
-        let mut effective_attempt_id = attempt.clone();
-        match replay_verdict(&store, attempt.as_deref(), Some(&args.cart_id))? {
-            ReplayVerdict::Replayed(receipt) => {
-                tracing::info!(
-                    sale_id = %receipt.sale_id,
-                    "shortfall retry replayed an existing attempt — returning the original receipt"
-                );
-                return Ok(receipt);
-            }
-            ReplayVerdict::Fresh => {}
-            ReplayVerdict::Rekey(rekey_stem) => {
-                tracing::warn!(
-                    "replay attempt id points at a voided sale — stamping a deterministic re-key"
-                );
-                effective_attempt_id = Some(rekey_stem);
-            }
-        }
-        settle_shortfall_resolved(
-            &db,
-            &session,
-            &args,
-            attempt.as_deref(),
-            effective_attempt_id.as_deref(),
-        )?
-    };
-
-    // A replay (guard or UNIQUE-index conversion) wrote nothing, so it must
-    // publish nothing: the domain event already fired with the original
-    // sale, and firing it twice would deduct stock and re-credit customer
-    // spend for one payment.
-    let Some(sale) = settlement.sale else {
-        return Ok(settlement.result);
-    };
-
-    tracing::info!(sale_id = %sale.id, store_id = %session.store_id, "sale completed with resolved shortfalls");
-
-    // ── Event publishing (no DB lock held) ────────────────────────
-    {
-        let kernel = state.kernel.lock().await;
-        let bus = kernel.event_bus();
-        let line_items: Vec<kasirmu_core::events::SaleCompletedLine> = sale
-            .lines
-            .iter()
-            .map(|l| kasirmu_core::events::SaleCompletedLine {
-                sku: l.sku.clone(),
-                qty: l.qty,
-                unit_price_minor: l.unit_price.minor_units,
-                tax_minor: l.tax_amount.minor_units,
-                tax_rate_id: l.tax_rate_id.clone(),
-            })
-            .collect();
-
-        if let Err(e) = bus.publish(&kasirmu_core::events::SaleCompleted {
-            sale_id: sale.id.clone(),
-            store_id: Some(session.store_id.clone()),
-            line_items,
-            total_minor: sale.total.minor_units,
-            currency: String::from_utf8_lossy(&sale.currency.0).into_owned(),
-            customer_id: args.customer_id.clone(),
-        }) {
-            tracing::warn!(sale_id = %sale.id, error = %e, "event bus publish failed");
-        }
-    }
-
-    Ok(settlement.result)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::pos::complete_sale_with_resolved_shortfalls_scoped(&ctx, &session_token, args)
+        .await
+        .map_err(Into::into)
 }
 
 // ── Hold Orders ──────────────────────────────────────────────────────

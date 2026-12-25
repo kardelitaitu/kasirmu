@@ -2384,6 +2384,78 @@ async fn shortfall_retries_with_a_stable_attempt_settle_one_sale() {
     );
 }
 
+#[test]
+fn unique_collision_that_resolves_to_nothing_propagates_unchanged() {
+    // Absorption contract (ported with the helper from the tablet fork):
+    // ONLY a Db UNIQUE violation on the stamped idempotency key whose
+    // re-lookup resolves to a completed sale is converted.
+    let conn = crate::testing::temp_conn();
+
+    // a) Not a Core/Db error at all — passthrough, byte-identical.
+    let out = replay_on_unique_collision(
+        &conn,
+        Some("att-z"),
+        None,
+        None,
+        BridgeError::Invalid("boom".into()),
+    );
+    assert!(
+        matches!(out, Err(BridgeError::Invalid(ref m)) if m == "boom"),
+        "a non-Db error must not be absorbed"
+    );
+
+    // b) A UNIQUE violation on some other column — not the replay key.
+    let err = BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Db,
+        message: "sqlite: UNIQUE constraint failed: payments.id".into(),
+    };
+    assert!(
+        replay_on_unique_collision(&conn, Some("att-z"), None, None, err).is_err(),
+        "a UNIQUE violation outside idempotency_key must not be absorbed"
+    );
+
+    // c) The replay-key UNIQUE whose re-lookup comes back Fresh: the
+    // collided key belongs to something this attempt cannot name, so the
+    // original error propagates rather than a stranger's receipt.
+    let err = BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Db,
+        message: "sqlite: UNIQUE constraint failed: payments.idempotency_key".into(),
+    };
+    match replay_on_unique_collision(&conn, Some("no-such-attempt"), None, None, err) {
+        Err(BridgeError::Core { message, .. }) => assert!(
+            message.contains("idempotency_key"),
+            "the ORIGINAL error must propagate unchanged, got: {message}"
+        ),
+        other => panic!("a Fresh re-lookup must propagate the original error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn unique_collision_resolving_to_the_winner_returns_its_receipt() {
+    // The cross-process loser, modelled at the conversion point: the
+    // winner settled under att-collide, the loser's write hit the UNIQUE
+    // index, and the conversion must hand back the winner's sale id.
+    let bridge = replay_guard_bridge();
+    let winner =
+        settle_shortfall_resolution(&bridge, "replay-tok", CartId::new(), Some("att-collide"))
+            .await;
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let err = BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Db,
+        message: "sqlite: UNIQUE constraint failed: payments.idempotency_key".into(),
+    };
+    let receipt = replay_on_unique_collision(&db, Some("att-collide"), None, None, err)
+        .expect("a lost idempotency race must return the winner's receipt");
+    assert_eq!(
+        receipt.sale_id, winner.sale_id,
+        "the loser must return the FIRST sale id"
+    );
+}
+
 #[tokio::test]
 async fn attempt_id_reuse_across_carts_settles_each_basket_under_its_own_key() {
     // PINS the reuse-across-carts answer: a live base-key sale plus a fresh

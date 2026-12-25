@@ -1,5 +1,6 @@
 use super::*;
 use kasirmu_core::Currency;
+use kasirmu_core::PaymentSplitArg;
 use kasirmu_core::Sku;
 use kasirmu_core::migrations;
 use rusqlite::Connection;
@@ -453,7 +454,7 @@ fn shortfall_line_unit_price_uses_wire_currency_over_sale_currency() {
         modifiers_json: None,
         note: None,
     };
-    let money = shortfall_line_unit_price(&line_data, usd()).unwrap();
+    let money = kasirmu_bridge::pos::shortfall_line_unit_price(&line_data, usd()).unwrap();
     assert_eq!(money.currency, "EUR".parse::<Currency>().unwrap());
     assert_eq!(money.minor_units, 500);
 }
@@ -469,7 +470,7 @@ fn shortfall_line_unit_price_falls_back_to_sale_currency_when_absent() {
         modifiers_json: None,
         note: None,
     };
-    let money = shortfall_line_unit_price(&line_data, usd()).unwrap();
+    let money = kasirmu_bridge::pos::shortfall_line_unit_price(&line_data, usd()).unwrap();
     assert_eq!(money.currency, usd());
 }
 
@@ -484,7 +485,7 @@ fn shortfall_line_unit_price_rejects_invalid_currency() {
         modifiers_json: None,
         note: None,
     };
-    let err = shortfall_line_unit_price(&line_data, usd()).unwrap_err();
+    let err = kasirmu_bridge::pos::shortfall_line_unit_price(&line_data, usd()).unwrap_err();
     assert!(
         err.to_string().to_lowercase().contains("currency"),
         "invalid currency must surface as a clear error, got: {err}"
@@ -1006,52 +1007,6 @@ fn a_tablet_split_sale_stamps_the_split_marker_like_the_bridge() {
     assert_eq!(by("card").total_minor, 300);
 }
 
-/// ADR-73 D1 on the tablet's shortfall-retry door: it rebuilds the sale from
-/// the request body and stamped the raw header too, so the same split sale
-/// settled after a stock resolution filed under cash.
-#[test]
-fn a_tablet_shortfall_split_sale_stamps_the_split_marker() {
-    let conn = fresh_conn();
-    seed_cashier_without_override_permission(&conn, "user-cashier");
-    seed_stock(&conn, "SF-SPLIT");
-    let session = replay_session();
-    let mut args = shortfall_args("SF-SPLIT", Some("att-sf-split"));
-    args.payment_splits = Some(vec![
-        PaymentSplitArg {
-            method: "cash".into(),
-            amount_minor: 400,
-            gateway_reference: None,
-            gateway_status: None,
-            gateway_response: None,
-            idempotency_key: None,
-        },
-        PaymentSplitArg {
-            method: "card".into(),
-            amount_minor: 300,
-            gateway_reference: None,
-            gateway_status: None,
-            gateway_response: None,
-            idempotency_key: None,
-        },
-    ]);
-    let settled = settle_shortfall_resolved(
-        &conn,
-        &session,
-        &args,
-        Some("att-sf-split"),
-        Some("att-sf-split"),
-    )
-    .expect("the shortfall split sale settles");
-    let header: String = conn
-        .query_row(
-            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
-            rusqlite::params![settled.result.sale_id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(header, "split", "the retry door stamps the marker too");
-}
-
 #[test]
 fn scoped_args_accept_every_field_the_shipped_ui_sends() {
     // The `deny_unknown_fields` decision, pinned: this JSON is the union of
@@ -1112,109 +1067,6 @@ fn shortfall_args(sku: &str, attempt: Option<&str>) -> CompleteSaleWithResolvedS
         service_charge_minor: None,
         promotion_ids: None,
         attempt_id: attempt.map(str::to_owned),
-    }
-}
-
-#[test]
-fn shortfall_collision_on_one_attempt_returns_first_sale_id() {
-    // The cross-process interleaving, entered at the window no in-process
-    // lock can close: the loser's guard read `Fresh` BEFORE the winner
-    // committed (asserted below), the winner then committed, and the loser's
-    // write half runs against the same file — the point where a second app
-    // instance (two processes, one kasir.db, no single-instance guard)
-    // reaches the UNIQUE index. Two live connections cannot reproduce the
-    // window deterministically — SQLite answers the loser's write with
-    // SQLITE_BUSY while the winner's tx holds the write lock, not UNIQUE —
-    // so the window is modeled by calling the write half directly, which is
-    // exactly what the command does after a Fresh guard.
-    let conn = fresh_conn();
-    seed_cashier_without_override_permission(&conn, "user-cashier");
-    seed_stock(&conn, "SF-COLLIDE");
-    let session = replay_session();
-    let args = shortfall_args("SF-COLLIDE", Some("att-c"));
-    let cart_id = args.cart_id;
-
-    let pre = replay_verdict(&Store::new(&conn), Some("att-c"), Some(&cart_id)).unwrap();
-    assert!(
-        matches!(pre, ReplayVerdict::Fresh),
-        "the race window starts Fresh"
-    );
-
-    let winner = settle_shortfall_resolved(&conn, &session, &args, Some("att-c"), Some("att-c"))
-        .expect("the winner settles normally");
-    assert!(winner.sale.is_some(), "the winner created the sale");
-
-    // Loser: same attempt id, same basket, guard already passed. The write
-    // hits UNIQUE on payments.idempotency_key and must be CONVERTED into the
-    // winner's receipt, not surfaced as a failed-checkout error.
-    let loser = settle_shortfall_resolved(&conn, &session, &args, Some("att-c"), Some("att-c"))
-        .expect("a lost idempotency race must return the winner's receipt, not a UNIQUE error");
-    assert_eq!(
-        loser.result.sale_id, winner.result.sale_id,
-        "the loser must return the FIRST sale id"
-    );
-    assert!(loser.sale.is_none(), "the loser publishes nothing extra");
-    assert_eq!(
-        sale_rows(&conn),
-        1,
-        "one attempt, one sale — the loser wrote nothing"
-    );
-    assert_eq!(keyed_payment_rows(&conn), 1, "no extra keyed payment rows");
-    // Cart decision (recorded): the shortfall basket lives in the request
-    // body, so there is no cart row to lose, and folding the cart-path
-    // delete_active_cart into the settlement tx would need a new kasirmu-core
-    // settlement API outside this fence — the deletion deliberately stays
-    // where it is, and the shared lock keeps a same-process loser from ever
-    // reaching it.
-    assert!(
-        !cart_is_live(&conn, &cart_id),
-        "the shortfall basket is request-body state; no cart row exists to lose"
-    );
-}
-
-#[test]
-fn unique_collision_that_resolves_to_nothing_propagates_unchanged() {
-    // Absorption contract: ONLY a Db UNIQUE violation on the stamped
-    // idempotency key whose re-lookup resolves to a completed sale is
-    // converted. Everything else propagates unchanged.
-    let conn = fresh_conn();
-    let store = Store::new(&conn);
-
-    // a) Not a Core/Db error at all — passthrough, byte-identical.
-    let out = replay_on_unique_collision(
-        &store,
-        Some("att-z"),
-        None,
-        AppError::Invalid("boom".into()),
-    );
-    assert!(
-        matches!(out, Err(AppError::Invalid(ref m)) if m == "boom"),
-        "a non-Db error must not be absorbed"
-    );
-
-    // b) A UNIQUE violation on some other column — not the replay key.
-    let err = AppError::Core {
-        sub_kind: kasirmu_core::CoreErrorKind::Db,
-        message: "sqlite: UNIQUE constraint failed: payments.id".into(),
-    };
-    assert!(
-        replay_on_unique_collision(&store, Some("att-z"), None, err).is_err(),
-        "a UNIQUE violation outside idempotency_key must not be absorbed"
-    );
-
-    // c) The replay-key UNIQUE whose re-lookup comes back Fresh: the collided
-    // key belongs to something this attempt cannot name, so the original
-    // error propagates unchanged rather than a stranger's receipt.
-    let err = AppError::Core {
-        sub_kind: kasirmu_core::CoreErrorKind::Db,
-        message: "sqlite: UNIQUE constraint failed: payments.idempotency_key".into(),
-    };
-    match replay_on_unique_collision(&store, Some("no-such-attempt"), None, err) {
-        Err(AppError::Core { message, .. }) => assert!(
-            message.contains("idempotency_key"),
-            "the ORIGINAL error must propagate unchanged, got: {message}"
-        ),
-        other => panic!("a Fresh re-lookup must propagate the original error, got {other:?}"),
     }
 }
 
