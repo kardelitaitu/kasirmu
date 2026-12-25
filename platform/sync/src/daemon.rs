@@ -590,6 +590,37 @@ async fn apply_push_results(
     }
 }
 
+/// Outcome of one prune cycle: how many item groups archived, a
+/// ledger failure the loop logs and survives, or a blocking-task
+/// panic that ends the loop (the DB handle itself is suspect).
+#[derive(Debug, PartialEq, Eq)]
+enum PruneOutcome {
+    Archived(usize),
+    Failed(String),
+    Panicked(String),
+}
+
+/// One prune cycle: archive stock movements past the 90-day
+/// retention window, at most 50 item groups per cycle (ADR #6 Q4 /
+/// P-1). Extracted from [`SyncDaemon::start_prune_task`]'s loop so
+/// the retention contract is testable without waiting out the
+/// 60-120s jitter; the loop owns only cadence and logging.
+async fn prune_once(db: &DbConnection) -> PruneOutcome {
+    let db = db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.blocking_lock();
+        let store = Store::new(&conn);
+        store.archive_stock_movements(90, 50)
+    })
+    .await;
+
+    match result {
+        Ok(Ok(count)) => PruneOutcome::Archived(count),
+        Ok(Err(e)) => PruneOutcome::Failed(e.to_string()),
+        Err(join_err) => PruneOutcome::Panicked(join_err.to_string()),
+    }
+}
+
 impl SyncDaemon {
     /// Create a new sync daemon.
     pub fn new() -> Self {
@@ -814,24 +845,16 @@ impl SyncDaemon {
                 let sleep_dur = Duration::from_secs(rand::thread_rng().gen_range(60..=120));
                 tokio::time::sleep(sleep_dur).await;
 
-                let db = db.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let conn = db.blocking_lock();
-                    let store = Store::new(&conn);
-                    store.archive_stock_movements(90, 50)
-                })
-                .await;
-
-                match result {
-                    Ok(Ok(count)) => {
+                match prune_once(&db).await {
+                    PruneOutcome::Archived(count) => {
                         if count > 0 {
                             tracing::info!(count, "prune cycle: archived stock movements");
                         }
                     }
-                    Ok(Err(e)) => {
+                    PruneOutcome::Failed(e) => {
                         tracing::error!(error = %e, "prune cycle failed");
                     }
-                    Err(join_err) => {
+                    PruneOutcome::Panicked(join_err) => {
                         tracing::error!(error = %join_err, "prune spawn_blocking panicked");
                         break;
                     }

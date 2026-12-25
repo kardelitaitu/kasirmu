@@ -4049,3 +4049,79 @@ async fn apply_push_results_surfaces_a_mark_synced_failure() {
         "mark-synced failure must surface, got a clean apply"
     );
 }
+
+/// One prune cycle, extracted from the fire-and-forget loop so the
+/// retention contract is testable without waiting out the 60-120s
+/// jitter: movements older than the 90-day window archive into a
+/// per-item rollup (ledger total preserved), recent rows stay live,
+/// a second cycle is a no-op (rollups are never re-archived), and a
+/// broken ledger reports `Failed` — the loop logs and continues —
+/// rather than panicking the task.
+#[tokio::test]
+async fn prune_once_archives_old_movements_and_preserves_the_ledger() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-old-1', 'prod-1', 30, 'restock', '', '2020-01-01T00:00:00.000Z'),
+                ('sm-old-2', 'prod-1', -5, 'sale',    '', '2020-02-01T00:00:00.000Z');
+             INSERT INTO stock_movements (id, item_id, delta, reason, store_id) VALUES
+                ('sm-recent', 'prod-1', 7, 'restock', '');",
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        prune_once(&db).await,
+        PruneOutcome::Archived(1),
+        "one item group past the retention window"
+    );
+
+    {
+        let conn = db.lock().await;
+        let live_total: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(delta), 0) FROM stock_movements WHERE item_id = 'prod-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            live_total, 32,
+            "rollup 25 + recent 7: ledger total preserved"
+        );
+        let archived: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = 'prod-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(archived, 2, "both old rows copied to the archive");
+        let recent: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements WHERE id = 'sm-recent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recent, 1, "recent row stays live, unarchived");
+    }
+
+    assert_eq!(
+        prune_once(&db).await,
+        PruneOutcome::Archived(0),
+        "second cycle archives nothing: rollups are excluded"
+    );
+
+    // A broken ledger is a failed cycle, not a dead task.
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE stock_movements;").unwrap();
+    }
+    assert!(
+        matches!(prune_once(&db).await, PruneOutcome::Failed(_)),
+        "unreadable ledger must report Failed so the loop can continue"
+    );
+}
