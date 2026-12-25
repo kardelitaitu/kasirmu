@@ -250,11 +250,12 @@ pub(super) fn build_cloud_paths() -> Value {
         "/metrics": {
             "get": {
                 "tags": ["Health"],
-                "summary": "Prometheus metrics",
-                "description": "Returns Prometheus text-format metrics including sync counters, health check metrics, and HTTP request histograms.",
+                "summary": "Prometheus metrics (admin-key gated)",
+                "description": "Returns Prometheus text-format metrics including sync counters, health check metrics, and HTTP request histograms. Gated by the server's admin key: the scrape must send the `X-Admin-Key` header, compared in constant time like every admin route (no bearerAuth — this is not a JWT surface). An unauthenticated request gets `401` with an EMPTY body, so missing and wrong are indistinguishable. The `OZ_ALLOW_OPEN_MINT` dev waiver does NOT publish it: with no admin key configured the endpoint fails closed. Host-wide, with no tenant label.",
                 "operationId": "metricsEndpoint",
                 "responses": {
-                    "200": { "description": "Prometheus metrics in text/plain format", "content": { "text/plain": { "schema": { "type": "string" } } } }
+                    "200": { "description": "Prometheus metrics in text/plain format", "content": { "text/plain": { "schema": { "type": "string" } } } },
+                    "401": { "description": "Missing or invalid `X-Admin-Key`, or no admin key configured (fails closed); empty body" }
                 }
             }
         },

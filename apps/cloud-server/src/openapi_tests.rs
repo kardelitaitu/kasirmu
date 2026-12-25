@@ -301,7 +301,10 @@ fn health_endpoints_have_no_security() {
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
 
-    for path in &["/health", "/api/health", "/api/v1/health", "/metrics"] {
+    // `/metrics` is deliberately absent since M4 (eabf2e6e3): it is gated by
+    // the admin key, so its credential contract is asserted by
+    // `metrics_endpoint_documents_admin_key_gate` instead.
+    for path in &["/health", "/api/health", "/api/v1/health"] {
         let operation = &paths[*path]["get"];
         assert!(
             operation.get("security").is_none()
@@ -314,6 +317,43 @@ fn health_endpoints_have_no_security() {
             "{path} should not require security"
         );
     }
+}
+
+/// M4 (eabf2e6e3): `/metrics` now sits behind the admin key. The house
+/// convention for admin-key routes is "no bearerAuth scheme; name
+/// `X-Admin-Key` in the description and declare the 401" — assert the
+/// published document actually says all three, so the spec cannot drift back
+/// to describing an open scrape.
+#[test]
+fn metrics_endpoint_documents_admin_key_gate() {
+    let spec = openapi_spec();
+    let operation = &spec["paths"]["/metrics"]["get"];
+
+    let description = operation["description"]
+        .as_str()
+        .expect("/metrics must carry a description");
+    assert!(
+        description.contains("X-Admin-Key"),
+        "/metrics description must name the X-Admin-Key header: {description}"
+    );
+    assert!(
+        operation.get("security").is_none()
+            || operation
+                .get("security")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty(),
+        "/metrics must not declare a bearerAuth scheme"
+    );
+    assert!(
+        operation["responses"]["401"].is_object(),
+        "/metrics must document the 401 an unauthenticated scrape gets"
+    );
+    assert!(
+        operation["responses"]["200"].is_object(),
+        "/metrics must still document the successful scrape"
+    );
 }
 
 // ── Drift guard (spec 0047 §3) — liveness probe ──────────────────────
@@ -650,13 +690,14 @@ fn security_coverage_walk_every_operation() {
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
 
-    /// Paths that are intentionally public (no bearerAuth).  Everything
-    /// else must carry bearerAuth.
+    /// Paths that take no bearer token.  Two kinds sit here, and neither is
+    /// public in the "no credential" sense: the genuinely open health/docs
+    /// surfaces and the mint, and the admin-key-gated routes (terminals, the
+    /// plan set, settings, outbound webhooks) — JWT-less by house convention.
     fn is_public(path: &str) -> bool {
         path == "/health"
             || path == "/api/health"
             || path == "/api/v1/health"
-            || path == "/metrics"
             || path == "/api/openapi.json"
             || path == "/api/docs"
             || path == "/api/docs/scalar"
@@ -668,6 +709,15 @@ fn security_coverage_walk_every_operation() {
             || path == "/api/v1/settings"
             || path == "/api/webhooks"
             || path.starts_with("/api/webhooks/")
+    }
+
+    /// Admin-key-gated paths whose credential contract is graded here: no
+    /// `bearerAuth` scheme, `X-Admin-Key` named in the description, and a
+    /// declared `401`.  `/metrics` joined the admin-key family in M4
+    /// (eabf2e6e3); it is split out of `is_public` so that its gate — the
+    /// part the document used to lie about — is asserted, not just tolerated.
+    fn is_admin_key_gated(path: &str) -> bool {
+        path == "/metrics"
     }
 
     let mut violations = Vec::new();
@@ -683,7 +733,34 @@ fn security_coverage_walk_every_operation() {
                             .is_some_and(|m| m.contains_key("bearerAuth"))
                     })
                 });
-            if is_public(path) {
+            if is_admin_key_gated(path) {
+                // Admin-key endpoints must NOT declare a bearer scheme, but
+                // the document still has to say how to authenticate and what
+                // an unauthenticated caller gets.
+                if has_bearer {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but declares bearerAuth"
+                    ));
+                }
+                let description = operation
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if !description.contains("X-Admin-Key") {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but its description never names `X-Admin-Key`"
+                    ));
+                }
+                if operation
+                    .get("responses")
+                    .and_then(|r| r.get("401"))
+                    .is_none()
+                {
+                    violations.push(format!(
+                        "{method} {path} is admin-key gated but declares no 401 response"
+                    ));
+                }
+            } else if is_public(path) {
                 // Public endpoints must NOT require auth.
                 if has_bearer {
                     violations.push(format!("{method} {path} is public but declares bearerAuth"));
@@ -723,6 +800,9 @@ fn every_operation_carries_correct_scope() {
             || path.starts_with("/api/webhooks/")
             || path == "/health"
             || path == "/api/health"
+            // `/metrics` stays `cloud` after the M4 admin-key gate:
+            // `x-oz-scope` says which host serves the endpoint, not who may
+            // call it — the credential is orthogonal to scope.
             || path == "/metrics"
             || path == "/api/docs"
             || path == "/api/docs/scalar"
