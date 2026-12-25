@@ -8,7 +8,11 @@
 //
 // Android additionally reveals its real brand colours on hover
 // (group-hover): a coloured <img> sits underneath the mask; when the card
-// is hovered the mask fades out and the coloured logo appears.
+// is hovered the mask fades out and the coloured logo appears. The reveal
+// is light-theme only: the brand wordmark is near-black, so in dark the
+// mask (currentColor) stays on top — otherwise the wordmark is
+// dark-on-dark and only the green robot reads (2026-12-25 eyeball of the
+// Linux visual baselines).
 //
 // macOS renders the Apple silhouette filled with `currentColor`.
 // Linux renders Tux the penguin (monochrome by default, full color on hover).
@@ -60,7 +64,7 @@ const applePath =
         />
         <span
           aria-hidden="true"
-          class="absolute inset-0 hidden h-full w-full"
+          class="android-mask absolute inset-0 h-full w-full"
           style={{
             backgroundColor: 'currentColor',
             WebkitMaskImage: `url("${brandAsset[platform]}")`,
@@ -159,3 +163,21 @@ const applePath =
     </>
   )
 }
+
+<style>
+  .android-mask {
+    transition: opacity 200ms ease;
+  }
+  :global(.group:hover) .android-mask {
+    opacity: 0;
+  }
+  /* Brand wordmark is near-black: no colour reveal on dark. */
+  :global(:root[data-theme='dark'] .group:hover) .android-mask {
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .android-mask {
+      transition: none;
+    }
+  }
+</style>
