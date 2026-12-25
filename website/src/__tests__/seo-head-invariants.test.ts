@@ -76,6 +76,15 @@ describe('Organization structured data', () => {
   });
 });
 
+describe('SoftwareApplication structured data', () => {
+  it('claims only platforms that ship today', () => {
+    // Visible copy says Windows today, Android/macOS/Linux coming soon;
+    // schema must not assert the coming-soon platforms as available.
+    const os = BASE.match(/"operatingSystem":\s*"([^"]*)"/)?.[1] ?? '';
+    expect(os).toBe('Windows');
+  });
+});
+
 describe('heading hierarchy', () => {
   it('pricing plan cards are h2, so the page never jumps h1 → h3', () => {
     expect(PRICING_GRID).toContain('<h2 id={`${tier.id}-name`} className="text-lg font-semibold">{tier.name}</h2>');
