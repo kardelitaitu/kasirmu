@@ -1,12 +1,12 @@
 ---
 title: Offline-First Mode
-description: How kasir.mu keeps working with zero connectivity.
+description: "How kasir.mu keeps selling with zero connectivity: the offline queue, checking queued sales, resolving conflicts, and cloud sync by plan."
 category: guides
 order: 7
 updated: "2026-12-08"
 ---
 
-<!- - Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Full audit at HEAD; the 2026-10-11 stamp below is kept verbatim as prior evidence. · FINDING 1 (major), "How it works": "once connected, the queue drains IN ORDER and the cloud confirms each item" — the drain order is by SyncPriority, not arrival: `crates/kasirmu-core/src/offline.rs` declares Critical=sales/voids, Normal=stock/inventory, Low=settings, and `order_for_push()` (:212) sorts on `(priority, created_at, id)`, so a later sale sends before an earlier settings change. `crates/kasirmu-bridge/src/offline.rs` reaches it through the shared rule (comment at :358). Corrected to name the tiers. · FINDING 2 (major), "The offline queue": the same "drains in order" sentence, same falsehood, plus the same page section — repaired to "by priority (SyncPriority …), oldest first within each tier". Two sites because the sentence appears twice; one edit each. · VERIFIED AND LEFT ALONE: the status screen really shows pending/synced/failed/conflicts plus last-synced and oldest-pending (shared-ui/locales/offline.ftl:12-25, rendered by ui/src/features/offline/OfflineQueueScreen.tsx:421-430); "Sync All" is a real button (offline-queue-sync-all, offline.ftl:8); the drain is genuinely AUTOMATIC and needs no user action — a 30-second sync daemon runs from `platform_startup::spawn_daemon("sync daemon", …)` (apps/desktop-tauri/src/lib.rs:468) on DEFAULT_SYNC_INTERVAL = 30s (platform/sync/src/daemon.rs:35); the manager gate on the queue screen (ui/src/features/offline/register.tsx `requiredRole: 'manager'`); the paid-plan framing (SubscriptionTier::supports_cloud_sync false for Free at crates/kasirmu-core/src/subscription/tier.rs:209-214, and offline-queue-plan-required "Cloud sync requires a paid plan" offline.ftl:20). · AMBIGUOUS, not changed: "the latest change wins for each record" stays as the page's user-level summary; platform/sync/src/conflict.rs is per-entity (version LWW, sale-status DAG rank, created-at LWW fallback), which this sentence does not contradict. · NOT re-measured: a live offline→online drain, and the conflict count surfacing on a running register. -->
+<!-- Audit stamp: 2026-10-19 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Full audit at HEAD; the 2026-10-11 stamp below is kept verbatim as prior evidence. · FINDING 1 (major), "How it works": "once connected, the queue drains IN ORDER and the cloud confirms each item" — the drain order is by SyncPriority, not arrival: `crates/kasirmu-core/src/offline.rs` declares Critical=sales/voids, Normal=stock/inventory, Low=settings, and `order_for_push()` (:212) sorts on `(priority, created_at, id)`, so a later sale sends before an earlier settings change. `crates/kasirmu-bridge/src/offline.rs` reaches it through the shared rule (comment at :358). Corrected to name the tiers. · FINDING 2 (major), "The offline queue": the same "drains in order" sentence, same falsehood, plus the same page section — repaired to "by priority (SyncPriority …), oldest first within each tier". Two sites because the sentence appears twice; one edit each. · VERIFIED AND LEFT ALONE: the status screen really shows pending/synced/failed/conflicts plus last-synced and oldest-pending (shared-ui/locales/offline.ftl:12-25, rendered by ui/src/features/offline/OfflineQueueScreen.tsx:421-430); "Sync All" is a real button (offline-queue-sync-all, offline.ftl:8); the drain is genuinely AUTOMATIC and needs no user action — a 30-second sync daemon runs from `platform_startup::spawn_daemon("sync daemon", …)` (apps/desktop-tauri/src/lib.rs:468) on DEFAULT_SYNC_INTERVAL = 30s (platform/sync/src/daemon.rs:35); the manager gate on the queue screen (ui/src/features/offline/register.tsx `requiredRole: 'manager'`); the paid-plan framing (SubscriptionTier::supports_cloud_sync false for Free at crates/kasirmu-core/src/subscription/tier.rs:209-214, and offline-queue-plan-required "Cloud sync requires a paid plan" offline.ftl:20). · AMBIGUOUS, not changed: "the latest change wins for each record" stays as the page's user-level summary; platform/sync/src/conflict.rs is per-entity (version LWW, sale-status DAG rank, created-at LWW fallback), which this sentence does not contradict. · NOT re-measured: a live offline→online drain, and the conflict count surfacing on a running register. -->
 
 
 ## How it works
@@ -66,6 +66,8 @@ oldest pending item is. Use **Sync All** to drain immediately, pull to
 refresh, or delete a stuck item. Items from the server that repeatedly fail
 to apply are quarantined and can be requeued once the cause is fixed.
 
+Stuck queue? See [Troubleshooting](../troubleshooting/) for the step-by-step fix.
+
 ## Conflicts
 
 Because each register works on its own local data and merges are
@@ -83,6 +85,8 @@ plan without sync, the offline queue keeps working exactly the same — sales
 are safe locally and drain the moment you upgrade. See
 [Cloud Sync](../cloud-sync/) for what syncs and how to check its status.
 
+
+<!--
 ### Re-verified 2026-12-08 — priorities still right, one summary sentence was too simple
 
 Re-derived at HEAD. The priority tiers the page names are exactly the enum:
@@ -115,3 +119,4 @@ old sentence would expect one of two conflicting stock counts to survive; in fac
 paragraph now names the three behaviours without naming code.
 
 > last audited 08-12-26 by docs-auditor
+-->

@@ -1,0 +1,25 @@
+{
+  // Type checking for the plain-script admin panel (public/admin/*.js).
+  // These files are served as-is (cache-busted by postbuild), loaded as
+  // classic scripts sharing window globals — no bundler, no modules — so
+  // this config only checks, never emits. admin.js/login.js declare the
+  // admin-utils globals they call bare, via JSDoc at the top of each file.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    // noImplicitAny is ON (via strict): every parameter is JSDoc-typed —
+    // chart/payload rows are Record<string, any> (validated at the
+    // normalizeStats boundary), DOM helpers carry precise element types
+    // (el() is generic over HTMLElementTagNameMap). Keep it that way:
+    // annotate new functions rather than re-adding the opt-out.
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["public/admin/**/*.js"]
+}

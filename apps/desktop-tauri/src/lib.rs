@@ -35,6 +35,7 @@ pub mod error;
 /// Image push scheduler daemon (spec 0046b §3.6) — drains the local
 /// `image_push_queue` to the cloud batch endpoint on a jittered cadence.
 mod image_push;
+pub mod ipc_specta;
 /// LAN event forwarding for multi-terminal setups.
 ///
 /// Multi-terminal: each POS terminal runs its own process with its own
@@ -142,6 +143,11 @@ pub fn run() {
 
     if let Err(e) = result {
         tracing::error!(error = %e, "kasir.mu exited with error");
+        // Flush buffered file-log lines before exit(1) skips destructors.
+        kasirmu_logging::shutdown_file_logging();
         std::process::exit(1);
     }
+    // Orderly exit: drain the lossy file writer so the shutdown lines
+    // above reach disk; dropped-line total reports itself on stderr.
+    kasirmu_logging::shutdown_file_logging();
 }

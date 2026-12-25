@@ -106,44 +106,6 @@ cd apps/desktop-tauri && cargo tauri dev
 cd apps/mobile-tauri && cargo tauri dev
 ```
 
-> ⚠️ **The desktop dev command currently fails at its own pre-dev step.**
-> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand` to
-> `npm run dev --prefix ../ui`, but from `apps/desktop-tauri` that resolves to
-> `apps/ui`, which does not exist. Proved, not inferred:
->
-> ```text
-> $ npm run __probe__ --prefix ../ui        # as beforeDevCommand runs it
-> npm error ENOENT: no such file or directory,
->   open '<checkout>\\apps\\ui\\package.json'   # e.g. C:\\dev\\kasirmu\\apps\\ui\\package.json
-> $ npm run __probe__ --prefix ../../ui     # the form that works
-> npm error Missing script: "__probe__"     # <- reached package.json fine
-> ```
->
-> The same file's `frontendDist` is `../../ui/dist` — and the tablet config
-> `apps/mobile-tauri/tauri.conf.json` carries the **same** `--prefix ../ui` in its
-> `beforeDevCommand` (`npm run dev:mobile --prefix ../ui`; verified 2026-10-11). So the
-> desktop command is not a lone outlier: **both** Tauri shells set a one-level-up prefix
-> while both set a two-level-up `frontendDist` from the same directory depth. This
-> paragraph previously said the tablet config uses `../../ui`, which is false — it was
-> never the contrast, and the tablet's dev command fails the same way. Treat the
-> workaround below as the fix for **either** shell, and expect it until both configs
-> agree with their own `frontendDist`.
-> Until it is fixed, blank the hook with a config merge and start Vite yourself.
-> Verified against this tree — with the override the ENOENT disappears and the CLI goes
-> straight to `Running DevCommand`:
->
-> ```bash
-> # terminal 1 — from apps/desktop-tauri
-> npm run dev --prefix ../../ui
->
-> # terminal 2 — from apps/desktop-tauri
-> cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
-> ```
->
-> `--no-dev-server-wait` alone is **not** the answer: it stops the CLI waiting for Vite
-> but still runs `beforeDevCommand`, so it fails the same way. `-c/--config` accepts JSON
-> merged over `tauri.conf.json`, which is what actually sidesteps the bad path.
->
 > There is **no `npm run tauri` script** in `ui/package.json` (an earlier revision of
 > this page told you to run one). The UI scripts are `dev`, `dev:mobile`, `build`,
 > `build:mobile` — they start Vite only, not the Tauri shell.
@@ -162,7 +124,7 @@ cargo test --workspace --all-features
 cd ui && npm run test
 ```
 
-The Rust test suite is fully offline — no browser, no network, no hardware. Mocks live in `crates/kasirmu-hal/src/drivers/mock.rs` and are always compiled (there is no `mock` feature gate).
+The Rust test suite is offline except the `pg-tests` feature (kasirmu-api), which needs a live Postgres — `--all-features` enables it, so drop that feature or provide Postgres for a fully offline run. No browser, no hardware. Mocks live in `crates/kasirmu-hal/src/drivers/mock.rs` and are always compiled (there is no `mock` feature gate).
 
 ---
 
@@ -217,7 +179,7 @@ pre-commit step does — the workspace-wide check is red at HEAD most days from 
 hunks (`:152`), so enforcing it would fail every Rust-touching push for drift it did not
 introduce.
 
-CI splits the Rust gates into **three separate jobs**, and which one went red is the whole
+CI splits the Rust gates into separate jobs (fmt/check/clippy below, plus migration, cargo-nextest + gate, coverage-floors, fuzz-typecheck, rust-doc), and which one went red is the whole
 diagnosis:
 
 | Job (`dev-ci.yml`) | Display name | What it runs |
@@ -229,7 +191,7 @@ diagnosis:
 So a PR is rejected for unformatted Rust, a workspace that fails to compile across every
 target and every feature, or a clippy warning — three verdicts, deliberately not folded
 together. `release.yml` runs no clippy at all; re-measure the job set with
-`grep -n '^  [a-z-]*:$' .github/workflows/dev-ci.yml` rather than trusting this table, and
+`awk '/^jobs:/{f=1;next} /^[^[:space:]]/{f=0} f && /^  [a-z][a-z0-9_-]*:$/' .github/workflows/dev-ci.yml` rather than trusting this table (a bare two-space grep also matches the trigger block), and
 `grep -n 'cargo-clippy' .github/workflows/dev-ci.yml` to see it named as a job, a `needs:`
 entry and a `-D warnings` step.
 
@@ -346,7 +308,7 @@ For any of these, the full pre-PR checklist is:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 bash .agents/skills/skill-drift-guard/scripts/detect.sh --report
 ```
@@ -375,13 +337,14 @@ Install the Tauri Linux prerequisites (see the table at the top of this file). T
 
 ### Tests pass locally but fail in CI
 
-**PR CI is Linux-only.** Every job in `.github/workflows/dev-ci.yml` is
-`runs-on: ubuntu-latest` — there is no OS matrix. Windows and macOS appear only in
-`release.yml`, which builds desktop installers on `v*` tags and never runs on a PR. So a
-Windows- or macOS-specific failure is **not** caught before merge here, and a green Dev CI
-run is not proof the code works on the platform you ship to (the same caveat AGENTS.md
-makes about E2E, a11y, security and nightly). If you hit one, reproduce it locally on that
-OS and say so in the PR — CI will not surface it for you. Don't disable platform-specific tests — fix them.
+**PR CI is Linux-only except the CLI.** Every `dev-ci.yml` job runs on
+`ubuntu-latest` except `cli-build`, which builds `kasirmu-cli` in release mode and
+runs its black-box suite on ubuntu/macos/windows (merge-gated via the
+`cli-build-gate` aggregator, "CLI Build" context). Desktop-app Windows/macOS
+failures are still caught only in `release.yml` on `v*` tags, never on a PR — a
+green Dev CI run is not proof the desktop app works on the platform you ship to.
+If you hit one, reproduce it locally on that OS and say so in the PR.
+Don't disable platform-specific tests — fix them.
 
 ### `npm install` / `npm ci` fails in `ui/`
 

@@ -32,23 +32,8 @@ use kasirmu_core::{
     },
 };
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
-
-/// Map an authz-gate failure onto the bridge error surface.
-///
-/// The gates call `Store::require_permission`, which reports denials as
-/// `CoreError::PermissionDenied`; every other `CoreError` keeps its own
-/// sub-kind through the shared `From` impl, so a DB failure never masquerades
-/// as a permission denial on the wire.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
-}
 
 /// Check a permission against the GLOBAL identity DB (ADR #4/#7).
 ///

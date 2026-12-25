@@ -236,8 +236,16 @@ async fn plugin_change_is_refused_and_live_set_survives() {
     write_plugin_dir(tmp.path(), "oz.apply_discount(\"cart\", 10)\n");
 
     // The live runtime, built exactly as AppState builds it at startup.
-    let plugins: Arc<Mutex<Option<PluginManager>>> =
-        Arc::new(Mutex::new(Some(PluginManager::new(tmp.path()).unwrap())));
+    // The fixture is unsigned, and signing is required by default (G8.1). State
+    // the policy in code rather than inheriting KASIRMU_PLUGIN_DEV_MODE, which a
+    // parallel test could clear underneath this one.
+    let plugins: Arc<Mutex<Option<PluginManager>>> = Arc::new(Mutex::new(Some(
+        PluginManager::new_with_signing_policy(
+            tmp.path(),
+            kasirmu_plugin::SigningPolicy::AllowUnsignedDevMode,
+        )
+        .unwrap(),
+    )));
     let loaded_hash = plugins
         .lock()
         .await
@@ -298,9 +306,12 @@ required_permissions = ["cart:read"]
     // Non-vacuity: the on-disk set really did change, so a hot-swap would have
     // been observable. Without this the assertions below would also pass if the
     // edits had simply failed to land.
-    let changed_hash = PluginManager::new(tmp.path())
-        .expect("the changed set is still loadable")
-        .content_hash();
+    let changed_hash = PluginManager::new_with_signing_policy(
+        tmp.path(),
+        kasirmu_plugin::SigningPolicy::AllowUnsignedDevMode,
+    )
+    .expect("the changed set is still loadable")
+    .content_hash();
     assert_ne!(
         changed_hash, loaded_hash,
         "the edited plugin set must hash differently, or this test proves nothing"

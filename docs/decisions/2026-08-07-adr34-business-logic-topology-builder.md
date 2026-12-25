@@ -1,3 +1,10 @@
+---
+num: 34
+area: topology
+title: ADR #34: Topology Editor as the Business Logic Builder
+status: Proposed
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-07-adr34-business-logic-topology-builder-audit-stamps.md -->
 
 # ADR #34: Topology Editor as the Business Logic Builder

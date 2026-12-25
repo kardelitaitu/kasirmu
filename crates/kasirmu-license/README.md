@@ -1,0 +1,51 @@
+# kasirmu-license
+
+Licence verification and activation client: RSA-2048 signature checks over
+signed subscriptions and the CRL, the HTTP client for
+activate/renew/status/pause/resume/ping, server-origin resolution
+(ADR #55), origin attestation, and the service-health vocabulary.
+
+- **Package:** `kasirmu-license` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Depends on:** nothing in the workspace (leaf); `kasirmu-core` re-exports
+  it as `license_verification` / `server_origin` / `service_health` /
+  `attestation` so call sites are unchanged.
+
+## Purpose
+
+Extracted from `kasirmu-core` on 2026-12-25 under core-ceiling policy E
+(the licence cluster was the named non-db extraction). Pure + HTTP code
+lives here; the SQLite cache/store functions
+(`store_subscription`, `apply_license_verdict_to_cache`,
+`apply_crl_to_cache`, `is_revoked_in_cached_crl`) stay in core's
+`license_cache` module this slice.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `activate_license` / `renew_license` / `check_license_status` | Signed-subscription lifecycle calls; every response signature-verified before trust. |
+| `pause_subscription` / `resume_subscription` / `ping_license_server` | Lifecycle + unauthenticated health probe. |
+| `verify_license_signature` / `verify_crl_signature(_with_pem)` / `fetch_license_crl` | RSA PKCS1v15/SHA-256 verification against the embedded `oz-license.key.pub`. |
+| `server_origin` | The one compiled definition of the unified deployment origin + precedence resolver. |
+| `attestation` | Prove an origin is really kasir.mu before credentials are sent. |
+| `service_health` | Shared health-state vocabulary and license-server classifier. |
+| `LicenseError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants. |
+
+## Invariants
+
+- Credentials travel only in `Authorization` headers, never bodies.
+- The embedded public key is the trust root; a response never carries
+  the key it is verified with.
+- `sync-http` feature mirrors core's: HTTP paths need reqwest; the pure
+  verification surface builds without it.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-license --all-features
+```
+
+## Related
+
+- `crates/kasirmu-core/src/license_cache.rs` — the SQLite half.
+- ADR-67 (core-size ratchet) and ADR #55 / #58 / #9.

@@ -39,7 +39,7 @@ use rusqlite::{Connection, OptionalExtension};
 use foundation::{validate_min_length, validate_not_empty};
 
 use crate::auth::record_security_event;
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 use crate::picker::{PICKER_TICKET_TTL_SECS, sign_picker_ticket};
 
@@ -56,19 +56,6 @@ pub use dto::{
 };
 
 // ── Shared helpers ──────────────────────────────────────────────────
-
-/// Local mirror of the private helper in [`crate::ctx`]: the staff gates use
-/// `Store::require_permission` (not the scope-aware form), so they need the
-/// same `PermissionDenied` → [`BridgeError::PermissionDenied`] translation
-/// the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
-}
 
 /// Verify a permission for one user against a [`Store`] already bound to the
 /// global identity DB. Port of `authz::require_permission_for_user`.

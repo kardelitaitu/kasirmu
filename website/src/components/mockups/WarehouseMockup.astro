@@ -1,0 +1,74 @@
+---
+/**
+ * Warehouse mockup — storage locations with fill levels and a transfer
+ * panel. Same visual language as RestaurantMockup: token cards, Indonesian
+ * app UI text, semantic status colours, no state.
+ */
+const bins: Array<[string, string, number]> = [
+  ['A-01', 'Beras 5 kg', 82],
+  ['A-02', 'Minyak Goreng', 34],
+  ['A-03', 'Gula Pasir', 64],
+  ['B-01', 'Kopi Bubuk', 91],
+  ['B-02', 'Susu UHT', 18],
+  ['B-03', 'Tepung Terigu', 57],
+  ['C-01', 'Sabun Cuci', 73],
+  ['C-02', 'Telur Ayam', 45],
+  ['C-03', 'Indomie Goreng', 96],
+];
+const moves: Array<[string, string, string]> = [
+  ['Susu UHT 1L', 'Gudang → Toko', '48 pcs'],
+  ['Minyak Goreng 2L', 'Gudang → Toko', '24 pcs'],
+  ['Beras 5 kg', 'Supplier → Gudang', '100 sak'],
+];
+const fillClass = (pct: number): string =>
+  pct < 25 ? 'bg-warning' : pct > 90 ? 'bg-info' : 'bg-success';
+---
+
+<div class="grid h-full grid-cols-12 gap-4 overflow-hidden p-6">
+  <!-- Locations -->
+  <div class="col-span-8 space-y-4">
+    <div class="flex items-center gap-3">
+      <p class="text-sm font-semibold">Lokasi Gudang</p>
+      <span class="rounded-full bg-accent/10 px-2.5 py-1 text-[10px] font-semibold text-link">3 rak · 9 lokasi</span>
+      <span class="ml-auto text-[11px] text-muted">Kapasitas terisi <span class="font-semibold text-ink/90">62%</span></span>
+    </div>
+    <div class="grid grid-cols-3 gap-3">
+      {bins.map(([code, item, pct]) => (
+        <div class="rounded-xl border border-ink/5 bg-surface/90 p-4 shadow-sm">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="rounded-md bg-ink/5 px-2 py-0.5 text-[10px] font-bold tracking-wide">{code}</span>
+            <span class="text-[10px] font-medium text-muted">{pct}%</span>
+          </div>
+          <p class="mb-2 text-xs font-semibold text-ink/90">{item}</p>
+          <div class="h-1.5 overflow-hidden rounded-full bg-ink/10">
+            <div class={`h-full rounded-full ${fillClass(pct)}`} style={`width: ${pct}%`}></div>
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <!-- Transfer Panel -->
+  <div class="col-span-4">
+    <div class="flex h-full flex-col rounded-xl border border-ink/5 bg-surface/90 p-4 shadow-sm">
+      <div class="mb-4 flex items-center justify-between">
+        <p class="text-sm font-semibold">Transfer Stok</p>
+        <span class="rounded-full bg-success/15 px-2 py-1 text-[10px] font-semibold text-success">Tersinkron</span>
+      </div>
+      <div class="mb-4 flex-1 space-y-3">
+        {moves.map(([item, route, qty]) => (
+          <div class="flex items-start justify-between text-xs">
+            <div>
+              <p class="font-medium">{item}</p>
+              <p class="text-[10px] text-muted">{route}</p>
+            </div>
+            <span class="text-muted">{qty}</span>
+          </div>
+        ))}
+      </div>
+      <div class="rounded-lg bg-gradient-to-r from-primary to-primary-hover py-3 text-center text-sm font-bold text-on-primary shadow-md">
+        Buat Transfer
+      </div>
+    </div>
+  </div>
+</div>

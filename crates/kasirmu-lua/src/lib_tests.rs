@@ -1096,6 +1096,41 @@ fn apply_discount_mistyped_percent_treated_as_no_discount() {
     assert_eq!(lua.apply_discount(&[]).unwrap().unwrap().percent, 10);
 }
 
+/// The discount `label` is optional, but when present it must be a
+/// string. mlua coerces `label = 42` to `"42"`, and a bool/table label
+/// used to degrade to no label while the discount still priced — a
+/// half-formed result from a buggy plugin. Same contract as the other
+/// pricing fields: mistyped drops the whole result fail-safe. Absent
+/// and explicit nil stay legitimate (no label), as does a real string.
+#[test]
+fn apply_discount_mistyped_label_treated_as_no_discount() {
+    for label in ["42", "true", "{}"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function apply_discount(_) return {{ percent = 10, label = {label} }} end"
+        ))
+        .unwrap();
+        let result = lua.apply_discount(&[]).unwrap();
+        assert!(
+            result.is_none(),
+            "label {label} must yield None, got {result:?}"
+        );
+    }
+
+    for (expr, expected) in [
+        ("{ percent = 10 }", None),
+        ("{ percent = 10, label = nil }", None),
+        ("{ percent = 10, label = \"Bulk\" }", Some("Bulk")),
+    ] {
+        let lua = runtime();
+        lua.load_str(&format!("function apply_discount(_) return {expr} end"))
+            .unwrap();
+        let result = lua.apply_discount(&[]).unwrap().unwrap();
+        assert_eq!(result.percent, 10);
+        assert_eq!(result.label.as_deref(), expected, "{expr}");
+    }
+}
+
 /// Same strict-typing contract for `calc_line_tax`, where coercion was
 /// worse: `is_inclusive = "false"` and `is_inclusive = 0` both read as
 /// `true` (Lua truthiness through mlua), flipping the tax divisor to
@@ -1380,5 +1415,197 @@ fn legitimate_metatable_and_library_use_still_works_in_env() {
         lua.validate_order_in_env(&env, &[], 0, "USD")
             .unwrap()
             .is_empty()
+    );
+}
+
+// ── Failed loads are atomic w.r.t. top-level definitions ────────────
+//
+// A script that defines hooks and then hits a runtime error returns
+// Err, but the definitions made before the error used to stay live:
+// a failed plugin left a working validate_order behind, and a failed
+// reload left a mix of old and new definitions. A failed load must
+// leave the target (globals or plugin env) exactly as it was for
+// top-level keys: added keys removed, overwritten/deleted keys
+// restored.
+
+#[test]
+fn failed_global_load_leaves_no_hook_or_helper_live() {
+    let lua = runtime();
+    let result = lua.load_str(
+        r#"
+        function validate_order() return { "partial" } end
+        partial_helper = "partial"
+        error("boom")
+        "#,
+    );
+    assert!(result.is_err(), "load must report the runtime error");
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "hook defined before the error must not stay live"
+    );
+    let helper: mlua::Value = lua.lua.globals().raw_get("partial_helper").unwrap();
+    assert!(
+        matches!(helper, mlua::Value::Nil),
+        "helper defined before the error must not persist, got {helper:?}"
+    );
+}
+
+#[test]
+fn failed_env_load_leaves_no_hook_or_helper_live() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let result = lua.load_str_in_env(
+        r#"
+        _G = {}
+        function validate_order() return { "partial" } end
+        partial_helper = "partial"
+        error("boom")
+        "#,
+        &env,
+    );
+    assert!(result.is_err(), "load must report the runtime error");
+    assert!(
+        lua.validate_order_in_env(&env, &[], 0, "USD")
+            .unwrap()
+            .is_empty(),
+        "hook defined before the error must not stay live in the env"
+    );
+    let helper: mlua::Value = env.raw_get("partial_helper").unwrap();
+    assert!(
+        matches!(helper, mlua::Value::Nil),
+        "helper defined before the error must not persist, got {helper:?}"
+    );
+    // `_G` was overwritten before the error; the env must be intact
+    // enough that a later load still resolves libraries and `_G`
+    // still points at the env itself.
+    lua.load_str_in_env(
+        r#"probe_format = string.format("%d", 42)
+           _G.validate_order = function() return { "own" } end"#,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(env.get::<_, String>("probe_format").unwrap(), "42");
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["own".to_string()]
+    );
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn failed_reload_restores_prior_definitions() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"
+        function validate_order() return { "old" } end
+        partial_helper = "old"
+        partial_keep = "keep"
+        "#,
+        &env,
+    )
+    .unwrap();
+
+    let result = lua.load_str_in_env(
+        r#"
+        function validate_order() return { "new" } end
+        partial_helper = "new"
+        partial_new = "new"
+        partial_keep = nil
+        error("boom")
+        "#,
+        &env,
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["old".to_string()],
+        "failed reload must restore the prior hook, not keep the new one"
+    );
+    assert_eq!(env.get::<_, String>("partial_helper").unwrap(), "old");
+    assert_eq!(
+        env.get::<_, String>("partial_keep").unwrap(),
+        "keep",
+        "a key deleted before the error must be restored"
+    );
+    let added: mlua::Value = env.raw_get("partial_new").unwrap();
+    assert!(
+        matches!(added, mlua::Value::Nil),
+        "a key added before the error must be removed, got {added:?}"
+    );
+}
+
+#[test]
+fn syntax_error_load_defines_nothing_and_preserves_existing() {
+    let lua = runtime();
+    lua.load_str(r#"function validate_order() return { "old" } end"#)
+        .unwrap();
+    let result =
+        lua.load_str("function validate_order() return { \"syntax\" } end function broken(");
+    assert!(result.is_err());
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["old".to_string()],
+        "a chunk that never ran must not disturb existing definitions"
+    );
+}
+
+#[test]
+fn successful_reload_overwrites_cleanly() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        r#"function validate_order() return { "old" } end
+           partial_helper = "old""#,
+        &env,
+    )
+    .unwrap();
+    lua.load_str_in_env(
+        r#"function validate_order() return { "new" } end
+           partial_helper = "new""#,
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["new".to_string()]
+    );
+    assert_eq!(env.get::<_, String>("partial_helper").unwrap(), "new");
+}
+
+#[test]
+fn failed_load_dir_loads_nothing() {
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-lua-atomic-load-dir-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.lua"),
+        r#"function validate_order() return { "a" } end"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.lua"),
+        r#"function apply_discount() return { percent = 50 } end
+           error("boom")"#,
+    )
+    .unwrap();
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let validate = lua.validate_order(&[], 0, "USD").unwrap();
+    let discount = lua.apply_discount(&[]).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(result.is_err(), "load_dir must report the failing file");
+    assert!(
+        validate.is_empty(),
+        "earlier file hooks must not stay live after load_dir fails, got {validate:?}"
+    );
+    assert!(
+        discount.is_none(),
+        "failing file hooks must not stay live after load_dir fails"
     );
 }

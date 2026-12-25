@@ -1,3 +1,10 @@
+---
+num: 20
+area: payments
+title: ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture
+status: Implemented (2026-07-19)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-19-payment-capture-ordering-audit-stamps.md -->
 
 # ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture

@@ -77,6 +77,7 @@ jobs:
   deploy:
     name: Deploy to Cloudflare Workers
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       # Fail-fast credential gate (runbook §9.3, probe #2). A rejected or
       # missing token is a credentials problem, not a build problem, so it must
@@ -131,7 +132,7 @@ jobs:
       # rehype-mermaid renders ```mermaid blocks at BUILD time and needs a
       # browser for it — build-only, never shipped to the client.
       - name: Install Playwright (for Mermaid render)
-        run: cd website && npx playwright install --with-deps chromium
+        run: cd website && npx playwright install --with-deps chromium webkit
       # `npm run check` = astro check behind `precheck` (i18n audit, password
       # policy, vitest). `npm run build` = `prebuild` (sync-dev-files, i18n
       # audit, UI-string audit, password policy, portal import, vitest) then
@@ -147,6 +148,27 @@ jobs:
         run: cd website && npm run check:links
       - name: SEO / head check
         run: cd website && npm run check:seo
+      # Both legs block the deploy (promoted 2026-12-25): budgets fail
+      # over gzip budget; sizes ratchet against file-size-baseline.json.
+      # Coverage floors are enforced in dev-ci.yml#website, not repeated
+      # here.
+      - name: Website budget check (live, post-build)
+        run: cd website && npm run check:budgets
+      - name: Website file-size check (live, post-build)
+        run: cd website && npm run check:sizes
+      # Gate: scripts/gates.json -> "website-e2e". Same Playwright smoke
+      # + axe suite dev-ci.yml#website runs, against the dist/ about to
+      # ship: a deploy must not publish what the PR gate would reject.
+      # Chromium is already installed above for the Mermaid render, so
+      # no extra download.
+      - name: Website E2E + accessibility smoke
+        run: cd website && npm run test:e2e
+      # Gate: scripts/gates.json -> "website-admin-types". The admin
+      # panel scripts are served as-is outside astro check; checkJs
+      # (tsconfig.admin.json, full strict) is their only type gate, so
+      # the deploy repeats it rather than trusting the PR run.
+      - name: Website admin type check
+        run: cd website && npm run check:admin
       # SKIP_BUILD=1: dist/ was just built and gated above, and rebuilding
       # would only duplicate it. wrangler-deploy.sh then deploys AND verifies
       # one origin per declared route (website/scripts/verify-deploy.mjs) — the

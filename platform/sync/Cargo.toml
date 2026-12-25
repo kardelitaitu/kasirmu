@@ -16,6 +16,7 @@ kasirmu-core = { workspace = true }
 foundation = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
@@ -38,6 +39,10 @@ pg-tests = []
 
 [dev-dependencies]
 axum = { workspace = true }
+# Paused-time lifecycle tests (nudge triggers a tick): start_paused and
+# tokio::time::advance are test-util gated. Dev-only, same idiom as
+# kasirmu-api/notification/payment.
+tokio = { workspace = true, features = ["test-util"] }
 # The one definition of the scratch-directory root, and of the Windows TEMP trap
 # it exists to avoid. test_helpers::scratch_dir used to carry its own ancestor
 # walk-up; delegating to the shared helper keeps the root logic at one site

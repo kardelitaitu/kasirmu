@@ -78,6 +78,22 @@ export default function ReceiptPreview({
           </div>
         )}
 
+        {/* ── Reprint stamp (ADR-74 D2) ── */}
+        {receipt.reprintStamp && (
+          <div style={{
+            textAlign: 'center',
+            fontWeight: 700,
+            fontSize: '1rem',
+            letterSpacing: '1px',
+            padding: '0.25rem 0',
+            borderBottom: '2px solid var(--border-color, #000)',
+            marginBottom: '0.5rem',
+            textTransform: 'uppercase',
+          }}>
+            {receipt.reprintStamp}
+          </div>
+        )}
+
         {/* ── Store Header ── */}
         <header className="receipt-preview-header">
           <div className="receipt-preview-store-name">
@@ -226,6 +242,11 @@ export default function ReceiptPreview({
               </span>
             </div>
           ))}
+          {receipt.tendersUnavailableNote && (
+            <div className="receipt-preview-payment-line">
+              <span className="receipt-preview-payment-method">{receipt.tendersUnavailableNote}</span>
+            </div>
+          )}
           {receipt.payments.map((pmt) =>
             pmt.change ? (
               <div key={`change-${pmt.method}`} className="receipt-preview-payment-line">

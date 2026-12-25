@@ -1,6 +1,6 @@
 ---
 title: Docs Styling Guide
-description: How to use callouts, links, tables, code, and charts when writing documentation.
+description: How to write kasir.mu documentation with callouts, links, tables, code blocks, charts, and branded diagrams that render correctly.
 category: reference
 order: 4
 updated: "2026-12-09"
@@ -166,4 +166,6 @@ signal, so editing a page without bumping it is itself drift.
 > after adding, renaming, or removing a page; the path in the command above is
 > relative to `website/`.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

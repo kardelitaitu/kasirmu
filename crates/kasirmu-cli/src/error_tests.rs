@@ -1,90 +1,98 @@
 use super::*;
 
 #[test]
-fn subcommand_display() {
-    let err = CliError::Subcommand("migrate", "connection refused".into());
-    assert_eq!(
-        err.to_string(),
-        "subcommand `migrate` failed: connection refused"
-    );
+fn not_found_names_the_entity_and_exits_three() {
+    let err = CliError::not_found("product", "NOPE");
+    assert_eq!(err.to_string(), "Product not found: NOPE");
+    assert_eq!(err.kind(), "not_found");
+    assert_eq!(err.exit_code(), 3);
 }
 
 #[test]
-fn args_display() {
-    let err = CliError::Args("missing required argument".into());
-    assert_eq!(
-        err.to_string(),
-        "invalid arguments: missing required argument"
-    );
+fn validation_names_the_field_and_exits_four() {
+    let err = CliError::Validation {
+        field: "price",
+        message: "price must be >= 0".into(),
+    };
+    assert_eq!(err.to_string(), "Validation error: price must be >= 0");
+    assert_eq!(err.kind(), "validation");
+    assert_eq!(err.exit_code(), 4);
 }
 
 #[test]
-fn open_database_display() {
-    let err = CliError::OpenDatabase(rusqlite::Error::InvalidParameterName("bad".into()));
-    let msg = err.to_string();
-    assert!(msg.starts_with("could not open database:"));
-    assert!(msg.len() > "could not open database: ".len());
+fn conflict_exits_five() {
+    let err = CliError::Conflict {
+        message: "product already exists (sku)".into(),
+    };
+    assert_eq!(err.kind(), "conflict");
+    assert_eq!(err.exit_code(), 5);
 }
 
 #[test]
-fn from_rusqlite_error() {
-    let db_err = rusqlite::Error::InvalidParameterName("x".into());
-    let cli_err: CliError = db_err.into();
-    assert!(matches!(cli_err, CliError::OpenDatabase(_)));
-    assert!(cli_err.to_string().contains("could not open database"));
+fn runtime_exits_one() {
+    let err = CliError::Runtime(anyhow::anyhow!("disk full"));
+    assert_eq!(err.to_string(), "disk full");
+    assert_eq!(err.kind(), "runtime");
+    assert_eq!(err.exit_code(), 1);
+}
+
+#[test]
+fn classify_recovers_a_handler_raised_cli_error() {
+    let error = anyhow::Error::from(CliError::not_found("sale", "abc"));
+    let classified = CliError::classify(error);
+    assert!(matches!(classified, CliError::NotFound { .. }));
+    assert_eq!(classified.exit_code(), 3);
+}
+
+#[test]
+fn classify_maps_a_core_not_found() {
+    let error = anyhow::Error::from(CoreError::NotFound {
+        entity: "customer",
+        id: "c1".into(),
+    });
+    let classified = CliError::classify(error);
+    assert!(matches!(classified, CliError::NotFound { .. }));
+    assert_eq!(classified.exit_code(), 3);
+}
+
+#[test]
+fn classify_maps_a_core_validation() {
+    let error = anyhow::Error::from(CoreError::Validation {
+        field: "price",
+        message: "negative".into(),
+    });
+    let classified = CliError::classify(error);
+    assert_eq!(classified.exit_code(), 4);
+    assert_eq!(classified.kind(), "validation");
+}
+
+#[test]
+fn classify_finds_a_core_error_behind_context() {
+    let core = CoreError::Validation {
+        field: "price",
+        message: "negative".into(),
+    };
+    let error = anyhow::Error::from(core).context("creating product");
+    let classified = CliError::classify(error);
+    assert_eq!(classified.exit_code(), 4);
+}
+
+#[test]
+fn classify_leaves_plain_strings_as_runtime() {
+    let classified = CliError::classify(anyhow::anyhow!("plain failure"));
+    assert_eq!(classified.exit_code(), 1);
 }
 
 #[test]
 fn implements_std_error() {
-    let err = CliError::Args("test".into());
+    let err = CliError::not_found("user", "u1");
     let _: &dyn std::error::Error = &err;
 }
 
 #[test]
-fn debug_output() {
-    let err = CliError::Subcommand("backup", "disk full".into());
-    let debug = format!("{err:?}");
-    assert!(debug.contains("Subcommand"));
-    assert!(debug.contains("backup"));
-    assert!(debug.contains("disk full"));
-}
-
-#[test]
-fn empty_args() {
-    let err = CliError::Args("".into());
-    assert_eq!(err.to_string(), "invalid arguments: ");
-}
-
-// --- Tests migrated from the old lib.rs test block ---
-
-#[test]
-fn subcommand_error_display() {
-    let err = CliError::Subcommand("migrate", "failed".into());
-    assert_eq!(err.to_string(), "subcommand `migrate` failed: failed");
-}
-
-#[test]
-fn open_database_error_display_lib() {
-    let inner = rusqlite::Error::InvalidParameterName("x".into());
-    let err = CliError::OpenDatabase(inner);
-    assert!(err.to_string().contains("could not open database"));
-}
-
-#[test]
-fn args_error_display_lib() {
-    let err = CliError::Args("missing <sku>".into());
-    assert_eq!(err.to_string(), "invalid arguments: missing <sku>");
-}
-
-#[test]
-fn error_is_debug_lib() {
-    let err = CliError::Args("test".into());
-    assert!(!format!("{err:?}").is_empty());
-}
-
-#[test]
-fn open_database_from_rusqlite() {
-    let inner = rusqlite::Error::InvalidParameterName("foo".into());
-    let err: CliError = inner.into();
-    assert!(err.to_string().contains("could not open database"));
+fn finding_is_exit_one_runtime_kind_and_reports_nothing_extra() {
+    let finding = CliError::Finding("2 problem(s) found".to_string());
+    assert_eq!(finding.kind(), "runtime", "findings keep the runtime kind");
+    assert_eq!(finding.exit_code(), 1);
+    assert_eq!(finding.to_string(), "2 problem(s) found");
 }

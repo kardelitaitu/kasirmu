@@ -30,12 +30,48 @@ use crate::outbox::{DeliverFuture, SharedSqliteConn, enqueue_sqlite};
 
 // ── Send a single email ──────────────────────────────────────────────
 
-/// Send an email report via SMTP.
+/// The SMTP transport type [`build_email_transport`] returns. Callers
+/// that send to recipients one at a time (the Postgres per-recipient
+/// delivery ledger) build this once and reuse it for every recipient
+/// via [`send_email_with_transport`], instead of rebuilding the
+/// transport — TLS parameters, credentials, connection pool — per
+/// recipient.
+pub type EmailTransport = lettre::AsyncSmtpTransport<lettre::Tokio1Executor>;
+
+/// Validate `smtp_config` and build its SMTP transport once, for
+/// reuse across recipients with [`send_email_with_transport`].
+///
+/// # Errors
+///
+/// Returns a human-readable error string on invalid config or if the
+/// transport cannot be built (invalid relay hostname, TLS setup, or
+/// credentialed plaintext — see
+/// `kasirmu_core::export::email_sender::build_smtp_transport`).
+pub fn build_email_transport(smtp_config: &SmtpConfig) -> Result<EmailTransport, String> {
+    // Validate config early so the caller gets a clear error.
+    smtp_config
+        .validate()
+        .map_err(|e| format!("Invalid SMTP config: {e}"))?;
+    email_sender::build_smtp_transport(smtp_config)
+}
+
+/// The info-log line for one delivered recipient. Position and count
+/// only — recipient addresses are PII and must not land in logs.
+fn sent_log_line(position: usize, total: usize) -> String {
+    format!("Report email sent to recipient {position} of {total}")
+}
+
+/// Send an email report via SMTP, building a transport for this call.
+///
+/// Callers sending to recipients one at a time should instead build
+/// once with [`build_email_transport`] and reuse it through
+/// [`send_email_with_transport`].
 ///
 /// # Errors
 ///
 /// Returns a human-readable error string on any SMTP failure
-/// (connection refused, auth failure, timeout, etc.).
+/// (connection refused, auth failure, timeout, etc.). Errors name a
+/// recipient by position, never by address (PII).
 pub async fn send_email(
     smtp_config: &SmtpConfig,
     email: &ReportEmail,
@@ -44,46 +80,86 @@ pub async fn send_email(
     if to.is_empty() {
         return Err("No recipients configured".into());
     }
+    let transport = build_email_transport(smtp_config)?;
+    send_email_with_transport(&transport, smtp_config, email, to).await
+}
 
-    // Validate config early so the caller gets a clear error.
+/// Send an email report to every address in `to` over an already-built
+/// `transport`, so a caller delivering per recipient (recording each
+/// delivery before attempting the next) reuses one transport instead
+/// of rebuilding it per recipient.
+///
+/// Every recipient is parsed before the first send, so an invalid
+/// later address cannot strand earlier deliveries. Log lines and
+/// errors name recipients by position only, never by address (PII).
+///
+/// # Errors
+///
+/// Returns a human-readable error string on invalid config, an
+/// invalid from/recipient address, or any SMTP failure.
+pub async fn send_email_with_transport<T>(
+    transport: &T,
+    smtp_config: &SmtpConfig,
+    email: &ReportEmail,
+    to: &[String],
+) -> Result<(), String>
+where
+    T: AsyncTransport + Sync,
+    T::Error: std::fmt::Display,
+{
+    if to.is_empty() {
+        return Err("No recipients configured".into());
+    }
     smtp_config
         .validate()
         .map_err(|e| format!("Invalid SMTP config: {e}"))?;
 
-    let transport = email_sender::build_smtp_transport(smtp_config)?;
+    let from: lettre::message::Mailbox = smtp_config
+        .from
+        .trim()
+        .parse()
+        .map_err(|e| format!("Invalid from address: {e}"))?;
+    let mut mailboxes = Vec::with_capacity(to.len());
+    for (idx, recipient) in to.iter().enumerate() {
+        let trimmed = recipient.trim();
+        if trimmed.is_empty() {
+            return Err(format!("Invalid recipient #{}: empty address", idx + 1));
+        }
+        mailboxes.push(
+            trimmed
+                .parse::<lettre::message::Mailbox>()
+                .map_err(|e| format!("Invalid recipient #{}: {e}", idx + 1))?,
+        );
+    }
 
-    for recipient in to {
+    // Build the multipart body once above the recipient loop so large
+    // HTML/text bodies are not re-cloned per recipient.
+    let multipart = lettre::message::MultiPart::alternative()
+        .singlepart(
+            lettre::message::SinglePart::builder()
+                .header(ContentType::TEXT_PLAIN)
+                .body(email.text_body.clone()),
+        )
+        .singlepart(
+            lettre::message::SinglePart::builder()
+                .header(ContentType::TEXT_HTML)
+                .body(email.html_body.clone()),
+        );
+
+    let total = mailboxes.len();
+    for (idx, mailbox) in mailboxes.into_iter().enumerate() {
         let msg = Message::builder()
-            .from(
-                smtp_config
-                    .from
-                    .parse()
-                    .map_err(|e| format!("Invalid from address: {e}"))?,
-            )
-            .to(recipient
-                .parse()
-                .map_err(|e| format!("Invalid recipient '{recipient}': {e}"))?)
+            .from(from.clone())
+            .to(mailbox)
             .subject(&email.subject)
-            .multipart(
-                lettre::message::MultiPart::alternative()
-                    .singlepart(
-                        lettre::message::SinglePart::builder()
-                            .header(ContentType::TEXT_PLAIN)
-                            .body(email.text_body.clone()),
-                    )
-                    .singlepart(
-                        lettre::message::SinglePart::builder()
-                            .header(ContentType::TEXT_HTML)
-                            .body(email.html_body.clone()),
-                    ),
-            )
+            .multipart(multipart.clone())
             .map_err(|e| format!("Failed to build email message: {e}"))?;
 
         transport
             .send(msg)
             .await
             .map_err(|e| format!("SMTP send failed: {e}"))?;
-        info!("Report email sent to {recipient}");
+        info!("{}", sent_log_line(idx + 1, total));
     }
 
     Ok(())

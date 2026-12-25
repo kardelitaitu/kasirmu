@@ -49,6 +49,12 @@ describe('skip-to-content link', () => {
       expect(src).toContain('sr-only');
       expect(src).toContain('focus:not-sr-only');
     });
+
+    it(`${name} gives the focused skip link a 44px target`, () => {
+      // py-2 + text-sm measured 36px tall (audit 2026-12-25); every other
+      // focus stop on the site is >=44px.
+      expect(src).toContain('focus:min-h-11');
+    });
   }
 
   it('names the skip link in both locales', () => {

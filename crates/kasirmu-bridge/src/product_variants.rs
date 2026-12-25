@@ -25,14 +25,7 @@ use crate::error::BridgeError;
 
 // ── DTOs ──────────────────────────────────────────────────────────────
 
-/// Money DTO matching the front-end `Money` type (snake_case keys).
-#[derive(Debug, Serialize)]
-pub struct MoneyDto {
-    /// Minor Units.
-    pub minor_units: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
-}
+pub use crate::money::MoneyDto;
 
 /// Product variant DTO for the front-end.
 #[derive(Debug, Serialize)]

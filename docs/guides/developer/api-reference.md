@@ -16,7 +16,14 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 > **Live 2026-12-08** — `check-api-surface.py` prints `registered   desktop=510 tablet=437 distinct=527`, `documented 527 entries`, and all four drift buckets 0. Derived from the `generate_handler!` registries of both clients, and it lists
 > exactly the callable surface — every name here can be invoked on the shells its
-> marker names, and no registered command is missing.** Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
+> marker names, and no registered command is missing.**
+>
+> **Live 2026-12-25** — Specta migrated domains: 42 desktop / 41 tablet currency+exchange-rates+categories+audit+customers+products
+> commands dispatch through `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the
+> legacy `generate_handler!` list (`8adefc812`). Pilot names remain in the legacy
+> lists, so the registry-derivation method above is unchanged, but
+> `generate_handler!` is no longer the sole dispatch path. Re-run
+> `check-api-surface.py` before quoting counts — the 2026-12-08 tuple above is dated. Regenerated 31-08-26, reconciled against reality 08-09-26. The then-current
 > registered surface is **454 distinct commands** (re-measured 08-09-26; 429 in
 > `apps/desktop-tauri/src/lib.rs`, 301 in `apps/mobile-tauri/src/lib.rs`, 276 in
 > both) — a point-in-time record, kept as written. **Re-measured 2026-09-14: 478
@@ -40,8 +47,8 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > two `generate_handler!` lists rather than inferred.
 > dead-ref: ok: the two `lib.rs` line coordinates above are the 2026-09-14 snapshot and no
 > longer land on the `generate_handler!` registry. Re-derived 2026-10-19, re-pointed 2026-12-10: the desktop registry
-> runs `apps/desktop-tauri/src/app_builder.rs:29-583` and the tablet one
-> `generate_handler!` at `apps/mobile-tauri/src/app_builder.rs:54-551`. The counts in the paragraph also moved:
+> runs `apps/desktop-tauri/src/app_builder.rs:49` and the tablet one
+> `generate_handler!` at `apps/mobile-tauri/src/app_builder.rs:74`. The counts in the paragraph also moved:
 > `python .agents/skills/docs-auditor/scripts/check-api-surface.py` prints
 > `registered   desktop=500 tablet=428 distinct=519` (was 453/322/478). The paragraph is kept
 > as written because it is a dated record, but its coordinates are historical, not live.
@@ -691,7 +698,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`update_po_status_scoped`** [D+T] — Scoped variant of `update_po_status` (ADR #7).
 - **`update_supplier_scoped`** [D+T] — Scoped variant of `update_supplier` (ADR #7).
 
-### `commands::qris_auto` (2)
+### `commands::qris_auto` — Dynamic QRIS (2)
 
 Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 
@@ -725,7 +732,7 @@ compiled cold-boot market profile.
 
 - **`get_regional_config_scoped`** [D+T] — Read the effective regional configuration for one location of the session's store.
 - **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store.
-- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/app_builder.rs:522`, `apps/mobile-tauri/src/app_builder.rs:378`).
+- **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/app_builder.rs:548`, `apps/mobile-tauri/src/app_builder.rs:378`).
 
 ### `commands::reports` (25)
 
@@ -859,11 +866,11 @@ compiled cold-boot market profile.
 > wrong way, 85 unwired became 86: the tool caught my assertion inside the same edit that
 > introduced it.
 > Note the pre-rename rows said "Scoped variant of `create_store_profile`" and so on:
-> **no such unscoped command has ever existed in either app.** The only surviving
-> `store_profile` names are SQLite service methods in
-> `crates/kasirmu-core/src/db/locations.rs` (`list_store_profiles`, `get_store_profile`), which
-> are not IPC surface. A doc comment pointing at one of those as a command is how 7 rows
-> came to look like live API.
+> **no such unscoped command has ever existed in either app.** The deprecated
+> `store_profile` SQLite service aliases in
+> `crates/kasirmu-core/src/db/locations.rs` were retired 2026-12-25 (zero callers);
+> they were never IPC surface. A doc comment pointing at one of those as a command is
+> how 7 rows came to look like live API.
 > **Changed 2026-09-29:** `get_primary_location` is defined at
 > `apps/desktop-tauri/src/commands/locations.rs:100` and wired into no handler, so it is no <!-- dead-ref: ok: verified 2026-10-19; :100 IS the #[tauri::command] attribute on the unregistered fn the note describes -->
 > longer listed here as a command — see [Defined but in no handler](#defined-but-in-no-handler-3-names).

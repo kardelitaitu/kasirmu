@@ -2077,10 +2077,14 @@ fn apply_push_outcomes_conflict_uses_shared_resolver() {
         .enqueue_offline("sale.create", "{\"total\":100}")
         .unwrap();
     // The server's copy of the same action, with a newer timestamp so the
-    // resolver has a defined winner.
+    // resolver has a defined winner — relative and within the 24h future
+    // clock-skew tolerance, or the push-conflict gate quarantines it
+    // instead of resolving (a fixed far-future stamp did exactly that).
     let mut server_item = item.clone();
     server_item.id = "server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
 
     let results = vec![transport::PushOutcome::Conflict(server_item)];
     apply_push_outcomes(&queue, &store, std::slice::from_ref(&item), &results).unwrap();
@@ -2444,4 +2448,354 @@ fn import_snapshot_skips_a_tax_rate_outside_the_rounding_alphabet() {
         refused, 0,
         "the unknown directive is refused, never flattened"
     );
+}
+
+// ── Snapshot import audit (2026-12-25, slice 2) ──────────────────
+//
+// Producer evidence: both snapshot producers (cloud-server
+// sqlite/pg_snapshot_* and pg_transport::fetch_snapshot) select one
+// tenant's rows (`WHERE tenant_id = ?`) with NO tenant_id, stock, or
+// pin_hash field on the wire, and the server tables carry
+// UNIQUE(tenant_id, sku) / UNIQUE(tenant_id, username) / PK(id). So a
+// duplicate identity inside one snapshot cannot come from an honest
+// single-tenant producer — it is tenant mixing or corruption, and
+// last-wins would silently pick one tenant's price/role. Currency is
+// a free TEXT column server-side, so garbage can travel; every queue
+// arm parses it through foundation::Currency and stores the canonical
+// code, and this bulk path must not be the one door that stores the
+// payload bytes verbatim.
+
+fn audit_snapshot(
+    products: Vec<transport::SnapshotProduct>,
+    tax_rates: Vec<transport::SnapshotTaxRate>,
+    users: Vec<transport::SnapshotUser>,
+) -> transport::SyncSnapshotResponse {
+    transport::SyncSnapshotResponse {
+        version: 1,
+        products,
+        tax_rates,
+        users,
+    }
+}
+
+fn table_count(store: &Store<'_>, table: &str) -> i64 {
+    store
+        .conn()
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn import_snapshot_rejects_invalid_currency_and_rolls_back_whole_snapshot() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let mut bad = product("BAD-CUR", "Bad Currency", 100);
+    bad.currency = "RP".into();
+    let snapshot = audit_snapshot(
+        vec![product("GOOD-1", "Good", 100), bad],
+        vec![],
+        vec![user("alice", "Alice", "cashier")],
+    );
+    let result = import_snapshot(&store, &snapshot);
+    assert!(
+        result.is_err(),
+        "a non-ISO-4217 currency must refuse the snapshot, got {result:?}"
+    );
+    assert_eq!(
+        table_count(&store, "products"),
+        0,
+        "one bad row mid-snapshot: all-or-nothing, never silently partial"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+}
+
+#[test]
+fn import_snapshot_canonicalizes_currency_spelling() {
+    // The queue arms store the PARSED code (parse_pull_currency trims and
+    // uppercases), so a spelling variant must land canonical here too —
+    // exact-match SQL reads would otherwise miss the row's own currency.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut p = product("IDR-1", "Rupiah Item", 15_000);
+    p.currency = " idr ".into();
+    import_snapshot(&store, &audit_snapshot(vec![p], vec![], vec![])).unwrap();
+    let stored: String = store
+        .conn()
+        .query_row(
+            "SELECT currency FROM products WHERE sku = 'IDR-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "IDR");
+}
+
+#[test]
+fn import_snapshot_rejects_blank_product_and_user_ids() {
+    // Tax-rate id blankness was already refused; product/user ids were
+    // not, so a blank id landed as the row's primary key.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut p = product("NO-ID", "No Id", 100);
+    p.id = "  ".into();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![p], vec![], vec![])).is_err(),
+        "blank product id must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let mut u = user("bob", "Bob", "cashier");
+    u.id = String::new();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![], vec![], vec![u])).is_err(),
+        "blank user id must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+}
+
+#[test]
+fn import_snapshot_rejects_oversize_sku_and_name() {
+    // The local door and the queue arm (via create_product_if_absent)
+    // refuse sku > 50 chars and name > 255 chars; the bulk path must
+    // not smuggle in rows no other door would accept.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let long_sku = "S".repeat(51);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![product(&long_sku, "Ok", 100)], vec![], vec![])
+        )
+        .is_err(),
+        "51-char sku must refuse"
+    );
+    let long_name = "N".repeat(256);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![product("OK-SKU", &long_name, 100)], vec![], vec![])
+        )
+        .is_err(),
+        "256-char name must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+}
+
+#[test]
+fn import_snapshot_rejects_duplicate_rows_within_snapshot() {
+    // Duplicate SKU with different prices: last-wins silently picks a
+    // price and inflates the imported count past the rows written.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let dup_sku = audit_snapshot(
+        vec![
+            product("DUP", "First", 100),
+            transport::SnapshotProduct {
+                id: "id-other".into(),
+                ..product("DUP", "Second", 200)
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert!(
+        import_snapshot(&store, &dup_sku).is_err(),
+        "duplicate sku within one snapshot must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    // Duplicate username with different roles: last-wins picks a role.
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    seed_role(&conn, "admin");
+    let store = Store::new(&conn);
+    let dup_user = audit_snapshot(
+        vec![],
+        vec![],
+        vec![
+            user("carol", "Carol", "cashier"),
+            transport::SnapshotUser {
+                id: "id-carol-2".into(),
+                ..user("carol", "Carol", "admin")
+            },
+        ],
+    );
+    assert!(
+        import_snapshot(&store, &dup_user).is_err(),
+        "duplicate username within one snapshot must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+
+    // Duplicate tax-rate id with different rates.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let dup_tax = audit_snapshot(
+        vec![],
+        vec![
+            tax_rate("t-dup", "VAT", 1100),
+            tax_rate("t-dup", "VAT", 500),
+        ],
+        vec![],
+    );
+    assert!(
+        import_snapshot(&store, &dup_tax).is_err(),
+        "duplicate tax-rate id within one snapshot must refuse"
+    );
+    assert_eq!(table_count(&store, "tax_rates"), 0);
+
+    // Duplicate product id under different SKUs (previously an opaque
+    // mid-transaction PK abort; now refused before the tx opens).
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let dup_id = audit_snapshot(
+        vec![
+            product("SKU-1", "One", 100),
+            transport::SnapshotProduct {
+                id: "id-SKU-1".into(),
+                ..product("SKU-2", "Two", 100)
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert!(
+        import_snapshot(&store, &dup_id).is_err(),
+        "duplicate product id within one snapshot must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    // Duplicate non-blank barcode under different SKUs.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut a = product("BC-1", "One", 100);
+    a.barcode = Some("8990001".into());
+    let mut b = product("BC-2", "Two", 100);
+    b.barcode = Some("8990001".into());
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![a, b], vec![], vec![])).is_err(),
+        "duplicate barcode within one snapshot must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+}
+
+#[test]
+fn import_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
+    // The local door normalises a blank barcode to NULL (MSL-45) so it
+    // cannot occupy the UNIQUE barcode slot while reading back absent.
+    // A server row carrying '' travels as Some(""), and two such rows
+    // used to abort the whole anchor-recovery import on that index.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut a = product("NB-1", "One", 100);
+    a.barcode = Some(String::new());
+    let mut b = product("NB-2", "Two", 100);
+    b.barcode = Some("   ".into());
+    let mut c = product("NB-3", "Three", 100);
+    c.barcode = Some(" 8990002 ".into());
+    let imported = import_snapshot(&store, &audit_snapshot(vec![a, b, c], vec![], vec![])).unwrap();
+    assert_eq!(imported, 3);
+    let blanks: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE barcode IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        blanks, 2,
+        "blank barcodes land as NULL, like the local door"
+    );
+    let padded: String = store
+        .conn()
+        .query_row("SELECT barcode FROM products WHERE sku = 'NB-3'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(padded, "8990002", "barcode is stored trimmed");
+}
+
+#[test]
+fn import_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
+    // Authoring refuses a malformed date and an empty period
+    // (TaxRateWindow::validate); the resolver treats an unparseable
+    // window as "does not cover". Importing one over a good local row
+    // would silently disable that rate, so the row is skipped and
+    // warned about — the tax arm's existing convention (scope,
+    // ceiling, rounding) — while the rest of the snapshot lands.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut good = tax_rate("t-vat", "VAT", 1100);
+    good.effective_from = Some("2026-01-01".into());
+    import_snapshot(&store, &audit_snapshot(vec![], vec![good], vec![])).unwrap();
+
+    let mut malformed = tax_rate("t-vat", "VAT", 1100);
+    malformed.effective_from = Some("2026-13-01".into());
+    let mut inverted = tax_rate("t-inv", "Inverted", 500);
+    inverted.effective_from = Some("2027-01-01".into());
+    inverted.effective_to = Some("2026-01-01".into());
+    let snapshot = audit_snapshot(
+        vec![product("WIN-1", "Window Item", 100)],
+        vec![malformed, inverted, tax_rate("t-ok", "OK", 500)],
+        vec![],
+    );
+    let imported = import_snapshot(&store, &snapshot)
+        .expect("one bad window must not poison the whole snapshot");
+    assert_eq!(imported, 2, "product + usable rate land, bad windows skip");
+    let kept: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT effective_from FROM tax_rates WHERE id = 't-vat'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("2026-01-01"),
+        "the local copy keeps its window"
+    );
+    assert_eq!(
+        table_count(&store, "tax_rates"),
+        2,
+        "t-vat (kept) + t-ok; the inverted row never lands"
+    );
+}
+
+#[test]
+fn import_snapshot_empty_does_not_delete_existing_rows() {
+    // Pin: import is upsert-only. An empty (but valid) snapshot from a
+    // tenant with no reference data must not wipe the local catalog —
+    // absent is not a delete instruction on this path.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    import_snapshot(
+        &store,
+        &audit_snapshot(vec![product("KEEP", "Keep", 100)], vec![], vec![]),
+    )
+    .unwrap();
+    let imported = import_snapshot(&store, &audit_snapshot(vec![], vec![], vec![])).unwrap();
+    assert_eq!(imported, 0);
+    assert!(
+        verify_product_sku_exists("KEEP", &store),
+        "empty snapshot deletes nothing"
+    );
+}
+
+#[test]
+fn import_snapshot_large_catalog_imports_every_row() {
+    // Pin: no artificial row cap — a whole tenant catalog is the
+    // legitimate payload on this path.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let products: Vec<_> = (0..2000)
+        .map(|i| product(&format!("BULK-{i:04}"), "Bulk", 100))
+        .collect();
+    let imported = import_snapshot(&store, &audit_snapshot(products, vec![], vec![])).unwrap();
+    assert_eq!(imported, 2000);
+    assert_eq!(table_count(&store, "products"), 2000);
 }

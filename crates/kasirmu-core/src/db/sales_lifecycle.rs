@@ -373,7 +373,7 @@ impl Store<'_> {
         // `sales_checkout.rs`, and for the same reason. This used to substitute the
         // literal `"default"` as a workspace-instance id and resolve through
         // `resolve_primary_location`, which is keyed by workspace instance: nothing is
-        // ever registered under that id. `provision_device` (provisioning.rs:762) creates
+        // ever registered under that id. `provision_device` (provisioning.rs:394) creates
         // workspaces with `new_id()` and `seed_provisioned_baseline` names them
         // `default-store-pos` and friends — neither produces a bare `default`.
         // Measured 2026-10-01: 10 `db::sales::tests` failed with
@@ -403,6 +403,19 @@ impl Store<'_> {
         // returns it for that case. Only an ERROR reaches this line, and an error is
         // not "unbound" — it means the binding could not be read, so the store must
         // refuse rather than deduct somewhere arbitrary.
+
+        // ADR-73 D3: the retry settles the same sale the main door priced,
+        // so it owes the same tender validation — marker accepted exactly
+        // with legs, every leg checked against the rail surface. No tier
+        // is supplied on this door, matching the main door's unknown-tier
+        // narrowing. Before this, a split retry could settle a rail the
+        // main door had just refused.
+        self.validate_sale_tenders(
+            &primary_location,
+            sale.payment_method.as_deref(),
+            payment_splits,
+            None,
+        )?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for line in &sale.lines {
@@ -751,7 +764,7 @@ impl Store<'_> {
         // sales_crud.rs create_sale + two update_sale_status calls) has no
         // transaction spanning completion and is NOT wired - it keeps relying
         // on the handler. See the note there.
-        Store::enqueue_sale_outbox_in_tx(&tx, sale, cur_str)?;
+        Store::enqueue_sale_outbox_in_tx(&tx, sale)?;
 
         // ── AUDIT LOG IN-TX (PCI 10.2.1) ──────────────────────────────
         // Same seat and same contract as the main checkout door
@@ -825,7 +838,7 @@ impl Store<'_> {
                     &payment_id,
                     &sale.id,
                     split,
-                    cur_str,
+                    sale.currency,
                     &now,
                 )?;
             }

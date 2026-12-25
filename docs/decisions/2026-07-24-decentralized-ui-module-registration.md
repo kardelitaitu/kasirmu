@@ -1,3 +1,10 @@
+---
+num: 31
+area: module-system
+title: ADR #31: Decentralized UI Feature Module Registration
+status: Accepted (2026-07-24)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-24-decentralized-ui-module-registration-audit-stamps.md -->
 
 # ADR #31: Decentralized UI Feature Module Registration

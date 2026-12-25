@@ -40,9 +40,12 @@ export const SUPPORT_LABELS = [
   'support.formError',
   'support.formUnavailable',
   'support.message',
+  'support.messageHint',
   'support.messagePlaceholder',
   'support.name',
   'support.namePlaceholder',
+  'support.notifyMessage',
+  'support.notifyPlatform',
   'support.sendAnother',
   'support.sending',
   'support.submit',
@@ -50,6 +53,18 @@ export const SUPPORT_LABELS = [
 ] as const;
 
 type Status = 'idle' | 'sending' | 'success' | 'error';
+
+/**
+ * Platforms the download page links here with `?platform=<p>` (notify-me for
+ * the coming-soon platforms). The param is visitor-controlled, so only these
+ * allowlisted values are ever shown or submitted; anything else is ignored.
+ */
+const NOTIFY_PLATFORMS: Record<string, string> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+  android: 'Android',
+};
 
 export default function ContactForm({ labels }: Props) {
   const [name, setName] = useState('');
@@ -61,11 +76,27 @@ export default function ContactForm({ labels }: Props) {
   // config can land ~1s after first paint, and a form swapped out from under
   // the field a keyboard user is sitting in strands focus on <body>.
   const [touched, setTouched] = useState(false);
+  const [platform, setPlatform] = useState<string | null>(null);
   const submitRef = useRef<HTMLButtonElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
   const successRef = useRef<HTMLParagraphElement | null>(null);
   const previousStatus = useRef<Status>('idle');
   const route = useContactRoute();
+
+  // Notify-me arrival (?platform=macos from the download page): name the
+  // platform in the form and prefill the message with it, so the signup is
+  // segmented without the visitor retyping what they clicked. Runs on mount
+  // only — the URL is not known at static-render time.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('platform')?.toLowerCase();
+    const name = raw ? NOTIFY_PLATFORMS[raw] : undefined;
+    if (!name) return;
+    setPlatform(name);
+    setMessage((prev) =>
+      prev || t(labels, 'support.notifyMessage').replace('{platform}', name),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only URL read
+  }, []);
   const routeMissing = route === 'unconfigured';
   const engaged = touched || Boolean(name || email || message);
 
@@ -95,7 +126,7 @@ export default function ContactForm({ labels }: Props) {
   }, [status]);
 
   const inputClass =
-    'w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-ink transition';
+    'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2.5 text-base text-ink transition sm:text-sm';
   const labelClass = 'mb-1 block text-sm text-muted';
 
   const submit = async (e: { preventDefault(): void }) => {
@@ -106,6 +137,12 @@ export default function ContactForm({ labels }: Props) {
       return;
     }
     setStatus('sending');
+    // The platform rides in the message itself (no backend field exists), and
+    // stays there even if the visitor edited the prefilled text.
+    const submittedMessage =
+      platform && !message.includes(platform)
+        ? `${message.trim()}\n\nPlatform: ${platform}`
+        : message.trim();
 
     const endpoint = contactEndpoint();
     if (!endpoint) {
@@ -122,7 +159,7 @@ export default function ContactForm({ labels }: Props) {
         body: JSON.stringify({
           name: name.trim(),
           email: email.trim().toLowerCase(),
-          message: message.trim(),
+          message: submittedMessage,
         }),
       });
       if (!res.ok) throw new Error('contact failed');
@@ -142,7 +179,7 @@ export default function ContactForm({ labels }: Props) {
         <button
           type="button"
           onClick={() => setStatus('idle')}
-          className="mt-4 rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
+          className="mt-4 min-h-11 rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
         >
           {t(labels, 'support.sendAnother')}
         </button>
@@ -157,8 +194,8 @@ export default function ContactForm({ labels }: Props) {
       <div className="rounded-xl border border-ink/10 bg-surface/40 p-6 text-center">
         <p className="text-sm text-muted">{t(labels, 'support.formUnavailable')}</p>
         <a
-          href={`mailto:${SUPPORT_EMAIL}`}
-          className="mt-4 inline-block rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
+          href={`mailto:${SUPPORT_EMAIL}${platform ? `?subject=${encodeURIComponent(t(labels, 'support.notifyPlatform').replace('{platform}', platform))}&body=${encodeURIComponent(message)}` : ''}`}
+          className="mt-4 inline-flex min-h-11 items-center rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover"
         >
           {SUPPORT_EMAIL}
         </a>
@@ -181,6 +218,11 @@ export default function ContactForm({ labels }: Props) {
           {t(labels, 'support.formUnavailable')}
         </p>
       )}
+      {platform && (
+        <p className="mb-4 inline-block rounded-full border border-ink/15 bg-surface px-3 py-1 text-sm font-medium text-ink">
+          {t(labels, 'support.notifyPlatform').replace('{platform}', platform)}
+        </p>
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block">
           <span className={labelClass}>{t(labels, 'support.name')}</span>
@@ -190,6 +232,7 @@ export default function ContactForm({ labels }: Props) {
             required
             maxLength={100}
             autoComplete="name"
+            autoCapitalize="words"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t(labels, 'support.namePlaceholder')}
@@ -203,6 +246,10 @@ export default function ContactForm({ labels }: Props) {
             required
             maxLength={200}
             autoComplete="email"
+            inputMode="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder={t(labels, 'login.emailPlaceholder')}
@@ -220,8 +267,12 @@ export default function ContactForm({ labels }: Props) {
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           placeholder={t(labels, 'support.messagePlaceholder')}
+          aria-describedby="support-message-hint"
           className={`${inputClass} resize-y`}
         />
+        <span id="support-message-hint" className="mt-1 block text-xs text-muted">
+          {t(labels, 'support.messageHint')}
+        </span>
       </label>
       {/* Honeypot — visually hidden, bots fill it, humans can't tab to it. */}
       <label className="pointer-events-none absolute -left-[9999px] h-0 w-0 overflow-hidden" aria-hidden="true">
@@ -240,7 +291,7 @@ export default function ContactForm({ labels }: Props) {
           <p>{t(labels, 'support.formError')}</p>
           <p className="mt-1 text-xs text-muted">
             <a
-              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(message)}`}
+              href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(platform ? t(labels, 'support.notifyPlatform').replace('{platform}', platform) : `Support: ${name || 'Inquiry'}`)}&body=${encodeURIComponent(platform && !message.includes(platform) ? `${message}\n\nPlatform: ${platform}` : message)}`}
               className="text-link underline"
             >
               {SUPPORT_EMAIL}
@@ -252,7 +303,8 @@ export default function ContactForm({ labels }: Props) {
         ref={submitRef}
         type="submit"
         disabled={status === 'sending'}
-        className="mt-5 w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60 sm:w-auto"
+        aria-busy={status === 'sending'}
+        className="mt-5 min-h-11 w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60 sm:w-auto"
       >
         {status === 'sending' ? t(labels, 'support.sending') : t(labels, 'support.submit')}
       </button>

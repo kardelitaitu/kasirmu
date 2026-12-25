@@ -1,8 +1,15 @@
+---
+num: 43
+area: cloud
+title: ADR #43: Cloud Sync Performance & Scale-Out Roadmap
+status: Implemented (D1–D5, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap-audit-stamps.md -->
 
 # ADR #43: Cloud Sync Performance & Scale-Out Roadmap
 
-**Status:** Implemented (D1–D4, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)  
+**Status:** Implemented (D1–D5, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)  
 **Date:** 2026-09-02  
 **Author:** Architecture Team & kasir.mu Contributors  
 **Tags:** cloud, sync, performance, scalability, caching, rate-limiting, observability, rls, cost-optimization, redis, postgres
@@ -53,7 +60,7 @@ remain:
    queue depth or DB latency.
 7. **RLS policies exist but are not enforced.** The app sets
    `oz.tenant_id` per request, but it likely still connects as the table
-   owner (which bypasses RLS); the `scripts/rls-cutover.sql` cutover has
+   owner (which bypasses RLS); the `scripts/db/rls-cutover.sql` cutover has
    not been completed, so tenant isolation is application-level only.
 8. **Cost: full snapshots on anchor mispredictions.** A large catalog
    (10k+ products) re-downloads the whole 3-table reference set whenever
@@ -143,7 +150,7 @@ Mimir); keep Prometheus text format as the local scrape source of truth.
 **D9. Complete the RLS cutover.**
 Create the restricted `oz_app` role with DML-only grants, switch the
 app's connection to it, and `FORCE RLS` on tenant-scoped tables
-(`scripts/rls-cutover.sql`). *Decision:* security milestone; schedule
+(`scripts/db/rls-cutover.sql`). *Decision:* security milestone; schedule
 with a maintenance window and full regression run.
 
 ### Tier 5 — Cost optimization
@@ -249,7 +256,7 @@ While designed for horizontal scaling, several items in Tiers 2–4 should **not
 - Spec 0046b — Product & Menu-Item Image Support (content-addressed image store)
 - Spec 0047 — OpenAPI Drift Guard & JWT Read Tiers
 - `docs/records/sqlite-pg-roles.md` — SQLite↔Postgres schema parity & RLS cutover
-- `scripts/rls-cutover.sql` — the pending RLS enforcement cutover (D9)
+- `scripts/db/rls-cutover.sql` — the pending RLS enforcement cutover (D9)
 
 
 

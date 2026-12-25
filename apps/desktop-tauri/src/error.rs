@@ -75,6 +75,18 @@ pub enum AppError {
     Internal(String),
 }
 
+/// Specta type for `AppError`: the ONE shared derived DTO in the bridge
+/// (foundation slice 2026-12-25). The pilot's per-shell mirrors drifted by
+/// construction (desktop `topologyValidation` vs tablet
+/// `insufficientStorage`); the shared union names both in each shell's
+/// generated bindings while the manual `Serialize` impl below remains the
+/// runtime truth and still emits only this shell's subset.
+impl specta::Type for AppError {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        kasirmu_bridge::error::AppErrorDto::definition(types)
+    }
+}
+
 impl From<modules_currency::CurrencyError> for AppError {
     fn from(e: modules_currency::CurrencyError) -> Self {
         let core: kasirmu_core::CoreError = e.into();

@@ -79,3 +79,79 @@ fn a_stamped_payload_is_recognised_as_stamped() {
     assert!(!is_stamped("{}"));
     assert!(!is_stamped("not json"));
 }
+
+/// Re-stamping must never destroy causality: a payload that already
+/// carries a vector (a relayed peer item, a retry) keeps every
+/// terminal's entry, and this terminal's counter is the pointwise
+/// maximum — stamping with a lower counter (a restarted terminal
+/// whose persisted counter was lost) must not regress the vector
+/// the server already saw, or the detector reads the push as
+/// dominated and skips it. Well-formed entries survive even when a
+/// sibling entry is malformed; a wholly malformed vector is
+/// replaced, since the server's extractor rejects it anyway.
+#[test]
+fn restamping_never_regresses_or_drops_other_terminals() {
+    let payload = r#"{"_vector":{"t1":100,"t2":7},"_terminal":"t1","x":1}"#;
+    let value = fields(&stamp_payload(payload, "t1", 5));
+    assert_eq!(value[VECTOR_FIELD]["t1"], 100, "counter must not regress");
+    assert_eq!(value[VECTOR_FIELD]["t2"], 7, "peer entry must survive");
+    assert_eq!(value["x"], 1);
+
+    let value = fields(&stamp_payload(payload, "t2", 9));
+    assert_eq!(value[VECTOR_FIELD]["t1"], 100);
+    assert_eq!(value[VECTOR_FIELD]["t2"], 9, "advancing counter wins");
+
+    let value = fields(&stamp_payload(
+        r#"{"_vector":{"t1":"garbage","t2":7},"x":1}"#,
+        "t1",
+        5,
+    ));
+    assert_eq!(value[VECTOR_FIELD]["t1"], 5);
+    assert_eq!(value[VECTOR_FIELD]["t2"], 7, "well-formed sibling survives");
+
+    let value = fields(&stamp_payload(r#"{"_vector":"garbage","x":1}"#, "t1", 5));
+    assert_eq!(value[VECTOR_FIELD]["t1"], 5);
+    assert_eq!(value[VECTOR_FIELD].as_object().unwrap().len(), 1);
+}
+
+/// `is_stamped` answers "does this payload carry a usable vector",
+/// not "is the key present": a null, string, empty, or
+/// malformed-counter vector is exactly what the server's extractor
+/// rejects, so reporting it as stamped would hide a peer that
+/// predates (or garbles) vector support.
+#[test]
+fn is_stamped_requires_a_well_formed_vector() {
+    for payload in [
+        r#"{"_vector":null}"#,
+        r#"{"_vector":"x"}"#,
+        r#"{"_vector":{}}"#,
+        r#"{"_vector":{"a":"5"}}"#,
+        r#"{"_vector":{"a":1.5}}"#,
+        r#"{"_vector":{"a":-1}}"#,
+        r#"{"_vector":{"a":null}}"#,
+        r#"{"_vector":{"a":18446744073709551616}}"#,
+        "{}",
+        "not json",
+    ] {
+        assert!(!is_stamped(payload), "{payload} is not a usable stamp");
+    }
+    assert!(is_stamped(r#"{"_vector":{"a":5}}"#));
+    assert!(is_stamped(r#"{"_vector":{"a":18446744073709551615}}"#));
+    assert!(is_stamped(&stamp_payload("{}", "t1", u64::MAX)));
+}
+
+/// Ceiling counters survive stamping exactly: stamping at
+/// u64::MAX writes MAX (never a wrapped small value), and
+/// re-stamping a payload whose entries already sit at MAX with a
+/// small counter keeps MAX for this terminal and its peer — the
+/// pointwise maximum, not the latest write.
+#[test]
+fn stamping_at_the_ceiling_never_wraps_or_regresses() {
+    let value = fields(&stamp_payload("{}", "t1", u64::MAX));
+    assert_eq!(value[VECTOR_FIELD]["t1"].as_u64(), Some(u64::MAX));
+
+    let payload = r#"{"_vector":{"t1":18446744073709551615,"t2":18446744073709551615},"x":1}"#;
+    let value = fields(&stamp_payload(payload, "t1", 1));
+    assert_eq!(value[VECTOR_FIELD]["t1"].as_u64(), Some(u64::MAX));
+    assert_eq!(value[VECTOR_FIELD]["t2"].as_u64(), Some(u64::MAX));
+}

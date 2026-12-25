@@ -35,11 +35,20 @@ pub struct BankNotification {
     pub timestamp_ms: u64,
 }
 
-/// Known package prefixes for Indonesian banks and e-wallets.
-const BCA_PACKAGES: &[&str] = &["com.bca", "id.co.bca"];
+/// Exact package names of Indonesian banks and e-wallets.
+///
+/// Matching is exact, never prefix: Android package names are
+/// attacker-controlled (anyone can publish `com.bca.evil`), so a prefix
+/// match would let a spoofed app inherit a bank's trust and auto-confirm
+/// a sale. New legitimate packages are added here explicitly.
+const BCA_PACKAGES: &[&str] = &["com.bca", "id.co.bca", "id.co.bca.mybca"];
 const MANDIRI_PACKAGES: &[&str] = &["id.bmri.livin", "id.co.mandiri.livin"];
 const BRI_PACKAGES: &[&str] = &["id.co.bri.brimo", "id.co.bri"];
-const BANK_JATIM_PACKAGES: &[&str] = &["com.bankjatim.jatimmobile", "id.co.bankjatim"];
+const BANK_JATIM_PACKAGES: &[&str] = &[
+    "com.bankjatim.jatimmobile",
+    "id.co.bankjatim",
+    "id.co.bankjatim.mobile",
+];
 const GOPAY_PACKAGES: &[&str] = &["com.gojek.gobiz", "com.gojek.merchant", "com.gojek.app"];
 const SHOPEE_PACKAGES: &[&str] = &[
     "com.shopeepay.merchant",
@@ -89,9 +98,14 @@ const REJECT_KEYWORDS: &[&str] = &[
 /// Parse raw notification text and package name into a structured [`BankNotification`].
 ///
 /// Returns `None` if:
-/// - The package name is not recognized and the text lacks incoming payment keywords.
+/// - The package name is not an exact known bank/e-wallet package. Payment
+///   keywords in the text are never sufficient on their own: any app can
+///   post "QRIS masuk Rp 50.000", so unknown apps are refused outright
+///   (fail-safe default; widening this is an owner product decision).
+/// - The text lacks incoming payment keywords (promos and balance-info
+///   pushes from a real bank app are not payments).
 /// - The text contains outward debit or OTP keywords.
-/// - No valid IDR monetary amount could be extracted.
+/// - No unambiguous valid IDR monetary amount could be extracted.
 ///
 /// # Examples
 ///
@@ -122,10 +136,13 @@ pub fn parse_notification(
     };
     let lower_text = combined_text.to_lowercase();
 
-    // 1. Check if package is a known payment app OR text contains credit keywords
-    let is_known_app = is_known_payment_app(&lower_pkg);
-    let has_keyword = PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k));
-    if !is_known_app && !has_keyword {
+    // 1. The package must be an exact known payment app AND the text must
+    //    carry an incoming-payment keyword. Either alone is forgeable or
+    //    incidental (spoofed package, promo push).
+    if !is_known_payment_app(&lower_pkg) {
+        return None;
+    }
+    if !PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
         return None;
     }
 
@@ -141,7 +158,7 @@ pub fn parse_notification(
     }
 
     // 4. Resolve provider and sender
-    let provider = resolve_provider(&lower_pkg, &lower_text);
+    let provider = resolve_provider(&lower_pkg);
     let sender_name = extract_sender_name(&combined_text);
     let amount_formatted = format_idr(amount_minor);
 
@@ -156,111 +173,231 @@ pub fn parse_notification(
     })
 }
 
-fn is_known_payment_app(pkg: &str) -> bool {
-    BCA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || MANDIRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BANK_JATIM_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || GOPAY_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || SHOPEE_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || DANA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || OVO_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BNI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BSI_PACKAGES.iter().any(|p| pkg.starts_with(p))
+fn package_in(pkg: &str, packages: &[&str]) -> bool {
+    packages.contains(&pkg)
 }
 
-fn resolve_provider(pkg: &str, content: &str) -> String {
-    if BCA_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("bca") {
+fn is_known_payment_app(pkg: &str) -> bool {
+    package_in(pkg, BCA_PACKAGES)
+        || package_in(pkg, MANDIRI_PACKAGES)
+        || package_in(pkg, BRI_PACKAGES)
+        || package_in(pkg, BANK_JATIM_PACKAGES)
+        || package_in(pkg, GOPAY_PACKAGES)
+        || package_in(pkg, SHOPEE_PACKAGES)
+        || package_in(pkg, DANA_PACKAGES)
+        || package_in(pkg, OVO_PACKAGES)
+        || package_in(pkg, BNI_PACKAGES)
+        || package_in(pkg, BSI_PACKAGES)
+}
+
+/// Provider identity comes from the package alone. Notification text is
+/// untrusted: it can mention another bank, and substring checks misfire
+/// (e.g. "pribadi" contains "bri").
+fn resolve_provider(pkg: &str) -> String {
+    if package_in(pkg, BCA_PACKAGES) {
         "BCA".to_string()
-    } else if MANDIRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("mandiri")
-        || content.contains("livin")
-    {
+    } else if package_in(pkg, MANDIRI_PACKAGES) {
         "Mandiri".to_string()
-    } else if BRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bri")
-        || content.contains("brimo")
-    {
+    } else if package_in(pkg, BRI_PACKAGES) {
         "BRI".to_string()
-    } else if BANK_JATIM_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bank jatim")
-    {
+    } else if package_in(pkg, BANK_JATIM_PACKAGES) {
         "Bank Jatim".to_string()
-    } else if GOPAY_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("gopay")
-        || content.contains("gobiz")
-    {
+    } else if package_in(pkg, GOPAY_PACKAGES) {
         "GoPay".to_string()
-    } else if SHOPEE_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("shopeepay")
-        || content.contains("shopee")
-    {
+    } else if package_in(pkg, SHOPEE_PACKAGES) {
         "ShopeePay".to_string()
-    } else if BNI_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("bni") {
+    } else if package_in(pkg, BNI_PACKAGES) {
         "BNI".to_string()
-    } else if BSI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bsi")
-        || content.contains("bank syariah indonesia")
-    {
+    } else if package_in(pkg, BSI_PACKAGES) {
         "BSI".to_string()
-    } else if OVO_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("ovo") {
+    } else if package_in(pkg, OVO_PACKAGES) {
         "OVO".to_string()
-    } else if DANA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("dana bisnis")
-        || content.contains("akun dana")
-    {
+    } else if package_in(pkg, DANA_PACKAGES) {
         "DANA".to_string()
     } else {
+        // Unreachable through parse_notification (unknown packages are
+        // refused first); kept total for safety.
         "QRIS".to_string()
     }
 }
 
-/// Extract Rupiah amount as integer minor units (`i64`).
+/// Labels marking an Rp figure as something other than the paid amount:
+/// account balance, fees, deductions, cashback. Such figures are ignored
+/// when identifying the payment amount; they never become it.
+const NON_PAYMENT_LABELS: &[&str] = &[
+    "saldo", "balance", "sisa", "biaya", "fee", "admin", "potongan", "cashback",
+];
+
+/// Extract the paid Rupiah amount as integer minor units (`i64`, whole
+/// rupiah).
+///
+/// Every Rp/IDR figure in the text is considered, not just the first:
+/// balance/fee figures (labelled `saldo`, `biaya`, ...) are set aside, and
+/// the remaining figures must agree on exactly one value. Distinct
+/// unlabelled figures are ambiguous — guessing either could confirm the
+/// wrong sale — so the result is `None`. A malformed or fractional
+/// (non-zero sen) payment figure also refuses: whole-rupiah minor units
+/// cannot represent it, and silently rescaling it (the old `Rp 50,50` ->
+/// 5050) inflates the amount a hundredfold.
 pub fn extract_amount(text: &str) -> Option<i64> {
-    // Regex for: Rp 50.000, Rp. 50.000,00, Rp50000, IDR 1,500,000.00
-    let prefix_re = Regex::new(r"(?i)(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)").ok()?;
-    if let Some(caps) = prefix_re.captures(text)
-        && let Some(m) = caps.get(1)
-        && let Some(num) = parse_idr_amount_str(m.as_str())
+    // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
+    // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
+    // `-50.000 Rp`, unicode minus included) marks money leaving, not
+    // arriving: such a candidate is flagged signed and poisons the
+    // extraction below unless it is a labelled balance/fee figure.
+    // A spaced dash (`- Rp 50.000`) is punctuation, not a sign.
+    let prefix_re = Regex::new(r"(?i)\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)").ok()?;
+    let signed_prefix_re =
+        Regex::new(r"(?i)\b(?:rp\.?|idr)\s*[-\u{2212}]\s*([0-9](?:[0-9.,]*[0-9])?)").ok()?;
+    let suffix_re = Regex::new(r"(?i)([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b").ok()?;
+
+    // (digit span start, digit span end, signed)
+    let mut candidates: Vec<(usize, usize, bool)> = Vec::new();
+    for (caps, force_signed) in prefix_re
+        .captures_iter(text)
+        .map(|c| (c, false))
+        .chain(signed_prefix_re.captures_iter(text).map(|c| (c, true)))
+        .chain(suffix_re.captures_iter(text).map(|c| (c, false)))
     {
-        return Some(num);
+        if let (Some(whole), Some(m)) = (caps.get(0), caps.get(1)) {
+            let attached_sign = text[..whole.start()]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c == '-' || c == '\u{2212}');
+            let span = (m.start(), m.end(), force_signed || attached_sign);
+            if !candidates.iter().any(|c| (c.0, c.1) == (span.0, span.1)) {
+                candidates.push(span);
+            }
+        }
     }
-
-    // Suffix regex for: 50.000 Rp, 50000 IDR
-    let suffix_re = Regex::new(
-        r"(?i)([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)\s*(?:rp|idr)",
-    )
-    .ok()?;
-    if let Some(caps) = suffix_re.captures(text)
-        && let Some(m) = caps.get(1)
-        && let Some(num) = parse_idr_amount_str(m.as_str())
-    {
-        return Some(num);
-    }
-
-    None
-}
-
-/// Parse raw numeric IDR string into whole Rupiah minor units (`i64`).
-fn parse_idr_amount_str(raw: &str) -> Option<i64> {
-    let mut clean = raw.trim();
-    if clean.is_empty() {
+    candidates.sort_unstable();
+    if candidates.is_empty() {
         return None;
     }
 
-    // Strip trailing ,00 or .00 (cents)
-    if clean.ends_with(",00") || clean.ends_with(".00") {
-        clean = &clean[..clean.len() - 3];
-    } else if let Some(last_delim) = clean.rfind(['.', ',']) {
-        // If there's a 2-digit decimal suffix like .50 or ,50 following a 3-digit thousand
-        let suffix = &clean[last_delim + 1..];
-        let prefix = &clean[..last_delim];
-        if suffix.len() == 2 && (prefix.contains('.') || prefix.contains(',')) {
-            clean = prefix;
+    let lower = text.to_lowercase();
+    let mut amount: Option<i64> = None;
+    for (i, &(start, end, signed)) in candidates.iter().enumerate() {
+        if is_non_payment_figure(&lower, &candidates, i) {
+            continue;
+        }
+        if signed {
+            // Money leaving must never read as a payment received.
+            return None;
+        }
+        // A malformed/fractional payment figure poisons the extraction:
+        // falling back to another figure would be guessing.
+        let value = parse_idr_amount_str(&text[start..end])?;
+        match amount {
+            None => amount = Some(value),
+            Some(prev) if prev == value => {}
+            Some(_) => return None,
         }
     }
+    amount
+}
 
-    let digits: String = clean.chars().filter(|c| c.is_ascii_digit()).collect();
+/// Whether the candidate at `index` is labelled as balance/fee/etc.
+///
+/// A label before the figure counts only within its own clause (after the
+/// last `,`, `.`, `;`, `|` or newline since the previous figure), so
+/// `saldo Rp 1.000.000. QRIS masuk Rp 50.000` taints only the first figure.
+/// A label after the figure counts only when it immediately follows and
+/// is not merely introducing the next figure (`Rp 50.000, biaya admin
+/// Rp 1.000` labels the fee, not the payment; `Rp 1.000.000 saldo akhir.
+/// QRIS masuk Rp 50.000` labels the balance). The payment phrase
+/// `saldo masuk` is not a balance label.
+fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index: usize) -> bool {
+    let (start, end, _) = candidates[index];
+    let seg_start = if index == 0 {
+        0
+    } else {
+        candidates[index - 1].1
+    };
+    let seg_end = candidates.get(index + 1).map_or(lower.len(), |c| c.0);
+    // Byte offsets come from the original text; lowercasing can change
+    // byte lengths for exotic characters, so slice defensively.
+    let before = lower.get(seg_start..start).unwrap_or("");
+    let after = lower.get(end..seg_end).unwrap_or("");
+
+    let clause = before
+        .rsplit(['.', ',', ';', '|', '\n'])
+        .next()
+        .unwrap_or("")
+        .replace("saldo masuk", " ");
+    if NON_PAYMENT_LABELS.iter().any(|l| clause.contains(l)) {
+        return true;
+    }
+
+    let after = after.trim_start_matches([' ', ':', '-']);
+    if after.starts_with("saldo masuk") {
+        return false;
+    }
+    for label in NON_PAYMENT_LABELS {
+        if let Some(rest) = after.strip_prefix(label) {
+            let has_next = index + 1 < candidates.len();
+            // No next figure: trailing label describes this one. With a
+            // next figure, the label describes this one only if a clause
+            // boundary separates it from that figure.
+            if !has_next || rest.contains(['.', ';', '|', '\n']) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parse a numeric IDR token into whole Rupiah minor units (`i64`).
+///
+/// Accepts plain digits, thousands grouping with a consistent `.` or `,`
+/// separator (`50.000`, `1,500,000`), and an optional two-digit fraction
+/// (`50.000,00`) only when the fraction is zero. A non-zero fraction
+/// (`50,50`), malformed grouping (`50.00.000`, `5.0000`), or overflow
+/// returns `None` rather than a rescaled or truncated value.
+fn parse_idr_amount_str(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+    {
+        return None;
+    }
+
+    // Split off a two-digit fraction, if present. A three-digit final
+    // group is thousands grouping, handled below.
+    let (int_part, fraction) = match raw.rfind(['.', ',']) {
+        Some(pos) if raw.len() - pos - 1 == 2 => (&raw[..pos], Some(&raw[pos + 1..])),
+        _ => (raw, None),
+    };
+    if let Some(frac) = fraction
+        && frac != "00"
+    {
+        return None;
+    }
+
+    let digits: String = if int_part.contains('.') || int_part.contains(',') {
+        let sep = if int_part.contains('.') { '.' } else { ',' };
+        if int_part.contains(if sep == '.' { ',' } else { '.' }) {
+            return None; // mixed grouping separators
+        }
+        let mut groups = int_part.split(sep);
+        let first = groups.next()?;
+        if first.is_empty() || first.len() > 3 {
+            return None;
+        }
+        let mut digits = first.to_string();
+        for group in groups {
+            if group.len() != 3 {
+                return None;
+            }
+            digits.push_str(group);
+        }
+        digits
+    } else {
+        int_part.to_string()
+    };
+
     digits.parse::<i64>().ok()
 }
 
@@ -271,10 +408,28 @@ pub fn extract_sender_name(text: &str) -> Option<String> {
         && let Some(m) = caps.get(1)
     {
         let candidate = m.as_str().trim();
-        if !candidate.is_empty()
-            && candidate.len() <= 60
-            && !candidate.eq_ignore_ascii_case("pelanggan")
-        {
+        // "dari" is often followed by an amount or payment phrasing,
+        // not a person ("dari Rp 50.000", "dari pembayaran QRIS"):
+        // recording that as the payer pollutes receipts and dedupe.
+        let first_token = candidate
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let not_a_name = matches!(
+            first_token.as_str(),
+            "rp" | "idr"
+                | "qris"
+                | "pembayaran"
+                | "transfer"
+                | "saldo"
+                | "dana"
+                | "uang"
+                | "pelanggan"
+        ) || candidate
+            .split_whitespace()
+            .any(|t| t.eq_ignore_ascii_case("rp") || t.eq_ignore_ascii_case("idr"));
+        if !candidate.is_empty() && candidate.len() <= 60 && !not_a_name {
             return Some(candidate.to_string());
         }
     }
@@ -319,7 +474,17 @@ pub enum MatchResult {
     Duplicate,
     /// Notification timestamp is older than the permissible checkout TTL.
     Expired,
+    /// Notification timestamp is in the future beyond tolerated clock
+    /// skew; it must not confirm a sale yet and is not recorded, so it
+    /// can still match once its time arrives.
+    NotYetValid,
 }
+
+/// How far a notification timestamp may lie ahead of the POS clock before
+/// it is treated as not yet valid. Android `postTime` and the POS clock
+/// are the same device in the real listener path, so this only absorbs
+/// small clock adjustments.
+const MAX_FUTURE_SKEW_MS: u64 = 120_000;
 
 /// In-memory LRU deduplication cache and payment matcher.
 #[derive(Debug, Clone)]
@@ -345,12 +510,25 @@ impl QrisMatchEngine {
         }
     }
 
-    /// Compute cryptographic fingerprint for a notification.
+    /// Compute fingerprint for a notification.
+    ///
+    /// Includes sender and normalized raw text, not just package, amount
+    /// and timestamp: two distinct payments of the same amount in the
+    /// same millisecond (different sender) must not dedupe into one,
+    /// while the identical notification re-delivered by the OS must.
     pub fn compute_hash(notif: &BankNotification) -> u64 {
         let mut hasher = DefaultHasher::new();
         notif.package_name.hash(&mut hasher);
         notif.amount_minor.hash(&mut hasher);
         notif.timestamp_ms.hash(&mut hasher);
+        notif.sender_name.hash(&mut hasher);
+        let normalized: String = notif
+            .raw_text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        normalized.hash(&mut hasher);
         hasher.finish()
     }
 
@@ -362,6 +540,9 @@ impl QrisMatchEngine {
 
     /// Record a processed notification in the deduplication cache.
     pub fn record(&mut self, notif: &BankNotification) {
+        if self.max_history == 0 {
+            return;
+        }
         let h = Self::compute_hash(notif);
         if self.recent_hashes.contains(&h) {
             return;
@@ -391,19 +572,30 @@ impl QrisMatchEngine {
             return MatchResult::Duplicate;
         }
 
-        // 2. TTL expiration check
+        // 2. Future timestamps beyond clock skew never confirm a sale
+        //    and are not recorded, so they can match when due.
+        if notif.timestamp_ms > current_time_ms.saturating_add(MAX_FUTURE_SKEW_MS) {
+            return MatchResult::NotYetValid;
+        }
+
+        // 3. TTL expiration check
         if current_time_ms > notif.timestamp_ms && current_time_ms - notif.timestamp_ms > max_age_ms
         {
             return MatchResult::Expired;
         }
 
-        // 3. Exact match
+        // A zero/negative sale total is not a payable amount.
+        if target_amount_minor <= 0 {
+            return MatchResult::Mismatch;
+        }
+
+        // 4. Exact match
         if notif.amount_minor == target_amount_minor {
             self.record(notif);
             return MatchResult::Exact;
         }
 
-        // 4. Unique code (*kode unik*) match
+        // 5. Unique code (*kode unik*) match
         if let Some(max_offset) = self.unique_code_max
             && notif.amount_minor > target_amount_minor
         {

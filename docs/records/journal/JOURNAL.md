@@ -20,10 +20,21 @@ E4: *read whole files, one call, up to 2,000 lines*. At 13,433 lines the journal
 | [part 5](JOURNAL-part-5.md) | 6266-8222 | 1965 | 144 KB |
 | [part 6](JOURNAL-part-6.md) | 8223-10168 | 1954 | 110 KB |
 | [part 7](JOURNAL-part-7.md) | 10169-12153 | 1993 | 175 KB |
-| [part 8](JOURNAL-part-8.md) | 12154-13432 | 2066 | 162 KB |
-| [part 9](JOURNAL-part-9.md) | - | 5217 | 476.7 KB |
+| [part 8](JOURNAL-part-8.md) | 12154-13432 | 1860 | 147.3 KB |
+| [part 8b](JOURNAL-part-8b.md) | part-8 1861-2066 | 213 | 15.5 KB |
+| [part 9](JOURNAL-part-9.md) | part-9 1-1874 | 1874 | 230.3 KB |
+| [part 9b](JOURNAL-part-9b.md) | part-9 1875-3758 | 1891 | 132.7 KB |
+| [part 9c](JOURNAL-part-9c.md) | part-9 3759-5633 | 1882 | 141.8 KB |
+| [part 9d](JOURNAL-part-9d.md) | part-9 5634-7524 | 1898 | 166.1 KB |
+| [part 9e](JOURNAL-part-9e.md) | part-9 7525-9406 | 1889 | 122.9 KB |
+| [part 9f](JOURNAL-part-9f.md) | part-9 9407-11292 | 1893 | 125.0 KB |
+| [part 9g](JOURNAL-part-9g.md) | part-9 11293-13177 | 1892 | 136.5 KB |
+| [part 9h](JOURNAL-part-9h.md) | part-9 13178-14836 | 1666 | 183.8 KB |
+| [part 10](JOURNAL-part-10.md) | - | 1988 | 135.6 KB |
+| [part 11](JOURNAL-part-11.md) | - | frozen 2026-12-25 at 1867 lines | - |
+| [part 12](JOURNAL-part-12.md) | - | live append surface (rotates at 2,000) | - |
 
-Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap, and new entries append there in the same order.
+Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap. It then took every lane's appends without rotating and was **frozen on 2026-12-25 at 14836 lines**; Part 10 then took every lane's appends on 2026-12-25 and was **frozen the same day at 1988 lines**, just under the cap; part 11 was **frozen the same day at 1867 lines**; **part 12 is the live append surface**. Part 12 rotates at the cap: check-docs-budget enforces 2,000 lines (part 12 is not allowlisted) and pre-commit warns from 1,900. Frozen part 9 was split on 2026-12-25 into parts 9-9h above (chunk 1 keeps the name and original lines 1-1874 verbatim; each later chunk carries a 7-line header, so a legacy `JOURNAL-part-9.md:<line>` citation resolves as line - chunk-start + 8 in its chunk). Part 8's tail past line 1860 moved to part 8b the same day. Both budget allowlist entries are retired.
 
 ## Reading a legacy JOURNAL.md:<line> citation
 

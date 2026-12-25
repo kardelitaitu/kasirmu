@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Command-line tools for kasir.mu — migrations, backup, export, smoke tests."
+description = "Command-line tools for kasir.mu — migrations, backup, export, maintenance."
 
 [[bin]]
 name = "kasir"
@@ -18,7 +18,7 @@ workspace = true
 [dependencies]
 foundation = { workspace = true }
 kasirmu-core = { workspace = true }
-# `oz rekey` (C1 slice S2c) is the one command that touches the OS keychain: the
+# `kasir rekey` (C1 slice S2c) is the one command that touches the OS keychain: the
 # per-install at-rest key lives there and nowhere else. Deliberately NOT
 # `kasirmu-crypto`: that crate is already reachable through the full re-export at
 # `kasirmu_core::crypto`, which is how every other lane in this crate reaches it,
@@ -27,6 +27,8 @@ kasirmu-security = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -39,7 +41,7 @@ uuid = { workspace = true }
 csv = "1.4.0"
 
 [build-dependencies]
-# Embeds the asInvoker application manifest into the Windows `oz.exe` (see
+# Embeds the asInvoker application manifest into the Windows `kasir.exe` (see
 # build.rs + app.manifest + app.rc). No-op on non-Windows targets.
 embed-resource = { workspace = true }
 
@@ -49,3 +51,6 @@ embed-resource = { workspace = true }
 # cannot DELETE from it, so a fixture there is never cleaned up and a stale one
 # makes the next create fail with PermissionDenied (os error 5).
 kasirmu-test-support = { path = "../kasirmu-test-support" }
+# Fixture writes only: tests plant an orphan sale line and a damaged page in a
+# scratch store, then assert `db check` reports them instead of dying.
+rusqlite = { workspace = true }

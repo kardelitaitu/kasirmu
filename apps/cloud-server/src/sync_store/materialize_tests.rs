@@ -1,0 +1,635 @@
+//! ARCH-01 slice 0 fixture pins + slice 1 re-derive tests + D-A
+//! producer-enrichment tests.
+//!
+//! Fixtures are byte-shaped like the settlement-outbox producer
+//! (`Sale::complete_sale_sync_payload` in foundation, enqueued by
+//! `crates/kasirmu-core/src/db/offline/enqueue.rs`) — same keys, same
+//! nullability. The key-set assertions are the contract: if a producer
+//! adds/removes a key, these fail and the change gets made deliberately
+//! on both sides. The legacy thin shape is the same fixture with the
+//! enriched keys stripped ([`legacy_fixture`]).
+
+use super::*;
+use serde_json::{Value, json};
+
+/// Enriched keys (ARCH-01 D-A): optional-on-wire, absent on legacy
+/// thin payloads. The money block is all-or-none.
+const ENRICHED_KEYS: [&str; 7] = [
+    "subtotal_minor",
+    "tax_total_minor",
+    "discount_minor",
+    "tip_minor",
+    "service_minor",
+    "payment_method",
+    "created_at",
+];
+
+fn complete_sale_fixture() -> Value {
+    // Enriched: 110_000 + 11_000 - 0 + 0 + 0 = 121_000 exactly.
+    json!({
+        "sale_id": "sale-1",
+        "total_minor": 121_000,
+        "currency": "IDR",
+        "customer_id": null,
+        "subtotal_minor": 110_000,
+        "tax_total_minor": 11_000,
+        "discount_minor": 0,
+        "tip_minor": 0,
+        "service_minor": 0,
+        "payment_method": "qris",
+        "created_at": "2026-12-25T04:00:00.000Z",
+        "line_items": [
+            {"sku": "KOPI-01", "qty": 2, "unit_price_minor": 50_000,
+             "tax_minor": 11_000, "tax_rate_id": "pb1-11"},
+            {"sku": "ROTI-02", "qty": 1, "unit_price_minor": 10_000,
+             "tax_minor": 0, "tax_rate_id": null}
+        ],
+        "market_profile": {
+            "location_id": "loc-1",
+            "legal_entity_id": "ent-1",
+            "country_code": "ID",
+            "currency": "IDR",
+            "default_locale": "id-ID",
+            "timezone": "Asia/Jakarta",
+            "tax_regime": "PB1",
+            "enabled_payment_rails": ["cash", "qris"]
+        }
+    })
+}
+
+/// The legacy thin shape: the enriched fixture minus every enriched
+/// key, as `SaleSyncEnqueuer` and already-queued rows emit it.
+fn legacy_fixture() -> Value {
+    let mut fixture = complete_sale_fixture();
+    for key in ENRICHED_KEYS {
+        fixture.as_object_mut().unwrap().remove(key);
+    }
+    fixture
+}
+
+fn key_set(value: &Value) -> Vec<String> {
+    let mut keys: Vec<String> = value
+        .as_object()
+        .expect("fixture is an object")
+        .keys()
+        .cloned()
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn complete_sale_fixture_pins_producer_key_sets() {
+    let fixture = complete_sale_fixture();
+    assert_eq!(
+        key_set(&fixture),
+        [
+            "created_at",
+            "currency",
+            "customer_id",
+            "discount_minor",
+            "line_items",
+            "market_profile",
+            "payment_method",
+            "sale_id",
+            "service_minor",
+            "subtotal_minor",
+            "tax_total_minor",
+            "tip_minor",
+            "total_minor"
+        ]
+    );
+    assert_eq!(
+        key_set(&fixture["line_items"][0]),
+        ["qty", "sku", "tax_minor", "tax_rate_id", "unit_price_minor"]
+    );
+    assert_eq!(
+        key_set(&fixture["market_profile"]),
+        [
+            "country_code",
+            "currency",
+            "default_locale",
+            "enabled_payment_rails",
+            "legal_entity_id",
+            "location_id",
+            "tax_regime",
+            "timezone"
+        ]
+    );
+
+    let payload: CompleteSalePayload =
+        serde_json::from_value(fixture).expect("producer fixture parses");
+    assert_eq!(payload.sale_id, "sale-1");
+    assert_eq!(payload.customer_id, None);
+    assert_eq!(payload.subtotal_minor, Some(110_000));
+    assert_eq!(payload.tax_total_minor, Some(11_000));
+    assert_eq!(payload.discount_minor, Some(0));
+    assert_eq!(payload.tip_minor, Some(0));
+    assert_eq!(payload.service_minor, Some(0));
+    assert_eq!(payload.payment_method.as_deref(), Some("qris"));
+    assert_eq!(
+        payload.created_at.as_deref(),
+        Some("2026-12-25T04:00:00.000Z")
+    );
+    assert_eq!(payload.line_items.len(), 2);
+    assert_eq!(payload.line_items[1].tax_rate_id, None);
+    let profile = payload.market_profile.expect("profile present");
+    assert_eq!(profile.timezone, "Asia/Jakarta");
+}
+
+#[test]
+fn complete_sale_without_market_profile_or_with_null_profile_parses() {
+    // Producer omits the key when no profile resolves, and emits null if
+    // serializing it fails — both must parse to None.
+    let mut omitted = complete_sale_fixture();
+    omitted.as_object_mut().unwrap().remove("market_profile");
+    let payload: CompleteSalePayload = serde_json::from_value(omitted).unwrap();
+    assert_eq!(payload.market_profile, None);
+
+    let mut null_profile = complete_sale_fixture();
+    null_profile["market_profile"] = Value::Null;
+    let payload: CompleteSalePayload = serde_json::from_value(null_profile).unwrap();
+    assert_eq!(payload.market_profile, None);
+}
+
+#[test]
+fn complete_sale_missing_always_sent_keys_fail_deserialization() {
+    for key in [
+        "sale_id",
+        "total_minor",
+        "currency",
+        "customer_id",
+        "line_items",
+    ] {
+        let mut broken = complete_sale_fixture();
+        broken.as_object_mut().unwrap().remove(key);
+        assert!(
+            serde_json::from_value::<CompleteSalePayload>(broken).is_err(),
+            "missing {key} must fail, not default"
+        );
+    }
+    for key in ["sku", "qty", "unit_price_minor", "tax_minor", "tax_rate_id"] {
+        let mut broken = complete_sale_fixture();
+        broken["line_items"][0].as_object_mut().unwrap().remove(key);
+        assert!(
+            serde_json::from_value::<CompleteSalePayload>(broken).is_err(),
+            "missing line {key} must fail, not default"
+        );
+    }
+}
+
+#[test]
+fn legacy_market_profile_with_statutory_rounding_still_parses() {
+    // Phase 0 7B removed the declaration; queued legacy payloads carry it.
+    let mut legacy = complete_sale_fixture();
+    legacy["market_profile"]["statutory_rounding"] = json!("half_up");
+    let payload: CompleteSalePayload = serde_json::from_value(legacy).unwrap();
+    assert!(payload.market_profile.is_some());
+}
+
+#[test]
+fn refund_sale_fixture_pins_producer_key_sets() {
+    let fixture = json!({
+        "id": "refund-1",
+        "sale_id": "sale-1",
+        "total_minor": 50_000,
+        "currency": "IDR",
+        "reason": "wrong item",
+        "note": "",
+        "processed_by": "user-1",
+        "created_at": "2026-12-25T04:00:00.000Z",
+        "lines": [{
+            "id": "rline-1",
+            "sale_line_id": "sline-1",
+            "sku": "KOPI-01",
+            "qty": 1,
+            "unit_minor": 50_000,
+            "line_minor": 50_000,
+            "currency": "IDR",
+            "created_at": "2026-12-25T04:00:00.000Z"
+        }]
+    });
+    assert_eq!(
+        key_set(&fixture),
+        [
+            "created_at",
+            "currency",
+            "id",
+            "lines",
+            "note",
+            "processed_by",
+            "reason",
+            "sale_id",
+            "total_minor"
+        ]
+    );
+    assert_eq!(
+        key_set(&fixture["lines"][0]),
+        [
+            "created_at",
+            "currency",
+            "id",
+            "line_minor",
+            "qty",
+            "sale_line_id",
+            "sku",
+            "unit_minor"
+        ]
+    );
+    let payload: RefundSalePayload = serde_json::from_value(fixture).unwrap();
+    assert_eq!(payload.id, "refund-1");
+    assert_eq!(payload.lines[0].line_minor, 50_000);
+
+    let mut broken = json!({"id": "refund-1", "sale_id": "sale-1"});
+    broken["total_minor"] = json!(1);
+    assert!(serde_json::from_value::<RefundSalePayload>(broken).is_err());
+}
+
+#[test]
+fn void_sale_fixture_is_sale_id_only() {
+    let fixture = json!({"sale_id": "sale-1"});
+    assert_eq!(key_set(&fixture), ["sale_id"]);
+    let payload: VoidSalePayload = serde_json::from_value(fixture).unwrap();
+    assert_eq!(payload.sale_id, "sale-1");
+    assert!(serde_json::from_value::<VoidSalePayload>(json!({})).is_err());
+}
+
+fn payload_from(fixture: Value) -> CompleteSalePayload {
+    serde_json::from_value(fixture).expect("fixture parses")
+}
+
+#[test]
+fn rederive_exact_sale() {
+    let derived = rederive_sale_totals(&payload_from(complete_sale_fixture())).unwrap();
+    assert_eq!(derived.currency.to_string(), "IDR");
+    assert_eq!(derived.subtotal_minor, 110_000);
+    assert_eq!(derived.tax_total_minor, 11_000);
+    assert_eq!(derived.gross_minor, 121_000);
+    assert_eq!(derived.line_totals_minor, [100_000, 10_000]);
+}
+
+#[test]
+fn rederive_accepts_discounted_total_below_gross() {
+    // Legacy range rule: discount is unobservable in a thin payload, so a
+    // total below gross is legitimate and must not dead-letter.
+    let mut fixture = legacy_fixture();
+    fixture["total_minor"] = json!(100_000);
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+}
+
+#[test]
+fn rederive_refuses_total_above_gross() {
+    let mut fixture = legacy_fixture();
+    fixture["total_minor"] = json!(121_001);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::TotalExceedsGross {
+            total_minor: 121_001,
+            gross_minor: 121_000,
+        })
+    );
+}
+
+#[test]
+fn rederive_refuses_malformed_money_and_qty() {
+    let cases: Vec<(Value, RederiveError)> = vec![
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["line_items"][0]["qty"] = json!(0);
+                f
+            },
+            RederiveError::NonPositiveQty { line: 0, qty: 0 },
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["line_items"][1]["qty"] = json!(-2);
+                f
+            },
+            RederiveError::NonPositiveQty { line: 1, qty: -2 },
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["line_items"][0]["unit_price_minor"] = json!(-1);
+                f
+            },
+            RederiveError::NegativeAmount {
+                field: "unit_price_minor",
+                line: Some(0),
+                value: -1,
+            },
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["line_items"][0]["tax_minor"] = json!(-5);
+                f
+            },
+            RederiveError::NegativeAmount {
+                field: "tax_minor",
+                line: Some(0),
+                value: -5,
+            },
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["total_minor"] = json!(-1);
+                f
+            },
+            RederiveError::NegativeAmount {
+                field: "total_minor",
+                line: None,
+                value: -1,
+            },
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["sale_id"] = json!("  ");
+                f
+            },
+            RederiveError::BlankSaleId,
+        ),
+        (
+            {
+                let mut f = complete_sale_fixture();
+                f["currency"] = json!("RUPIAH");
+                f
+            },
+            RederiveError::InvalidCurrency("RUPIAH".to_string()),
+        ),
+    ];
+    for (fixture, expected) in cases {
+        assert_eq!(rederive_sale_totals(&payload_from(fixture)), Err(expected));
+    }
+}
+
+#[test]
+fn rederive_canonicalizes_currency_and_handles_zero_line_sale() {
+    let fixture = json!({
+        "sale_id": "sale-empty",
+        "total_minor": 0,
+        "currency": "idr",
+        "customer_id": "cust-1",
+        "line_items": []
+    });
+    let derived = rederive_sale_totals(&payload_from(fixture)).unwrap();
+    assert_eq!(derived.currency.to_string(), "IDR");
+    assert_eq!(derived.gross_minor, 0);
+    assert!(derived.line_totals_minor.is_empty());
+}
+
+#[test]
+fn rederive_overflow_is_refused_not_wrapped() {
+    let fixture = json!({
+        "sale_id": "sale-huge",
+        "total_minor": 0,
+        "currency": "IDR",
+        "customer_id": null,
+        "line_items": [
+            {"sku": "X", "qty": i64::MAX, "unit_price_minor": 2,
+             "tax_minor": 0, "tax_rate_id": null}
+        ]
+    });
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::Overflow)
+    );
+}
+
+// ── ARCH-01 D-A enrichment ─────────────────────────────────────
+
+#[test]
+fn legacy_thin_payload_still_parses_with_enriched_fields_absent() {
+    let payload = payload_from(legacy_fixture());
+    assert_eq!(payload.subtotal_minor, None);
+    assert_eq!(payload.tax_total_minor, None);
+    assert_eq!(payload.discount_minor, None);
+    assert_eq!(payload.tip_minor, None);
+    assert_eq!(payload.service_minor, None);
+    assert_eq!(payload.payment_method, None);
+    assert_eq!(payload.created_at, None);
+    assert!(rederive_sale_totals(&payload).is_ok());
+
+    // Each enriched key is optional-on-wire: removing any one still
+    // parses (a partial money block is refused at re-derive, below).
+    for key in ENRICHED_KEYS {
+        let mut broken = complete_sale_fixture();
+        broken.as_object_mut().unwrap().remove(key);
+        assert!(
+            serde_json::from_value::<CompleteSalePayload>(broken).is_ok(),
+            "missing enriched {key} must still parse"
+        );
+    }
+    // payment_method null (unstamped sale) parses to None.
+    let mut null_method = complete_sale_fixture();
+    null_method["payment_method"] = Value::Null;
+    assert_eq!(payload_from(null_method).payment_method, None);
+}
+
+#[test]
+fn enriched_exact_sale_with_discount_tip_and_service_accepts() {
+    // 110_000 + 11_000 - 10_000 + 5_000 + 2_500 = 118_500.
+    let mut fixture = complete_sale_fixture();
+    fixture["discount_minor"] = json!(10_000);
+    fixture["tip_minor"] = json!(5_000);
+    fixture["service_minor"] = json!(2_500);
+    fixture["total_minor"] = json!(118_500);
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+
+    // Tip/service carry the total ABOVE gross — the sale the legacy
+    // range rule had to refuse. Enriched exactness accepts it:
+    // 110_000 + 11_000 - 0 + 5_000 + 0 = 126_000 > 121_000 gross.
+    let mut fixture = complete_sale_fixture();
+    fixture["tip_minor"] = json!(5_000);
+    fixture["total_minor"] = json!(126_000);
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+}
+
+#[test]
+fn enriched_total_mismatch_refuses_even_inside_legacy_range() {
+    // Below gross, so the legacy range rule would accept; the enriched
+    // block proves the total should be 121_000, so exactness refuses.
+    let mut fixture = complete_sale_fixture();
+    fixture["total_minor"] = json!(120_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::TotalMismatch {
+            total_minor: 120_000,
+            expected_minor: 121_000,
+        })
+    );
+}
+
+#[test]
+fn enriched_partial_block_negative_and_tax_mismatch_refuse() {
+    // Partial money block: refused, never downgraded to the range rule
+    // (this total is inside the legacy range).
+    let mut fixture = complete_sale_fixture();
+    fixture.as_object_mut().unwrap().remove("discount_minor");
+    fixture["total_minor"] = json!(100_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::PartialEnrichment)
+    );
+
+    // Negative enriched component.
+    let mut fixture = complete_sale_fixture();
+    fixture["tip_minor"] = json!(-1);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::NegativeAmount {
+            field: "tip_minor",
+            line: None,
+            value: -1,
+        })
+    );
+
+    // tax_total_minor contradicting the lines, identity otherwise exact:
+    // 110_000 + 10_000 - 0 + 0 + 0 = 120_000.
+    let mut fixture = complete_sale_fixture();
+    fixture["tax_total_minor"] = json!(10_000);
+    fixture["total_minor"] = json!(120_000);
+    assert_eq!(
+        rederive_sale_totals(&payload_from(fixture)),
+        Err(RederiveError::TaxTotalMismatch {
+            tax_total_minor: 10_000,
+            lines_tax_minor: 11_000,
+        })
+    );
+
+    // Blank enriched strings are malformed, not values.
+    for (key, field) in [
+        ("created_at", "created_at"),
+        ("payment_method", "payment_method"),
+    ] {
+        let mut fixture = complete_sale_fixture();
+        fixture[key] = json!("  ");
+        assert_eq!(
+            rederive_sale_totals(&payload_from(fixture)),
+            Err(RederiveError::BlankEnrichedField(field))
+        );
+    }
+}
+
+// ── Location payload contract (quota materialize) ────────────────────────
+
+#[test]
+fn location_payload_parses_profile_shape_and_ignores_spoofed_tenant() {
+    let payload = json!({
+        "id": "default",
+        "name": "Main",
+        "address": "Jl. Merdeka 1",
+        "tax_id": "",
+        "currency": "IDR",
+        "timezone": "Asia/Jakarta",
+        "is_primary": true,
+        "created_at": "2026-01-01T00:00:00.000Z",
+        "updated_at": "2026-01-02T07:00:00+07:00",
+        // Unknown fields are tolerated and ignored — above all a
+        // spoofed tenant_id, which must never be trusted.
+        "tenant_id": "someone-else",
+        "legal_entity_id": "ent-1",
+        "index_id": 7,
+        "ticket_prefix": "MAIN",
+        "future_field": {"nested": true}
+    })
+    .to_string();
+    let parsed = parse_location_item("location.created", &payload)
+        .expect("location action")
+        .expect("valid payload");
+    assert_eq!(parsed.location_id(), "default");
+    assert_eq!(parsed.cloud_id("tenant-a"), "tenant-a:default");
+    match parsed {
+        LocationMaterialize::Upsert(p) => {
+            assert_eq!(p.name, "Main");
+            assert_eq!(p.is_primary, Some(true));
+            // Stamps normalize to UTC millis so the SQL text guard is a
+            // time comparison.
+            assert_eq!(p.updated_at, "2026-01-02T00:00:00.000Z");
+        }
+        other => panic!("expected upsert, got {other:?}"),
+    }
+}
+
+#[test]
+fn location_payload_accepts_location_id_alias_and_int_primary() {
+    let payload = json!({
+        "location_id": "branch-1",
+        "name": "Branch",
+        "is_primary": 0,
+        "updated_at": "2026-01-02T00:00:00Z"
+    })
+    .to_string();
+    let parsed = parse_location_item("location.updated", &payload)
+        .expect("location action")
+        .expect("valid payload");
+    assert_eq!(parsed.location_id(), "branch-1");
+}
+
+#[test]
+fn location_payload_refuses_missing_or_blank_required_fields() {
+    for (payload, why) in [
+        (
+            json!({"name": "Main", "updated_at": "2026-01-02T00:00:00Z"}),
+            "no id",
+        ),
+        (
+            json!({"id": "default", "updated_at": "2026-01-02T00:00:00Z"}),
+            "no name",
+        ),
+        (json!({"id": "default", "name": "Main"}), "no updated_at"),
+        (
+            json!({"id": "  ", "name": "Main", "updated_at": "2026-01-02T00:00:00Z"}),
+            "blank id",
+        ),
+        (
+            json!({"id": "default", "name": "", "updated_at": "2026-01-02T00:00:00Z"}),
+            "blank name",
+        ),
+        (
+            json!({"id": "default", "name": "Main", "updated_at": "not-a-stamp"}),
+            "bad updated_at",
+        ),
+        (
+            json!({"id": "default", "name": "Main", "currency": "XX",
+                   "updated_at": "2026-01-02T00:00:00Z"}),
+            "bad currency",
+        ),
+    ] {
+        let parsed = parse_location_item("location.created", &payload.to_string());
+        assert!(
+            matches!(parsed, Some(Err(_))),
+            "{why} must be refused, got {parsed:?}"
+        );
+    }
+}
+
+#[test]
+fn location_deleted_payload_and_non_location_actions() {
+    let parsed = parse_location_item(
+        "location.deleted",
+        &json!({"id": "default", "updated_at": "2026-01-04T00:00:00Z"}).to_string(),
+    )
+    .expect("location action")
+    .expect("valid delete");
+    assert!(matches!(parsed, LocationMaterialize::Delete(_)));
+
+    // Unstamped delete is valid (unconditional); blank id is not.
+    assert!(
+        parse_location_item("location.deleted", &json!({"id": "default"}).to_string())
+            .expect("location action")
+            .is_ok()
+    );
+    assert!(matches!(
+        parse_location_item("location.deleted", &json!({"id": ""}).to_string()),
+        Some(Err(_))
+    ));
+
+    // Other actions are not this contract's business.
+    assert!(parse_location_item("complete_sale", "{}").is_none());
+    assert!(parse_location_item("product.created", "{}").is_none());
+}

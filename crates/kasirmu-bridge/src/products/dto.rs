@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::money::MoneyDto;
+
 /// A product-image assignment mirrored from the product-image command
 /// module (spec 0046b).
 ///
@@ -16,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// carries this mirror instead of `commands::products_images::ProductImageDto`;
 /// both serialize to the same `{slot, hash, position}` JSON shape, so the
 /// wire contract is unchanged.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ProductImageDto {
     /// Slot 1 = primary; slots 2..5 = alternatives.
     pub slot: i32,
@@ -27,7 +29,7 @@ pub struct ProductImageDto {
 }
 
 /// A product DTO for the front-end, mapped from `ProductWithDetails`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct ProductDto {
     /// Internal product ID (UUID) — used by image commands (spec 0046b).
     pub id: String,
@@ -76,17 +78,8 @@ pub struct ProductDto {
     pub images: Option<Vec<ProductImageDto>>,
 }
 
-/// Money DTO matching the front-end `Money` type (snake_case keys).
-#[derive(Debug, Serialize)]
-pub struct MoneyDto {
-    /// Minor Units.
-    pub minor_units: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
-}
-
 /// A single serial-tracking flag keyed by SKU (batch response row).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SerialTrackRow {
     /// Stock-keeping unit.
     pub sku: String,
@@ -142,7 +135,7 @@ impl ProductDto {
 }
 
 /// Detailed recipe ingredient view for UI authoring and dish margin calculation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeItemDto {
     /// ID of this recipe row.
@@ -164,7 +157,7 @@ pub struct RecipeItemDto {
 }
 
 /// Input for defining an ingredient row when setting a recipe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecipeIngredientInputDto {
     /// ID of the ingredient product.
@@ -176,7 +169,7 @@ pub struct RecipeIngredientInputDto {
 }
 
 /// Request args for `set_recipe_scoped`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetRecipeScopedArgs {
     /// Parent composite product ID.

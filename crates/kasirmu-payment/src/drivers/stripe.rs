@@ -30,6 +30,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Default base URL for the Stripe API.
@@ -100,6 +101,11 @@ struct RefundResponse {
     amount: i64,
     currency: String,
     status: String,
+    /// The intent this refund belongs to, when Stripe echoes it.
+    /// Absent on some refund shapes (charge-based refunds), so it is
+    /// cross-checked only when present.
+    #[serde(default)]
+    payment_intent: Option<String>,
 }
 
 /// Stripe API error response body.
@@ -115,6 +121,15 @@ struct StripeErrorDetail {
     message: Option<String>,
     #[allow(dead_code)]
     code: Option<String>,
+}
+
+/// Which operation an intent response answers — decides what counts as
+/// success in [`StripePaymentProcessor::intent_result`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntentOp {
+    Authorize,
+    Capture,
+    Void,
 }
 
 impl StripePaymentProcessor {
@@ -362,9 +377,109 @@ impl StripePaymentProcessor {
         })
     }
 
+    /// Cross-check an intent response against the request it answers.
+    ///
+    /// Mirrors the QRIS charge cross-check: a response for another
+    /// intent, or echoing a different amount/currency than requested,
+    /// must not report success — booking it records money that did not
+    /// move as requested.
+    fn verify_intent(
+        intent: &PaymentIntentResponse,
+        expected_id: Option<&str>,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if let Some(id) = expected_id
+            && intent.id != id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "response is for intent {}, not {id}",
+                intent.id
+            )));
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&intent.currency)?;
+            if intent.amount != expected.minor_units || currency != expected.currency {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "intent amount {} {} differs from requested {} {}",
+                    intent.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Cross-check a refund response against the refund requested.
+    ///
+    /// The response used to be trusted on `status == "succeeded"`
+    /// alone: a body refunding a different amount or currency, naming
+    /// another intent, or carrying an unrecognised status still
+    /// reported success and booked the echoed amount. A stated refund
+    /// amount must echo exactly; a full refund (`None`) has no stated
+    /// amount to echo (Stripe refunds the remaining balance), so it
+    /// is checked for a positive amount, a known status, a non-empty
+    /// refund id, and intent linkage when echoed.
+    fn verify_refund(
+        refund: &RefundResponse,
+        transaction_id: &str,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if refund.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no refund id".into(),
+            ));
+        }
+        if let Some(intent) = refund.payment_intent.as_deref()
+            && intent != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for intent {intent}, not {transaction_id}"
+            )));
+        }
+        match refund.status.as_str() {
+            "succeeded" | "pending" | "failed" | "canceled" | "requires_action" => {}
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund for {transaction_id} is in unexpected state {other:?}"
+                )));
+            }
+        }
+        if refund.amount <= 0 {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} for {transaction_id} is not positive",
+                refund.amount
+            )));
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&refund.currency)?;
+            if refund.amount != expected.minor_units || currency != expected.currency {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund amount {} {} differs from requested {} {}",
+                    refund.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Extract success status and amount from an intent response.
-    fn intent_result(intent: &PaymentIntentResponse) -> Result<(bool, Money), PaymentError> {
-        let success = intent.status == "succeeded" || intent.status == "requires_capture";
+    ///
+    /// Success is operation-specific: one shared predicate
+    /// (`succeeded | requires_capture`) made a successful cancel report
+    /// `success: false` and a capture still in `requires_capture` report
+    /// `success: true` — booked as captured while only authorized.
+    /// Authorize succeeds on the hold (`requires_capture`, or already
+    /// `succeeded`); capture only on `succeeded`; void only on `canceled`.
+    fn intent_result(
+        intent: &PaymentIntentResponse,
+        op: IntentOp,
+    ) -> Result<(bool, Money), PaymentError> {
+        let success = match op {
+            IntentOp::Authorize => {
+                intent.status == "succeeded" || intent.status == "requires_capture"
+            }
+            IntentOp::Capture => intent.status == "succeeded",
+            IntentOp::Void => intent.status == "canceled",
+        };
         // PAY-STRIPE-ZERO: a manual-capture intent reports `amount_received: 0`
         // until it is captured, and `Some(0)` is distinguishable from absent —
         // `unwrap_or` therefore preferred that 0 and `authorize` returned
@@ -380,6 +495,7 @@ impl StripePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for StripePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        require_positive_amount(&request.amount, "charge")?;
         let amount_str = Self::to_stripe_amount(&request.amount).to_string();
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let mut form = vec![
@@ -400,7 +516,8 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        Self::verify_intent(&intent, None, Some(&request.amount))?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Authorize)?;
 
         Ok(PaymentResult {
             success,
@@ -428,7 +545,8 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentResult {
             success,
@@ -446,6 +564,49 @@ impl PaymentProcessor for StripePaymentProcessor {
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        if let Some(ref a) = amount {
+            require_positive_amount(a, "refund")?;
+            // The refund form carries bare minor units, which Stripe
+            // interprets in the CHARGE currency — a refund stated in
+            // another currency would move the wrong value. The original
+            // currency is only known from the intent, so fetch it and
+            // refuse a mismatch before submitting anything.
+            let (status, body) = self
+                .get(&format!("/payment_intents/{transaction_id}"))
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(Self::parse_error(status, &body));
+            }
+            let intent = Self::parse_intent(&body)?;
+            if intent.id != transaction_id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund lookup returned intent {} for {transaction_id}",
+                    intent.id
+                )));
+            }
+            let original_currency = Self::to_currency(&intent.currency)?;
+            if original_currency != a.currency {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund currency {} differs from the original charge currency {}",
+                    a.currency, original_currency
+                )));
+            }
+            // Refundable ceiling is what was captured: amount_received
+            // once non-zero (partial capture), else the authorized
+            // amount. Above it, refuse locally rather than submit a
+            // refund the gateway can only reject — or worse, honour
+            // against a different balance.
+            let refundable = intent
+                .amount_received
+                .filter(|v| *v > 0)
+                .unwrap_or(intent.amount);
+            if a.minor_units > refundable {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund amount {} exceeds the original captured amount {refundable}",
+                    a.minor_units
+                )));
+            }
+        }
         let mut form: Vec<(&str, String)> = vec![("payment_intent", transaction_id.to_string())];
         if let Some(ref a) = amount {
             // PAY-3: honor a partial refund amount. Stripe accepts an
@@ -473,14 +634,15 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body)?;
-        let amount = Self::to_money(refund.amount, &refund.currency)?;
+        Self::verify_refund(&refund, transaction_id, amount.as_ref())?;
+        let refunded = Self::to_money(refund.amount, &refund.currency)?;
 
         Ok(PaymentResult {
             success: refund.status == "succeeded",
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(refund.id),
             auth_code: None,
-            amount_charged: amount,
+            amount_charged: refunded,
             message: Some(refund.status),
         })
     }
@@ -500,7 +662,8 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (success, amount) = Self::intent_result(&intent)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
+        let (success, amount) = Self::intent_result(&intent, IntentOp::Void)?;
 
         Ok(PaymentResult {
             success,
@@ -521,7 +684,16 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
-        let (_, amount) = Self::intent_result(&intent)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
+        // A receipt proves settled money; a held/canceled intent has
+        // moved nothing, so returning its amount would fabricate one.
+        if intent.status != "succeeded" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "receipt for {transaction_id} is in state {:?}, not succeeded",
+                intent.status
+            )));
+        }
+        let (_, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentReceipt {
             transaction_id: intent.id,

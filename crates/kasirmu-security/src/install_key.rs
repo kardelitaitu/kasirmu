@@ -242,7 +242,7 @@ impl std::fmt::Debug for InstallKeyRotation {
 /// [`retire_previous_install_key`] only once that verifies. Parking the *new* key
 /// instead would leave an interruption with rows under a key no boot can install,
 /// which is the brick this ordering exists to prevent
-/// (`docs/plans/_active/plan-c1-install-key-s2b-s2c.md` §6 S2c).
+/// (`docs/plans/_done/done-plan-c1-install-key-s2b-s2c.md` §6 S2c).
 ///
 /// # Refusals, and the one non-error
 ///

@@ -1,7 +1,7 @@
 <!-- Audited — full stamp history: docs/records/audits/operations-ci-pipeline-audit-stamps.md -->
 
 # CI Pipeline Documentation
-<!-- Superseded audit marker (2026-09-08, body kept verbatim) · DSH · status: ACCURATE (rev 1 · FIRST STAMP THIS PAGE EVER CARRIED. It also had no footer, which is how a document could be substantially repaired earlier today - commit 404853032 un-retired ten rows from the dead ci.yml onto the jobs that actually run them, and corrected seven more that claimed Required/Advisory for gates running nowhere - and still hold no evidence that anyone had looked at it. Content work without a stamp is work that cannot be cited later, and my own notes in other docs had started referring to this page as audited merely because I had fixed it, which is a different claim. · Re-verified against .github/workflows/ directly rather than against another doc: 2 live workflows (dev-ci.yml, release.yml), 11 .bak files, dev-ci triggers pull_request + workflow_dispatch with no push trigger, ten jobs, 28 named steps in static-gates. · New: the release.yml.bak row and the note beneath the table - the retired copy of a live pipeline, the only same-name twin in that directory, previously named by no document in the repo. · REV 2 (09-09-26, docs-auditor, CI-claim pass) — status: ACCURATE AFTER REPAIR (2 findings) + 3 adjacent CI claims corrected while re-reading the same tables. Fixed: Gate Vocabulary named `ci.yml` and `nightly.yml` as gate consumers, both retired `.bak` since `23c963303`; the two LIVE workflow files are `dev-ci.yml` and `release.yml` and those are the rows now. The `northflank-deploy` row claimed it `needs` every live job except `ci-docs-drift`; the actual `needs:` list at `dev-ci.yml:656` has 7 of the 10 jobs and omits `release-readiness` too, so the deploy is NOT gated on the updater signing chain (recorded at `docs/plans/_backlog/0.0.36-backlog.md:3690 (dead-ref: ok: superseded 2026-09-08 marker; the line moved to 0.0.36-backlog-part-3.md:1362 in the 2026-12-07 split)`) - the row said the opposite. The `audit` row asserted `security.yml` never existed at all; false: `git log --name-status -1 23c963303` shows `R100 .github/workflows/security.yml -> security.yml.bak` and 12 commits touch the live path, and `cargo audit`/`cargo deny` are at `security.yml.bak:19-34`/`:36-50`. The `deploy.yml` inventory row called it a website deploy; `deploy.yml.bak:46` is `name: Deploy Backend (Northflank)`. Verified from the files themselves: 2 live workflows, `dev-ci.yml` triggers `pull_request: branches: [main]` + `workflow_dispatch` with no `push:` key, `release.yml` triggers `push: tags: ['v*']` with jobs `release-validate`/`release-build`/`release-publish`; `static-gates` holds 28 named steps. Left alone: the `release.yml.bak` deletion is a CODE/CONFIG finding already recorded at the note under the inventory table, and the historical Purpose/Trigger columns are retained by design per the note at the top of that table. -->
+<!-- Superseded audit marker (2026-09-08, body kept verbatim) · DSH · status: ACCURATE (rev 1 · FIRST STAMP THIS PAGE EVER CARRIED. It also had no footer, which is how a document could be substantially repaired earlier today - commit 404853032 un-retired ten rows from the dead ci.yml onto the jobs that actually run them, and corrected seven more that claimed Required/Advisory for gates running nowhere - and still hold no evidence that anyone had looked at it. Content work without a stamp is work that cannot be cited later, and my own notes in other docs had started referring to this page as audited merely because I had fixed it, which is a different claim. · Re-verified against .github/workflows/ directly rather than against another doc: 2 live workflows (dev-ci.yml, release.yml), 11 .bak files, dev-ci triggers pull_request + workflow_dispatch with no push trigger, ten jobs, 28 named steps in static-gates. · New: the release.yml.bak row and the note beneath the table - the retired copy of a live pipeline, the only same-name twin in that directory, previously named by no document in the repo. · REV 2 (09-09-26, docs-auditor, CI-claim pass) — status: ACCURATE AFTER REPAIR (2 findings) + 3 adjacent CI claims corrected while re-reading the same tables. Fixed: Gate Vocabulary named `ci.yml` and `nightly.yml` as gate consumers, both retired `.bak` since `23c963303` <!-- dead-ref: ok: dated pointer correction; stamp stands verbatim -->; the two LIVE workflow files are `dev-ci.yml` and `release.yml` and those are the rows now. The `northflank-deploy` row claimed it `needs` every live job except `ci-docs-drift`; the actual `needs:` list at `dev-ci.yml:656` has 7 of the 10 jobs and omits `release-readiness` too, so the deploy is NOT gated on the updater signing chain (recorded at `docs/plans/_backlog/0.0.36-backlog.md:3690 (dead-ref: ok: superseded 2026-09-08 marker; the line moved to 0.0.36-backlog-part-3.md:1362 in the 2026-12-07 split)`) - the row said the opposite. The `audit` row asserted `security.yml` never existed at all; false: `git log --name-status -1 23c963303` shows `R100 .github/workflows/security.yml -> security.yml.bak` and 12 commits touch the live path, and `cargo audit`/`cargo deny` are at `security.yml.bak:19-34`/`:36-50`. The `deploy.yml` inventory row called it a website deploy; `deploy.yml.bak:46` is `name: Deploy Backend (Northflank)`. Verified from the files themselves: 2 live workflows, `dev-ci.yml` triggers `pull_request: branches: [main]` + `workflow_dispatch` with no `push:` key, `release.yml` triggers `push: tags: ['v*']` with jobs `release-validate`/`release-build`/`release-publish`; `static-gates` holds 28 named steps. Left alone: the `release.yml.bak` deletion is a CODE/CONFIG finding already recorded at the note under the inventory table, and the historical Purpose/Trigger columns are retained by design per the note at the top of that table. -->
 
 > **Canonical CI dashboard** (AUDIT-27 CI-08). This document is the single source of truth for what jobs run in CI, what gates they map to, and which workflows exist. It is verified by `scripts/verify/verify-ci-docs-drift.py` on every PR and local `check.sh` run.
 
@@ -16,7 +16,7 @@
 > below it went unlisted. **The Workflow column is what tells you where a row
 > actually runs.**
 
-> ✅ **What is live.** GitHub executes **FIVE** workflows (repro: `ls .github/workflows/*.yml`, re-measured 2026-10-24 → `android.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website.yml`; `docker-digest-drift.yml` was restored on 2026-10-24 in `54d877434` as an advisory issue-opener after seven pins rotted for two months with nothing alerting): `release.yml` on `v*` tags, `dev-ci.yml` on `pull_request` + `push` to main + `workflow_dispatch`, `android.yml` on a `v*` tag or `workflow_dispatch` only (deliberately no PR trigger — `sed -n '38,42p' .github/workflows/android.yml`), and `website.yml` on `push` to main path-filtered to `website/**` + `prototypes/**`, plus `workflow_dispatch`. **This paragraph said TWO until 2026-09-23**, which was correct when written on 2026-09-14 and false from 2026-09-22, when `android.yml` was restored from `attic/` — a count that grows by one and is re-derived by nothing. **It said THREE until 2026-09-24**, when `website.yml` was restored from `attic/website.yml.bak`. Retired here is the earlier claim that `dev-ci.yml` was the only workflow GitHub executes. For `dev-ci.yml`, Every
+> ✅ **What is live.** GitHub executes **SIX** workflows (repro: `ls .github/workflows/*.yml`, re-measured 2026-12-25 → `android.yml`, `dev-ci.yml`, `docker-digest-drift.yml`, `release.yml`, `website-visual-baselines.yml`, `website.yml`; `docker-digest-drift.yml` was restored on 2026-10-24 in `54d877434` as an advisory issue-opener after seven pins rotted for two months with nothing alerting): `release.yml` on `v*` tags, `dev-ci.yml` on `pull_request` + `push` to main + `workflow_dispatch`, `android.yml` on a `v*` tag or `workflow_dispatch` only (deliberately no PR trigger — `sed -n '38,42p' .github/workflows/android.yml`), and `website.yml` on `push` to main path-filtered to `website/**` + `prototypes/**`, plus `workflow_dispatch`. **This paragraph said TWO until 2026-09-23**, which was correct when written on 2026-09-14 and false from 2026-09-22, when `android.yml` was restored from `attic/` — a count that grows by one and is re-derived by nothing. **It said THREE until 2026-09-24**, when `website.yml` was restored from `attic/website.yml.bak`. Retired here is the earlier claim that `dev-ci.yml` was the only workflow GitHub executes. For `dev-ci.yml`, Every
 > one of its jobs now has a row here, and `verify-ci-docs-drift.py` enforces that
 > — it compares the docs against every job in every live workflow and reports any
 > it cannot find. That check **previously** compared only against a file named
@@ -24,7 +24,7 @@
 > undocumented" and — previously — **four** live jobs (`website`,
 > `cargo-nextest`, `northflank-deploy`, `static-gates`) went unlisted without a
 > complaint. That is the history of the checker, not a count of today's jobs
-> (`dev-ci.yml` now defines **twenty** (the `migration` job joined 2026-12-23); it defined eleven before the 2026-09-24
+> (`dev-ci.yml` now defines **twenty-five** (the `migration` job joined 2026-12-23; `cli-build`, `cli-build-gate`, `dependency-audit` and `ops-validate` joined 2026-12-25); it defined eleven before the 2026-09-24
 > time-to-red split added `rust-fmt`, `go-gate` and `ipc-parity`, and the later C25
 > and doc-drift work added the rest — re-derive with the jobs-marker scan the stamp
 > records, not a bare two-space key grep, which also returns the trigger block).
@@ -59,8 +59,10 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `rust-clippy` | Superseded by `cargo-clippy` | ci.yml | **Not local-only any more.** The retired `ci.yml` job is superseded by the live `dev-ci.yml#cargo-clippy`, which runs `cargo clippy --workspace --all-targets -- -D warnings` on Rust changes; only the `--all-features` lane stays local, via `check.sh` / `release.sh` (see the Clippy row below — changed 2026-09-25, C25) |
 | `rust-test-fast` | Superseded | ci.yml | The sharded crate-group layout is gone; `dev-ci.yml#cargo-nextest` covers the same ground in one unsharded `--workspace --all-features` run |
 | `sync-slow-tests` | ❌ Runs nowhere | ci.yml | Platform-sync integration suite. gates.json: **retired**, no runner — "advisory" still implied it executed somewhere |
+| `generate` | ⬜ **Not a merge gate** (`workflow_dispatch` only) | website-visual-baselines.yml | Manual-only Linux visual-regression baseline generator: builds the site like `dev-ci.yml#website`, renders Playwright baselines, uploads them as an artefact for a human to eyeball and commit. Never runs on push/PR and never commits — automatic generation would bless whatever rendered |
 | `cargo-nextest` | ✅ Required | dev-ci.yml | gates.json maps this gate to `dev-ci.yml/cargo-nextest`, which runs `cargo nextest run --workspace --all-features` on every PR — not push-only |
 | `cargo-nextest` | ✅ Required | dev-ci.yml | App-crate tests run inside the same workspace nextest invocation (no `--exclude`) |
+| `cargo-nextest-gate` | ✅ Required | dev-ci.yml | Aggregator over the `cargo-nextest` shards: `needs: [changes, cargo-nextest]`, `if: always()`, grades the shard result (success/skipped pass, anything else fails) under the single "Cargo Nextest" status-context name the branch ruleset requires. **Row added 2026-12-25**: this live job was documented only in the hand-maintained Pre-Merge table, and generating that table from `scripts/gates.json` — which maps no gate to this aggregator — exposed it to `verify-ci-docs-drift.py` as an undocumented live job |
 | `ui-test` | ✅ Required | dev-ci.yml | step `npm run lint` (was job `ui-lint`) |
 | `ui-test` | ✅ Required | dev-ci.yml | step `npm run typecheck` (was job `ui-typecheck`) |
 | `ui-test` | ✅ Required | dev-ci.yml | step "Run Vitest" in the live `ui-test` job. The `ci.yml` row described the 4-shard layout; the shards are gone, the coverage is not |
@@ -71,16 +73,21 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `ci-docs-drift` | ✅ Required | dev-ci.yml | step `python3 .agents/skills/docs-auditor/scripts/check-dead-refs.py` (gates.json `dead-refs`). **Blocking** — the step carries no `continue-on-error` (`dev-ci.yml:974`) — re-read 2026-10-19; the step block runs at :974 and carries no `continue-on-error`. Flipped from advisory to blocking 2026-09-25 once the register was repointed and the residual findings were given NEGATIVE_MARKERS wording; see the flip note at §"dead-refs" below. This row said "❌ Advisory step … `continue-on-error: true` … flips to blocking at 0" until 2026-10-11, contradicting the same page 86 lines further down |
 | `website` | ✅ Required | dev-ci.yml | `cd website && npm ci && npm run check && npm test && npm run build` |
 | `deploy` | ⬜ **Not a merge gate** (push to `main` + `workflow_dispatch` only) | website.yml | Website deploy: fail-fast Cloudflare token verify → `npm ci` → `npm run check` → `npm run build` → `check:links` → `check:seo` → `scripts/release/wrangler-deploy.sh` (SKIP_BUILD=1) plus its per-route verification. Path-filtered to `website/**` and `prototypes/**`; restored 2026-09-24 from `attic/website.yml.bak`. PRs are gated by `dev-ci.yml#website` instead, which is why this workflow carries no `pull_request` trigger |
-| `cargo-nextest` | ✅ Required | dev-ci.yml | `cargo nextest run --workspace --all-features` — **no `--exclude`**, so this is broader than check.sh's equivalent, which drops `oz-pos-app` |
+| `cargo-nextest` | ✅ Required | dev-ci.yml | `cargo nextest run --workspace --all-features` — **no `--exclude`**, so this is broader than check.sh's equivalent, which drops `kasirmu-app` |
 | `rls-cutover-acceptance` | ✅ Required | dev-ci.yml | Runs `scripts/db/rls-cutover-acceptance.sh`, the self-contained harness behind `pg_rls_cutover_acceptance_builds_a_cluster_from_scripts`: a throwaway database from `PG_INIT`, both cutover scripts, a login as `oz_app`, and a required `enforced` verdict. Path-gated on Rust changes; the Postgres service role is a superuser, which is what lets the harness create its database and role. This is the CI half of the cutover acceptance that used to be manual only — see `docs/operations/rls-cutover.md`. |
-| `release-bridge-test` | ✅ Required (push to `main` only) | dev-ci.yml | `cargo nextest run -p kasirmu-bridge --release`. The release profile is where a `BOOTSTRAP_FREE`-signed row carrying a **paid** tier stops verifying — since the 19-09-26 ruling a free-tier one loads in both profiles — so a command doing `sub.verify_signature()?` on a restamped row fails closed there, and the historical 76 reds no gate could see are why the job exists. Landable only because release went green at `2dc500382`. Deliberately **not** on PRs (a release compile is much colder) and **not** scheduled (this workflow costs ~75 runner-minutes per run). No `check.sh` runner for the same reason. Flag trap: `-P release` is the *nextest* profile and would silently re-run the debug build; `-r`/`--release` is the cargo one. **Reachability, measured 2026-09-16 from this checkout:** the job needs `changes` (`dev-ci.yml:273`) and gates on `github.event_name == 'push' && needs.changes.outputs.rust == 'true'` (`:274`), while the router forces every route true for any non-PR event (`:78-80`) — so its only possible run is a push to `main`, and a PR can never satisfy it. In the same reading the local `origin/main` ref is `ec2edf258` (last commit 2026-09-14), `git rev-list --count origin/main..HEAD` prints **1,207 at `af4af8a91`** (the same command read 1,206 at `d678ee2be` two minutes earlier on this busy branch, so quote the command, never this number), and that ref carries neither this job nor its `gates.json` row: `git show origin/main:.github/workflows/dev-ci.yml` counted for `release-bridge-test` is 0, and `git show origin/main:scripts/gates.json` counted for `release-bridge-tests` is 0. That is a **local ref reading, not a server one** — no fetch was run, so the two numbers and both zeros describe what this checkout holds under `refs/remotes/origin/`, and if GitHub's `main` has moved past `ec2edf258` they are stale; re-run those four commands rather than trusting this sentence. What a reader takes from the row: `required` here licenses the release profile for commits already on `main` — it blocks no PR merge, and it has had no opportunity to run against any work on this branch |
+| `release-bridge-test` | ✅ Required (push to `main` only) | dev-ci.yml | `cargo nextest run -p kasirmu-bridge --release`. The release profile is where a `BOOTSTRAP_FREE`-signed row carrying a **paid** tier stops verifying — since the 19-09-26 ruling a free-tier one loads in both profiles — so a command doing `sub.verify_signature()?` on a restamped row fails closed there, and the historical 76 reds no gate could see are why the job exists. Landable only because release went green at `2dc500382`. Deliberately **not** on PRs (a release compile is much colder) and **not** scheduled. **Ruleset clarity (2026-12-25):** the context is required in the branch ruleset, but on PRs the job reports skipped, which satisfies the gate without running — deliberate, so the job cannot be silently renamed/removed, and a green PR check here is **not** release-profile evidence (this workflow costs ~75 runner-minutes per run). No `check.sh` runner for the same reason. Flag trap: `-P release` is the *nextest* profile and would silently re-run the debug build; `-r`/`--release` is the cargo one. **Reachability, measured 2026-09-16 from this checkout:** the job needs `changes` (`dev-ci.yml:273`) and gates on `github.event_name == 'push' && needs.changes.outputs.rust == 'true'` (`:274`), while the router forces every route true for any non-PR event (`:78-80`) — so its only possible run is a push to `main`, and a PR can never satisfy it. In the same reading the local `origin/main` ref is `ec2edf258` (last commit 2026-09-14), `git rev-list --count origin/main..HEAD` prints **1,207 at `af4af8a91`** (the same command read 1,206 at `d678ee2be` two minutes earlier on this busy branch, so quote the command, never this number), and that ref carries neither this job nor its `gates.json` row: `git show origin/main:.github/workflows/dev-ci.yml` counted for `release-bridge-test` is 0, and `git show origin/main:scripts/gates.json` counted for `release-bridge-tests` is 0. That is a **local ref reading, not a server one** — no fetch was run, so the two numbers and both zeros describe what this checkout holds under `refs/remotes/origin/`, and if GitHub's `main` has moved past `ec2edf258` they are stale; re-run those four commands rather than trusting this sentence. What a reader takes from the row: `required` here licenses the release profile for commits already on `main` — it blocks no PR merge, and it has had no opportunity to run against any work on this branch |
 | `static-gates` | ✅ Required | dev-ci.yml | eight checks that previously had no CI runner at all: architecture boundaries, no-hardcoded-money-format, windows-config, skill-drift, unified-healthcheck, panic inventory, release workflow validation (+ `--self-test`), and Go fmt/vet/test. Each verified green locally before being wired in. **Go fmt/vet/test left for `go-gate` and the IPC pair for `ipc-parity` on 2026-09-24** — the job had grown to 31 steps and 10m40s, of which `Go test (short)` (325s) and `IPC command parity self-test` (209s) were 84%. It is now ~1 minute and runs on every PR ungated, which is what makes the fast-red claim affordable rather than reckless |
 | `release-readiness` | ✅ Required | dev-ci.yml | `node scripts/checks/check-release-version.mjs --self-test`, `generate-latest-json.mjs --self-test`, `generate-android-manifest.mjs --self-test`, then `node scripts/checks/check-updater-compat.mjs` — proves the desktop signing chain emits signatures the real Tauri client verifier accepts, AND that the Android manifest generator still matches the Rust struct and ABI keys that consume it. Path-gated on `changes.outputs.release`; the harness needs a cold cargo build. |
-| `release-validate` | ✅ Required | release.yml | tag push only: `check-release-version.mjs <tag>` (tag ↔ version ↔ changelog), its `--self-test`, and the updater compat check. |
-| `release-build` | ✅ Required | release.yml | matrix `desktop-linux` / `desktop-windows` / `desktop-macos`: nextest, `cargo tauri build`, bundle-existence gate, Windows asInvoker manifest check, optional SignPath/Authenticode with a loud unsigned fallback. |
-| `android-build` | ⬜ **Not a merge gate** (tag + `workflow_dispatch` only) | android.yml | Builds the aarch64 APK and **fails if no APK is produced** — that assertion is the job's purpose, since `upload-artifact` only warns on an empty match. Also prints the APK's signing certificate, which is the value ADR #57 §2.1 fingerprints at runtime, so the on-device read has a recorded expectation. Deliberately has no PR trigger: a workflow nobody can run locally must not be able to block a merge. **On a `v*` tag only** it then generates `latest-android.json` from that APK and attaches both to the release `release.yml` creates (polling up to 30 min for the draft). The manifest is what the in-app updater polls; a release that skips it leaves every tablet on its current version without failing anything. It also passes `--min-version` from `vars.MIN_VERSION` when a downgrade floor is set — unset by default, and unenforced by any code before 2026-12-14. **On the same tag path it attests provenance for both Android assets** (before the attach step, so a failed attestation stops the upload): `release-publish` attests only the desktop assets it stages, and the APK/`latest-android.json` do not exist until this job attaches them. **On a `v*` tag it also runs `check-release-version.mjs` first**, before the build: the tag ↔ version ↔ changelog gate otherwise lives only in `release.yml`'s `release-validate` (a separate workflow), so a tag whose app versions disagree would have built a whole APK and failed only later in the manifest generator's `tauri.properties` versionName cross-check. |
-| `release-publish` | ✅ Required | release.yml | `latest.json`+`beta.json` assembled from the payload `.sig` files the build already produced, signature verification against the committed pubkey, SHA-256 inventory, draft release, provenance attestation, wait (up to 30 min) for `android.yml`'s APK and `latest-android.json` with a URL/asset cross-check, then publish. Does **not** hold `UPDATER_PRIVATE_KEY` — that secret is injected only into `release-build`, which hard-fails without it when the bundler signs the updater payload; this job consumes the `.sig` files and fails when a built installer has no manifest key. |
-| `northflank-deploy` | ✅ Required | dev-ci.yml | Backend deploy to Northflank; `needs: [changes, website, rust-fmt, cargo-check, cargo-clippy, fuzz-typecheck, coverage-floors, cargo-nextest, ui-test, i18n, static-gates, go-gate, ipc-parity]` — thirteen of the nineteen jobs, so it excludes **four** others (`rust-doc`, `release-bridge-test`, `ci-docs-drift`, `release-readiness`), and **those exclusions are decisions, now written into the workflow comment above the job** (they were unexplained until 2026-09-14, when `AGENTS.md` and this row said “no comment accounts for it” and the comment above them called `ci-docs-drift` advisory). The 2026-09-24 split added `rust-fmt`, `go-gate` and `ipc-parity` to this list: each was a *step* in a job that was already in `needs`, so extracting it would have silently widened the deploy gate — the steps would still block a merge while no longer blocking a deploy. The two new path-gated jobs are safe here because the router's `all()` forces their routes true on every event that can reach this job, so neither can be skipped on a deploy run; `go` was added to `all()` in the same change and the routing test pins it. `release-readiness`: this deploy POSTs `$GITHUB_SHA` to Northflank, which builds `ops/docker/Dockerfile.unified` — a **backend** container that consumes no installer, no `latest.json` and no updater pubkey — so the desktop signing chain is gated where it binds instead: `release.yml` runs the same `scripts/checks/check-updater-compat.mjs` in `release-validate`, `release-build` `needs` `release-validate`, `release-publish` `needs` `release-build`. Wiring it into the deploy too would bind 100% of deploys to it regardless of desktop churn (the router forces `release=true` on every non-PR event; the release router paths held 140 of 7,841 commits in the last 90 days = 1.79%), on a failure surface unrelated to what it protects (unstable `rust-toolchain` pin, the then-current Node 24 pin, a cold cargo build under workflow-wide `RUSTFLAGS=-D warnings`); narrowing the route instead is a no-op on this path. **Residual risk, recorded honestly: `main` is unprotected, so a red signing-chain check is still mergeable** — the gate holds on the tag path, not on the merge. Opened as a question at `docs/plans/_backlog/0.0.36-backlog.md`; the question is now closed as a decision. **A push to `main` does reach it** (2026-09-14): the `if:` at `dev-ci.yml:695` matches `github.event_name == 'push'` on `refs/heads/main` *and* on `refs/heads/0.0.*`, and `dev-ci.yml:6-7` declares the `push` trigger — what used to be asserted here, "effectively `workflow_dispatch` only … no push ever reaches it", was made false by `e3aff7b56` the same morning; the deploy still requires `NORTHFLANK_API_TOKEN` (`dev-ci.yml:693-694`). **Tightened 2026-09-15 at `dev-ci.yml:695`:** the `if:` now reads `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'`, so `refs/heads/0.0.*` reaches the deploy by **neither** route. This also corrects the superseded reading above, which named the wrong arm: a `0.0.*` **push** runs nothing (`on.push.branches` lists only `main`) — the arm that was live and undeclared was a **`workflow_dispatch` off a `0.0.*` branch**, because `workflow_dispatch` at `dev-ci.yml:8` carries no branch filter. `ci-docs-drift` is **blocking in CI**, not advisory: its `drift` step ends on `[ "$status" = "PASS" ]` (`dev-ci.yml:407`), and the job's last step is `AGENTS.md mirror truthfulness` (`:426-429`); the job carries no `continue-on-error` (`:336` is inside the `i18n` job) — omitting it from `needs` is a deploy-topology choice, recorded as one in `dev-ci.yml:658-691` (the comment that used to call it advisory was fixed on 2026-09-14) |
+| `release-validate` | ⬜ **Not a merge gate** (tag path only) | release.yml | tag push only: `check-release-version.mjs <tag>` (tag ↔ version ↔ changelog), its `--self-test`, the updater compat check, and the **G7.2 pilot signing gate** — the tag fails here, before any build, unless `UPDATER_PRIVATE_KEY`, one complete Windows route (`UPDATER_CERT` or full SignPath), the macOS Developer ID pair and one complete notarization route are configured. |
+| `release-build` | ⬜ **Not a merge gate** (tag path only) | release.yml | matrix `desktop-linux` / `desktop-windows` / `desktop-macos`: nextest, `cargo tauri build`, bundle-existence gate, Windows asInvoker manifest check, required Windows/macOS signing per the G7.2 gate (SignPath-only failure fails the Windows leg; no unsigned fallback on a tag). |
+| `android-build` | ⬜ **Not a merge gate** (tag + `workflow_dispatch` only) | android.yml | Builds the aarch64 APK and **fails if no APK is produced** — that assertion is the job's purpose, since `upload-artifact` only warns on an empty match. Also prints the APK's signing certificate, which is the value ADR #57 §2.1 fingerprints at runtime, so the on-device read has a recorded expectation. Deliberately has no PR trigger: a workflow nobody can run locally must not be able to block a merge. **On a `v*` tag only** it then generates `latest-android.json` from that APK and attaches both to the release `release.yml` creates (polling up to 30 min for the draft). The manifest is what the in-app updater polls; a release that skips it leaves every tablet on its current version without failing anything. It also passes `--min-version` from `vars.MIN_VERSION` when a downgrade floor is set — unset by default, and unenforced by any code before 2026-12-14. **On the same tag path it attests provenance for both Android assets** (before the attach step, so a failed attestation stops the upload): `release-publish` attests only the desktop assets it stages, and the APK/`latest-android.json` do not exist until this job attaches them. **On a `v*` tag** the G7.2 gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate; only `workflow_dispatch` may build unsigned. **On a `v*` tag it also runs `check-release-version.mjs` first**, before the build: the tag ↔ version ↔ changelog gate otherwise lives only in `release.yml`'s `release-validate` (a separate workflow), so a tag whose app versions disagree would have built a whole APK and failed only later in the manifest generator's `tauri.properties` versionName cross-check. |
+| `release-publish` | ⬜ **Not a merge gate** (tag path only) | release.yml | `latest.json`+`beta.json` assembled from the payload `.sig` files the build already produced, signature verification against the committed pubkey, SHA-256 inventory, draft release, provenance attestation, wait (up to 30 min) for `android.yml`'s APK and `latest-android.json` with a URL/asset cross-check, then publish. Does **not** hold `UPDATER_PRIVATE_KEY` — that secret is injected only into `release-build`, which hard-fails without it when the bundler signs the updater payload; this job consumes the `.sig` files and fails when a built installer has no manifest key. |
+| `cli-build` | ✅ Required | dev-ci.yml | Release-mode `cargo build -p kasirmu-cli --locked` plus the black-box CLI suite, on an ubuntu/macos/windows matrix — the only OS matrix in dev-ci. Path-gated on Rust; merge-gated via the `cli-build-gate` aggregator ("CLI Build" context). Added 2026-12-25 with the CLI contract hardening; note ADR-79 G7.4 rules the CLI internal-only for beta, so this job is a build/test gate, not a distribution promise |
+| `cli-build-gate` | ✅ Required | dev-ci.yml | Aggregator over the `cli-build` OS matrix: `needs: [changes, cli-build]`, `if: always()`, grades the matrix result (success/skipped pass, anything else fails) under the single "CLI Build" status-context name the branch ruleset requires. **Added 2026-12-25**: `cli-build` was the only non-deploy Dev CI job absent from the ruleset, so a red CLI build could merge; the aggregator mirrors `cargo-nextest-gate` so matrix OS changes never strand a required check |
+| `cli-package` | ⬜ **Not a merge gate** (tag path; internal artifact only) | release.yml | Tag path: packages `kasir` archives (linux-x86_64 tar.gz, macos-universal tar.gz, windows-x86_64 zip) with SHA-256 sidecars, unsigned, uploaded as `internal-cli-*` workflow artifacts (30-day retention) for support/recovery use. **Decided 2026-12-25 (ADR-79 D-CLI):** G7.4 stands — no CLI archive is attached to the published release or promised to merchants; `release-publish` neither needs nor downloads this job, and its inventory/attached-asset gates fail if any `kasir-*` asset reaches the release |
+| `dependency-audit` | ⚠️ Advisory (not in ruleset) | dev-ci.yml | cargo-deny + npm audit (website/ui, high+) + govulncheck (license-server), every leg `continue-on-error` with findings in log/step summary. **Added 2026-12-25**: dependency auditing ran nowhere in CI (cargo-deny check.sh-only, npm `--no-audit`, govulncheck absent); Dependabot now covers cargo/npm/gomod/docker weekly. Promotion criteria in the workflow comment: two weeks zero high/critical on main + Dependabot flowing + dated allowlists, then required in one commit |
+| `ops-validate` | ✅ Required | dev-ci.yml | Compose-stack parse (base alone; prod/pg/override as overlays; the dev-PG overlay (`ops/docker/docker-compose.dev-pg.yml`) standalone, dummy required secrets), installer/unified `bash -n`, tier-badge manifest JSON. **Added 2026-12-25**: `ops/`, `apps/unified/` and `assets/` matched no router bucket and were backstopped only by static-gates, which never parses a compose file; the same change widened the `docs` bucket to `.githooks/` and all of `scripts/` so hook/script changes always run the drift+routing checks. No image build: Dockerfiles are consumed by release/deploy builds |
+| `northflank-deploy` | ✅ Required | dev-ci.yml | Backend deploy to Northflank; `needs: [changes, website, rust-fmt, cargo-check, cargo-clippy, fuzz-typecheck, coverage-floors, cargo-nextest, ui-test, i18n, static-gates, go-gate, ipc-parity]` — thirteen of the twenty-five jobs, so it excludes **eleven** others (`migration`, `cli-build`, `cli-build-gate`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `rust-doc`, `release-bridge-test`, `ci-docs-drift`, `release-readiness`, `dependency-audit`, `ops-validate`), and **those exclusions are decisions, now written into the workflow comment above the job** (they were unexplained until 2026-09-14, when `AGENTS.md` and this row said “no comment accounts for it” and the comment above them called `ci-docs-drift` advisory). The 2026-09-24 split added `rust-fmt`, `go-gate` and `ipc-parity` to this list: each was a *step* in a job that was already in `needs`, so extracting it would have silently widened the deploy gate — the steps would still block a merge while no longer blocking a deploy. The two new path-gated jobs are safe here because the router's `all()` forces their routes true on every event that can reach this job, so neither can be skipped on a deploy run; `go` was added to `all()` in the same change and the routing test pins it. `release-readiness`: this deploy POSTs `$GITHUB_SHA` to Northflank, which builds `ops/docker/Dockerfile.unified` — a **backend** container that consumes no installer, no `latest.json` and no updater pubkey — so the desktop signing chain is gated where it binds instead: `release.yml` runs the same `scripts/checks/check-updater-compat.mjs` in `release-validate`, `release-build` `needs` `release-validate`, `release-publish` `needs` `release-build`. Wiring it into the deploy too would bind 100% of deploys to it regardless of desktop churn (the router forces `release=true` on every non-PR event; the release router paths held 140 of 7,841 commits in the last 90 days = 1.79%), on a failure surface unrelated to what it protects (unstable `rust-toolchain` pin, the then-current Node 24 pin, a cold cargo build under workflow-wide `RUSTFLAGS=-D warnings`); narrowing the route instead is a no-op on this path. **Residual risk, narrowed 2026-12-25:** `main` is protected by the `only from merge` ruleset (21 required contexts, incl. `Release Readiness` and `CLI Build`), so a red signing-chain check now blocks merge; it still does not block this deploy, which is the topology choice recorded above. Opened as a question at `docs/plans/_backlog/0.0.36-backlog.md`; the question is now closed as a decision. **A push to `main` does reach it** (2026-09-14): the `if:` at `dev-ci.yml:695` matches `github.event_name == 'push'` on `refs/heads/main` *and* on `refs/heads/0.0.*`, and `dev-ci.yml:6-7` declares the `push` trigger — what used to be asserted here, "effectively `workflow_dispatch` only … no push ever reaches it", was made false by `e3aff7b56` the same morning; the deploy still requires `NORTHFLANK_API_TOKEN` (`dev-ci.yml:693-694`). **Tightened 2026-09-15 at `dev-ci.yml:695`:** the `if:` now reads `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'`, so `refs/heads/0.0.*` reaches the deploy by **neither** route. This also corrects the superseded reading above, which named the wrong arm: a `0.0.*` **push** runs nothing (`on.push.branches` lists only `main`) — the arm that was live and undeclared was a **`workflow_dispatch` off a `0.0.*` branch**, because `workflow_dispatch` at `dev-ci.yml:8` carries no branch filter. `ci-docs-drift` is **blocking in CI**, not advisory: its `drift` step ends on `[ "$status" = "PASS" ]` (`dev-ci.yml:407`), and the job's last step is `AGENTS.md mirror truthfulness` (`:426-429`); the job carries no `continue-on-error` (`:336` is inside the `i18n` job) — omitting it from `needs` is a deploy-topology choice, recorded as one in `dev-ci.yml:658-691` (the comment that used to call it advisory was fixed on 2026-09-14) |
 | `lighthouse` | ❌ Runs nowhere | ci.yml | Lighthouse a11y audit. gates.json: **retired** |
 | `docker` | ❌ Runs nowhere | ci.yml | No Trivy or docker-build step exists in either live workflow (verified by grep), and the gate has no gates.json record at all |
 | `coverage` | ❌ Runs nowhere | ci.yml | Coverage report. gates.json: **retired**. `scripts/dev/coverage.sh` exists; nothing invokes it in CI |
@@ -120,73 +127,205 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 ## Pre-Merge Validation Gates
 
+> **Generated, not hand-maintained.** The table below is rendered from
+> `scripts/gates.json` by `scripts/dev/generate-ci-gate-matrix.py` — every
+> gate in the manifest, in manifest order. It used to be a hand-picked
+> subset edited by hand, so a gate could exist in the manifest and be
+> absent here (or quote a renamed runner) with nothing comparing the two.
+> Do not hand-edit between the GENERATED markers: change `gates.json`,
+> then run `python3.12 scripts/dev/generate-ci-gate-matrix.py` in the same
+> change (`--check` is the drift guard; `--self-test` plants drift and
+> proves the guard can fail). Per-gate rationale lives in the manifest's
+> `_note` fields; the Job Matrix above stays hand-written because it is
+> narrative history, not a mirror.
+
+<!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
+
+179 gates in `scripts/gates.json`: 150 required, 13 advisory, 16 retired. 147 name a CI job; 32 name none (local-only or retired -- the Status column tells which).
+
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
-| UI lint | `ui-test` (dev-ci.yml step) | Required | `check.sh` (ui lint), `check:all` (eslint) |
-| UI typecheck | `ui-test` (dev-ci.yml step) | Required | `check.sh` (ui typecheck), `check:all` (type check) |
-| UI unit tests | `ui-test` | Required | `check.sh` (ui test), `check:all` (unit tests) |
-| i18n lint | `i18n` | Required | `check.sh` (i18n lint), `check:all` (i18n lint) |
-| FTL dedupe | `i18n` | Required | `check.sh` (ftl dedupe), `check:all` (ftl dedupe) |
-| Rust fmt | `rust-fmt` (dev-ci.yml) | Required | `check.sh` (cargo fmt) |
-| Clippy | `cargo-clippy` (dev-ci.yml) | Required | `check.sh` (clippy workspace, `scripts/check.sh:125`), `scripts/release/release.sh` (:61-62), and **`cargo-clippy`** in dev-ci.yml. CHANGED 2026-09-25 (C25): this row used to read "— (no CI job) / Required (local policy, CI-unrun)" and cited `grep -c clippy .github/workflows/...` = 0 and 0. That is no longer true — clippy now runs in CI as its own job, keeping the same `changes.outputs.rust` path gate and the same system-dependency/rust-cache shape as `cargo-check`. It is a separate job rather than a `cargo-check` step so a lint failure and a compile failure stay distinguishable verdicts. Enabling it found four real errors across three crates, all fixed in the enabling commit, so the job starts green |
-| Rust tests | `cargo-nextest` | Required | `check.sh` (test workspace, test doctests) |
-| Rust tests gate | `cargo-nextest-gate` | Required | Aggregates the three `cargo-nextest` shards into the single required "Cargo Nextest" status context (added 2026-12-25, `e87f62927`) |
-| Go (license-server) | `go-gate` | Required | `check.sh` (go fmt, go vet, go test (short)) |
-| Website unit tests | `website` (dev-ci.yml) | Required | `check.sh` (website test) |
-| Architecture boundaries | `static-gates` | Required | `check.sh` (architecture boundaries) |
-| No raw params (ADR #7 Phase 4) | — | Required | `check.sh` (no-raw-params) |
-| Root policy (P8) | — (no CI job) | Required | `check.sh` (root policy) — fails when the repo root gains a file outside the folder-restructure plan's section-5 allowlist, and sweeps empty directories, the one junk class no git-based check can see. Local-only: a runner checkout may carry ephemera this repo does not own |
-| No hardcoded money format | `static-gates` | Required | `check.sh` (hardcoded-money-format) |
-| Docker build smoke | — | Required | `check.sh` (docker build) |
-| Migration smoke | — | Required | `check.sh` (migration) |
-| Skill drift guard | `static-gates` | Required | `check.sh` (skill-drift) |
-| Skill drift guard self-tests | `static-gates` | Required | `check.sh` (skill-drift-guard-tests) |
-| Panic inventory | `static-gates` | Required | `check.sh` (panic-inventory) |
-| Debt markers | `static-gates` | Required | `check.sh` (debt markers) — every `TODO <id>` must resolve to a plan definition that is not already ticked done. Added 2026-09-30 with the 12-finding repair (gates.json `debt-markers`). A marker whose work shipped is a dead pointer; a marker whose id resolves nowhere is a citation to a document nobody can open |
-| Debt marker checker self-test | `static-gates` | Required | `check.sh` (debt markers self-test) — eight planted cases, including the one this checker was written for: a definition already ticked done must NOT retire a marker aimed at it. Same principle as the PG row: a checker whose own rules can rot is decoration |
-| PowerShell syntax | `static-gates` | Required | `check.sh` (powershell syntax) — every tracked `*.ps1` must parse under the PowerShell AST parser. Added 2026-09-30 as the twin of the shell-syntax gate: PowerShell has no shebang, so `is_shell()` cannot see it, and `scripts/dev/profile.ps1` shipped a backtick inside a double-quoted string that escaped its own closing quote and broke every documented entry point. Refuses with exit 2 where no host exists, because a clean report from a machine that could not look is the most expensive false green in the set (gates.json `ps-syntax`) |
-| PowerShell syntax self-test | `static-gates` | Required | `check.sh` (powershell syntax self-test) — five planted cases, including the exact backtick defect above and its single-quoted fix, so the case pins the parser rather than the fixture. One case pins what the gate CANNOT see: `[int]$PID` parses cleanly and fails only at runtime, because `$PID` is PowerShell's read-only process id |
-| PG receipt checker self-test | `static-gates` | Required | `check.sh` (pg receipt self-test) — the checker's own census and grading rules against planted fixtures. Added 2026-09-27 (P0-2): its VERDICT had always run per JUnit file, but the self-test ran in neither CI nor check.sh, and when first run it was RED (tree at 88 skip arms, `ARM_BASELINE` still 84). A checker that cannot run is indistinguishable from one that found nothing |
-| Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) — compiles all seven targets under `tools/fuzz` with `--all-features`. Added 2026-09-27 (P0-3). Does NOT run the fuzzers: libFuzzer + AddressSanitizer has no MSVC runtime in the nightly toolchain, so the linked build is Linux-only. It exists because all four of the fuzz crate's path dependencies pointed at a non-existent `tools/foundation`, which killed `cargo fuzz build` at manifest load and left every target uncompiled with nothing to report it |
-| Per-crate coverage floors | `coverage-floors` (dev-ci.yml) | Required | `check.sh` (coverage floors) — grades a `cargo llvm-cov` report against `scripts/coverage-floors.json`. Added 2026-09-27 (P1-2). Coverage instrumentation existed (`scripts/dev/coverage.sh`) while enforcement did not: the script prints a percentage and exits 0 whatever it is. Floors are a RATCHET two points below the 2026-09-27 measurement (foundation 99.4 → 97, kasirmu-core 83.8 → 81, modules-inventory 78.4 → 76, platform-sync 68.7 → 66), per-crate because a workspace average hides the risky crate — a single 70% floor would pass with platform-sync falling a point, carried by foundation's 99.4% |
-| IPC parity | `ipc-parity` | Required | `check.sh` (ipc parity) |
-| Shell registration divergence | `ipc-parity` | Required | `check.sh` (shell registration) — added 2026-10-25 |
-| IPC invoke payload parity | `static-gates` | Required | `check.sh` (ipc invoke payload parity) — token AND currency payload classes; renamed from `invoke-token-parity` 2026-10-26 |
-| A11y regression | `ui-test` | Advisory | `check.sh` (a11y) |
-| Feature registry parity | — | Required | `check.sh` (feature registry) |
-| Plugin-guide parity | — | Required | `check.sh` (plugin-guide parity) |
-| CI docs drift | `ci-docs-drift` | Required | `check.sh` (ci docs drift) |
-| CI path router test | `ci-docs-drift` | Required | `check.sh` (ci routing test) |
-| Records index freshness | `ci-docs-drift` | Required | `check.sh` (records index freshness) |
-| API reference surface | `ci-docs-drift` | Required | `check.sh` (api surface) — the page against both `generate_handler!` registries: registered-not-listed, listed-not-registered, listed-and-nonexistent, and wrong availability marker. Added 2026-09-29 with the page repair (gates.json `api-surface`) |
-| Docs dead references | `ci-docs-drift` | Required | `check.sh` (docs dead refs) — **flipped to blocking 2026-09-25 (C62)** once the last 9 findings were cleared to 0, and the CI step dropped `continue-on-error` in the same change; gates.json `dead-refs` records the flip condition and how it was met |
-| ADR status drift | — | Required | `check.sh` (adr status drift) |
-| Website route links | — | Required | `check.sh` (site links) |
-| Windows config drift | `static-gates` | Required | `check.sh` (windows config) |
-| Unified healthcheck | `static-gates` | Required | `check.sh` (healthcheck script test) |
-| Data-testid compliance | — (no CI job) | Required | `check:all` (testid) — R1 kebab-case + R2 no full `data-testid` literal produced by two files (scripts/checks/check-testid.mjs, baseline scripts/testid-baseline.json). Local-only: leg 0 of scripts/checks/check-ui.mjs; no workflow runs it |
-| Bundle budget | — | Required | `check:all` (bundle budget) |
-| E2E tests | `e2e` | Required | `check:all` (e2e) |
-| Perf smoke | — | Required | `check:all` (perf smoke) |
-| Rust test apps | `cargo-nextest` | Required | — |
-| Rust test full | `cargo-nextest` | Required | — |
-| Sync slow tests | `sync-slow-tests` | Required | — |
-| Docker build + scan | `docker` | Required | — |
-| Security PR baseline | `security-pr` | Required | — |
-| Lighthouse a11y | `lighthouse` | Advisory | — |
-| Coverage | `coverage` | Advisory | — |
-| Dependency audit | — (no CI job; `check.sh` leg) | Advisory (local, non-blocking) | `check.sh` (supply chain advisories) |
-| Fuzz | `fuzz` | Advisory | — |
-| Flaky quarantine registry | `flaky-quarantine` | Required | — |
-| E2E Docker image | `e2e-docker-image` | Required | — |
-| Nightly rust test | `rust-test` (nightly.yml) | Required | — |
-| Nightly rust doc | `rust-doc` (nightly.yml) | Required | — |
-| Nightly UI tests | `ui-test` (nightly.yml) | Required | — |
-| Nightly E2E | `e2e` (nightly.yml) | Required | — |
-| Nightly flaky detection | `flaky-detect` (nightly.yml) | Advisory (step) | — |
-| Nightly flaky registry | `flaky-quarantine-registry` (nightly.yml) | Required | — |
-| Nightly benchmarks | `benchmarks` (nightly.yml) | Required | — |
-| Nightly license-server full Go tests | `license-server-test` (nightly.yml) | Required | — |
+| `ui-lint` — UI lint | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui lint) · `check:all` (eslint) |
+| `ui-typecheck` — UI typecheck | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui typecheck) · `check:all` (type check) |
+| `ui-unit-tests` — UI unit tests | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui test) · `check:all` (unit tests) |
+| `analytics-tz-invariance` — Analytics timezone invariance | `ui-test` (dev-ci.yml) | Required | `check.sh` (analytics tz invariance) |
+| `i18n-lint` — i18n lint | `i18n` (dev-ci.yml) | Required | `check.sh` (i18n lint; i18n lint falsification) · `check:all` (i18n lint) |
+| `ftl-dedupe` — FTL dedupe | `i18n` (dev-ci.yml) | Required | `check.sh` (ftl dedupe (dry run)) · `check:all` (ftl dedupe) |
+| `ftl-orphans` — FTL orphan lint | `i18n` (dev-ci.yml) | Required | `check.sh` (ftl orphans) |
+| `rust-fmt` — Rust fmt | `rust-fmt` (dev-ci.yml) | Required | `check.sh` (cargo fmt) |
+| `go` — Go (license-server) | `go-gate` (dev-ci.yml) | Required | `check.sh` (go fmt; go vet; go test (short)) |
+| `website-tests` — Website unit tests | `website` (dev-ci.yml) | Required | `check.sh` (website test) |
+| `website-assets` — Website asset hygiene | `website` (dev-ci.yml) | Required | `check.sh` (website assets; website assets self-test) |
+| `website-links` — Website link checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website link checker self-test) |
+| `website-links-live` — Website internal link check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-seo-live` — Website SEO/head check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-budget-live` — Website budget check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-size-live` — Website file-size check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-coverage-floors` — Website coverage floors | `website` (dev-ci.yml) | Required | — |
+| `website-admin-types` — Website admin type check | `website` (dev-ci.yml) | Required | — |
+| `website-e2e` — Website E2E + accessibility smoke (post-build) | `website` (dev-ci.yml) | Required | — |
+| `rust-clippy` — Clippy | `cargo-clippy` (dev-ci.yml) | Required | `check.sh` (clippy workspace) |
+| `rust-tests` — Rust tests | `cargo-nextest` (dev-ci.yml) | Required | `check.sh` (test workspace; test doctests) |
+| `release-bridge-tests` — Release-profile bridge tests | `release-bridge-test` (dev-ci.yml) | Required | — |
+| `architecture-boundaries` — Architecture boundaries | `static-gates` (dev-ci.yml) | Required | `check.sh` (architecture boundaries; architecture boundaries self-test) |
+| `db-script-self-tests` — DB script self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (db backup script self-test; db restore script self-test) |
+| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test) |
+| `component-docs` — Component docs (every workspace member has a README) | `static-gates` (dev-ci.yml) | Required | `check.sh` (component docs; component docs self-test; codebase map freshness) |
+| `docs-budget` — Docs budget (B1 line cap, B3 record retention) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs budget; docs budget self-test) |
+| `mojibake-scan` — Mojibake scan (double-encoded UTF-8, repo-wide) | `static-gates` (dev-ci.yml) | Required | `check.sh` (mojibake scan; mojibake scan self-test) |
+| `dockerfile-workspace` — Dockerfile workspace parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (dockerfile workspace) |
+| `docker-digests` — Docker digest drift | — | Advisory | `check.sh` (docker digests self-test) |
+| `docker-persistence` — Docker volume persistence | — | Advisory | `check.sh` (docker persistence self-test) |
+| `query-plan-formatter` — Query-plan report formatters | `static-gates` (dev-ci.yml) | Required | `check.sh` (query plan formatter self-test) |
+| `sabotage-mutator` — Sabotage mutator (the harness itself) | — | Advisory | `check.sh` (sabotage mutator self-test) |
+| `docker-all` — Docker sector (all four stages) | — | Advisory | `check.sh` (docker all self-test) |
+| `website-deploy-probe` — Website deployment probe | — | Advisory | `check.sh` (verify deploy self-test) |
+| `website-seo-self-test` — Website SEO auditor self-test | — | Advisory | `check.sh` (website seo self-test) |
+| `no-raw-params` — No raw params (ADR #7 Phase 4) | `static-gates` (dev-ci.yml) | Required | `check.sh` (no-raw-params (ADR #7 Phase 4); no-raw-params falsification; no-raw-params self-test) |
+| `scoped-coverage` — Scoped coverage (H-1) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped coverage (H-1); scoped coverage self-test) |
+| `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
+| `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
+| `shell-registration` — Shell registration divergence | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (shell registration; shell registration self-test) |
+| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity) |
+| `invoke-payload-parity` — IPC invoke payload parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (invoke payload parity) |
+| `scoped-ambient-reads-self-test` — Scoped ambient reads self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls self-test) |
+| `unguarded-ambient-ipc-calls` — Unguarded ambient IPC call sites | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls) |
+| `no-hardcoded-money-format` — No hardcoded exp-2 money formatting | `static-gates` (dev-ci.yml) | Required | `check.sh` (hardcoded-money-format) |
+| `test-shadow-copies` — Test shadow copies | `static-gates` (dev-ci.yml) | Required | `check.sh` (test shadow copies) |
+| `docker-dry-run` — Docker build smoke (--docker-dry-run) | — | Required | `check.sh` (docker build) |
+| `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
+| `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
+| `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
+| `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
+| `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
+| `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |
+| `font-claims` — Font claims | `static-gates` (dev-ci.yml) | Required | `check.sh` (font-claims; font bundle self-test; font-claims self-test) |
+| `panic-inventory` — Panic inventory | `static-gates` (dev-ci.yml) | Required | `check.sh` (panic-inventory; panic inventory self-test) |
+| `pg-receipt-selftest` — PG receipt checker self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (pg receipt self-test) |
+| `a11y-advisory` — A11y regression (advisory) | — | Advisory | `check.sh` (a11y) |
+| `feature-registry` — Feature registry parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (feature registry parity) |
+| `plugin-guide-parity` — Plugin-guide parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (plugin-guide parity) |
+| `ci-docs-drift` — CI docs drift | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci docs drift; ci docs drift self-test) |
+| `ci-routing-test` — CI path router regression test | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci routing test) |
+| `windows-config` — Windows config drift (NSIS installMode + asInvoker manifests) | `static-gates` (dev-ci.yml) | Required | `check.sh` (windows config drift) |
+| `unified-healthcheck` — Unified healthcheck script test | `static-gates` (dev-ci.yml) | Required | `check.sh` (healthcheck script test) |
+| `bundle-budget` — Bundle budget | `ui-test` (dev-ci.yml) | Required | `check.sh` (bundle budget self-test) · `check:all` (bundle budget; bundle budget (mobile)) |
+| `data-testid-compliance` — Data-testid compliance | — | Advisory | `check:all` (testid) |
+| `e2e` — E2E tests | — | Required | `check:all` (e2e) |
+| `perf-smoke` — Perf smoke | — | Advisory | `check:all` (perf smoke) |
+| `rust-test-apps` — Rust test apps | `cargo-nextest` (dev-ci.yml) | Required | — |
+| `rust-test-full` — Rust test full | `cargo-nextest` (dev-ci.yml) | Required | — |
+| `sync-slow-tests` — Sync slow tests | — | Retired | — |
+| `docker-build-scan` — Docker build + blocking scan | — | Retired | — |
+| `security-pr` — Security PR baseline | — | Retired | — |
+| `lighthouse` — Lighthouse a11y | — | Retired | — |
+| `coverage` — Coverage | — | Retired | — |
+| `audit` — Dependency audit (cargo-deny + npm audit + govulncheck, advisory) | `dependency-audit` (dev-ci.yml) | Advisory | `check.sh` (supply chain advisories) |
+| `fuzz` — Fuzz | — | Retired | — |
+| `fuzz-typecheck` — Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) |
+| `unsafe-safety` — Unsafe constructs carry a SAFETY comment | `static-gates` (dev-ci.yml) | Required | `check.sh` (unsafe safety comments; unsafe safety comments (tree)) |
+| `debt-ledger` — Every commit that closes a debt entry has a journal section | `static-gates` (dev-ci.yml) | Required | `check.sh` (debt ledger; debt ledger self-test) |
+| `state-closure-after-await` — No setter replacing state from a pre-await closure | — | Advisory | `check.sh` (state closure after await (self-test); state closure after await (report)) |
+| `reentry-guards` — List write handlers whose only busy-guard is state | — | Advisory | `check.sh` (reentry guards (self-test); reentry guards (report)) |
+| `rust-doc` — Rustdoc (deny warnings) | `rust-doc` (dev-ci.yml) | Required | `check.sh` (rustdoc (deny warnings)) |
+| `coverage-floors` — Per-crate coverage floors | `coverage-floors` (dev-ci.yml) | Required | `check.sh` (coverage floors) |
+| `flaky-quarantine` — Flaky quarantine registry | — | Retired | — |
+| `e2e-docker-image` — E2E Docker image | — | Retired | — |
+| `nightly-rust-test` — Nightly rust test | — | Retired | — |
+| `nightly-rust-doc` — Nightly rust doc | — | Retired | — |
+| `nightly-ui-test` — Nightly UI tests | — | Retired | — |
+| `nightly-e2e` — Nightly E2E | — | Retired | — |
+| `nightly-flaky-detect` — Nightly flaky detection | — | Retired | — |
+| `nightly-flaky-registry` — Nightly flaky quarantine registry | — | Retired | — |
+| `nightly-benchmarks` — Nightly benchmarks | — | Retired | — |
+| `release-version` — Release version gate | `release-readiness` (dev-ci.yml) | Required | `check.sh` (release version self-test) |
+| `updater-signature` — Updater signature verifier | `release-readiness` (dev-ci.yml) | Required | `check.sh` (updater signature self-test) |
+| `android-updater-manifest` — Android updater manifest generator | `release-readiness` (dev-ci.yml) | Required | `check.sh` (android updater manifest generator) |
+| `release-workflow` — Release workflow validation | `static-gates` (dev-ci.yml) | Required | `check.sh` (release workflow validation) |
+| `release-readiness` — Release readiness | `release-readiness` (dev-ci.yml) | Required | — |
+| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness) |
+| `eol-guard` — EOL guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (eol guard) |
+| `typecheck-gate` — typecheck gate | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck gate) |
+| `typecheck-tripwire` — typecheck tripwire | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck tripwire) |
+| `records-index-escaping` — records index escaping | `static-gates` (dev-ci.yml) | Required | `check.sh` (records index escaping) |
+| `wtree-guard` — wtree guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (wtree guard) |
+| `agents-mirrors` — AGENTS.md mirror truthfulness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (agents mirrors; agents mirrors self-test) |
+| `commit-subjects` — Conventional-commit subjects | `static-gates` (dev-ci.yml) | Required | `check.sh` (commit subjects; commit subjects self-test) |
+| `pg-schema-drift` — PG schema drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (pg schema drift; pg schema drift self-test) |
+| `clippy-allow-budget` — clippy allow budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (clippy allow budget self-test) |
+| `rls-cutover-acceptance` — RLS cutover acceptance | `rls-cutover-acceptance` (dev-ci.yml) | Required | — |
+| `migration-column-types` — Migration column types | `static-gates` (dev-ci.yml) | Required | `check.sh` (migration column types) |
+| `bundle-parity` — i18n bundle parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (bundle parity) |
+| `ftl-attrs` — ftl attribute requests | `static-gates` (dev-ci.yml) | Required | `check.sh` (ftl attribute requests; ftl attribute requests self-test) |
+| `runner-labels` — Runner label integrity | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (runner labels) |
+| `exhaustive-deps-ratchet` — Exhaustive-deps ratchet | `ui-test` (dev-ci.yml) | Required | `check.sh` (exhaustive-deps ratchet) |
+| `server-origins` — Server origin consistency | `static-gates` (dev-ci.yml) | Required | `check.sh` (server origins; server origins self-test) |
+| `env-docs` — Environment variables are documented | `static-gates` (dev-ci.yml) | Required | `check.sh` (env docs) |
+| `unified-routes` — Unified image routes the licence server | `static-gates` (dev-ci.yml) | Required | `check.sh` (unified routes; unified routes self-test) |
+| `auditor-selftests` — Docs-auditor checkers still run | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (auditor self-tests) |
+| `api-surface` — API reference surface | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api surface) |
+| `records-index` — Records index freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (records index freshness) |
+| `docs-index` — Docs index freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs index freshness) |
+| `adr-status` — ADR status-table drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (adr status drift) |
+| `site-links` — Website route links | `static-gates` (dev-ci.yml) | Required | `check.sh` (site links) |
+| `dead-refs` — Docs dead references | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs dead refs; rust doc paths; rust doc paths self-test) |
+| `plan-citations` — Plan citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (plan citations; plan citations self-test) |
+| `shell-syntax` — shell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell syntax; shell syntax self-test) |
+| `ps-syntax` — powershell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (powershell syntax; powershell syntax self-test) |
+| `workflow-syntax` — workflow syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (workflow syntax; workflow syntax self-test) |
+| `selftests-wired` — self-tests wired | `static-gates` (dev-ci.yml) | Required | `check.sh` (self-tests wired; self-tests wired self-test) |
+| `settled-read-copies` — settled-read copies | `static-gates` (dev-ci.yml) | Required | `check.sh` (settled-read copies; settled-read copies self-test) |
+| `checker-selftest-companions` — checker self-test companions | — | Required | `check.sh` (bundle parity self-test; exhaustive-deps ratchet self-test; plugin-guide parity self-test; topology contract parity self-test; ipc invoke payload parity self-test; dockerfile workspace self-test; no-hardcoded-money-format self-test; test shadow copies self-test; feature registry parity self-test; windows config drift self-test; migration column types self-test; coverage floors self-test; deployment verification self-test; flaky quarantine self-test; chokepoints self-test; doc uniqueness self-test; release workflow self-test; tz invariance self-test; runner commands self-test; runner claims self-test; testid self-test; updater compat self-test; updater key from seed self-test; quota coverage self-test; selftest sweep self-test) |
+| `local-matrix-checkers` — local matrix checkers | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc invoke payload parity; no-hardcoded-money-format; flaky quarantine; deployment verification; chokepoints; runner commands; runner claims; selftest sweep; fluent dynamic families; fluent dynamic families self-test; dead controls; dead controls self-test; orphan prototype files; orphan prototype files self-test) |
+| `local-matrix-unlisted-gates` — local-matrix unlisted gates | — | Required | `check.sh` (skill-drift-guard) |
+| `debt-markers` — Debt markers resolve to a plan | `static-gates` (dev-ci.yml) | Required | `check.sh` (debt markers; debt markers self-test) |
+| `client-type-drift` — Browser SDK types vs published OpenAPI | — | Retired | — |
+| `query-plan-gate` — Query-plan regression (no probe scans a LARGE table) | `static-gates` (dev-ci.yml) | Required | `check.sh` (query plan gate) |
+| `mapper-alignment` — Positional row-mapper alignment | `static-gates` (dev-ci.yml) | Required | `check.sh` (mapper alignment; mapper alignment self-test) |
+| `replay-fork` — COR-7 replay fork control set | `static-gates` (dev-ci.yml) | Required | `check.sh` (replay fork; replay fork self-test) |
+| `gate-roster-runners` — Gate roster runner claims | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate roster; gate roster self-test) |
+| `namespace-governance` — Module namespace governance (soft) | `static-gates` (dev-ci.yml) | Required | `check.sh` (namespace governance; namespace governance self-test) |
+| `capability-parity` — Capability parity (manifest capabilities) | `static-gates` (dev-ci.yml) | Required | `check.sh` (capability parity) |
+| `ownership-map-parity` — Ownership map parity (single source) | `static-gates` (dev-ci.yml) | Required | `check.sh` (ownership map parity; ownership map generate check) |
+| `core-size-ratchet` — Core size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (core size ratchet; core size ratchet self-test) |
+| `shell-size-ratchet` — Shell size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell size ratchet; shell size ratchet self-test) |
+| `sync-serde-default-budget` — Sync serde-default budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (sync serde-default budget; sync serde-default budget self-test) |
+| `merged-lines` — Merged source lines | `static-gates` (dev-ci.yml) | Required | `check.sh` (merged lines; merged lines self-test) |
+| `docs-orphans` — Docs orphans (structural: wrappers, heading skips, stale version headers) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs orphans) |
+| `audit-stamps` — Audit stamp / footer agreement | `static-gates` (dev-ci.yml) | Required | `check.sh` (audit stamps) |
+| `nav-paths` — Customer-doc navigation paths | `static-gates` (dev-ci.yml) | Required | `check.sh` (nav paths) |
+| `ci-claims` — CI claims in documentation | `static-gates` (dev-ci.yml) | Required | `check.sh` (ci claims) |
+| `cite-lines` — path:line citations resolve to the cited symbol | `static-gates` (dev-ci.yml) | Required | `check.sh` (cite lines) |
+| `doc-parity` — website content: every en page has an id twin | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc parity; doc parity self-test) |
+| `gate-runners` — every required gate names a runner the tree can reach | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate runners) |
+| `scratch-leak-gate` — Scratch-directory leaks and dropped guards | `static-gates` (dev-ci.yml) | Required | `check.sh` (scratch leak gate; scratch leak gate self-test) |
+| `hardcoded-copy-gate` — Hardcoded English copy in ui/src | `static-gates` (dev-ci.yml) | Required | `check.sh` (hardcoded copy gate; hardcoded copy gate self-test) |
+| `rbac-citation-gate` — Docs reading the permission inventory as a role preset | `static-gates` (dev-ci.yml) | Required | `check.sh` (rbac citation gate; rbac citation gate self-test) |
+| `pipeline-verdicts` — Pipeline exit-code verdicts | `static-gates` (dev-ci.yml) | Required | `check.sh` (pipeline verdicts; pipeline verdicts self-test) |
+| `finding-reachability` — Finding reachability classification | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (finding reachability; finding reachability self-test) |
+| `orphan-census` — Orphan component census | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (orphan module census; orphan module census self-test) |
+| `l10n-test-maps` — Vitest l10n stub maps that leak raw FTL keys | `static-gates` (dev-ci.yml) | Required | `check.sh` (l10n test maps; l10n test maps self-test) |
+| `raw-key-assertions` — Tests asserting on a translation key instead of copy | `static-gates` (dev-ci.yml) | Required | `check.sh` (raw key assertions; raw key assertions self-test) |
+| `page-headings` — Page headings | `static-gates` (dev-ci.yml) | Required | `check.sh` (page headings; page headings self-test) |
+| `fixture-ftl-keys` — Fixture FTL keys | `static-gates` (dev-ci.yml) | Required | `check.sh` (fixture ftl keys; fixture ftl keys self-test) |
+| `api-drift-table` — API drift table | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api drift table; api drift table self-test) |
+| `status-fallbacks` — Status fallbacks | `static-gates` (dev-ci.yml) | Required | `check.sh` (status fallbacks; status fallbacks self-test) |
+| `ui-coverage-floors` — UI coverage floors | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui coverage floors; ui coverage floors self-test) |
+| `flake-receipt-junit` — test workspace flake receipt (junit) | `cargo-nextest` (dev-ci.yml) | Required | `check.sh` (test workspace flake receipt (junit)) |
+| `entry-point-guard` — Entry-point guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (entry-point guard; entry-point guard self-test) |
+| `citation-drift` — Citation drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (citation drift; citation drift self-test) |
+| `comment-citations` — Comment citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (comment citations; comment citations self-test) |
+| `ci-python-pin` — CI python pin | `static-gates` (dev-ci.yml) | Required | `check.sh` (ci python pin; ci python pin self-test) |
+| `comment-script-names` — Comment script names | — | Advisory | `check.sh` (comment script names; comment script names self-test) |
+| `write-transactions` — Write transactions | `static-gates` (dev-ci.yml) | Required | `check.sh` (write transactions; write transactions self-test; write transactions callers (advisory); write transactions chains (advisory)) |
+| `money-exponent-parity` — Money minor-unit exponent parity (rust map / UI map / SQL seeds) | `static-gates` (dev-ci.yml) | Required | `check.sh` (money exponent parity; money exponent parity self-test) |
+| `website-budget-selftest` — Website budget checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website budget checker self-test) |
+| `website-size-selftest` — Website file-size checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website size checker self-test) |
+| `website-seo-parse-selftest` — Website SEO parser self-test | `website` (dev-ci.yml) | Required | `check.sh` (website seo parser self-test) |
+| `ipc-bindings` — IPC Specta bindings drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc bindings; ipc bindings self-test) |
+| `ci-gate-matrix` — CI gate matrix freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci gate matrix freshness; ci gate matrix self-test) |
+
+<!-- END GENERATED gate matrix -->
 
 ---
 
@@ -202,9 +341,9 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 | Workflow | Status | Trigger | Purpose |
 |----------|--------|---------|---------|
-| `dev-ci.yml` | 🟢 **LIVE** | `pull_request` to main, **`push` to main** (added by `e3aff7b56`), `workflow_dispatch` — `sed -n '3,8p' .github/workflows/dev-ci.yml`, 2026-09-14 | Validation on PRs **and** on pushes to `main`; such a push also satisfies `northflank-deploy`'s `if:` (re-derive with `grep -n 'northflank-deploy' .github/workflows/dev-ci.yml` — the job starts at 1886; the `:695` this row used to cite is now an `actions/setup-node` line in the `ui-test` job, which is the whole reason the row names the job instead of a line), so a push to `main` deploys — the deploy itself is conditional on `NORTHFLANK_API_TOKEN` being configured (`dev-ci.yml:693-694`). Jobs: `changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `rls-cutover-acceptance`, `release-bridge-test` (push to `main` only), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy` — **nineteen** (`rust-fmt`, `go-gate` and `ipc-parity` were added on 2026-09-24 by the time-to-red split; `cargo-clippy` landed with C25 on 2026-09-25; the count read eleven before the split, fourteen after it, and ten in an earlier stamp). Re-derive by scanning keys AFTER the `jobs:` marker — the trigger block is indented identically, so a bare two-space key grep over-counts. **No build or artifact step** — it validates the release toolchain but does not produce release assets; that is `release.yml`. |
+| `dev-ci.yml` | 🟢 **LIVE** | `pull_request` to main, **`push` to main** (added by `e3aff7b56`), `workflow_dispatch` — `sed -n '3,8p' .github/workflows/dev-ci.yml`, 2026-09-14 | Validation on PRs **and** on pushes to `main`; such a push also satisfies `northflank-deploy`'s `if:` (re-derive with `grep -n 'northflank-deploy' .github/workflows/dev-ci.yml` — the job starts at 1886; the `:695` this row used to cite is now an `actions/setup-node` line in the `ui-test` job, which is the whole reason the row names the job instead of a line), so a push to `main` deploys — the deploy itself is conditional on `NORTHFLANK_API_TOKEN` being configured (`dev-ci.yml:693-694`). Jobs: `changes`, `website`, `rust-fmt`, `cargo-check`, `migration`, `cli-build`, `cli-build-gate`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `release-bridge-test` (push to `main` only), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `dependency-audit`, `ops-validate`, `northflank-deploy` — **twenty-five** (re-derived 2026-12-25; the branch ruleset requires 21 of their contexts, incl. the `CLI Build` aggregator) (`rust-fmt`, `go-gate` and `ipc-parity` were added on 2026-09-24 by the time-to-red split; `cargo-clippy` landed with C25 on 2026-09-25; the count read eleven before the split, fourteen after it, and ten in an earlier stamp). Re-derive by scanning keys AFTER the `jobs:` marker — the trigger block is indented identically, so a bare two-space key grep over-counts. **No build or artifact step** — it validates the release toolchain but does not produce release assets; that is `release.yml`. |
 | `release.yml` | 🟢 **LIVE** (restored, desktop-only) | tag push (v*) | Builds the three Tauri desktop installers, generates the signed `latest.json`/`beta.json` updater manifests, checksums, attests provenance, and publishes a GitHub Release. Restored in 0.0.36 after `23c96330` renamed it to `.bak` with no replacement. **Docker matrix targets were dropped** — backend images are built by Northflank via `dev-ci.yml#northflank-deploy`. Mobile: **`android.yml` was restored on 2026-09-22** (see below); `ios.yml` remains retired. |
-| `release.yml.bak` (in `attic/`, NOT a sibling) | 🟠 **stale twin of a LIVE workflow** | (inert — GitHub never reads `.bak`) | The pre-retirement release pipeline, 512 lines vs the live 516. Retired by `23c963303` (09-02) and left behind when `release.yml` was restored on 09-04. Corrected 2026-10-24: this row used to call it a sibling in the same directory — it was moved to `.github/workflows/attic/` by `54f64de83` on 09-18, and the live file has since grown past it (516 > 512), so the "stale twin" is now the SHORTER of the two workflows that differ by 4 lines. See the note below. |
+| `release.yml.bak` (in `attic/`, NOT a sibling) | 🟠 **stale twin of a LIVE workflow** | (inert — GitHub never reads `.bak`) | The pre-retirement release pipeline, 512 lines vs the live 990 (re-derived 2026-12-25). Retired by `23c963303` (09-02) and left behind when `release.yml` was restored on 09-04. Corrected 2026-10-24: this row used to call it a sibling in the same directory — it was moved to `.github/workflows/attic/` by `54f64de83` on 09-18, and the live file has since grown far past it (990 > 512), so the "stale twin" is now the much SHORTER of the two. See the note below. |
 | `ci.yml` | 🔴 retired `.bak` | push/PR to main | Primary CI pipeline (lint, test, build, scan) |
 | `nightly.yml` | 🔴 retired `.bak` | schedule (daily) + dispatch | Nightly Rust/doc/UI/E2E + flaky detection |
 | `security.yml` | 🔴 retired `.bak` | schedule (weekly) + dispatch | Cargo audit/deny + container scan — as a WORKFLOW still retired, and neither live workflow replaced it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1). Its cargo-deny half has had a LOCAL successor since `dd95374f7`: the non-blocking `supply chain advisories (advisory)` leg in `scripts/check.sh`. Its cargo-audit and container-scan halves run nowhere |
@@ -213,6 +352,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `e2e-pr.yml` | 🔴 retired `.bak` | PR to main | E2E on PRs |
 | `deploy.yml` | 🔴 retired `.bak` | push to main | Backend deploy to Northflank (`name: Deploy Backend (Northflank)`, `deploy.yml.bak:46`) — the predecessor of `dev-ci.yml#northflank-deploy`, not a website deploy |
 | `docker-digest-drift.yml` | 🟢 **LIVE** (restored 2026-10-24 from `attic/docker-digest-drift.yml.bak`) | schedule (weekly, Monday 05:00 UTC) + `workflow_dispatch` | Docker digest drift check — re-resolves all **12** `image:tag@sha256:` pins and, on drift, **opens an issue** rather than failing a branch. Advisory by design: the images use moving tags (`bookworm-slim`, `2-alpine`, `16-alpine`, `7-alpine`) so their index digest is expected to move — caddy alone moves ~4x a month — and a blocking job would be permanently red, which is the failure this file exists to prevent. One job, `check`; three steps (checkout, run the gate, `if: failure()` open an issue). Restored because pins were rotting with **nothing alerting**: on 2026-10-23 a by-hand run found 7 drifted references across 5 images, the oldest pinned artifact four months stale, and one of them (debian) security-relevant. The gate itself fails closed (exit 2) when its pin pattern matches nothing, so a scan reading zero files cannot report a clean supply chain. |
+| `website-visual-baselines.yml` | 🟢 **LIVE** (manual-only) | `workflow_dispatch` | Linux half of the website visual-regression baselines: dispatch, download the artefact, review the PNGs, commit them beside the darwin baselines. One job, `generate`; read-only token, uploads an artefact and never commits. Not a merge gate — baseline generation is a deliberate human act |
 | `docker-persistence.yml` | 🔴 retired `.bak` | schedule | Docker persistence check |
 | `website.yml` | 🟢 **LIVE** (restored 2026-09-24 from `attic/website.yml.bak`, which stays as the historical copy) | `push` → main (path-filtered: `website/**`, `prototypes/**`) + `workflow_dispatch` | Builds the Astro site, runs its typecheck/tests/link/SEO gates, then deploys it with `scripts/release/wrangler-deploy.sh` and verifies one origin per declared route. One job, `deploy`; **no PR trigger** — `dev-ci.yml#website` already gates PRs. The retired copy's docs-portal half (Rust + mdBook into `public/docs-portal`) is deliberately not restored: production does not serve the portal (`/docs-portal/intro.html` → 404) |
 
@@ -238,7 +378,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 The gate vocabulary is defined in `scripts/gates.json` and shared by:
 - `.github/workflows/dev-ci.yml` (live CI jobs)
 - `.github/workflows/release.yml` (live tag jobs)
-- `scripts/check.sh` (local pre-push)
+- `scripts/check.sh` (full local matrix, run by hand — explicitly not what pre-push runs)
 - `scripts/checks/check-ui.mjs` (`npm run check:all`)
 - `scripts/verify/verify-ci-docs-drift.py` (this document)
 
@@ -249,6 +389,8 @@ Every gate has:
 - **runners** — which local runners declare it (`check.sh`, `check:all`)
 - **ci** — workflow + job mapping (for CI enforcement); **absent when nothing
   enforces the gate**, which is what makes `retired` expressible
+- **budget_note** — required on any required gate added after the gate-budget
+  baseline freeze (2026-12-25); see "The gate budget" under Adding a new gate
 
 ### Status semantics
 
@@ -272,7 +414,7 @@ where it went and what still covers it.
 
 ### `scripts/check.sh` (bash)
 
-Pre-push gate mirroring CI. **The numbered list below is a SUMMARY of the load-bearing legs, not the full step set:** the script makes **230** `step` invocations as of 2026-12-08 (re-derive: `grep -cE '^\s*step "' scripts/check.sh` → 230), of which many are the `--self-test` twin of the leg above them. Read the script as the authority and this list as orientation — it named twenty-seven items until 2026-10-11 under the word "Comprehensive", which a reader could reasonably mistake for the whole gate. The legs below are the ones whose failure most often explains a red pre-push:
+Full local matrix mirroring CI, run by hand (not the pre-push hook). **The numbered list below is a SUMMARY of the load-bearing legs, not the full step set:** the script makes **260** `step` invocations as of 2026-12-25 (re-derive: `grep -cE '^\s*step "' scripts/check.sh` → 260), of which many are the `--self-test` twin of the leg above them. Read the script as the authority and this list as orientation — it named twenty-seven items until 2026-10-11 under the word "Comprehensive", which a reader could reasonably mistake for the whole gate. The legs below are the ones whose failure most often explains a red pre-push:
 1. `cargo fmt`
 2. `cargo clippy --workspace`
 3. No raw params (ADR #7)
@@ -297,7 +439,7 @@ Pre-push gate mirroring CI. **The numbered list below is a SUMMARY of the load-b
 22. CI docs drift
 23. Optional: Docker build (`--docker-dry-run`)
 24. `cargo deny check` — supply-chain advisories, **advisory**: prints PASS / SKIP / WARN and never fails the matrix (added `dd95374f7`; Rust only, no workflow, not in pre-push)
-25. Records index freshness — `node scripts/dev/generate-records-index.mjs --check` (added 2026-09-23 by the documentation audit; its CI twin runs in `ci-docs-drift`, where the companion dead-ref step is CI-only advisory because `step()` exits on first failure)
+25. Records index freshness — `node scripts/dev/generate-records-index.mjs --check` (added 2026-09-23 by the documentation audit; its CI twin runs in `ci-docs-drift`, where the companion dead-ref step is blocking Required)
 26. ADR status drift — `python3 .agents/skills/docs-auditor/scripts/check-adr-status.py` (added 2026-09-24, audit open item 2; check.sh-only, no workflow — the same local-only shape as the auditor self-tests gate)
 27. Website route links — `python3 .agents/skills/docs-auditor/scripts/check-site-links.py` (added 2026-09-24, audit open item 4; check.sh-only, no workflow — local-only like items 24's local leg and 25)
 
@@ -318,12 +460,39 @@ Pre-push gate mirroring CI. **The numbered list below is a SUMMARY of the load-b
 
 ## Adding a new gate
 
-1. Add entry to `scripts/gates.json` with `id`, `label`, `status`, `runners`, and `ci` mapping
+### The gate budget
+
+Required gates only ever accumulated — 148 at the 2026-12-25 baseline freeze,
+each added for a locally good reason, none asked what it displaced. So a new
+required gate (status `required` or `required-on-push`) must name its trade in a
+`budget_note` field on its `scripts/gates.json` entry:
+
+- `replaces <gate-id>: <why>` — the named gate stays in the manifest but is no
+  longer required (retired or demoted in the same change). The required count
+  stays flat and the baseline does not move.
+- `net-new: <why nothing existing covers this>` — and `required_gate_count` in
+  `scripts/gate-budget-baseline.json` is bumped in the **same commit**, so the
+  growth is a reviewed act rather than drift. Do not add the new id to
+  `grandfathered_required_ids`: that list is the frozen pre-rule roster, and
+  the note is the permanent record of why the count grew.
+
+`scripts/verify/verify-gate-completeness.py` enforces both arms — a required
+gate outside the grandfathered roster with no (or a malformed) `budget_note`
+fails, and a required count above the baseline fails even with a valid note.
+It runs as the existing `gate-completeness` gate (`check.sh` steps
+`gate completeness` + self-test, `dev-ci.yml` `static-gates`), so the budget
+rule added no gate of its own. Advisory gates owe no note until promoted to
+required; retiring a gate without replacement drops the count below the
+baseline and does not fail, but lower `required_gate_count` in that commit to
+keep the ratchet tight — and any gate later spending the headroom still owes
+a `budget_note`.
+
+1. Add entry to `scripts/gates.json` with `id`, `label`, `status`, `runners`, and `ci` mapping — plus a `budget_note` if it will be required (see above)
 2. Add the gate declaration to `scripts/check.sh` and/or `scripts/checks/check-ui.mjs`
 3. Add the corresponding job to the appropriate workflow (`.github/workflows/*.yml`)
-4. Update this document (`docs/operations/ci-pipeline.md`) — the Job Matrix and Pre-Merge Validation Gates tables
+4. Update this document (`docs/operations/ci-pipeline.md`): add or adjust the Job Matrix narrative row by hand, then regenerate the Pre-Merge Validation Gates table with `python3.12 scripts/dev/generate-ci-gate-matrix.py` — never hand-edit between its GENERATED markers
 5. Update the job list in `docs/records/releases/checklist.md` — it is checked too, and omitting a live job is a finding. ⚠️ **This path read `docs/releases/checklist.md` until 2026-10-11**; the directory was moved to `docs/records/releases/` on 2026-10-02 by the docs restructure, so the instruction pointed at a file that no longer existed. The finding it describes was real — the checklist does carry a job list — but **nothing mechanically grades that list today**: neither `scripts/verify/verify-ci-docs-drift.py` nor `scripts/verify/verify-agents-mirrors.py` carries a checklist job-list rule, so keeping it current is a human obligation.
-6. Run `python3 scripts/verify/verify-ci-docs-drift.py` locally to verify
+6. Run `python3 scripts/verify/verify-ci-docs-drift.py` and `python3 scripts/verify/verify-gate-completeness.py` locally to verify — the second grades the gate budget as well as roster completeness
 
 ---
 
@@ -352,7 +521,7 @@ flip the status, and delete the `_note`.
 1. Remove from `scripts/gates.json`
 2. Remove from `scripts/check.sh` and/or `scripts/checks/check-ui.mjs`
 3. Remove or disable the corresponding workflow job
-4. Update this document
+4. Update this document: remove or retire the Job Matrix narrative row by hand, then regenerate the Pre-Merge Validation Gates table with `python3.12 scripts/dev/generate-ci-gate-matrix.py`
 5. Update the job list in `docs/records/releases/checklist.md`
 6. Run `python3 scripts/verify/verify-ci-docs-drift.py` to verify
 
@@ -362,8 +531,8 @@ flip the status, and delete the `_note`.
 
 >
 > **Dated pointer correction (2026-09-14).** The 2026-09-08 stamp above cites the
-> `northflank-deploy` `needs:` list at `dev-ci.yml:656`; that line is `runs-on:
-> ubuntu-latest` today and the list reads at `dev-ci.yml:657` (`sed -n '654,657p'
+> `northflank-deploy` `needs:` list at `dev-ci.yml:656` <!-- dead-ref: ok: dated pointer correction; stamp stands verbatim -->; that line is `runs-on:
+> ubuntu-latest` today and the list reads at `dev-ci.yml:657` <!-- dead-ref: ok: dated pointer correction; stamp stands verbatim --> (`sed -n '654,657p'
 > .github/workflows/dev-ci.yml`). The stamp stands verbatim per this file's convention.
 > Three LIVE pointers were repointed in the same pass, each re-read off the workflow: the
 > skill-drift-guard step `:472-473` -> `:469-470`, the unified-healthcheck step `:475` ->

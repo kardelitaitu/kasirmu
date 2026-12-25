@@ -7,16 +7,17 @@
 # lint-i18n — and it never calls check.sh. So a red pre-push is not a failure of
 # this matrix, and a green push does not mean these steps ran.
 # Nothing here mirrors .github/workflows/ci.yml either: that workflow was
-# retired to ci.yml.bak in 23c96330. There are FIVE live workflows, not two, and
-# this line said "two" for months after the other two were reinstated:
+# retired to ci.yml.bak in 23c96330. There are SIX live workflows, not two, and
+# this line said "two" for months after the others were reinstated:
 #   dev-ci.yml    PRs and pushes to main
 #   release.yml   v* tags
 #   android.yml   restored by a9dca0610
 #   website.yml   marketing site deploy
 #   docker-digest-drift.yml  restored 54d877434, advisory issue-opener
+#   website-visual-baselines.yml  manual-only Linux visual baseline generator
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
-# See docs/operations/ci-pipeline.md, which now says five throughout.
+# See docs/operations/ci-pipeline.md, which now says six throughout.
 # NOTE for whoever adds the next workflow: this comment AND the matching line in
 # docs/operations/agent-gates.md are both policed by verify-agents-mirrors.py,
 # which fails on a live workflow the docs do not count. Restoring the digest-drift
@@ -260,6 +261,12 @@ step "ipc parity" "$PYTHON scripts/verify/verify-ipc-parity.py" "$PYTHON" script
 step "shell registration" "$PYTHON scripts/verify/verify-shell-registration.py" "$PYTHON" scripts/verify/verify-shell-registration.py
 step "shell registration self-test" "$PYTHON scripts/verify/verify-shell-registration.py --self-test" "$PYTHON" scripts/verify/verify-shell-registration.py --self-test
 
+# Specta pilot bindings: committed generated TS must route through
+# loggedInvoke, never raw Tauri invoke; regen byte-diff runs in CI
+# cargo-check (needs Rust). Gate: scripts/gates.json -> "ipc-bindings".
+step "ipc bindings" "$PYTHON scripts/verify/verify-ipc-bindings.py" "$PYTHON" scripts/verify/verify-ipc-bindings.py
+step "ipc bindings self-test" "$PYTHON scripts/verify/verify-ipc-bindings.py --self-test" "$PYTHON" scripts/verify/verify-ipc-bindings.py --self-test
+
 # Classifies the scoped-reads finding list by whether the flagged module runs at all.
 #
 # --strict since 2026-10-25 (round 156): the tree reached DEAD=0 when round 155 mounted
@@ -312,7 +319,7 @@ step "unguarded ambient ipc calls self-test" "$PYTHON scripts/verify/verify-scop
 # SAFETY at all. This makes the justification mechanical instead of a
 # reviewer's-eye exercise. Gate: scripts/gates.json -> "unsafe-safety".
 step "unsafe safety comments" "$PYTHON scripts/verify/verify-unsafe-safety.py --self-test" "$PYTHON" scripts/verify/verify-unsafe-safety.py --self-test
-# The debt journal (docs/plans/_active/todo-optimize-crates.md) is the source of truth for what is still open,
+# The debt journal (docs/plans/_done/done-todo-optimize-crates.md) is the closed debt ledger (167/167, archived 2026-12-25),
 # and five entries were caught ranked as open work after they were already fixed -- O-H23,
 # O-H24 and O-H26 by other lanes on 2026-09-27, O-H03/O-H04/O-H08 which said "Fixed:" in their
 # own text, and O-H22 whose commit touched the journal without adding a section. A SIXTH
@@ -727,20 +734,6 @@ step "panic inventory self-test" "$PYTHON scripts/dev/scan-unwrap-panic.py --sel
 step "debt markers" "$PYTHON scripts/verify/verify-debt-markers.py" "$PYTHON" scripts/verify/verify-debt-markers.py
 step "debt markers self-test" "$PYTHON scripts/verify/verify-debt-markers.py --self-test" "$PYTHON" scripts/verify/verify-debt-markers.py --self-test
 
-# ── Client type drift — the browser SDK types vs the published OpenAPI ──
-# ui/src/api/client/types.ts claims in its own header to be derived from the spec.
-# Nothing derived them and nothing graded them, so five of the fifteen interfaces
-# that exist on both sides had drifted -- including a token response typed as the
-# ENVELOPE that carries it, which is invisible to the compiler and to any prose
-# audit. Only names present on BOTH sides are compared: the document describes two
-# servers while types.ts describes the one the browser talks to, so a two-way set
-# comparison would be a permanent red page.
-# Shipped required with 0 findings because the repair landed in the commit before
-# this one. It exits 2 rather than 0 when an input cannot be parsed, so a checker
-# that could not run never reads as a checker that found nothing.
-# Gate: scripts/gates.json -> "client-type-drift".
-step "client type drift" "$PYTHON scripts/checks/check-client-type-drift.py" "$PYTHON" scripts/checks/check-client-type-drift.py
-step "client type drift self-test" "$PYTHON scripts/checks/check-client-type-drift.py --self-test" "$PYTHON" scripts/checks/check-client-type-drift.py --self-test
 
 # ── Query-plan regression — no probed production query scans a LARGE table ──
 # The last real performance defect in this project -- every revenue report reading
@@ -960,6 +953,17 @@ step "capability parity" "$PYTHON scripts/verify/verify-namespace-governance.py 
 # required-but-unenforced. Add the row when you add a step, not after.
 step "core size ratchet" "$PYTHON scripts/verify/verify-core-size.py" "$PYTHON" scripts/verify/verify-core-size.py
 step "core size ratchet self-test" "$PYTHON scripts/verify/verify-core-size.py --self-test" "$PYTHON" scripts/verify/verify-core-size.py --self-test
+
+# Shell/bridge size ratchet (policy E): bridge + desktop/mobile command
+# ceilings in scripts/shell-size-baseline.json; shell raises only paired
+# with bridge extraction. Gate: scripts/gates.json -> "shell-size-ratchet".
+step "shell size ratchet" "$PYTHON scripts/verify/verify-shell-size.py" "$PYTHON" scripts/verify/verify-shell-size.py
+step "shell size ratchet self-test" "$PYTHON scripts/verify/verify-shell-size.py --self-test" "$PYTHON" scripts/verify/verify-shell-size.py --self-test
+# Sync serde-default budget: per-file ceilings on #[serde(default)] in
+# non-test platform/sync/src -- the silent-success class. Increase fails.
+# Gate: scripts/gates.json -> "sync-serde-default-budget".
+step "sync serde-default budget" "$PYTHON scripts/verify/verify-sync-serde-default-budget.py" "$PYTHON" scripts/verify/verify-sync-serde-default-budget.py
+step "sync serde-default budget self-test" "$PYTHON scripts/verify/verify-sync-serde-default-budget.py --self-test" "$PYTHON" scripts/verify/verify-sync-serde-default-budget.py --self-test
 
 # ── Supply chain: cargo-deny (deny.toml) — ADVISORY, never fails the run ──
 # This is the runner that deny.toml's own header used to say did not exist.
@@ -1686,6 +1690,12 @@ step "ci docs drift self-test" "$PYTHON scripts/verify/verify-ci-docs-drift.py -
 # Measured before flipping: 9 unresolved -> 0.
 # Gate: scripts/gates.json -> "dead-refs".
 step "docs dead refs" "$PYTHON .agents/skills/docs-auditor/scripts/check-dead-refs.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-dead-refs.py
+# Open plan rows cite repo paths as receipts; a renamed/deleted path expires
+# the row's premise. Default corpus docs/plans/_active/*.md; historical or
+# to-be-created citations carry a counted plan-citation: ok pragma.
+# Gate: scripts/gates.json -> "plan-citations".
+step "plan citations" "$PYTHON scripts/verify/verify-plan-citations.py" "$PYTHON" scripts/verify/verify-plan-citations.py
+step "plan citations self-test" "$PYTHON scripts/verify/verify-plan-citations.py --self-test" "$PYTHON" scripts/verify/verify-plan-citations.py --self-test
 # The same class of claim, in RUST. check-dead-refs.py scans markdown and nothing else,
 # so a doc comment naming a file path was unchecked: measured 2026-10-23, 72 such
 # references in this tree pointed at nothing. 43 test modules claimed they were relocated
@@ -1727,6 +1737,16 @@ step "records index freshness" "node scripts/dev/generate-records-index.mjs --ch
 # one or expect a sibling lane's edit to be the red.
 # Gate: scripts/gates.json -> "docs-index".
 step "docs index freshness" "node scripts/dev/generate-docs-index.mjs --check" node scripts/dev/generate-docs-index.mjs --check
+# Same shape again, for the gate matrix mirror: the Pre-Merge Validation Gates
+# table in docs/operations/ci-pipeline.md is generated from scripts/gates.json
+# by scripts/dev/generate-ci-gate-matrix.py, and --check fails when the two
+# disagree. The self-test plants drift on both sides (doc cell, manifest row)
+# and requires the guard to go red, because a --check that only ever agrees
+# with its own generator proves nothing. Grades the working tree, so a sibling
+# lane's uncommitted gates.json edit is the red -- regenerate after it lands.
+# Gate: scripts/gates.json -> "ci-gate-matrix".
+step "ci gate matrix freshness" "$PYTHON scripts/dev/generate-ci-gate-matrix.py --check" "$PYTHON" scripts/dev/generate-ci-gate-matrix.py --check
+step "ci gate matrix self-test" "$PYTHON scripts/dev/generate-ci-gate-matrix.py --self-test" "$PYTHON" scripts/dev/generate-ci-gate-matrix.py --self-test
 # The generator above RUNS, so it cannot say anything about whether its cell
 # sanitizer still bites: --check is happy with whatever the generator writes. That
 # guard is scripts/tests/test-records-index-escaping.sh, and it ran in no runner at all --

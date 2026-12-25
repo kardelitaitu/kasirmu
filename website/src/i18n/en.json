@@ -63,12 +63,15 @@
     "namePlaceholder": "Your name",
     "message": "Message",
     "messagePlaceholder": "How can we help?",
+    "messageHint": "At least 10 characters.",
     "submit": "Send message",
     "sending": "Sending…",
     "success": "Thanks! Your message is on its way — we'll reply soon.",
     "sendAnother": "Send another message",
     "formError": "Couldn't send your message. Please try again later.",
     "formUnavailable": "The contact form isn't available right now. Please email us instead.",
+    "notifyPlatform": "Interested in {platform}",
+    "notifyMessage": "I am interested in kasir.mu for {platform}. Please let me know if there is release news.",
     "faqTitle": "Frequently asked questions",
     "faq": [
       {
@@ -77,7 +80,7 @@
       },
       {
         "q": "Does kasir.mu work without internet?",
-        "a": "Yes. Every feature works offline and syncs to the cloud when the connection returns."
+        "a": "Yes. Selling keeps working offline on every plan. Paid plans sync to the cloud when the connection returns; the Free plan keeps its data on the device."
       },
       {
         "q": "How do I activate my license key?",
@@ -101,11 +104,11 @@
       },
       {
         "q": "Is there a free POS app that works offline?",
-        "a": "Yes. The free kasir.mu plan runs 100% offline on your device and syncs to the cloud when you're back online."
+        "a": "Yes. The free kasir.mu plan runs 100% offline on your device. Cloud sync is a paid-plan feature, so Free data stays on that device."
       },
       {
         "q": "Does kasir.mu accept QRIS?",
-        "a": "Yes. kasir.mu accepts dynamic QRIS and digital wallets right on screen, with no extra hardware."
+        "a": "Yes. Dynamic QRIS works on every plan, right on screen with no extra hardware. E-wallet and card gateway payments are in progress (WIP) from Plus."
       }
     ]
   },
@@ -159,7 +162,10 @@
           "cta": "Browse API"
         }
       ]
-    }
+    },
+    "updateAvailable": "A new version of these docs is available.",
+    "updateReload": "Reload",
+    "updateDismiss": "Dismiss"
   },
   "guides": {
     "hubTitle": "Guides for warung, shops and cafes",
@@ -168,7 +174,8 @@
     "hubIntro": "Short, practical answers to the questions small shop owners ask before they choose a point-of-sale system. No jargon, no pitch — start with the problem you actually have.",
     "updated": "Updated",
     "readGuide": "Read the guide",
-    "related": "Related guides"
+    "related": "Related guides",
+    "breadcrumb": "Breadcrumb"
   },
   "hero": {
     "badge": "Not backed by Y Combinator",
@@ -187,8 +194,7 @@
       "retailDesc": "Ring up sales with product search and barcode scan",
       "kitchenDesc": "KDS order queue for the kitchen line",
       "warehouseDesc": "Stock, transfers, and purchase orders",
-      "topologyDesc": "Visual editor for stores, terminals, and warehouses",
-      "screenshotComingSoon": "Screenshot coming soon"
+      "topologyDesc": "Visual editor for stores, terminals, and warehouses"
     }
   },
   "techStack": {
@@ -200,7 +206,7 @@
     "items": [
       {
         "title": "Works Offline",
-        "description": "Sales, checkout, and inventory keep working without internet, and sync when the connection returns — an outage does not halt checkout."
+        "description": "Sales, checkout, and inventory keep working without internet — an outage does not halt checkout. Paid plans sync when the connection returns."
       },
       {
         "title": "No Hardware Barrier",
@@ -208,35 +214,35 @@
       },
       {
         "title": "Multi-Store & Multi-Terminal",
-        "description": "Manage multiple branch locations, cashier registers, and backroom warehouses in one unified topology with seamless sync."
+        "description": "Manage multiple branch locations and cashier registers in one unified topology, with warehouse workspaces on Premium and sync on paid plans."
       },
       {
         "title": "Advanced Reports & Analytics",
-        "description": "Deep insights into sales velocity, top-performing items, rush-hour peak times, and net profit margins across shifts."
+        "description": "Deep insights into sales velocity, top-performing items, rush-hour peak times, and net profit margins across shifts. Reports & analytics come with Pro and above."
       },
       {
         "title": "E-Wallets & Native QRIS",
-        "description": "Accept dynamic QRIS and digital wallet payments directly on screen with instant verification and zero extra hardware fees."
+        "description": "Accept dynamic QRIS on every plan, directly on screen with no extra hardware. E-wallet payments via Midtrans are in progress (WIP) from Plus; QRIS settlement is confirmed asynchronously."
       },
       {
         "title": "Debit & Credit Card",
-        "description": "Seamless EDC and payment gateway integrations for chip, contactless tap, and swipe card transactions."
+        "description": "Card payments via the Midtrans gateway are in progress (WIP) from Plus, and supported EDC terminals can take chip, contactless tap, and swipe cards."
       },
       {
         "title": "Whitelabel",
-        "description": "Full branding control over receipts, business logos, and print layouts available on Premium, without needing a custom Enterprise contract."
+        "description": "Full branding control over receipts, business logos, and print layouts on Enterprise."
       },
       {
         "title": "Lua Scripting",
-        "description": "Embedded Lua engine for limitless flexibility: tiered discounts, happy-hour promos, BOGO deals, and custom tax rules."
+        "description": "Embedded Lua engine for tiered discounts, happy-hour promos, BOGO deals, and custom tax rules. Lua scripting comes with Premium and above."
       },
       {
         "title": "Full Audit Logging & Shift",
-        "description": "Tamper-evident audit trail for every cash drawer event, line void, manager override, and shift reconciliation."
+        "description": "Tamper-evident audit trail for every cash drawer event, line void, manager override, and shift reconciliation. Full audit logging comes with Premium and above."
       }
     ],
     "comparisonTitle": "kasir.mu vs Conventional Cloud POS",
-    "comparisonSubtitle": "See why kasir.mu keeps selling without internet and includes every feature — instead of selling add-ons.",
+    "comparisonSubtitle": "See why kasir.mu keeps selling without internet, with core selling included in every plan — instead of selling add-ons.",
     "comparisonKasirMu": "kasir.mu",
     "comparisonOthers": "Other POS",
     "comparisonHeaderFeature": "Features & Capabilities",
@@ -261,25 +267,25 @@
       },
       {
         "feature": "Multi-Store & Warehouses",
-        "kasirMu": "Available directly on regular plans",
+        "kasirMu": "Multi-store on paid plans; warehouse workspaces on Premium",
         "others": "Locked behind expensive Enterprise contracts",
         "highlight": false
       },
       {
         "feature": "Business Rule Customization",
-        "kasirMu": "Embedded Lua Scripting for custom promos",
+        "kasirMu": "Embedded Lua scripting on Premium and above",
         "others": "Rigid, requires waiting for vendor updates",
         "highlight": true
       },
       {
         "feature": "Audit Trail & Fraud Prevention",
-        "kasirMu": "Full tamper-evident audit logging on all actions",
+        "kasirMu": "Full tamper-evident audit logging on Premium and above",
         "others": "Basic reports without sensitive action logs",
         "highlight": false
       },
       {
         "feature": "Pricing Model",
-        "kasirMu": "Transparent & scale-based, no gated features",
+        "kasirMu": "Transparent per-plan pricing, core selling in every plan",
         "others": "Hidden fees per add-on feature & register",
         "highlight": false
       }
@@ -298,9 +304,9 @@
   "pricingPage": {
     "title": "Pricing",
     "subtitle": "Every plan works fully without internet. Upgrade for more stores, registers, and automation.",
-    "trust1": "14-day money back",
-    "trust2": "Cancel anytime",
-    "note": "One-time (perpetual) licensing is not available yet — see the roadmap.",
+    "trust1": "14-day money back on your first payment",
+    "trust2": "Cancel anytime — access runs to period end",
+    "note": "One-time (perpetual) licensing is not available yet — see the roadmap. Paddle subscriptions auto-renew until cancelled; Midtrans payments cover the selected period and renew when you pay again.",
     "comparison": "Feature comparison across plans",
     "mostPopular": "Popular",
     "feature": "Feature",
@@ -309,7 +315,7 @@
     "planPricing": "Plan pricing",
     "twoMonthsFree": "2 months free",
     "qrisNote": "*QRIS requires a national merchant ID (NMID), obtained by registering your business to the bank.",
-    "midtransNote": "*Requires a Midtrans account.",
+    "midtransNote": "*Midtrans e-wallet/card gateway is WIP — intended from Plus, not yet available. Requires a Midtrans account.",
     "stripeNote": "*Work in progress — the Stripe setup requirements are not final yet.",
     "billing": {
       "label": "Billing period",
@@ -317,13 +323,39 @@
       "yearly": "Yearly",
       "yearlyNote": "2 months free",
       "billedYearly": "Billed yearly · 2 months free"
-    }
+    },
+    "faqTitle": "Frequently asked questions",
+    "faq": [
+      {
+        "q": "How can I pay for a plan?",
+        "a": "In Indonesia, plans are priced in rupiah and paid through Midtrans. International card payments through Paddle are not enabled yet, so global checkout is currently unavailable — contact sales@kasir.mu and we will help you subscribe."
+      },
+      {
+        "q": "Does my plan renew automatically?",
+        "a": "It depends on the payment provider. Paddle subscriptions renew automatically until cancelled. Midtrans payments cover the period you selected and do not renew automatically — you pay again to continue. Cancelling stops future renewal, and access runs until the end of the period you paid for."
+      },
+      {
+        "q": "What is the Restaurant Starter bundle?",
+        "a": "It combines the Plus plan with the Kitchen Display (KDS) for restaurants, at one bundle price. Toggle it on the Plus card above to see the bundle price for monthly or yearly billing."
+      },
+      {
+        "q": "What are the Free plan limits?",
+        "a": "Free is free forever for one location and one register, fully offline, with 3-month sales history and dynamic QRIS. Cloud sync and multi-register or multi-location setups need a paid plan."
+      },
+      {
+        "q": "Can I switch plans later?",
+        "a": "Yes. You can upgrade at any time and your data stays in place — nothing is deleted when you move to a higher plan. For downgrades or plan changes mid-period, contact support@kasir.mu and we will sort it out with you."
+      },
+      {
+        "q": "Can I get an invoice or receipt?",
+        "a": "Yes. Transaction receipts are available from your account's Billing & Receipts section. For a formal corporate tax invoice, contact sales@kasir.mu with your company NPWP/VAT details."
+      }
+    ]
   },
   "download": {
     "title": "Download kasir.mu",
-    "subtitle": "Version 0.0.43 — free forever, no signup required.",
+    "subtitle": "Version {version} — free forever, no signup required.",
     "version": "Current version",
-    "versionValue": "0.0.43",
     "platformsTitle": "Choose your platform",
     "requirementsTitle": "System requirements",
     "requirements": [
@@ -331,14 +363,12 @@
       "macOS 12+ — coming soon",
       "Linux (x86_64, glibc 2.31+) — coming soon",
       "Android 8.0 Oreo or newer — coming soon",
-      "iOS 14.0 or newer — coming soon",
       "4 GB RAM · 1 GB free disk"
     ],
     "note": "Release downloads are published on GitHub Releases.",
     "releaseLink": "View GitHub Releases",
     "comingSoon": "Coming soon",
     "platformAndroid": "Android (tablets & phones)",
-    "platformIos": "iOS (tablets & phones)",
     "stepsTitle": "Start Selling in 3 Simple Steps",
     "steps": [
       {
@@ -356,7 +386,7 @@
     ],
     "trialCallout": "You came from a restaurant/cafe page — your trial key unlocks a 14-day Pro trial.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
-    "notifyMe": "notify me"
+    "notifyMe": "ask us"
   },
   "login": {
     "title": "Sign in to your account",
@@ -368,12 +398,14 @@
     "codePlaceholder": "6-digit code",
     "verify": "Verify and continue",
     "backToEmail": "Use a different email",
-    "codeSent": "We sent a verification code to your email.",
+    "codeSent": "We sent a verification code to {email}. Check your inbox or spam folder.",
     "otpNote": "Verification is rate-limited to protect your account.",
     "newAccount": "No account yet? Verifying your code will create one for you.",
     "errorSend": "Couldn't send the code. Please try again later.",
+    "errorInvalidEmail": "Please enter a valid email address.",
+    "loading": "Please wait…",
     "errorVerify": "Invalid or expired code. Please try again.",
-    "notConfigured": "The auth API is not configured on this deployment.",
+    "notConfigured": "This service is temporarily unavailable. Please try again later.",
     "continueWithGoogle": "Continue with Google",
     "orUseEmail": "or use your email",
     "oauthFailed": "Google sign-in could not be completed. Please try again, or use your email.",
@@ -403,7 +435,10 @@
     "codeResent": "A new verification code was sent to your email.",
     "errorRateLimit": "Too many requests — please wait a few minutes before trying again.",
     "errorCors": "Request blocked by the server. Please contact support.",
-    "errorSmtp": "Email delivery is not configured on this deployment. Please contact support."
+    "errorSmtp": "Email delivery is not configured on this deployment. Please contact support.",
+    "errorUnavailable": "Our sign-in service is temporarily unavailable. Please try again in a few minutes.",
+    "errorOffline": "You appear to be offline. Check your connection and try again.",
+    "contactSupport": "Contact support"
   },
   "account": {
     "title": "Account",
@@ -445,6 +480,20 @@
     "statusExpired": "Expired",
     "statusRevoked": "Revoked",
     "statusPaused": "Paused",
+    "statusActivated": "Activated",
+    "statusSuspended": "Suspended",
+    "statusCancelled": "Cancelled",
+    "statusPastDue": "Payment past due",
+    "statusPending": "Payment pending",
+    "statusUnknown": "Status unavailable",
+    "noLicenseKey": "No licence key yet — the Free plan does not need one.",
+    "graceHint": "Your access continues until {date}. Renew before then to avoid interruption.",
+    "graceHintNoDate": "Your access continues for the rest of the paid period. Renew before it ends to avoid interruption.",
+    "pausedHint": "Your subscription is paused and will resume automatically when the pause ends. Want to resume sooner? ",
+    "revokedHint": "This subscription was revoked. Need help?",
+    "pastDueHint": "A payment is past due. There is no saved card to update — pay again from the pricing page to keep access, or get help: ",
+    "pendingHint": "Your payment is still pending. Reload later to check whether it has completed.",
+    "unknownStatusHint": "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.",
     "renewHint": "Your subscription is no longer active.",
     "renewLink": "Renew on the pricing page",
     "renewsInDays": "Renews in {days} days",
@@ -472,14 +521,48 @@
     "terminalUnlimited": "Unlimited terminals",
     "terminalCount": "1 terminal included",
     "terminalCountLive": "{count} terminals",
+    "terminalCountLiveOne": "{count} terminal",
     "unbindHint": "To migrate to new hardware, enter your license key into the new kasir.mu terminal app.",
     "revokeDevice": "Revoke",
     "registerTerminal": "Register terminal",
     "billingInvoices": "Billing & Receipts",
-    "billingInvoicesHint": "View transaction receipts and tax invoice history for your account.",
-    "viewReceipts": "Access Billing Portal & Receipts",
+    "billingInvoicesHint": "Receipts and tax invoices are issued by our sales team — email us and we will send them for your account.",
+    "viewReceipts": "Email sales for receipts & invoices",
     "invoiceNote": "Need a formal corporate tax invoice? Contact sales@kasir.mu with your company NPWP/VAT details.",
-    "invoiceSubject": "Invoice Request - {email}"
+    "invoiceSubject": "Invoice Request - {email}",
+    "revokeConfirm": "Confirm revoke",
+    "revokeError": "Could not revoke that terminal. Please try again.",
+    "moreDevices": "+{count} more",
+    "lastLogin": "Last sign-in {date}",
+    "unlinkConfirm": "Confirm unlink",
+    "cancelAction": "Cancel",
+    "pausedUntilHint": "Your subscription resumes automatically on {date}.",
+    "resumeNow": "Resume now",
+    "resuming": "Resuming…",
+    "resumeConfirm": "Resume your subscription now? Access restarts today, and the time you spent paused is added back to your expiry date.",
+    "resumeDone": "Subscription resumed. Access is active again.",
+    "resumeConfirmYes": "Yes, resume now",
+    "resumeFailed": "We could not resume your subscription. Please try again.",
+    "resumeErrorNoSubscription": "We could not find a subscription to resume.",
+    "resumeErrorRevoked": "This subscription was revoked and cannot be resumed.",
+    "resumeErrorExpired": "This subscription has expired and cannot be resumed.",
+    "resumeErrorNotPaused": "This subscription is not paused, so there is nothing to resume.",
+    "pauseNow": "Pause subscription",
+    "pausing": "Pausing…",
+    "pauseConfirm": "Pause your subscription? Access stops during the pause and resumes automatically on {date}. The time you spend paused is added back to your expiry date, and you can resume early anytime.",
+    "pauseDuration": "Pause duration",
+    "pauseDuration1": "1 month",
+    "pauseDuration2": "2 months",
+    "pauseDuration3": "3 months",
+    "pauseConfirmYes": "Yes, pause",
+    "pauseDone": "Subscription paused. Access resumes automatically when the pause ends.",
+    "pauseFailed": "We could not pause your subscription. Please try again.",
+    "pauseErrorInvalidMonths": "That pause duration is not available. Choose 1, 2, or 3 months.",
+    "pauseErrorNoSubscription": "We could not find a subscription to pause.",
+    "pauseErrorRevoked": "This subscription was revoked and cannot be paused.",
+    "pauseErrorExpired": "This subscription has expired and cannot be paused.",
+    "pauseErrorNotActive": "Only an active subscription can be paused.",
+    "passwordSame": "That is already your current password. Choose a different one."
   },
   "cara": {
     "title": "How to Use kasir.mu: Step-by-Step Guides"
@@ -507,6 +590,7 @@
       "kasirAndroid": "Android POS",
       "cara": "How-To Guides",
       "perbandingan": "Compare",
+      "guides": "All guides",
       "about": "About us",
       "mediaKit": "Media Kit",
       "contact": "Contact"
@@ -667,9 +751,10 @@
     "previewAlt": "The kasir.mu brand mark",
     "socialPreviewAlt": "The kasir.mu social share card",
     "colorsTitle": "Colours",
-    "colorsIntro": "The interface is built on these tokens. If you use one colour, use the primary blue.",
+    "colorsIntro": "The interface is built on these tokens. The accent is the primary blue; yellow is a decorative palette colour. If you use one colour, use the primary blue.",
     "colorPrimary": "Primary",
     "colorAccent": "Accent",
+    "colorYellow": "Yellow (decorative)",
     "colorInk": "Text",
     "colorSurface": "Surface",
     "typoTitle": "Typography",
@@ -726,9 +811,11 @@
     "quickSearch": "Quick Search"
   },
   "checkout": {
-    "signInToSubscribe": "Subscribe",
+    "signInToSubscribe": "Sign in to subscribe",
     "error": "Couldn't start the checkout. Please try again.",
-    "unavailable": "This plan isn't available to purchase online yet — contact sales@kasir.mu to subscribe."
+    "unavailable": "This plan isn't available to purchase online yet — contact sales@kasir.mu to subscribe.",
+    "paymentPending": "Your payment is pending — complete it using the instructions shown, then check your account.",
+    "paymentError": "The payment didn't go through. No charge was completed — please try again."
   },
   "password": {
     "meterLabel": "Password strength",
@@ -758,9 +845,10 @@
     "password": "Password",
     "passwordPlaceholder": "Create a password",
     "createAccount": "Create account",
-    "codeSent": "We sent a verification code to your email. Enter it to activate your account.",
+    "codeSent": "We sent a verification code to {email}. Enter it to activate your account — check spam if it does not arrive.",
     "verify": "Verify and create account",
     "errorRegister": "Couldn't create the account. Please try again.",
+    "errorPasswordPolicy": "Password must be at least 8 characters with at least 3 of: lowercase, uppercase, number, symbol.",
     "errorExists": "An account with this email already exists. Sign in instead.",
     "haveAccount": "Already have an account?",
     "signInLink": "Sign in",
@@ -769,7 +857,11 @@
     "region": "Region",
     "regionGlobal": "Global",
     "regionIndonesia": "Indonesia",
-    "regionHint": "Affects pricing and payment method"
+    "progressLabel": "Sign-up progress",
+    "stepDetails": "Account details",
+    "stepVerify": "Verify email",
+    "regionExplainerIndonesia": "Prices in rupiah (Rp), paid via Midtrans.",
+    "regionExplainerGlobal": "Prices in US dollars (USD). Online checkout via Paddle isn't available yet."
   },
   "landing": {
     "qris": {
@@ -841,7 +933,7 @@
         },
         {
           "q": "Does the free POS work without internet?",
-          "a": "Yes. Every kasir.mu plan, including free, runs 100% offline and syncs when you're back online."
+          "a": "Yes. Every kasir.mu plan, including Free, keeps selling 100% offline. Cloud sync starts on paid plans; Free data stays on the device."
         },
         {
           "q": "What happens after the 3-month history?",
@@ -867,7 +959,7 @@
       "title": "Cheap POS App: From Rp0, Plus at Rp49k per Month",
       "description": "Transparent POS pricing: Free Rp0, Plus Rp49k, Pro Rp99k per month. No hidden per-feature fees — cheap for warung to restaurants.",
       "h1": "Cheap POS With No Hidden Fees",
-      "lede": "Start free, upgrade when ready. Every kasir.mu plan keeps selling without internet, with QRIS and the audit trail included — only capacity differs, never locked features.",
+      "lede": "Start free, upgrade when ready. Every kasir.mu plan keeps selling without internet with QRIS included; higher plans add capacity and advanced features such as analytics, Lua scripting, and full audit logging.",
       "tiersTitle": "Three price steps",
       "tiers": [
         "Free — Rp0 forever: one store, one register",
@@ -888,7 +980,7 @@
         },
         {
           "q": "Are there hidden per-feature or per-register fees?",
-          "a": "No. Pricing is per plan and transparent — core features like working without internet, QRIS, and the audit trail are in every plan."
+          "a": "No. Pricing is per plan and transparent — core features like working without internet and QRIS are in every plan; advanced features are named on the pricing page."
         },
         {
           "q": "Is there a yearly discount?",
@@ -896,7 +988,7 @@
         },
         {
           "q": "Will a cheaper plan take features away?",
-          "a": "No. Every plan carries the core — sales, QRIS, shifts, stock and the offline queue — and only capacity differs: stores, registers, warehouses, history and screens."
+          "a": "Every plan carries the core — sales, QRIS, shifts, stock and the offline queue. Higher plans add capacity (stores, registers, history and screens) and advanced features; warehouse workspaces come with Premium."
         },
         {
           "q": "How am I billed?",
@@ -922,7 +1014,7 @@
         "Tablet-optimized: responsive layout from desktop to portrait"
       ],
       "statusTitle": "Status today",
-      "status": "Windows is available now. Android 8.0+ and iOS are coming soon — download the Windows version to try the flow, or contact us for Android release news.",
+      "status": "Windows is available now. Android 8.0+ is coming soon — download the Windows version to try the flow, or contact us for Android release news.",
       "ctaDownload": "Download the Windows version",
       "ctaSupport": "Ask about Android",
       "faq": [
@@ -1022,7 +1114,7 @@
     "minimarket": {
       "label": "Minimarkets",
       "title": "POS App and Stock Control for Your Minimarket",
-      "tagline": "Warehouses, multi-terminal, and live stock visibility.",
+      "tagline": "Multi-terminal and live stock visibility for your minimarket — warehouse workspaces on Premium.",
       "tierAnchor": "pro",
       "ctaPrimary": "See the Pro plan",
       "features": [
@@ -1046,7 +1138,7 @@
       "benefits": [
         "No more stockouts or over-ordering — see what's moving.",
         "QRIS at the counter without extra hardware.",
-        "Cloud backup so your data is never lost."
+        "Paid-plan cloud sync keeps your branches in step."
       ],
       "day": [
         "Scan as you go. Barcodes clear a full basket in one pass, and every item sold comes off stock automatically.",
@@ -1089,8 +1181,8 @@
           "description": "Accept the QR payments your customers already use — no extra hardware."
         },
         {
-          "title": "Cloud backup",
-          "description": "Your sales history is backed up and safe, even if the device breaks."
+          "title": "Cloud sync on paid plans",
+          "description": "Paid plans sync sales history to the cloud, so your history also lives beyond one device."
         },
         {
           "title": "Free forever",
@@ -1100,7 +1192,7 @@
       "benefits": [
         "Simple enough for a warung — no training needed.",
         "Track what sells so you stock smarter.",
-        "Works offline: keep selling during an outage, sync when it ends."
+        "Works offline: keep selling during an outage; paid plans sync when it ends."
       ],
       "day": [
         "Open the shift with the cash that is already in the drawer. The opening float is optional — enter it, and the evening count reconciles itself.",

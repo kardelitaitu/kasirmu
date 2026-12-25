@@ -184,7 +184,7 @@ fn one_write_after_the_deadline_runs_exactly_one_sweep() {
     let _ = retainer.run_now();
 
     // Age a file past the 7-day window, then advance time past the interval.
-    let aged = backdated(&dir, "kasirmu.old", 8);
+    let aged = backdated(&dir, "kasirmu.2026-09-01-00", 8);
     Clock::advance_days(&secs, 10);
 
     let now = future_instant(Duration::from_millis(60));
@@ -253,7 +253,7 @@ fn retention_days_zero_disables_retention_entirely() {
     );
 
     // Belt and braces: even if something swept, 0 must delete nothing.
-    let old = backdated(&dir, "kasirmu.ancient", 3_650);
+    let old = backdated(&dir, "kasirmu.2016-01-01-00", 3_650);
     let guard = Retainer::with_interval(
         dir.clone(),
         "kasirmu",
@@ -289,10 +289,13 @@ fn retention_days_one_is_on_and_deletes_older_than_a_day() {
 
     // A file whose mtime is inside the one-day window is 12 hours old;
     // a file two days old is past it.
-    let twelve_hours = backdated(&dir, "kasirmu.hours", 0);
-    backdated(&dir, "kasirmu.hours2", 0);
+    let twelve_hours = backdated(&dir, "kasirmu.2026-10-01-00", 0);
+    backdated(&dir, "kasirmu.2026-10-01-01", 0);
     // Backdate both precisely: 12h and 48h before "now" (day 100).
-    for (name, hours) in [("kasirmu.hours", 12u64), ("kasirmu.hours2", 48)] {
+    for (name, hours) in [
+        ("kasirmu.2026-10-01-00", 12u64),
+        ("kasirmu.2026-10-01-01", 48),
+    ] {
         let path = dir.join(name);
         let when = SystemTime::UNIX_EPOCH + Duration::from_secs(100 * 86_400 - hours * 3_600);
         std::fs::File::options()
@@ -327,7 +330,7 @@ fn sweep_skips_files_with_a_different_prefix() {
     )
     .unwrap();
     let other = backdated(&dir, "other-app.log", 90);
-    let mine = backdated(&dir, "kasirmu.old", 90);
+    let mine = backdated(&dir, "kasirmu.2026-09-01-00", 90);
 
     let report = retainer.run_now();
     assert_eq!(report.removed, 1);
@@ -392,7 +395,7 @@ fn sweep_reports_files_it_could_not_remove() {
     )
     .unwrap();
 
-    let held = backdated(&dir, "kasirmu.locked", 90);
+    let held = backdated(&dir, "kasirmu.2026-09-01-00", 90);
     // Hold the file open for the duration of the sweep.
     let handle = std::fs::File::options()
         .read(true)
@@ -422,7 +425,7 @@ fn sweep_reports_files_it_could_not_remove() {
 #[test]
 fn an_unrepresentable_cutoff_declines_the_sweep() {
     let (_scratch, dir) = temp_dir("bad-clock");
-    let ancient = backdated(&dir, "kasirmu.old", 0);
+    let ancient = backdated(&dir, "kasirmu.2026-09-01-00", 0);
     // Find the platform's minimum representable SystemTime so that
     // `now().checked_sub(retention)` underflows on all platforms (Windows, Linux, etc.).
     let min_time = {
@@ -653,7 +656,7 @@ fn the_writer_forwards_lines_and_swallows_the_heartbeat() {
 
     // The heartbeat is what makes an idle process sweep: age a file past the
     // window, move the clock past the interval, then write only a heartbeat.
-    let aged = backdated(&dir, "kasirmu.aged", 8);
+    let aged = backdated(&dir, "kasirmu.2026-09-01-00", 8);
     Clock::advance_days(&secs, 10);
     await_interval(interval);
     let mut writer = RetainerWriter::new(std::io::sink(), Arc::clone(&retainer));
@@ -735,5 +738,187 @@ fn the_intervals_are_the_documented_ones() {
     assert!(
         RETENTION_HEARTBEAT <= RETENTION_SWEEP_INTERVAL,
         "the heartbeat must not be slower than the sweep it nudges"
+    );
+}
+
+// ── Sweep scope: only the appender's own files ──────────────────────
+//
+// The sweep used to delete by bare prefix, so prefix `kasirmu` also
+// deleted `kasirmu-backup.db`, and an empty prefix matched everything.
+// The appender's hourly naming is exactly `<prefix>.YYYY-MM-DD-HH`
+// (tracing-appender 0.2, Rotation::HOURLY, no suffix configured), so
+// that shape -- and regular files only -- is all the sweep may touch.
+
+#[test]
+fn sweep_keeps_a_same_prefix_file_that_is_not_a_log() {
+    let (_scratch, dir) = temp_dir("backup-db");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let backup = backdated(&dir, "kasirmu-backup.db", 90);
+    let plain = backdated(&dir, "kasirmu.log", 90);
+    let bad_date = backdated(&dir, "kasirmu.2026-13-40-99", 90);
+    let log = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 1, "only the real log file may be swept");
+    assert!(backup.exists(), "kasirmu-backup.db is not a log file");
+    assert!(plain.exists(), "kasirmu.log is not the hourly shape");
+    assert!(
+        bad_date.exists(),
+        "an impossible date is not the hourly shape"
+    );
+    assert!(!log.exists(), "a legitimate old log is still swept");
+}
+
+#[test]
+fn sweep_keeps_a_directory_with_a_log_shaped_name() {
+    let (_scratch, dir) = temp_dir("dir-entry");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let entry = dir.join("kasirmu.2026-09-01-00");
+    std::fs::create_dir(&entry).unwrap();
+    filetime::set_file_mtime(
+        &entry,
+        filetime::FileTime::from_unix_time((EPOCH_SECS - 90 * 86_400) as i64, 0),
+    )
+    .unwrap();
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 0);
+    assert!(
+        report.failed.is_empty(),
+        "a directory is skipped, not a failure: {:?}",
+        report.failed
+    );
+    assert!(entry.is_dir(), "the directory entry must survive");
+}
+
+#[test]
+fn sweep_keeps_a_recent_log_and_sweeps_an_old_one() {
+    let (_scratch, dir) = temp_dir("recent-kept");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let recent = backdated(&dir, "kasirmu.2026-10-01-00", 1);
+    let old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 1);
+    assert!(recent.exists(), "a log inside the window is kept");
+    assert!(!old.exists(), "a log past the window is swept");
+}
+
+// ── Sweep failures are reported, never discarded ────────────────────
+
+/// A directory that becomes unreadable after init (permissions changed,
+/// mount remounted read-only) must surface in the report. The sweep
+/// used to treat any `read_dir` error as "nothing to do", so a broken
+/// log directory was indistinguishable from an empty backlog -- and on
+/// the continuous path the whole report was discarded with `let _ =`.
+#[cfg(unix)]
+#[test]
+fn sweep_reports_a_directory_that_became_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, dir) = temp_dir("unreadable");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let _old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let report = retainer.run_now();
+    // Restore before asserting so the scratch guard can clean up.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(report.removed, 0);
+    assert_eq!(
+        report.failed.len(),
+        1,
+        "an unreadable log dir must be reported, not silent: {report:?}"
+    );
+    assert_eq!(report.failed[0].0, dir);
+    assert!(!report.failed[0].1.is_empty());
+}
+
+/// The continuous path reports the first failure, then rate-limits:
+/// further failures inside the window are counted, not printed, and
+/// the count is named in the next line that gets through. A clean
+/// sweep never reports.
+#[test]
+fn continuous_sweep_failures_report_once_then_rate_limit() {
+    let (_scratch, dir) = temp_dir("rate-limit");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let failed = SweepReport {
+        removed: 0,
+        failed: vec![(dir.clone(), "read_dir: permission denied".to_owned())],
+    };
+    let t0 = Instant::now();
+
+    assert!(
+        retainer
+            .continuous_report_line(&SweepReport::default(), t0)
+            .is_none(),
+        "a clean sweep must not report"
+    );
+    let first = retainer
+        .continuous_report_line(&failed, t0)
+        .expect("the first failure must report");
+    assert!(first.contains("failed 1 time(s)"), "{first}");
+    assert!(first.contains("read_dir: permission denied"), "{first}");
+
+    for offset in [Duration::from_secs(1), Duration::from_secs(60)] {
+        assert!(
+            retainer
+                .continuous_report_line(&failed, t0 + offset)
+                .is_none(),
+            "failures inside the window are suppressed, not printed per write"
+        );
+    }
+
+    let after = retainer
+        .continuous_report_line(&failed, t0 + CONTINUOUS_REPORT_INTERVAL)
+        .expect("a failure after the window must report again");
+    assert!(
+        after.contains("2 earlier failure report(s) suppressed"),
+        "{after}"
     );
 }

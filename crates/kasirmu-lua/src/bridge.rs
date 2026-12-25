@@ -87,6 +87,13 @@ impl LuaEventBridge {
     /// All callbacks registered by one plugin can be removed with a single
     /// [`remove_owner`](LuaEventBridge::remove_owner) call when the plugin is
     /// disabled, reloaded, or fails to load.
+    ///
+    /// Registering the exact same function (identical Lua closure object)
+    /// again for the same event and owner is an idempotent no-op returning
+    /// `Ok(())`: a named handler passed to `oz.on` twice must not
+    /// double-fire its side effects. Distinct closures for the same
+    /// event/owner, and the same function under a different owner or event,
+    /// are separate registrations and each fires.
     pub fn register_for(
         &mut self,
         owner: String,
@@ -94,6 +101,18 @@ impl LuaEventBridge {
         event: String,
         callback: Function,
     ) -> mlua::Result<()> {
+        // Dedupe before creating a registry key, so the duplicate path
+        // neither stores nor leaks one. `Function` equality is Lua
+        // `rawequal` identity, not body comparison.
+        if let Some(entries) = self.callbacks.get(&event) {
+            for entry in entries.iter().filter(|e| e.owner == owner) {
+                if let Ok(existing) = lua.registry_value::<Function>(&entry.key)
+                    && existing == callback
+                {
+                    return Ok(());
+                }
+            }
+        }
         let key = lua.create_registry_value(callback)?;
         self.callbacks
             .entry(event)

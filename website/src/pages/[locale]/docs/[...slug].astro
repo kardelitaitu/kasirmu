@@ -47,6 +47,7 @@ const entries = categoryOrder
   currentSlug={doc.id.slice(locale.length + 1)}
   headings={headings}
   searchDocs={searchDocs}
+  ogImage={`/og/docs/${locale}-${doc.id.slice(locale.length + 1)}.png`}
 >
   <Content />
 </DocsLayout>

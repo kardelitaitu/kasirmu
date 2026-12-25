@@ -15,6 +15,7 @@ const THEME_TOGGLE_SRC = readFileSync(
   join(__dirname, '../ThemeToggle.astro'),
   'utf-8'
 );
+const GLOBAL_CSS = readFileSync(join(__dirname, '../../styles/global.css'), 'utf-8');
 
 describe('ThemeToggle.astro', () => {
   describe('source structure', () => {
@@ -30,8 +31,16 @@ describe('ThemeToggle.astro', () => {
       expect(THEME_TOGGLE_SRC).toContain("=== 'light' ? 'dark' : 'light'");
     });
 
-    it('sets localStorage.oz_theme', () => {
-      expect(THEME_TOGGLE_SRC).toContain("localStorage.setItem('oz_theme'");
+    it('sets localStorage.kasirmu_theme (the key SiteHead reads first)', () => {
+      expect(THEME_TOGGLE_SRC).toContain("localStorage.setItem('kasirmu_theme'");
+      expect(THEME_TOGGLE_SRC).not.toContain("localStorage.setItem('oz_theme'");
+    });
+
+    it('sun icon is hidden only under the dark theme, never unscoped', () => {
+      expect(GLOBAL_CSS).toMatch(
+        /:root\[data-theme="dark"\] \.theme-toggle \.icon-sun \{[^}]*opacity: 0/,
+      );
+      expect(GLOBAL_CSS).not.toMatch(/(^|\n)\.theme-toggle \.icon-sun \{[^}]*opacity: 0/);
     });
 
     it('modifies dataset.theme on document element', () => {
@@ -83,13 +92,13 @@ describe('ThemeToggle.astro', () => {
     it('saves to localStorage', () => {
       document.documentElement.dataset.theme = 'dark';
       const theme = document.documentElement.dataset.theme;
-      localStorage.setItem('oz_theme', theme);
-      expect(localStorage.getItem('oz_theme')).toBe('dark');
+      localStorage.setItem('kasirmu_theme', theme);
+      expect(localStorage.getItem('kasirmu_theme')).toBe('dark');
     });
 
     it('reads saved theme from localStorage', () => {
-      localStorage.setItem('oz_theme', 'dark');
-      const saved = localStorage.getItem('oz_theme');
+      localStorage.setItem('kasirmu_theme', 'dark');
+      const saved = localStorage.getItem('kasirmu_theme');
       expect(saved).toBe('dark');
     });
 

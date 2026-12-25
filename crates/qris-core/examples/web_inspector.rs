@@ -698,6 +698,7 @@ impl ParsedResponse {
         let mcc_desc = mcc_description(&payload.merchant_category_code).map(ToString::to_string);
 
         let tip_desc = payload.tip.as_ref().map(|t| match t {
+            qris_core::Tip::Prompted => "Prompted (customer enters the amount)".to_string(),
             qris_core::Tip::Fixed { amount } => format!("Fixed fee: Rp {amount}"),
             qris_core::Tip::Percentage { percent } => format!("Percentage fee: {percent}%"),
         });

@@ -15,20 +15,23 @@ fn log_dir_unusable_source() {
 }
 
 #[test]
-fn invalid_level_display() {
-    let err = LoggingError::InvalidLevel("TRACE".into());
-    assert_eq!(err.to_string(), "invalid log level: TRACE");
+fn invalid_retention_days_display() {
+    let err = LoggingError::InvalidRetentionDays(999_999);
+    assert_eq!(
+        err.to_string(),
+        "invalid retention_days 999999: must be 0 (off) or 1..=3650"
+    );
 }
 
 #[test]
 fn debug_output() {
-    let err = LoggingError::InvalidLevel("test".into());
+    let err = LoggingError::InitFailed("test".into());
     assert!(!format!("{err:?}").is_empty());
 }
 
 #[test]
 fn implements_std_error() {
-    let err = LoggingError::InvalidLevel("test".into());
+    let err = LoggingError::InitFailed("test".into());
     let _: &dyn std::error::Error = &err;
 }
 
@@ -47,7 +50,7 @@ fn is_send_sync() {
 
 #[test]
 fn variants_are_distinct() {
-    let a = format!("{:?}", LoggingError::InvalidLevel("x".into()));
+    let a = format!("{:?}", LoggingError::InvalidRetentionDays(9_999));
     let b = format!(
         "{:?}",
         LoggingError::LogDirUnusable(std::io::Error::other("x"))

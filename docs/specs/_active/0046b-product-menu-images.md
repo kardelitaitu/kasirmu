@@ -1,4 +1,4 @@
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 3 minor) · MAJOR (FALSE-PRESENT-TENSE, and it is a deployment value an operator would copy): the evidence table said the cloud byte store runs with `OZ_DB_PATH=/data/oz-pos.db`. The shipped default is `/data/kasir.db` — `ops/docker/Dockerfile.server:220` sets exactly that — so the row named a database file that does not exist on the deployment it describes. Corrected, with the source path recorded. · MINOR: three more pre-rename coordinates in the same file — `apps/desktop-client/tauri.conf.json` and `apps/tablet-client/tauri.conf.json` (now `apps/desktop-tauri/` and `apps/mobile-tauri/`), `docs/plans/northflank-p1-p7-plan.md` (now under `docs/plans/_active/`), and the resolved-route note's `desktop-client/src/commands/` (now `apps/desktop-tauri/src/commands/`). · VERIFIED AND LEFT ALONE: the substantive implementation record — `products.image_hash` + `product_images`, the `products_set_image`/`products_clear_image` commands, the admin-key-gated `PUT/GET /api/v1/images` on the Northflank volume, and the CSP `img-src asset:` pre-arming — all still describe the shipped pipeline; the page's own status line (implemented 2026-09-01) is accurate. · NOT re-measured: the live image round-trip and the GC sweep behaviour.
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major, 3 minor) · MAJOR (FALSE-PRESENT-TENSE, and it is a deployment value an operator would copy): the evidence table said the cloud byte store runs with `OZ_DB_PATH=/data/kasir.db`. The shipped default is `/data/kasir.db` — `ops/docker/Dockerfile.server:220` sets exactly that — so the row named a database file that does not exist on the deployment it describes. Corrected, with the source path recorded. · MINOR: three more pre-rename coordinates in the same file — `apps/desktop-client/tauri.conf.json` and `apps/tablet-client/tauri.conf.json` (now `apps/desktop-tauri/` and `apps/mobile-tauri/`), `docs/plans/northflank-p1-p7-plan.md` (now under `docs/plans/_active/`), and the resolved-route note's `desktop-client/src/commands/` (now `apps/desktop-tauri/src/commands/`). · VERIFIED AND LEFT ALONE: the substantive implementation record — `products.image_hash` + `product_images`, the `products_set_image`/`products_clear_image` commands, the admin-key-gated `PUT/GET /api/v1/images` on the Northflank volume, and the CSP `img-src asset:` pre-arming — all still describe the shipped pipeline; the page's own status line (implemented 2026-09-01) is accurate. · NOT re-measured: the live image round-trip and the GC sweep behaviour.
 
 Superseded 2026-09-29 stamp preserved below as plain quoted text (delimiters stripped so it cannot nest):
 
@@ -6,7 +6,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · F
 # Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)
 <!-- Superseded audit marker (2026-09-09 · DSH, body kept verbatim) · retained · status: ACCURATE AFTER REPAIR (1 finding) · §2 is titled "Ground truth in the codebase today", so its rows assert present tense and are repaired rather than annotated — this is not an intended-future-state claim. Fixed row: the prod-topology row cited `.github/workflows/deploy.yml` as evidence of how `oz-cloud` reaches production; that file has been inert `deploy.yml.bak` since `23c963303` (2026-09-02, a rename of the whole set, `name: Deploy Backend (Northflank)` at `deploy.yml.bak:46`), and the live trigger is `dev-ci.yml#northflank-deploy` — verified in the workflow itself at `.github/workflows/dev-ci.yml:653` (job), `:671` (`if:`), `:675` (`NF_SERVICE_ID` default `oz-pos-cloud`) and `:697` (POST .../services/$NF_SERVICE_ID/build). The rest of that row's evidence was re-checked against the source, not the doc: `ops/docker/Dockerfile.unified:179-215` does show the single `/data` volume (`VOLUME ["/data"]` at :202, `OZ_DB_PATH=/data/kasir.db` at :204), the three binaries copied in (:190-192) and `CMD ["supervisord", ...]` (:215), and `apps/unified/supervisord.conf` is tracked · NOTE for a reader of this spec: `northflank-deploy` fires on `workflow_dispatch` only in practice — `dev-ci.yml` has no push trigger, so "deployed by CI" means a human pressed Run workflow · LEFT ALONE: every other §2 row (they name files that exist and were not re-derived in this pass) and all forward-looking design sections, which are proposals, not CI claims. -->
 
-**Status:** implemented (2026-09-01) · **Created:** 2026-08-31 · **Scope:** desktop-client, tablet-client, ui/, oz-core, oz-api
+**Status:** implemented (2026-09-01) · **Created:** 2026-08-31 · **Scope:** desktop-tauri, mobile-tauri, ui/, kasirmu-core, kasirmu-api
 **Related:** 0048 (workspace model), sync-conflict-dead-letter-recovery (0045), subscription tiers (staff/licensing untouched)
 
 ---
@@ -40,7 +40,7 @@ author; tablets render).
 | Cloud product routes exist for sync (`list_products`, `create_product`, …) | `crates/kasirmu-api/src/routes/products.rs` |
 | Cloud byte store = Northflank volume (`VOLUME ["/data"]`, `OZ_DB_PATH=/data/kasir.db`) | `ops/docker/Dockerfile.server`, `docs/plans/_done/done-plan-northflank-p1-p7.md` |
 | Products do **not** ride the offline queue (only sales/receipts do) — the catalog reaches tablets via **REST snapshots** (`list_products`); authoring is REST writes | `crates/kasirmu-core/src/db/offline.rs` (queue carries `sale.*` actions; `product.update` appears in tests only), `crates/kasirmu-api/src/routes/products.rs` |
-| Prod service `oz-cloud` = one combined container: **supervisord {caddy, license/PocketBase, sync/oz-api}** on the single `/data` volume; Caddy terminates auto-TLS with HTTP/2+3 | `ops/docker/Dockerfile.unified:179-215`, `apps/unified/supervisord.conf`; what deploys it is `dev-ci.yml#northflank-deploy` (`.github/workflows/dev-ci.yml:653`, service id defaults to `oz-pos-cloud` at `:675`, build POST at `:697`) — this row cited `.github/workflows/deploy.yml` until 09-09-26, and that workflow is inert (`deploy.yml.bak`, renamed by `23c963303` on 2026-09-02), so it proved nothing about what runs |
+| Prod service `cloud` = one combined container: **supervisord {caddy, license/PocketBase, sync/kasirmu-api}** on the single `/data` volume; Caddy terminates auto-TLS with HTTP/2+3 | `ops/docker/Dockerfile.unified:179-215`, `apps/unified/supervisord.conf`; what deploys it is `dev-ci.yml#northflank-deploy` (`.github/workflows/dev-ci.yml:653`, service id defaults to `oz-pos-cloud` at `:675`, build POST at `:697`) — this row cited `.github/workflows/deploy.yml` until 09-09-26, and that workflow is inert (`deploy.yml.bak`, renamed by `23c963303` on 2026-09-02), so it proved nothing about what runs |
 | Migrations are a versioned `Migration` list applied into `schema_migrations` (incremental, idempotent); the PG schema is regenerated by script | `platform/core/src/database/migrations.rs:44-56`, `crates/kasirmu-core/src/migrations.rs:33-41`, `scripts/db/generate-pg-migration.py` |
 
 ## 3. Architecture (the three rules, made concrete)
@@ -165,12 +165,12 @@ mandates against it):
   content-addressed files — the 0045 dead-letter path stays untouched).
 - **Byte store: the Northflank persistent volume** (decided — not R2, not PG
   `bytea`). Image files live beside the DB at `OZ_IMAGE_DIR` (default
-  `/data/images` in prod, `./data/images` in dev; oz-api `create_dir_all`s it on startup — no entrypoint change). Capacity math: ~20 KB per image (512 px q40) ⇒ the 6 GB volume is the
+  `/data/images` in prod, `./data/images` in dev; kasirmu-api `create_dir_all`s it on startup — no entrypoint change). Capacity math: ~20 KB per image (512 px q40) ⇒ the 6 GB volume is the
   ~300k-image *ceiling*, but the DB + pb_data share it — the practical cap
   is the 4 GB soft alert ⇒ **≈ 200k images** (a 5k-product catalog with
   full 5-image sets ≈ 500 MB, so ~40 such tenants fit under the alert).
   P4 ships the bytes-used metric (per §3.7 image_refs SUM).
-- oz-api serves the bytes itself — **no new component**:
+- kasirmu-api serves the bytes itself — **no new component**:
   - `PUT /api/v1/images` — the upload primitive (the batch lane in §3.6
     composes the same server-side logic; final-review fix: the gate is the
     *actual* catalog tier — bare JWT, matching `create_product` — NOT
@@ -291,8 +291,8 @@ queue issue no POSTs. The real burst is post-update: a menu refresh making
 jitter-spread window ≈ **17 GETs/s for a few minutes** of immutable
 static-file serving — well inside axum + Caddy headroom, with the per-device
 phase seeding flattening the spike. Constants
-are env-tunable per repo convention: `OZ_IMG_PUSH_JITTER_SECS`,
-`OZ_IMG_PULL_JITTER_SECS` (both `60..300`), `OZ_IMG_PUSH_BATCH` (16),
+are env-tunable per repo convention: `OZ_IMG_PUSH_JITTER_MIN/MAX`,
+`OZ_IMG_PULL_JITTER_MIN/MAX` (both `60..300`), `OZ_IMG_PUSH_BATCH` (16),
 `OZ_IMG_PULL_CYCLE_CAP` (40).
 
 
@@ -301,7 +301,7 @@ are env-tunable per repo convention: `OZ_IMG_PUSH_JITTER_SECS`,
 "State of the art" here means: the strongest mechanism at each layer,
 sized to this fleet (single-region, <= hundreds of devices, <= ~50k images
 per tenant) — not maximal machinery. Verified topology first: devices hit
-Caddy (HTTP/2/3, auto-TLS) -> the supervisord `sync` program = oz-api ->
+Caddy (HTTP/2/3, auto-TLS) -> the supervisord `sync` program = kasirmu-api ->
 the `/data` volume. Every mechanism below is chosen against that reality.
 
 1. **Immutable content-addressing everywhere.** The sha-256 of the
@@ -350,7 +350,7 @@ the `/data` volume. Every mechanism below is chosen against that reality.
 |---|---|---|
 | **P1 — storage spine** | `products.image_hash` + `product_images` table (sqlite+pg migrations, models, repository), `products_set_image` / `products_clear_image` commands with sniff/limits/transcode/hash/atomic-write/txn + promotion + menu-invariant logic, unit tests (malformed magic, oversized, slot bounds, promotion, menu-clear refusal, dedupe) | `oz-core` (migrations, db/products), `desktop-client/src/commands`, tauri.conf `assetProtocol` |
 | **P2 — UI** | retail POS **view-mode toggle** (text table stays default — existing `retail-product-table`; new grid mode = react-window v2 `Grid` rendering slot 1 via `convertFileSrc`; per-user `retail_view_mode` pref, same pattern as `useRetailColumnPrefs`) + `useHttpsScheme: true` desktop config + miss→initial-tile fallback; editor flows: assign-at-apply for menu (1 required) and product (primary + ≤4 alternatives with reorder); alternatives strip lazy-mounted; a11y (alt from product name, aria-busy) | `ui/src/features/retail`, `restaurant`, shared `ProductThumb` |
-| **P3 — cloud sync** | `PUT/GET /api/v1/images` on the Northflank volume (`OZ_IMAGE_DIR`, admin-key gate, hash re-verification), `images` array in the catalog snapshot payload (list_products), image_refs content spine + missing_hashes nudge, migration files for both engines (sqlite incremental + PG regenerate via scripts/db/generate-pg-migration.py), push/pull scheduler lanes with batching + jitter (§3.6), pack endpoint for cold start, cloud GC via image_refs refcount=0 + grace sweep, tablet download manager (primary-first, LRU), sync tests | `oz-api`, `ops/docker/Dockerfile.unified` volume note, tablet-client Rust |
+| **P3 — cloud sync** | `PUT/GET /api/v1/images` on the Northflank volume (`OZ_IMAGE_DIR`, admin-key gate, hash re-verification), `images` array in the catalog snapshot payload (list_products), image_refs content spine + missing_hashes nudge, migration files for both engines (sqlite incremental + PG regenerate via scripts/db/generate-pg-migration.py), push/pull scheduler lanes with batching + jitter (§3.6), pack endpoint for cold start, cloud GC via image_refs refcount=0 + grace sweep, tablet download manager (primary-first, LRU), sync tests | `kasirmu-api`, `ops/docker/Dockerfile.unified` volume note, tablet-client Rust |
 | **P4 — hygiene** | startup GC sweep (reverse-index + grace), metrics (bytes dir, hit/miss latency, 4 GB soft alert), e2e, docs (`docs/guides`), i18n strings for the editor UI (en+id FTL) | `desktop-client`, `ui`, docs |
 
 **Est. budget:** P1–P2 make a fully local (single-device) feature — shippable
@@ -362,7 +362,7 @@ slice. P3 unlocks tablets. P4 is polish.
    variant** — decided 2026-08-31; 2x-DPR headroom on tablet tiles, q40
    keeps bytes at 10–25 KB so storage/sync surface stays tiny.
 2. ~~R2 vs PG bytea~~ **RESOLVED: Northflank persistent volume** — decided
-   2026-08-31; bytes at `/data/images` via `OZ_IMAGE_DIR`, oz-api serves
+   2026-08-31; bytes at `/data/images` via `OZ_IMAGE_DIR`, kasirmu-api serves
    them itself, no new component.
 3. ~~Bulk import vs upload-at-assignment~~ **RESOLVED: upload happens when
    the image is applied** — decided 2026-08-31; the editor's apply action
@@ -378,11 +378,11 @@ slice. P3 unlocks tablets. P4 is polish.
    the zero-image, zero-decode baseline; merchants who upload images choose
    the virtualized image grid. Per-user pref `retail_view_mode`, same
    persistence as `useRetailColumnPrefs`. Grid tiles render slot 1 only.
-6. **RESOLVED: ingest lives in the desktop app, not oz-media** — decided
+6. **RESOLVED: ingest lives in the desktop app, not kasirmu-media** — decided
    2026-09-01; the `products_set_image` pipeline (sniff → limits → transcode
    → hash → atomic-write) is a standalone module in
    `apps/desktop-tauri/src/commands/` with `image` + `webp` as direct deps —
-   spec §3.3 verbatim. `oz-media` (declared in all three app manifests but
+   spec §3.3 verbatim. `kasirmu-media` (declared in all three app manifests but
    imported nowhere, storage stubs, variants without bytes) stays untouched
    for v1; its `media_assets`/object-storage roadmap is a separate future
    system and content-addressed hashes do not need it. Cloud/tablet never
@@ -404,7 +404,7 @@ slice. P3 unlocks tablets. P4 is polish.
   backup cadence (Northflank volume snapshots) alongside the DB backup;
   bytes are re-uploadable from the desktop authoring device as a last resort
   (hashes in the DB prove exactly which files are missing).
-- **The 6 GB volume is shared** (oz-pos.db + pb_data + images/) — image growth can starve the DB's WAL headroom; the 4 GB soft alert exists for exactly this, and the volume backup cadence covers all three at once.
+- **The 6 GB volume is shared** (kasir.db + pb_data + images/) — image growth can starve the DB's WAL headroom; the 4 GB soft alert exists for exactly this, and the volume backup cadence covers all three at once.
 - **Slot-1 mirror drift** (products.image_hash vs product_images slot 1) —
   both writes live in the same transaction, and P1 ships a consistency
   assertion test; the mirror is a read cache, `product_images` is truth.

@@ -27,7 +27,7 @@ use crate::state::AppState;
 /// `process_refund_scoped` lines only, registered in `app_builder.rs` on both
 /// shells: tablet `apps/mobile-tauri/src/app_builder.rs:270`,
 /// desktop `apps/desktop-tauri/src/app_builder.rs:336`), and nothing sends this struct a payload at all
-/// (`grep -rn process_refund ui/src/api` returns one hit, `sales.ts:657`, and
+/// (`grep -rn process_refund ui/src/api` returns one hit, `ui/src/api/sales.ts:902`, and
 /// it invokes the scoped command; the unscoped name exists only as a dev-mock
 /// handler and in `dev-mock-envelope-shapes.test.ts:63`, whose own comment
 /// says it has no caller). So what was removed is a latent trap exactly one
@@ -41,7 +41,7 @@ use crate::state::AppState;
 /// `dev-mock-envelope-shapes.test.ts`, whose own comment already said it has no caller.
 ///
 /// The direction is not a coin flip either: the bridge is the type that agrees
-/// with the front-end, since `ui/src/api/sales.ts:606-613` declares
+/// with the front-end, since `ui/src/api/sales.ts:852-858` declares
 /// `ProcessRefundArgs` as `{ saleId, reason, note?, userId, lines }` over
 /// camelCase line items. Re-exporting cannot break a working refund path —
 /// there is no path to this struct — and if one is ever registered, the keys

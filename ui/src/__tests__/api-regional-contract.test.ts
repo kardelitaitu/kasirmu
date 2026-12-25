@@ -85,7 +85,6 @@ describe('regional.ts API contract', () => {
       default_locale: 'id-ID',
       timezone: 'Asia/Jakarta',
       tax_regime: 'PB1',
-      statutory_rounding: 'half_up',
       enabled_payment_rails: ['cash', 'card', 'qris'],
     };
     mockInvoke.mockResolvedValue(profile);
@@ -96,7 +95,7 @@ describe('regional.ts API contract', () => {
     });
     expect(result.location_id).toBe('loc-1');
     expect(result.country_code).toBe('ID');
-    expect(result.statutory_rounding).toBe('half_up');
+    expect(result).not.toHaveProperty('statutory_rounding');
     expect(result.enabled_payment_rails).toEqual(['cash', 'card', 'qris']);
   });
 });

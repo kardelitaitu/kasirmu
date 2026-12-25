@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { labelMap } from '../../i18n';
+import { slimAccountPricing } from '../AccountView';
+import { pricingFor } from '../../content/pricing';
+
+const ACCOUNT_PRICING = slimAccountPricing(pricingFor('en'), pricingFor('id'));
 
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,6 +34,13 @@ const paddle = vi.hoisted(() => ({
 }));
 vi.mock('../midtrans', () => midtrans);
 vi.mock('../paddle', () => paddle);
+vi.mock('../../lib/checkout-config', () => paddle);
+vi.mock('../../lib/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/session')>()),
+  clearSession: paddle.clearSession,
+  getSessionEmail: paddle.getSessionEmail,
+}));
+
 
 function stubMe(subscription?: Record<string, unknown>): void {
   // A plain object (not an undici Response) so res.json() resolves on a
@@ -54,15 +65,30 @@ async function renderAccount(locale: string) {
   document.body.appendChild(container);
   const root = createRoot(container);
   const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
+  // Warm the lazy() below-fold section chunks so Suspense resolves within
+  // the settle window regardless of test order.
+  await Promise.all([
+    import('../account/AccountDevices'),
+    import('../account/AccountBilling'),
+    import('../account/AccountPassword'),
+    import('../account/AccountSignInMethods'),
+    import('../account/AccountRegion'),
+    import('../account/AccountLicense'),
+    import('../account/AccountQuickActions'),
+    import('../account/AccountSubscription'),
+  ]);
   // Synchronous act for the mount, then a SEPARATE async act spanning a
   // macrotask settle — the same shape React Testing Library uses (render,
   // then waitFor). An async act that contains the render itself lets the
   // /me fetch's microtask updates escape and trips React's "not wrapped in
   // act" warning.
   act(() => {
-    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} />);
+    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
   });
   await act(async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    // Below-fold sections are lazy() chunks now; give Suspense a second
+    // macrotask to resolve them before assertions read the DOM.
     await new Promise((r) => setTimeout(r, 50));
   });
   return { container, root };
@@ -97,8 +123,8 @@ describe('AccountView bundle upgrade', () => {
       assertText(container, 'Restaurant Starter bundle');
       expect(container.querySelector('[data-testid="account-bundle-upgrade"]')).not.toBeNull();
       // Yearly bundle price from the en pricing content.
-      expect(container.textContent).toContain('$74.99');
-      expect(container.textContent).toContain('10% off à la carte');
+      expect(container.textContent).toContain('$79.90');
+      expect(container.textContent).toContain('POS + Kitchen Display bundle');
 
       const button = container.querySelector('[data-testid="account-bundle-upgrade"] button');
       expect(button).not.toBeNull();
@@ -124,8 +150,10 @@ describe('AccountView bundle upgrade', () => {
     stubMe({ tierKey: 'plus', status: 'active' });
     const { container, root } = await renderAccount('id');
     try {
+      // Money follows provider (IDR), label/period stay in page locale.
       assertText(container, 'Paket Restaurant Starter');
       assertText(container, 'Rp 750.000');
+      assertText(container, '/tahun');
 
       const button = container.querySelector('[data-testid="account-bundle-upgrade"] button');
       expect(button).not.toBeNull();
@@ -189,17 +217,35 @@ describe('AccountView bundle upgrade', () => {
     // Regression: the bundle upgrade card's pricing source must follow the
     // payment provider region (id → Midtrans → IDR prices), not the URL
     // locale (en → USD). The bundle card for Plus users on /en/account with
-    // region=id must show 'Rp 750.000', not '$74.99'.
+    // region=id must show 'Rp 750.000', not '$79.90'.
     localStorage.setItem('oz_region', 'id');
     stubMe({ tierKey: 'plus', status: 'active' });
     const { container, root } = await renderAccount('en');
     try {
-      assertText(container, 'Paket Restaurant Starter');
+      // Money follows provider (IDR), label/period stay in page locale.
+      assertText(container, 'Restaurant Starter bundle');
       assertText(container, 'Rp 750.000');
-      assertNoText(container, '$74.99');
+      assertText(container, '/year');
+      assertNoText(container, '$79.90');
     } finally {
       act(() => root.unmount());
       container.remove();
     }
   });
+});
+
+describe('AccountView bundle upgrade edge states', () => {
+  it.each(['expired', 'grace_period', 'paused', 'revoked', 'future_status'])(
+    'hides the upgrade card for a Plus subscription in %s state',
+    async (status) => {
+      stubMe({ tierKey: 'plus', status, startsAt: '2026-01-01', expiresAt: '2027-01-01', graceUntil: '2027-01-15' });
+      const { container, root } = await renderAccount('en');
+      try {
+        expect(container.querySelector('[data-testid="account-bundle-upgrade"]')).toBeNull();
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+      }
+    },
+  );
 });

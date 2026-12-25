@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "kasir.mu foundation crate: Money, Currency, Sku, Cart, and shared contracts, errors, enums."
+description = "kasir.mu foundation crate: Money, Currency, Sku, Cart, topology validation, and shared contracts, errors, enums."
 
 # Inherits [workspace.lints] from the root Cargo.toml (missing_docs = warn).
 [lints]
@@ -31,9 +31,14 @@ tracing = { workspace = true }
 # five crates, with a silently empty `created_at` as the failure mode) and keeps this revisitable.
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+# 2026-12-25 (core-ceiling policy E, topology extraction): `topology::validate_semantic_json`
+# validates the topology graph as `serde_json::Value` nodes/wires against the vendored
+# `topologySemantics.json` contract, so the validator cannot move here without the JSON
+# value type it is written over. A pure data-format crate, not a driver: foundation stays
+# free of the database dependency the tier rule actually forbids (`rusqlite`).
+serde_json = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde_json = { workspace = true }

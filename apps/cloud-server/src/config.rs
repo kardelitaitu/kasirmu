@@ -70,6 +70,13 @@ pub struct CloudServerConfig {
     /// rejected with `403 plan_required`.
     pub enforce_plans: bool,
 
+    /// G3.5 min-version floor (`OZ_SYNC_MIN_APP_VERSION`, e.g. `0.1.0`):
+    /// sync requests whose `x-kasirmu-app-version` is below this (or
+    /// missing/unparseable) get HTTP 426 `upgrade_required`. `None`
+    /// (unset/blank, the default) is permissive — no floor. Blocks sync
+    /// only; local selling never depends on this server.
+    pub sync_min_app_version: Option<String>,
+
     /// When `true` (`OZ_PRODUCTION=1`), startup fails unless `OZ_API_SECRET`
     /// and `OZ_ADMIN_KEY` are both set — no dev-secret JWT fallback and no
     /// open token mint in production. Also implies [`CloudServerConfig::require_tls`].
@@ -223,6 +230,7 @@ impl CloudServerConfig {
         };
 
         let enforce_plans = env_bool_via(&lookup, "OZ_ENFORCE_PLANS");
+        let sync_min_app_version = parse_sync_min_app_version(lookup("OZ_SYNC_MIN_APP_VERSION"))?;
         let production = env_bool_via(&lookup, "OZ_PRODUCTION");
 
         // An empty string must not enable key gating: `docker compose`
@@ -290,6 +298,7 @@ impl CloudServerConfig {
             port,
             admin_key,
             enforce_plans,
+            sync_min_app_version,
             log_format,
             redirect_only,
             sync_redirect_url,
@@ -331,6 +340,22 @@ impl CloudServerConfig {
 ///
 /// Returns `true` for `"1"`, `"true"` (case-insensitive), or `"on"`
 /// (case-insensitive). Everything else (including unset) returns `false`.
+/// Parse `OZ_SYNC_MIN_APP_VERSION`: blank/unset is permissive (`None`);
+/// a set value must be a dotted numeric version or startup fails —
+/// a typo'd floor that silently permitted everything (or blocked
+/// everyone) would be worse than refusing to boot.
+fn parse_sync_min_app_version(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(v) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if crate::sync_api::parse_app_version(&v).is_none() {
+        return Err(format!(
+            "OZ_SYNC_MIN_APP_VERSION must be a dotted numeric version like 0.1.0, got {v:?}"
+        ));
+    }
+    Ok(Some(v))
+}
+
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
     lookup(name)
         .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))

@@ -8,6 +8,15 @@
 # nothing.)
 set -e
 
+# Non-login shells (SSH, GUI git clients) miss Homebrew on macOS, so the
+# Python probe below aborted commits with "no Python >= 3.12" on a machine
+# that has it (measured 2026-12-25, three lanes). Prepend the standard
+# install dirs when they exist -- same precedent as scripts/dev/doctor.sh.
+for _d in /opt/homebrew/bin /usr/local/bin; do
+    [ -d "$_d" ] && PATH="$_d:$PATH"
+done
+export PATH
+
 # Locate Python portably, preferring a MODERN one. The gates need >= 3.10
 # syntax (PEP 604 unions in annotations) and most of them >= 3.12 outright
 # (AGENTS.md section 5), but a bare `python3` is 3.9 on the current macOS dev
@@ -20,15 +29,16 @@ PYTHON=""
 # Newest first: the versioned spellings only exist where they were installed
 # (Homebrew on macOS, pyenv, CI images), and the unversioned names stay as the
 # portable fallback. First one on PATH wins.
-for candidate in python3.13 python3.12 python3.11 python3.10 python3 python; do
-    if command -v "$candidate" >/dev/null 2>&1; then
+for candidate in python3.13 python3.12 python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1 \
+        && "$candidate" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
         PYTHON="$candidate"
         break
     fi
 done
 
 if [ -z "$PYTHON" ]; then
-    echo "error: python3/python not found — install Python or add it to PATH. Aborting commit." >&2
+    echo "error: no Python >= 3.12 found (gate scripts require it; a 3.10/3.11 fallback crashes them misleadingly) — install Python 3.12+ or add it to PATH. Aborting commit." >&2
     exit 1
 fi
 
@@ -217,14 +227,23 @@ fi
 # the section COUNT, so a new section costs three coordinated edits. The trigger
 # below is the same shape as the PG one above, and the count stays at eight.
 if [ -f scripts/dev/generate-records-index.mjs ]; then
-    STAGED_RECORDS_TRIGGER=$(git diff --cached --name-only --diff-filter=ACM -- \
+    STAGED_RECORDS_TRIGGER=$(git diff --cached --name-only --diff-filter=ACMRD -- \
         'docs/decisions/*.md' 'docs/records/**/*.md' \
         'scripts/dev/generate-records-index.mjs' 'docs/records/README.md' || true)
     if [ -n "$STAGED_RECORDS_TRIGGER" ]; then
-        if ! node scripts/dev/generate-records-index.mjs --check >/dev/null 2>&1; then
-            echo "error: records index drift — regenerate with 'node scripts/dev/generate-records-index.mjs' and re-stage docs/records/README.md"
+        # Grade the COMMIT, not the working tree (same staged-tree
+        # materialization as the docs-index trigger below; audit F12):
+        # a working-tree --check fails or passes on another lane's dirty
+        # record. KASIRMU_RECORDS_ROOT points the generator at the temp tree.
+        RECORDS_INDEX_TMP=$(mktemp -d)
+        git ls-files -z -- docs/decisions docs/records docs/observability docs/audits audit scripts/dev/generate-records-index.mjs \
+            | git checkout-index -z --stdin --prefix="$RECORDS_INDEX_TMP/"
+        if ! KASIRMU_RECORDS_ROOT="$RECORDS_INDEX_TMP" node "$RECORDS_INDEX_TMP/scripts/dev/generate-records-index.mjs" --check >/dev/null 2>&1; then
+            rm -rf "$RECORDS_INDEX_TMP"
+            echo "error: records index drift — regenerate with 'node scripts/dev/generate-records-index.mjs' and include docs/records/README.md in the commit" >&2
             exit 1
         fi
+        rm -rf "$RECORDS_INDEX_TMP"
     fi
 fi
 
@@ -265,6 +284,22 @@ if [ -f scripts/dev/generate-docs-index.mjs ]; then
         rm -rf "$DOCS_INDEX_TMP"
     fi
 fi
+
+# Journal rotation warning (same fold): part 9 reached ~14,800 lines
+# against the 2,000-line E4 cap because nothing signalled rotation while
+# every lane appended to it; it was frozen 2026-12-25 and part 10 opened.
+# check-docs-budget.py hard-fails a non-allowlisted part over the cap in
+# check.sh/CI, but that is after the fact -- this warns at commit time
+# from 1,900 lines so the next rotation is planned, not discovered.
+# Warning only, never a refusal: appends mid-flight must not be blocked.
+STAGED_JOURNAL_PARTS=$(git diff --cached --name-only --diff-filter=ACM -- \
+    'docs/records/journal/JOURNAL-part-*.md' || true)
+for journal_part in $STAGED_JOURNAL_PARTS; do
+    journal_lines=$(wc -l < "$journal_part" | tr -d ' ')
+    if [ "$journal_lines" -ge 1900 ]; then
+        echo "warning: $journal_part is $journal_lines lines (E4 cap 2000) — rotate to the next JOURNAL part and update docs/records/journal/JOURNAL.md" >&2
+    fi
+done
 
 # ── Go gate: apps/license-server ──────────────────────────────────────
 # gofmt (auto-fix + re-stage) and

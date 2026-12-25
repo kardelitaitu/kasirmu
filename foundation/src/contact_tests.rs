@@ -224,3 +224,27 @@ fn phone_error_implements_std_error() {
     let err = Phone::new("").unwrap_err();
     let _: &dyn std::error::Error = &err;
 }
+
+// ── Coverage-floor repair (2026-12-25): local-part dot edges ──
+
+#[test]
+fn email_rejects_local_part_leading_or_trailing_dot() {
+    // The domain dot edges were already refused; the local part's were
+    // not exercised. `.alice@` and `alice.@` are not deliverable
+    // addresses and must fail with the local-part message, not pass as
+    // merely unusual.
+    for address in [".alice@example.com", "alice.@example.com"] {
+        let err = Email::new(address).unwrap_err();
+        assert_eq!(err.field, "email", "{address}");
+        assert!(
+            err.message
+                .contains("local part must not start or end with a '.'"),
+            "{address}: got {}",
+            err.message
+        );
+    }
+
+    // An interior dot is the ordinary first.last form and stays valid.
+    let ok = Email::new("alice.smith@example.com").unwrap();
+    assert_eq!(ok.as_str(), "alice.smith@example.com");
+}

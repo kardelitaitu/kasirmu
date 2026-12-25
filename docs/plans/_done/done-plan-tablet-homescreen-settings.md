@@ -43,7 +43,7 @@ Rendered at hash `""`, logged in, 1920x1200:
   which is the designed behaviour.
 - **No licence notice** — `subscriptionState` is open, so the notice at
   `WorkspaceHome.tsx:768` correctly stays hidden.
-- Greeting renders ("Hola, Adikara Dwi Atmaja").
+- Greeting renders ("Hola, <merchant name>").
 - `.workspace-home-header` is **empty** in the loaded state.
 
 Verdict: the homescreen loads, sorts, pins, gates and announces correctly. It is

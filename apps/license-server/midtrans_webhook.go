@@ -12,11 +12,16 @@ package main
 // Paddle webhook does, so the POS sees byte-identical RSA-signed payloads
 // regardless of billing provider.
 //
-// Tier resolution: the checkout embeds tier_key in custom_field1 and the
-// buyer email in custom_field2; the handler cross-checks gross_amount
-// against the tier's fixed IDR price via MIDTRANS_PRICE_TIERS so a tampered
-// amount cannot mint a higher tier. When custom_field1 is absent the amount
-// map alone resolves the tier (and plan period).
+// Tier resolution (G4#2): the Snap checkout persisted a checkout-intent
+// record (tier/period/bundle/amount/tenant keyed by order_id) before the
+// charge existed, and the handler provisions from THAT — gross_amount is
+// verified exact against the intent, and the custom fields the checkout
+// embedded are cross-checked against it. The amount map
+// (MIDTRANS_PRICE_TIERS) no longer decides what a settled charge mints;
+// it only prices new checkouts and resolves recurring charges on known
+// subscriptions, which never carry an intent. A settled charge with no
+// intent and no known subscription mints nothing (fail safe — see
+// midtrans_checkout_intent.go for the full policy).
 //
 // Failed charges (cancel/expire/deny) move the subscription to
 // grace_period with grace_until at the current expires_at — the customer
@@ -234,12 +239,14 @@ func midtransPriceForAmount(amount string) (string, bool) {
 }
 
 // midtransTierForNotification resolves the tier, period, and bundle for a
-// notification. The fixed IDR amount is authoritative: custom_field1 (tier),
-// custom_field3 (period), and custom_field4 (bundle, C3.2) set by our
-// checkout are cross-checked against the price-map entry, so a tampered
-// custom field can never mint a higher tier, a bundle the buyer didn't pay
-// for, or a period that drifts the renewal cadence. Falls back to the amount
-// map alone when the checkout didn't embed a field.
+// notification from the amount map. Since G4#2 this is the LEGACY path,
+// used only for recurring charges on a known subscription (no checkout
+// intent can exist for them — see midtrans_checkout_intent.go) and never
+// to mint a new licence. The fixed IDR amount is authoritative there:
+// custom_field1 (tier), custom_field3 (period), and custom_field4
+// (bundle, C3.2) are cross-checked against the price-map entry, so a
+// tampered custom field can never raise the tier, add a bundle the buyer
+// didn't pay for, or drift the renewal cadence.
 func midtransTierForNotification(n midtransNotification) (tier, period, bundle string, err error) {
 	priceEntry, ok := midtransPriceForAmount(n.GrossAmount)
 	if !ok {
@@ -379,27 +386,63 @@ func handleMidtransWebhook(app core.App) func(e *core.RequestEvent) error {
 	}
 }
 
-// midtransProvision handles a settled charge: upsert tenant by email, mint
-// (or refresh) the license key, and create (or update) the RSA-signed
-// subscription — the same records the Paddle webhook writes, so the POS
-// sees identical signed payloads. sendReceipt is always true: Midtrans
-// charges are buyer-initiated, so every settled charge emails the key once.
+// midtransProvision handles a settled charge: resolve what was bought
+// (checkout intent, G4#2), mint (or refresh) the license key, and create
+// (or update) the RSA-signed subscription — the same records the Paddle
+// webhook writes, so the POS sees identical signed payloads. Every
+// settled charge that mints emails the key once (buyer-initiated).
 func midtransProvision(app core.App, n midtransNotification) error {
-	// Resolve the buyer email (register-first checkout embeds it).
-	email := strings.TrimSpace(n.CustomField2)
-	if email == "" {
-		return fmt.Errorf("cannot resolve buyer email for transaction %s (custom_field2 empty — checkout must embed it)", n.OrderID)
-	}
-
-	tier, period, bundle, err := midtransTierForNotification(n)
+	intent, err := findMidtransCheckoutIntent(app, n.OrderID)
 	if err != nil {
 		return err
 	}
 
-	// ── Upsert tenant by email (shared with the Paddle webhook) ──
-	tenant, err := upsertTenantByEmail(app, email, "", "midtrans")
-	if err != nil {
-		return err
+	var (
+		tenant               *core.Record
+		tier, period, bundle string
+		email                string
+	)
+	if intent != nil {
+		// Intent-authoritative path: tier/period/bundle/tenant come from
+		// the record checkout persisted; the notification only proves
+		// payment (signature already verified) at the exact amount.
+		tenant, err = app.FindRecordById("tenants", intent.TenantID)
+		if err != nil {
+			return fmt.Errorf("checkout intent tenant %s for order %s not found: %w", intent.TenantID, n.OrderID, err)
+		}
+		email = tenant.GetString("email")
+		if err := intent.verifyAgainstNotification(n, email); err != nil {
+			return err
+		}
+		tier, period, bundle = intent.Tier, intent.Period, intent.Bundle
+	} else {
+		// No intent. Only a recurring charge on a KNOWN subscription
+		// (or a re-delivery of an already-provisioned order) may proceed,
+		// via the legacy amount map — it refreshes an existing licence
+		// and can never mint a new one. Anything else fails safe: no
+		// licence, explicit log, 500 so Midtrans retries and the
+		// operator sees it. No legacy amount-map minting fallback: this
+		// landed before the first charge, so no in-flight order
+		// predates intents (see midtrans_checkout_intent.go).
+		if _, keyErr := findMidtransKey(app, n); keyErr != nil {
+			if _, subErr := findMidtransSubscription(app, n); subErr != nil {
+				log.Printf("midtrans webhook: REFUSING to mint for order %s (transaction %s, amount %s): no checkout intent and no known subscription — amount-as-identity is retired; if this order was genuinely sold, write its midtrans_checkout_intents row and let the retry provision",
+					n.OrderID, n.TransactionID, n.GrossAmount)
+				return fmt.Errorf("no checkout intent for order %s and no known subscription — refusing to mint from amount alone", n.OrderID)
+			}
+		}
+		email = strings.TrimSpace(n.CustomField2)
+		if email == "" {
+			return fmt.Errorf("cannot resolve buyer email for transaction %s (custom_field2 empty — checkout must embed it)", n.OrderID)
+		}
+		tier, period, bundle, err = midtransTierForNotification(n)
+		if err != nil {
+			return err
+		}
+		tenant, err = upsertTenantByEmail(app, email, "", "midtrans")
+		if err != nil {
+			return err
+		}
 	}
 
 	startsAt := time.Now().UTC().Format(time.RFC3339)
@@ -512,6 +555,9 @@ func midtransProvision(app core.App, n midtransNotification) error {
 		return fmt.Errorf("failed to save subscription for order %s: %w", n.OrderID, err)
 	}
 	log.Printf("midtrans webhook: provisioned subscription (tier=%s, expires=%s) for order %s", tier, expiresAt, n.OrderID)
+	if intent != nil {
+		markMidtransIntentSettled(app, intent, n.TransactionID)
+	}
 	return nil
 }
 
@@ -608,21 +654,41 @@ func midtransSetGrace(app core.App, n midtransNotification) error {
 // revenue_events row (revenue-data-pipeline-plan.md Phase C). Best-effort:
 // failures are logged, never returned (the webhook already 200'd).
 func midtransCaptureRevenue(app core.App, n midtransNotification) {
-	email := strings.TrimSpace(n.CustomField2)
-	if email == "" {
-		return
+	// G4#2: the checkout intent is the tier/tenant authority when one
+	// exists (a discounted amount resolves in no price map); the legacy
+	// email + amount-map resolution covers recurring charges.
+	intent, intentErr := findMidtransCheckoutIntent(app, n.OrderID)
+	if intentErr != nil {
+		log.Printf("midtrans revenue: checkout intent lookup failed for order %s: %v", n.OrderID, intentErr)
 	}
-	tenant, err := app.FindFirstRecordByData("tenants", "email", email)
-	if err != nil {
-		log.Printf("midtrans revenue: tenant not found for email=%s (transaction=%s): %v", email, n.TransactionID, err)
-		return
+	var tenant *core.Record
+	tier := ""
+	if intent != nil {
+		tier = intent.Tier
+		if rec, err := app.FindRecordById("tenants", intent.TenantID); err == nil {
+			tenant = rec
+		}
+	}
+	if tenant == nil {
+		email := strings.TrimSpace(n.CustomField2)
+		if email == "" {
+			return
+		}
+		rec, err := app.FindFirstRecordByData("tenants", "email", email)
+		if err != nil {
+			log.Printf("midtrans revenue: tenant not found for email=%s (transaction=%s): %v", email, n.TransactionID, err)
+			return
+		}
+		tenant = rec
 	}
 	// LSE-7: gross_amount is parsed to i64 whole rupiah (minor units).
 	amountIDRMinor := parseMidtransGrossAmountMinor(n.GrossAmount)
 	if amountIDRMinor <= 0 {
 		return
 	}
-	tier, _, _, _ := midtransTierForNotification(n)
+	if tier == "" {
+		tier, _, _, _ = midtransTierForNotification(n)
+	}
 	notes := "payment_type=" + n.PaymentType
 	if n.SubscriptionID != "" {
 		notes += " subscription_id=" + n.SubscriptionID

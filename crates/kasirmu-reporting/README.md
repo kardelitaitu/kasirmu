@@ -32,7 +32,7 @@ only by tests (`ReportingError::Io` at `crates/kasirmu-reporting/src/error_tests
 found two analysis engines and no export path.
 
 **Where the CSV export lives.** `write_analytics_bundle_csv` at
-`crates/kasirmu-core/src/export/mod.rs:327`, and the report screens' own writer in
+`crates/kasirmu-export/src/lib.rs:349`, and the report screens' own writer in
 `ui/src/features/reports/csv.ts` (`buildCsv` / `downloadCsv`, called from
 `ui/src/features/reports/CustomReportScreen.tsx:265`). The crate that owns the analysis is not the
 crate that owns the file.
@@ -44,10 +44,10 @@ both consumed by both shells: `get_menu_engineering_scoped` at
 `kasirmu_reporting::menu_engineering::MenuEngineeringResult`, and `get_sale_line_margins_scoped`
 at `apps/desktop-tauri/src/commands/reports.rs:85` returns
 `kasirmu_reporting::margin::SaleLineMargin`. Both are registered in the desktop handler list
-(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:339` and
-`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:340`), and mirrored in the
-tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:273` and
-`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:274`).
+(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:362` and
+`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:363`), and mirrored in the
+tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:296` and
+`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:297`).
 
 **Re-verified, unchanged:** `src/` holds `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs`
 plus their `*_tests.rs` siblings and `lib_tests.rs`; `lib.rs` declares exactly three `pub mod`s at

@@ -1,3 +1,10 @@
+---
+num: 44
+area: topology
+title: ADR #44: Typed Connection Gating & Live Validation (Implementation)
+status: Implemented (2026-08-08)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-08-adr44-typed-connection-gating-audit-stamps.md -->
 
 # ADR #44: Typed Connection Gating & Live Validation (Implementation)
@@ -42,7 +49,7 @@ This implementation ADR records the four decisions that close that gap:
 
 ### 1. The semantic pairing table (`SEMANTIC_PORT_PAIRINGS`)
 
-A single ordered row list in `crates/kasirmu-core/src/topologySemantics.json` is the
+A single ordered row list in `foundation/src/topologySemantics.json` (moved from kasirmu-core 2026-12-25; UI vendored copy identical) is the
 one source of truth for what may connect (imported by `topologyCard.ts` as
 `SEMANTIC_PORT_PAIRINGS`, and shared with the Rust backend via `include_str!`).
 Each row pairs a source semantic with a target semantic, the typed relationship

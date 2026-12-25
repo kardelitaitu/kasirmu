@@ -1,10 +1,10 @@
 use super::*;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 #[test]
 fn cli_parse_migrate() {
     let cli = Cli::try_parse_from(["oz", "migrate"]).unwrap();
-    assert!(matches!(cli.command, Some(Command::Migrate)));
+    assert!(matches!(cli.command, Some(Command::Migrate(_))));
 }
 
 #[test]
@@ -13,7 +13,10 @@ fn cli_parse_product_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Product(ProductArgs {
-            action: ProductAction::List,
+            action: ProductAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -54,7 +57,10 @@ fn cli_parse_category_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Category(CategoryArgs {
-            action: CategoryAction::List,
+            action: CategoryAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -75,40 +81,43 @@ fn cli_parse_inventory_get() {
 #[test]
 fn cli_parse_sale_list() {
     let cli = Cli::try_parse_from(["oz", "sale", "list"]).unwrap();
-    match cli.command {
+    assert!(matches!(
+        cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
+            action: SaleAction::List {
+                limit: None,
+                offset: None
+            },
             ..
-        })) => assert_eq!(format, "text", "list defaults to the text table"),
-        other => panic!("expected sale list, got {other:?}"),
-    }
+        }))
+    ));
+    assert_eq!(cli.format, OutputFormat::Text, "text is the default");
 }
 
-/// CLI-SALE-LIST-FORMAT-01: the README documented `sale list --format json`,
-/// but the flag was rejected by clap with exit 2 — no machine-readable
-/// listing existed. Both documented formats must parse now.
+/// CLI-SALE-LIST-FORMAT-01: `--format` is global now, so `sale list --format
+/// json` parses (the flag may follow the subcommand) and an unknown format is
+/// refused by clap before any database is opened.
 #[test]
-fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats_at_runtime() {
+fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats() {
     let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "json"]).unwrap();
-    match cli.command {
+    assert_eq!(cli.format, OutputFormat::Json);
+    assert!(matches!(
+        cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
+            action: SaleAction::List {
+                limit: None,
+                offset: None
+            },
             ..
-        })) => assert_eq!(format, "json"),
-        other => panic!("expected sale list --format json, got {other:?}"),
-    }
+        }))
+    ));
 
-    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"]).unwrap();
-    match cli.command {
-        Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
-            ..
-        })) => assert_eq!(
-            format, "yaml",
-            "clap takes the value; the command refuses it"
-        ),
-        other => panic!("expected sale list --format yaml to parse, got {other:?}"),
-    }
+    let err = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"])
+        .expect_err("clap must refuse an unknown output format");
+    assert!(
+        err.to_string().contains("yaml") || err.to_string().contains("invalid value"),
+        "the refusal must name the bad format: {err}"
+    );
 }
 
 #[test]
@@ -117,7 +126,10 @@ fn cli_parse_customer_list() {
     assert!(matches!(
         cli.command,
         Some(Command::Customer(CustomerArgs {
-            action: CustomerAction::List,
+            action: CustomerAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -129,7 +141,10 @@ fn cli_parse_user_list() {
     assert!(matches!(
         cli.command,
         Some(Command::User(UserArgs {
-            action: UserAction::List,
+            action: UserAction::List {
+                limit: None,
+                offset: None
+            },
             ..
         }))
     ));
@@ -139,7 +154,10 @@ fn cli_parse_user_list() {
 fn cli_parse_backup() {
     let cli = Cli::try_parse_from(["oz", "backup", "-o", "backup.db"]).unwrap();
     match cli.command {
-        Some(Command::Backup { output }) => assert_eq!(output, "backup.db"),
+        Some(Command::Backup { output, verify }) => {
+            assert_eq!(output, "backup.db");
+            assert!(!verify, "--verify is opt-in");
+        }
         _ => panic!("expected Backup"),
     }
 }
@@ -368,7 +386,7 @@ fn cli_parse_stock_variance_flags_and_db() {
 fn cli_parse_export_csv() {
     let cli = Cli::try_parse_from(["oz", "export-csv", "daily-summary"]).unwrap();
     match cli.command {
-        Some(Command::ExportCsv { kind }) => assert_eq!(kind, "daily-summary"),
+        Some(Command::ExportCsv { kind, .. }) => assert_eq!(kind, "daily-summary"),
         _ => panic!("expected ExportCsv"),
     }
 }
@@ -443,23 +461,44 @@ fn cli_parse_product_create_accepts_category_and_barcode() {
     }
 }
 
-// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01: the top-level command doc promised
-//    "a CSV report for the given time window", but the command has no
-//    --from/--to window flags and the core query is fixed to the current
-//    store-local day — a promise about a parameter that does not exist.
+// ── CLI-EXPORT-CSV-TIME-WINDOW-CLAIM-01 (closed): the command used to
+//    promise no window and take none. It now takes --from/--to/--output, so
+//    the help must document them and the parser must accept them.
 #[test]
-fn export_csv_help_does_not_promise_a_time_window() {
+fn export_csv_help_documents_the_optional_window() {
     use clap::CommandFactory;
-    let mut cmd = Cli::command();
-    let help = cmd.render_long_help().to_string();
+    let help = Cli::command()
+        .find_subcommand_mut("export-csv")
+        .expect("export-csv subcommand exists")
+        .render_long_help()
+        .to_string();
     assert!(
-        help.contains("current store-local day"),
-        "the export-csv help must state the day scope it actually has: {help}"
+        help.contains("--from") && help.contains("--to"),
+        "the export-csv help must document the window flags: {help}"
     );
-    assert!(
-        !help.contains("for the given time window"),
-        "the help must not promise a window the command cannot take: {help}"
-    );
+
+    let cli = Cli::try_parse_from([
+        "kasir",
+        "export-csv",
+        "daily-summary",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-02",
+        "--output",
+        "report.csv",
+    ])
+    .expect("the window flags parse");
+    match cli.command {
+        Some(Command::ExportCsv {
+            from, to, output, ..
+        }) => {
+            assert_eq!(from.as_deref(), Some("2026-01-01"));
+            assert_eq!(to.as_deref(), Some("2026-01-02"));
+            assert_eq!(output.as_deref(), Some("report.csv"));
+        }
+        other => panic!("expected export-csv, got {other:?}"),
+    }
 }
 
 // ── CLI-PRODUCT-TYPE-01: product create/update accept --product-type.
@@ -540,4 +579,69 @@ fn cli_negative_numeric_flags_parse_to_signed_values() {
         })) => assert_eq!(price, -5),
         _ => panic!("expected Product::Update"),
     }
+}
+
+#[test]
+fn cli_parse_migrate_check() {
+    let cli = Cli::try_parse_from(["oz", "migrate", "--check"]).unwrap();
+    match cli.command {
+        Some(Command::Migrate(args)) => assert!(args.check),
+        other => panic!("expected migrate --check, got {other:?}"),
+    }
+}
+
+#[test]
+fn cli_parse_db_check_and_backup_verify() {
+    let cli = Cli::try_parse_from(["oz", "db", "check", "--quick"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(Command::Db(DbArgs {
+            action: DbAction::Check { quick: true },
+        }))
+    ));
+
+    let cli = Cli::try_parse_from(["oz", "backup", "--output", "b.db", "--verify"]).unwrap();
+    match cli.command {
+        Some(Command::Backup { output, verify }) => {
+            assert_eq!(output, "b.db");
+            assert!(verify);
+        }
+        other => panic!("expected backup --verify, got {other:?}"),
+    }
+}
+
+#[test]
+fn readme_lists_every_top_level_command() {
+    let readme = include_str!("../README.md");
+    let documented: std::collections::BTreeSet<&str> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `kasir "))
+        .filter_map(|rest| rest.split([' ', '|']).next())
+        .map(|token| token.trim_end_matches('`'))
+        .filter(|token| !token.starts_with('-'))
+        .collect();
+
+    let cli = Cli::command();
+    let actual: std::collections::BTreeSet<String> = cli
+        .get_subcommands()
+        .map(|command| command.get_name().to_string())
+        .collect();
+
+    let missing: Vec<&String> = actual
+        .iter()
+        .filter(|name| !documented.contains(name.as_str()))
+        .collect();
+    let stale: Vec<&&str> = documented
+        .iter()
+        .filter(|name| !actual.contains(**name))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "README's subcommand table is missing: {missing:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "README documents subcommands clap does not have: {stale:?}"
+    );
 }

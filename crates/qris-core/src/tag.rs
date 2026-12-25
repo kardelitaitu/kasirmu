@@ -35,7 +35,7 @@ pub const TAG_CURRENCY: u8 = 53;
 /// Transaction Amount — decimal string, e.g. `"50000"`. Absent in static QR.
 pub const TAG_AMOUNT: u8 = 54;
 
-/// Tip or Convenience Fee Indicator — `"02"` = fixed amount, `"03"` = percentage.
+/// Tip or Convenience Fee Indicator — `"01"` = consumer-prompted, `"02"` = fixed, `"03"` = percentage.
 pub const TAG_TIP_INDICATOR: u8 = 55;
 
 /// Convenience Fee (fixed) — decimal string, e.g. `"1000"`. Present when tag 55 = `"02"`.
@@ -92,12 +92,16 @@ pub enum InitiationMethod {
 }
 
 impl InitiationMethod {
-    /// Parse the wire value (`"11"` or `"12"`).
-    pub(crate) fn from_wire(s: &str) -> Self {
-        if s == "12" {
-            Self::Dynamic
-        } else {
-            Self::Static
+    /// Parse the wire value (`"11"` static or `"12"` dynamic).
+    ///
+    /// Anything else is `None`: an unknown initiation method used to
+    /// default to Static, so a dynamic payload from a newer spec revision
+    /// (or a corrupted one) was silently read as a reusable static QR.
+    pub(crate) fn from_wire(s: &str) -> Option<Self> {
+        match s {
+            "11" => Some(Self::Static),
+            "12" => Some(Self::Dynamic),
+            _ => None,
         }
     }
 

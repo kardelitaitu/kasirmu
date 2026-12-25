@@ -295,6 +295,75 @@ impl crate::db::Store<'_> {
         }))
     }
 
+    /// Validate every tender one sale claims against the rail surface
+    /// (ADR-73 D3), the ONE seat both settlement doors call — the main
+    /// checkout (`sales_checkout.rs`) and the shortfall retry
+    /// (`sales_lifecycle.rs`), which checked no tender at all before.
+    ///
+    /// The header `split` is a MARKER, not a rail: it is accepted exactly
+    /// when `payment_splits` is non-empty, and then every split leg is
+    /// validated against the surface instead. A bare marker (no legs) and a
+    /// leg itself named `split` are refused even where no surface is
+    /// configured — "no surface means no opinion" is about rails, and the
+    /// marker is not one; accepting it files the sale under a bucket
+    /// nothing can decompose. `credit` stays exempt: a core rail gated by
+    /// its own settings, not a `local_payment_methods` row. The tier gate
+    /// (safety rule 4) runs before the surface, and only when the caller
+    /// knows the tier.
+    pub(crate) fn validate_sale_tenders(
+        &self,
+        location_id: &str,
+        header_method: Option<&str>,
+        payment_splits: &[crate::PaymentSplitArg],
+        effective_tier: Option<&crate::subscription::SubscriptionTier>,
+    ) -> Result<(), CoreError> {
+        let is_marker = |method: &str| method.trim().eq_ignore_ascii_case("split");
+        let refuse_marker = || CoreError::Validation {
+            field: "payment_method",
+            message: TenderRefusal::NotOffered {
+                rail_code: "split".to_owned(),
+            }
+            .message(),
+        };
+        let mut tenders: Vec<&str> = Vec::new();
+        if let Some(header) = header_method {
+            if is_marker(header) {
+                if payment_splits.is_empty() {
+                    return Err(refuse_marker());
+                }
+                // Marker with legs: the legs below are the tenders.
+            } else {
+                tenders.push(header);
+            }
+        }
+        for split in payment_splits {
+            if is_marker(&split.method) {
+                return Err(refuse_marker());
+            }
+            tenders.push(split.method.as_str());
+        }
+        for tender in tenders {
+            if tender.trim().eq_ignore_ascii_case("credit") {
+                continue;
+            }
+            if let Some(refusal) =
+                effective_tier.and_then(|tier| Self::tier_withholds_tender(tender, tier))
+            {
+                return Err(CoreError::Validation {
+                    field: "payment_method",
+                    message: refusal.message(),
+                });
+            }
+            if let Some(refusal) = self.refuse_unoffered_tender(location_id, tender)? {
+                return Err(CoreError::Validation {
+                    field: "payment_method",
+                    message: refusal.message(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the TIER withholds this tender, and which rail did it.
     ///
     /// Plan `payment-methods-plan.md` safety rule 4: "dynamic methods additionally

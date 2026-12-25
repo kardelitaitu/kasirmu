@@ -1,6 +1,6 @@
 ---
 title: License Activation
-description: Get a license key, activate it in the app, and manage your machines.
+description: Get your kasir.mu license key, activate it in the app, bind machines, and recover access after a reinstall, with offline grace explained.
 category: gettingStarted
 order: 4
 updated: "2026-12-08"
@@ -11,8 +11,8 @@ updated: "2026-12-08"
 ## Get a license key
 
 Paid plans are bought on the website: open the
-[pricing page](../../pricing/), choose a plan, and pay through the Paddle
-checkout. Payment is register-first — the checkout asks you to sign in with
+[pricing page](../../pricing/), choose a plan, and pay through checkout (Midtrans for Indonesia; Paddle globally,
+not yet enabled). Payment is register-first — the checkout asks you to sign in with
 your email (a one-time code or your password), so the subscription attaches
 to your account. The license key and receipt are emailed to you
 automatically.
@@ -80,8 +80,13 @@ expiry date plus a grace period, then degrades to the free tier. See
 
 ---
 
+Activation refused? See [Troubleshooting](../troubleshooting/).
+
 Keep reading · **Previous:** [Setup Wizard](../setup-wizard/) · **Next:** [Your First Sale](../first-sale/)
 
+<!--
+
+<!--
 ### Re-verified 2026-12-08 — the example key had half the groups a real one has
 
 The recovery flow is exact as written. A **6-digit** code is emailed and verified against the OTP store: `recovery_code` (`apps/license-server/license_recover.go:19-28`). The rotation throttle is **one per tenant per 24 hours** — `window` (`apps/license-server/activate.go:73`). A rotation always emails a notice: `sendAPIKeyRotationNotice` (`apps/license-server/activate.go:86`). Code requests are separately capped at 3 per 15 minutes by `recoverLimiter` (`apps/license-server/license_recover.go:43`). The offline behaviour is real too: a grace window then a degrade to free via `effective_tier` (`crates/kasirmu-core/src/availability.rs:266`), with the per-tier grace in days at `offlineGraceDays` (`apps/license-server/expiry.go:27`). Register-first checkout holds: the pricing page check-in happens before payment, and the website sign-in is the same gate the rest of the site uses.
@@ -103,3 +108,4 @@ by a tenant admin; reinstalling by re-entering the same email and key; the accou
 tier and expiry.
 
 > last audited 08-12-26 by docs-auditor
+-->

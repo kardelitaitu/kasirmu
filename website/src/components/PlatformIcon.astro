@@ -12,12 +12,11 @@
 //
 // macOS renders the Apple silhouette filled with `currentColor`.
 // Linux renders Tux the penguin (monochrome by default, full color on hover).
-// iOS stays as a hand-drawn stroke-only (outline) SVG with `currentColor`.
 import windowsLogo from '../assets/logo-os-windows.svg?url';
 import androidLogo from '../assets/logo-os-android.svg?url';
 
 interface Props {
-  platform: 'windows' | 'macos' | 'linux' | 'android' | 'ios';
+  platform: 'windows' | 'macos' | 'linux' | 'android';
   class?: string;
 }
 
@@ -155,25 +154,6 @@ const applePath =
           <circle cx="15" cy="12" r="1.8" fill="currentColor" stroke="none" />
           <line x1="7" y1="8" x2="4.5" y2="4" />
           <line x1="17" y1="8" x2="19.5" y2="4" />
-        </svg>
-      )}
-      {platform === 'ios' && (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          class={className}
-          aria-hidden="true"
-        >
-          {/* iPhone device frame */}
-          <rect x="5" y="1.5" width="14" height="21" rx="3" />
-          {/* Screen notch */}
-          <line x1="9" y1="4" x2="15" y2="4" />
-          {/* Home indicator */}
-          <line x1="9.5" y1="20" x2="14.5" y2="20" />
         </svg>
       )}
     </>

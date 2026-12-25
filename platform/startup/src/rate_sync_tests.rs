@@ -279,7 +279,7 @@ fn no_network_client() -> reqwest::Client {
 async fn disabled_tick_reports_the_default_base_currency_and_never_syncs() {
     let db = db_with(|_| {});
     let status = Arc::new(RwLock::new(RateSyncStatus::default()));
-    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client(), FRANKFURTER_API_BASE_URL).await;
 
     let s = status.read().await;
     assert_eq!(s.base_currency, "USD");
@@ -297,7 +297,7 @@ async fn disabled_tick_reports_the_configured_base_currency() {
         Settings::set_rate_sync_base_currency(conn, "IDR").unwrap();
     });
     let status = Arc::new(RwLock::new(RateSyncStatus::default()));
-    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client(), FRANKFURTER_API_BASE_URL).await;
 
     assert_eq!(status.read().await.base_currency, "IDR");
 }
@@ -306,9 +306,278 @@ async fn disabled_tick_reports_the_configured_base_currency() {
 async fn disabled_tick_survives_a_poisoned_settings_lock() {
     let db = poisoned(db_with(|_| {}));
     let status = Arc::new(RwLock::new(RateSyncStatus::default()));
-    RateSyncDaemon::run_tick(&db, &status, &no_network_client()).await;
+    RateSyncDaemon::run_tick(&db, &status, &no_network_client(), FRANKFURTER_API_BASE_URL).await;
 
     let s = status.read().await;
     assert_eq!(s.base_currency, "USD");
     assert!(s.last_sync_at.is_none());
+}
+
+// ── Enabled tick against a loopback stub ──────────────────────────────
+//
+// Before the `api_base_url` seam, the enabled branch of `run_tick` could
+// only be exercised by fetching the real Frankfurter API, so it never
+// ran in tests at all: fetch, parse, per-rate rejection, upsert and the
+// status bookkeeping were all unverified. These tests point the tick at
+// a one-shot `127.0.0.1` stub (or a closed port) — no external network.
+
+/// Enabled DB with the currencies the stub rates reference seeded:
+/// `fresh_db` seeds none, and the repository rejects rates for codes
+/// absent from `currencies` (which is exactly how the ZZZ test below
+/// forces a per-rate upsert failure).
+fn enabled_tick_db() -> DbConnection {
+    db_with(|conn| {
+        Settings::set_rate_sync_enabled(conn, true).unwrap();
+        for (code, numeric, name, exponent, symbol) in [
+            ("USD", "840", "US Dollar", 2, "$"),
+            ("EUR", "978", "Euro", 2, "\u{20ac}"),
+            ("GBP", "826", "Pound Sterling", 2, "\u{a3}"),
+            ("JPY", "392", "Japanese Yen", 0, "\u{a5}"),
+            ("IDR", "360", "Rupiah", 0, "Rp"),
+        ] {
+            conn.execute(
+                "INSERT OR IGNORE INTO currencies (code, numeric_code, name, minor_exponent, symbol) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![code, numeric, name, exponent, symbol],
+            )
+            .unwrap();
+        }
+    })
+}
+
+/// Serve one HTTP response on loopback; returns the base URL to pass to
+/// `run_tick` and a handle yielding the raw request that arrived.
+fn stub_api(
+    status_line: &'static str,
+    body: &'static str,
+) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0_u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            request.extend_from_slice(&buf[..n]);
+        }
+        let response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        String::from_utf8_lossy(&request).into_owned()
+    });
+    (base_url, server)
+}
+
+/// Run one enabled tick against `api_base_url` with a status pre-seeded
+/// with a stale error and count, so tests prove the tick overwrites
+/// both rather than merely leaving defaults in place.
+async fn run_enabled_tick(db: &DbConnection, api_base_url: &str) -> Arc<RwLock<RateSyncStatus>> {
+    let status = Arc::new(RwLock::new(RateSyncStatus {
+        running: true,
+        last_sync_at: None,
+        rates_updated: 99,
+        base_currency: String::new(),
+        last_error: Some("previous cycle failed".into()),
+    }));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    RateSyncDaemon::run_tick(db, &status, &client, api_base_url).await;
+    status
+}
+
+/// `(from, to, rate_millionths, source, effective_date)` rows, by target.
+fn stored_rates(db: &DbConnection) -> Vec<(String, String, i64, String, String)> {
+    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut stmt = conn
+        .prepare(
+            "SELECT from_currency, to_currency, rate_millionths, source, effective_date \
+             FROM exchange_rates ORDER BY to_currency",
+        )
+        .unwrap();
+    stmt.query_map([], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        ))
+    })
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn enabled_tick_upserts_stub_rates_and_clears_the_stale_error() {
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.9234,"GBP":0.7932,"JPY":149.85}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+
+    let request = server.join().unwrap();
+    assert!(
+        request.starts_with("GET /latest?from=USD HTTP/1.1"),
+        "tick must fetch the configured base currency, got: {request}"
+    );
+    let s = status.read().await;
+    assert_eq!(s.base_currency, "USD");
+    assert_eq!(s.rates_updated, 3);
+    assert!(s.last_error.is_none(), "success must clear the stale error");
+    assert!(s.last_sync_at.is_some());
+    drop(s);
+    assert_eq!(
+        stored_rates(&db),
+        vec![
+            (
+                "USD".into(),
+                "EUR".into(),
+                923_400,
+                "auto-sync".into(),
+                "2026-06-30".into()
+            ),
+            (
+                "USD".into(),
+                "GBP".into(),
+                793_200,
+                "auto-sync".into(),
+                "2026-06-30".into()
+            ),
+            (
+                "USD".into(),
+                "JPY".into(),
+                149_850_000,
+                "auto-sync".into(),
+                "2026-06-30".into()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_rejects_an_out_of_range_rate_and_continues() {
+    // 1e10 is at the conversion bound: a bare `as i64` cast would
+    // saturate it into a persisted garbage rate. The valid rates around
+    // it must still land, whichever order the map yields them in.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.92,"GBP":0.79,"IDR":10000000000.0}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 2);
+    assert!(s.last_error.is_none());
+    drop(s);
+    let rows = stored_rates(&db);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|(_, to, ..)| to != "IDR"),
+        "out-of-range IDR rate must not be stored: {rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_upsert_failure_warns_and_continues() {
+    // ZZZ is not a seeded ISO-4217 currency, so the repository rejects
+    // that one upsert. It must not abort the cycle or fail the status:
+    // the other rates land and the cycle still reports success.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"USD","date":"2026-06-30","rates":{"EUR":0.92,"GBP":0.79,"ZZZ":1.23}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 2);
+    assert!(
+        s.last_error.is_none(),
+        "a per-rate upsert failure is not a cycle error"
+    );
+    assert!(s.last_sync_at.is_some());
+    drop(s);
+    let rows = stored_rates(&db);
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|(_, to, ..)| to != "ZZZ"));
+}
+
+#[tokio::test]
+async fn enabled_tick_http_failure_sets_the_error_and_stores_nothing() {
+    // A just-closed loopback port: connection refused, deterministically
+    // and without touching the external network.
+    let db = enabled_tick_db();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let status = run_enabled_tick(&db, &base_url).await;
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.starts_with("HTTP request failed"),
+        "expected an HTTP failure status, got: {error}"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
+async fn enabled_tick_invalid_json_sets_a_parse_error_and_stores_nothing() {
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api("200 OK", "this is not json");
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.starts_with("JSON parse failed"),
+        "expected a parse failure status, got: {error}"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
+async fn daemon_restarts_after_stopping_during_the_disabled_sleep() {
+    // The disabled cycle sleeps for DISABLED_POLL_INTERVAL (5 min); stop
+    // must wake it via the watch channel, and a later start must spawn a
+    // fresh loop rather than being swallowed as "already running".
+    let db = db_with(|_| {});
+    let daemon = RateSyncDaemon::new();
+    daemon.start(db.clone()).await;
+    assert!(daemon.is_running().await);
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
+
+    daemon.start(db).await;
+    assert!(daemon.is_running().await);
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
+    assert!(!daemon.is_running().await);
 }

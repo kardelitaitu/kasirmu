@@ -89,4 +89,12 @@ Through the specialized [minimarket POS system](/en/minimarket/) provided by kas
 
 By enforcing FIFO stock discipline, establishing calculated reorder points, and automating inventory tracking with modern POS software, small grocery stores eliminate spoilage waste, maintain fully stocked shelves, and consistently maximize return on capital.
 
+Stock discipline also feeds the numbers owners actually watch: accurate
+cost-of-goods figures are the input to
+[calculating daily business profit](/en/guides/calculate-daily-business-profit/).
+
+For the full counting procedure — preparation, recount rules, variance classification, and a cycle schedule — see our [minimarket stock opname guide](/en/guides/minimarket-stock-opname-guide/).
+
+Scanning only works when every product carries a code — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/) for assigning codes and labelling unbarcoded goods.
+
 > last audited 08-12-26 by docs-auditor

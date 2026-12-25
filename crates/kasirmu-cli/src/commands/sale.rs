@@ -12,14 +12,17 @@ use kasirmu_core::{CoreError, Sale, SaleStatus};
 
 use crate::cli::{SaleAction, SaleArgs};
 use crate::commands::format_money_with_code;
+use crate::error::CliError;
 
 /// Dispatch a sale subcommand.
 pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        SaleAction::List { format } => run_sale_list(&store, &format),
-        SaleAction::Get { id, format } => run_sale_get(&store, &id, &format),
+        SaleAction::List { limit, offset } => {
+            run_sale_list(&store, limit, offset, crate::output::format().as_str())
+        }
+        SaleAction::Get { id } => run_sale_get(&store, &id, crate::output::format().as_str()),
         SaleAction::UpdateStatus { id, status } => run_sale_update_status(&store, &id, &status),
     }
 }
@@ -34,9 +37,34 @@ pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
 /// sale headers as one JSON array (empty store: `[]`, never `No sales
 /// found.`), and any other value is refused before touching the store, as
 /// `sale get` does.
-pub(crate) fn run_sale_list(store: &Store<'_>, format: &str) -> Result<()> {
+pub(crate) fn run_sale_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    format: &str,
+) -> Result<()> {
     check_sale_format(format, "list")?;
-    let sales = store.list_sales().context("listing sales")?;
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row for the truncation note instead of a second COUNT.
+    // `limit < 0` keeps the unbounded default. The bounded query always ties
+    // equal `created_at` values by id, so a page is a partition of the order
+    // the unpaged query renders.
+    let probe = if limit < 0 {
+        None
+    } else {
+        Some((limit + 1) as u64)
+    };
+    let page_offset = (offset > 0).then_some(offset as u64);
+    let (mut sales, _) = store
+        .list_sales_with_history_cap_bounded(None, probe, page_offset)
+        .context("listing sales")?;
+    if limit >= 0 && sales.len() as i64 > limit {
+        sales.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
     println!("{}", render_sale_list(&sales, format)?);
     Ok(())
 }
@@ -140,11 +168,7 @@ pub(crate) fn run_sale_get(store: &Store<'_>, id: &str, format: &str) -> Result<
             println!("{}", render_sale_get(&sale, format)?);
         }
         None => {
-            if format == "json" {
-                println!("null");
-            } else {
-                println!("Sale not found: {id}");
-            }
+            return Err(CliError::not_found("sale", id).into());
         }
     }
 
@@ -227,10 +251,11 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
     } else {
         lower.as_str()
     };
-    let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| {
-        anyhow::anyhow!(
+    let to = SaleStatus::from_stored_str(normalized).ok_or_else(|| CliError::Validation {
+        field: "status",
+        message: format!(
             "invalid status '{status_str}'; expected one of: pending, active, completed (or done), voided"
-        )
+        ),
     })?;
 
     // CLI-SALE-VOID-LOCAL-ONLY-01: `update_sale_status` is a bare status flip.
@@ -247,14 +272,19 @@ pub(crate) fn run_sale_update_status(store: &Store<'_>, id: &str, status_str: &s
         store.update_sale_status(id, to)
     }
     .map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Sale not found: {id}"),
-        CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-        _ => anyhow::anyhow!("{e}"),
+        CoreError::NotFound { .. } => CliError::not_found("sale", id),
+        _ => CliError::from_core(&e),
     })?;
 
-    println!(
-        "Sale {id} status updated to {}",
-        sale_status_word(sale.status)
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "id": id,
+        "status": sale_status_word(sale.status),
+    }))? {
+        println!(
+            "Sale {id} status updated to {}",
+            sale_status_word(sale.status)
+        );
+    }
     Ok(())
 }

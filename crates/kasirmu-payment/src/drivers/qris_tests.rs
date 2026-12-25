@@ -142,6 +142,67 @@ fn qris_order_id_uses_idempotency_key() {
 }
 
 #[test]
+fn qris_order_id_lossy_keys_do_not_collide() {
+    // Sanitisation and the 44-char truncation are lossy: distinct
+    // idempotency keys that differ only in stripped characters or past
+    // the truncation point must not derive the same Midtrans order_id,
+    // or two different sales silently attach to one QR transaction.
+    let req = |key: &str| PaymentRequest {
+        amount: Money {
+            minor_units: 50000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some(key.to_string()),
+    };
+    let id = |key: &str| QrisPaymentProcessor::order_id_for(&req(key));
+
+    // Clean short keys keep the historical verbatim form (fixtures and
+    // in-flight retries derive QRIS-<key>).
+    assert_eq!(id("sale-001"), "QRIS-sale-001");
+    // Known-answer pin for the hash suffix (SHA-256 of the
+    // domain-separated raw key, first 16 hex chars): derivation must
+    // stay stable across releases or retries mint new transactions.
+    assert_eq!(
+        id("key/with spaces!@#"),
+        "QRIS-keywithspaces-bbbcf8517290fdfa"
+    );
+
+    // Differ only in a stripped character (bridge split keys use ':').
+    assert_ne!(id("att-x:0"), id("att-x0"));
+    assert_ne!(id("key/with"), id("keywith"));
+    // Differ only past the 44-char truncation point.
+    let long_a = format!("{}-aaaa", "k".repeat(44));
+    let long_b = format!("{}-bbbb", "k".repeat(44));
+    assert_ne!(id(&long_a), id(&long_b));
+    // A long key must not collide with its own truncated prefix as a
+    // clean key.
+    assert_ne!(id(&long_a), id(&"k".repeat(44)));
+
+    // Retry stability: same lossy key derives the same id every time,
+    // within Midtrans charset and length cap.
+    for key in ["att-x:0", long_a.as_str(), "key/with spaces!@#"] {
+        let first = id(key);
+        assert_eq!(first, id(key), "same key must derive same order_id");
+        assert!(first.len() <= 50, "order_id over Midtrans cap: {first}");
+        assert!(
+            first
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "order_id outside Midtrans charset: {first}"
+        );
+    }
+
+    // A clean key that literally spells a hashed form must not collide
+    // with the lossy key that hashes to it: hashed ids live in a
+    // reserved namespace clean keys are also routed out of.
+    let hashed = id("att-x:0");
+    let literal = hashed.strip_prefix("QRIS-").unwrap().to_string();
+    assert_ne!(id(&literal), hashed);
+}
+
+#[test]
 fn qris_parse_charge_response() {
     let json = r#"{
         "status_code": "201",
@@ -410,4 +471,444 @@ async fn an_unresolvable_duplicate_reports_the_duplicate() {
         .await
         .expect_err("an unresolvable duplicate must still be an error");
     assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
+
+fn sale_request(key: &str) -> PaymentRequest {
+    PaymentRequest {
+        amount: Money {
+            minor_units: 50_000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some(key.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn a_retried_sale_resolves_the_landed_pending_charge() {
+    // sale() is the keyed path ResilientProcessor retries (sale_is_keyed):
+    // the first charge landed but its reply was lost, the retry gets 406
+    // duplicate. authorize() already resolves this; sale() reported a
+    // terminal Duplicate, so the caller recorded nothing while a live QR
+    // (possibly already paid) existed at the gateway.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-9","order_id":"QRIS-qr-sale-duplicate","transaction_status":"pending","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-sale-duplicate"))
+        .await
+        .expect("a duplicate sale must resolve the landed charge, not fail");
+    assert!(result.success, "the landed QR is still live");
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(
+        result.transaction_id.as_deref(),
+        Some("QRIS-qr-sale-duplicate")
+    );
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("SCAN_QR|QRIS-qr-sale-duplicate")),
+        "message: {:?}",
+        result.message
+    );
+}
+
+#[tokio::test]
+async fn a_retried_sale_resolves_an_already_settled_charge() {
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-10","order_id":"QRIS-qr-sale-settled","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-sale-settled"))
+        .await
+        .expect("a duplicate sale that already settled must resolve");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+}
+
+#[tokio::test]
+async fn a_duplicate_sale_for_a_different_amount_stays_a_duplicate() {
+    // Same order id, different amount: the landed transaction is not this
+    // sale (key reuse / sanitisation collision). Resolving it as success
+    // would book the wrong amount, so the duplicate must stand.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-11","order_id":"QRIS-qr-sale-mismatch","transaction_status":"settlement","gross_amount":"99999.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-sale-mismatch"))
+        .await
+        .expect_err("amount-mismatched duplicate must not resolve as success");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
+
+// ── Amount preflight ──────────────────────────────────────────
+
+#[tokio::test]
+async fn qris_zero_and_negative_amounts_are_refused_before_any_request() {
+    // Unreachable endpoint: a Network error would prove the guard did not run.
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", "http://127.0.0.1:1/", true);
+    for minor in [0, -50_000] {
+        let mut request = sale_request("qr-amount-guard");
+        request.amount.minor_units = minor;
+        let err = processor.sale(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "sale minor={minor}: got {err:?}"
+        );
+        let err = processor.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "authorize minor={minor}: got {err:?}"
+        );
+    }
+    let zero_idr = Money {
+        minor_units: 0,
+        currency: Currency(*b"IDR"),
+    };
+    let err = processor
+        .refund("order-1", Some(zero_idr), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+}
+
+// ── Charge/receipt cross-checks ───────────────────────────────
+// A fresh charge was trusted on status_code alone: a response naming a
+// different order, a different amount, or a denied transaction still
+// issued a QR as success, and receipt() returned an amount for a
+// transaction in ANY state, pending included.
+
+/// Gateway whose `/charge` answers the given body (HTTP 201) and whose
+/// status endpoint answers the same body.
+fn spawn_charge_gateway(charge_response: &'static str) -> std::net::SocketAddr {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let body = charge_response;
+            let response = format!(
+                "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes());
+            let _ = socket.flush();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_charge_for_a_different_amount_is_not_issued() {
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"tx-a","order_id":"QRIS-qr-amount-xcheck","gross_amount":"99999.00","transaction_status":"pending","qr_string":"qr"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-amount-xcheck"))
+        .await
+        .expect_err("a QR for 99999 must not issue against a 50000 sale");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_charge_for_a_different_order_is_not_issued() {
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"tx-b","order_id":"QRIS-someone-else","gross_amount":"50000.00","transaction_status":"pending","qr_string":"qr"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-order-xcheck"))
+        .await
+        .expect_err("another order's QR must not issue for this sale");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_denied_charge_is_not_issued_as_success() {
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"denied","transaction_id":"tx-c","order_id":"QRIS-qr-denied-xcheck","gross_amount":"50000.00","transaction_status":"deny"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .authorize(&sale_request("qr-denied-xcheck"))
+        .await
+        .expect_err("a denied transaction is not an issued QR");
+    assert!(matches!(err, PaymentError::Declined(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn a_charge_body_reporting_an_error_code_is_not_issued() {
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"400","status_message":"bad request","transaction_id":"tx-d","order_id":"QRIS-qr-code-xcheck","gross_amount":"50000.00","transaction_status":"pending","qr_string":"qr"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-code-xcheck"))
+        .await
+        .expect_err("the body's own verdict must be honoured");
+    assert!(
+        !matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_matching_pending_charge_still_issues() {
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"tx-e","order_id":"QRIS-qr-ok-xcheck","gross_amount":"50000.00","transaction_status":"pending","qr_string":"qr-payload"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor.sale(&sale_request("qr-ok-xcheck")).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+}
+
+#[tokio::test]
+async fn a_receipt_for_an_unsettled_transaction_is_refused() {
+    for (status, order) in [
+        ("pending", "order-pending-receipt"),
+        ("expire", "order-expired-receipt"),
+        ("deny", "order-denied-receipt"),
+    ] {
+        let body: &'static str = Box::leak(
+            format!(
+                r#"{{"status_code":"200","status_message":"ok","transaction_id":"tx-r","order_id":"{order}","gross_amount":"50000.00","transaction_status":"{status}","currency":"IDR"}}"#
+            )
+            .into_boxed_str(),
+        );
+        let addr = spawn_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .receipt(order)
+            .await
+            .expect_err("no receipt before settlement");
+        match status {
+            "expire" => assert!(matches!(err, PaymentError::Expired(_)), "got {err:?}"),
+            "deny" => assert!(matches!(err, PaymentError::Declined(_)), "got {err:?}"),
+            _ => assert!(
+                matches!(err, PaymentError::InvalidResponse(_)),
+                "got {err:?}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_for_another_order_is_refused() {
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-r2","order_id":"order-other","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .receipt("order-mine")
+        .await
+        .expect_err("another order's receipt must not be returned");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+// ── Refund response cross-check ───────────────────────────────
+// The refund response was trusted on `status_code == "200"`
+// alone: a body refunding a different amount, naming another
+// order, in another currency, or with a non-200 body verdict
+// still reported success (or a silent success:false) and booked
+// the echoed amount. The status mock also serves the original-
+// transaction lookup the refund ceiling check performs.
+
+async fn qris_refund_response_case(refund_body: &str) -> Result<PaymentResult, PaymentError> {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-refund-x/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-refund-x","order_id":"order-refund-x","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-refund-x/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(refund_body.to_string()))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: 10_000,
+        currency: Currency(*b"IDR"),
+    };
+    processor.refund("order-refund-x", Some(amount), None).await
+}
+
+#[tokio::test]
+async fn qris_refund_response_mismatches_are_invalid_response() {
+    for (label, body) in [
+        (
+            "amount",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"9999.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "other order",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-other","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "currency",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"10000.00","currency":"USD","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "zero amount",
+            r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"0.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+        (
+            "empty transaction id",
+            r#"{"transaction_id":"","order_id":"order-refund-x","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ),
+    ] {
+        let err = qris_refund_response_case(body)
+            .await
+            .expect_err(&format!("{label}: mismatched refund response must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn qris_refund_body_verdict_failure_is_not_silent_non_success() {
+    // HTTP 200 with a non-200 body verdict is the gateway refusing
+    // the refund; it must surface as an error, not Ok(success:false)
+    // with a booked amount.
+    let err = qris_refund_response_case(
+        r#"{"transaction_id":"tx-refund-x","order_id":"order-refund-x","refund_amount":"10000.00","currency":"IDR","status_code":"412","status_message":"refund not allowed"}"#,
+    )
+    .await
+    .expect_err("a refused refund body verdict must be an error");
+    assert!(
+        !matches!(err, PaymentError::InvalidResponse(_)) || err.to_string().contains("412"),
+        "got {err:?}"
+    );
+}
+
+// ── Refund ceiling ────────────────────────────────────────────
+// QRIS was the only driver whose refund ceiling was purely
+// gateway-guarded: a stated refund above the original charge, or
+// against a transaction that never settled, was submitted and
+// left for Midtrans to reject. The status endpoint already
+// reports the original gross amount, currency, and state.
+
+async fn qris_refund_ceiling_case(
+    status_body: &str,
+    refund_minor: i64,
+) -> (Result<PaymentResult, PaymentError>, Vec<String>) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-ceiling/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(status_body.to_string()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-ceiling/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-ceiling","order_id":"order-ceiling","refund_amount":"60000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: refund_minor,
+        currency: Currency(*b"IDR"),
+    };
+    let result = processor.refund("order-ceiling", Some(amount), None).await;
+    let paths = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url.path()))
+        .collect();
+    (result, paths)
+}
+
+#[tokio::test]
+async fn qris_refund_exceeding_original_is_refused_before_submitting() {
+    let (result, paths) = qris_refund_ceiling_case(
+        r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        60_000,
+    )
+    .await;
+    let err = result.expect_err("refund above the original charge must refuse locally");
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    assert_eq!(
+        paths,
+        vec!["GET /order-ceiling/status".to_string()],
+        "the refund must not be submitted"
+    );
+}
+
+#[tokio::test]
+async fn qris_refund_against_unsettled_or_foreign_original_is_refused() {
+    for (label, status_body) in [
+        (
+            "pending",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"pending","currency":"IDR"}"#,
+        ),
+        (
+            "other currency",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ceiling","order_id":"order-ceiling","gross_amount":"50000.00","transaction_status":"settlement","currency":"USD"}"#,
+        ),
+        (
+            "other order",
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-other","order_id":"order-other","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ),
+    ] {
+        let (result, paths) = qris_refund_ceiling_case(status_body, 10_000).await;
+        let err = result.expect_err(&format!("{label}: refund must refuse locally"));
+        assert!(
+            matches!(
+                err,
+                PaymentError::InvalidAmount(_) | PaymentError::InvalidResponse(_)
+            ),
+            "{label}: got {err:?}"
+        );
+        assert_eq!(
+            paths,
+            vec!["GET /order-ceiling/status".to_string()],
+            "{label}: the refund must not be submitted"
+        );
+    }
 }

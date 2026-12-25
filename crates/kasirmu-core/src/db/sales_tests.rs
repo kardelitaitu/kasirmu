@@ -222,6 +222,14 @@ fn test_sales_history_cap_bounded_respects_limits_and_offsets() {
         .list_sales_with_history_cap_bounded(None, Some(2), Some(4))
         .unwrap();
     assert_eq!(paged3.len(), 1);
+
+    // Offset without a limit: every row after the skip, like the other
+    // bounded list queries (`LIMIT -1 OFFSET n` in SQLite).
+    let (tail, _) = store
+        .list_sales_with_history_cap_bounded(None, None, Some(2))
+        .unwrap();
+    assert_eq!(tail.len(), 3);
+    assert_eq!(tail[0].id, paged2[0].id);
 }
 
 #[test]
@@ -503,6 +511,64 @@ fn update_sale_status_invalid_transition() {
 }
 
 // ── Export / Report ───────────────────────────────────────────
+
+#[test]
+fn product_margins_between_aggregates_cost_and_revenue() {
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_product(
+        "SKU-MARGIN",
+        "Margin Item",
+        price(1000),
+        None,
+        None,
+        100,
+        None,
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET cost_minor = 400 WHERE sku = 'SKU-MARGIN'",
+        [],
+    )
+    .unwrap();
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("SKU-MARGIN"), 2, price(1000)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    sale.created_at = now.clone();
+    sale.updated_at = now;
+    s.create_sale(&sale).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Active).unwrap();
+    s.update_sale_status(&sale.id, SaleStatus::Completed)
+        .unwrap();
+
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let rows = s.product_margins_between(&today, &today).unwrap();
+    assert_eq!(rows.len(), 1, "one product, one currency: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.sku, "SKU-MARGIN");
+    assert_eq!(row.name, "Margin Item");
+    assert_eq!(row.currency, "USD");
+    assert_eq!(row.qty, 2);
+    assert_eq!(row.revenue_minor, 2000);
+    assert_eq!(row.cost_minor, 800);
+    assert_eq!(row.margin_minor, 1200);
+    assert!(
+        (row.margin_percent - 60.0).abs() < 1e-9,
+        "margin percent: {}",
+        row.margin_percent
+    );
+
+    let past = s
+        .product_margins_between("2000-01-01", "2000-01-02")
+        .unwrap();
+    assert!(
+        past.is_empty(),
+        "a far-past window reports nothing: {past:?}"
+    );
+}
 
 #[test]
 fn export_daily_summary_empty() {
@@ -6559,4 +6625,115 @@ fn finalize_scales_refunds_onto_the_base_currency_basis() {
         9000,
         "a tenth refunded in IDR must remove a tenth of the 10,000 USD-minor basis"
     );
+}
+
+#[test]
+fn export_daily_summary_between_bounds_the_window() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    // A window in the far past matches nothing even though the query runs.
+    let empty = s
+        .export_daily_summary_between("2000-01-01", "2000-01-02")
+        .unwrap();
+    assert!(empty.is_empty());
+
+    // The same window as the unbounded query (today twice) sees the same rows.
+    let today = s
+        .export_daily_summary_between("1970-01-01", "2999-12-31")
+        .unwrap();
+    let all = s.export_daily_summary().unwrap();
+    assert_eq!(today.len(), all.len());
+}
+
+#[test]
+fn export_sales_by_hour_between_bounds_the_window() {
+    let conn = fresh();
+    let s = store(&conn);
+    assert!(
+        s.export_sales_by_hour_between("2000-01-01", "2000-01-02")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        s.export_sales_by_hour_between("1970-01-01", "2999-12-31")
+            .unwrap()
+            .len(),
+        s.export_sales_by_hour().unwrap().len()
+    );
+}
+
+#[test]
+fn money_composition_identity_discount_tax_tip_service() {
+    // MONEY-COMPOSITION pin (slice 4 sweep): the collectible total
+    // re-derives exactly as subtotal - discount + exclusive tax + tip +
+    // service, with tax computed per line on the GROSS line total (the
+    // documented order: cart discount moves `total`, never the tax
+    // basis) and tip/service outside the tax basis. Inclusive tax is
+    // extracted for reporting and never added: the residual discount
+    // then carries discount + embedded tax, which is what the sync
+    // payload identity relies on.
+    for (inclusive, expected_tax, expected_total) in [(false, 100, 1075), (true, 91, 975)] {
+        let conn = fresh();
+        let s = store(&conn);
+        seed_tax_rate(&conn, "VAT 10%", 1000, true, inclusive);
+        let mut sale = make_single_line_sale("COFFEE", 1, 1000);
+        sale.total = price(900); // 10% cart discount already applied
+        sale.discount_percent = 10;
+        sale.tip_minor = 50;
+        sale.service_charge_minor = 25;
+        s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+            .unwrap();
+        assert_eq!(sale.subtotal.minor_units, 1000);
+        assert_eq!(
+            sale.tax_total.minor_units, expected_tax,
+            "inclusive={inclusive}"
+        );
+        assert_eq!(
+            sale.lines
+                .iter()
+                .map(|l| l.tax_amount.minor_units)
+                .sum::<i64>(),
+            sale.tax_total.minor_units,
+            "sum of line tax is the tax total"
+        );
+        assert_eq!(
+            sale.total.minor_units, expected_total,
+            "inclusive={inclusive}"
+        );
+        let residual_discount = sale.subtotal.minor_units
+            + sale.tax_total.minor_units
+            + sale.tip_minor
+            + sale.service_charge_minor
+            - sale.total.minor_units;
+        assert_eq!(
+            residual_discount,
+            if inclusive { 100 + expected_tax } else { 100 },
+            "identity total == subtotal + tax - discount + tip + service"
+        );
+    }
+}
+
+#[test]
+fn money_composition_tax_rounds_per_line_not_per_order() {
+    // Two 335 lines at 10% exclusive HalfUp: per line 33.5 -> 34 each,
+    // tax_total 68. Per-order rounding of 670 would give 67; the line
+    // breakdown must sum to the header, so per-line is the contract.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_tax_rate(&conn, "VAT 10%", 1000, true, false);
+    let mut sale = make_single_line_sale("COFFEE", 1, 335);
+    let mut second = sale.lines[0].clone();
+    second.id = uuid::Uuid::now_v7().to_string();
+    second.sku = "TEA".into();
+    second.line_position = 2;
+    sale.lines.push(second);
+    sale.line_count = 2;
+    sale.total = price(670);
+    s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.lines[0].tax_amount.minor_units, 34);
+    assert_eq!(sale.lines[1].tax_amount.minor_units, 34);
+    assert_eq!(sale.tax_total.minor_units, 68);
+    assert_eq!(sale.total.minor_units, 738);
 }

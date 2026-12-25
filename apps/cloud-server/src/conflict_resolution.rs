@@ -392,8 +392,13 @@ pub fn build_conflict_row(
 /// terminal id set, so `tie_break(a, b)` is always the reverse of
 /// `tie_break(b, a)` and every replica chooses the same side.
 pub fn tie_break(a: &VersionVector, b: &VersionVector) -> Ordering {
-    let sum_a: u64 = a.iter().map(|(_, counter)| *counter).sum();
-    let sum_b: u64 = b.iter().map(|(_, counter)| *counter).sum();
+    // Exact totals in u128: counters saturate at u64::MAX (a restored
+    // or peer-supplied ceiling is reachable), so a u64 sum wraps
+    // {a: MAX, b: 1} to 0 and the vector that saw the most events
+    // loses — causality inverted at the ceiling. The terminal count
+    // is bounded by the payload, so u128 cannot overflow here.
+    let sum_a: u128 = a.iter().map(|(_, counter)| u128::from(*counter)).sum();
+    let sum_b: u128 = b.iter().map(|(_, counter)| u128::from(*counter)).sum();
 
     // Three discriminators, in order. The third is what makes this a TOTAL
     // order: two vectors can share a total event count AND a terminal set

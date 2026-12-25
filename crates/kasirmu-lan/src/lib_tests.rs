@@ -539,7 +539,7 @@ async fn spawn_psk_peer(
 /// reference sequence the module doc points at.
 async fn noise_initiator(client: &mut TcpStream, psk: &str) -> snow::TransportState {
     // Transport selector: `handle_peer` reads this first byte to pick
-    // noise-psk-v1 over the legacy cleartext hello.
+    // noise-psk-v1, the only PSK transport since G2.
     tokio::io::AsyncWriteExt::write_all(client, &[NOISE_MAGIC_BYTE])
         .await
         .unwrap();
@@ -562,6 +562,21 @@ async fn noise_initiator(client: &mut TcpStream, psk: &str) -> snow::TransportSt
     let n = hs.write_message(&[], &mut buf).unwrap();
     write_frame(client, &buf[..n]).await.unwrap();
     hs.into_transport_mode().unwrap()
+}
+
+/// Send one JSON text as an encrypted transport frame.
+async fn noise_send(client: &mut TcpStream, transport: &mut snow::TransportState, text: &str) {
+    let mut out = vec![0u8; text.len() + 32];
+    let n = transport.write_message(text.as_bytes(), &mut out).unwrap();
+    write_frame(client, &out[..n]).await.unwrap();
+}
+
+/// Receive and decrypt one transport frame.
+async fn noise_recv(client: &mut TcpStream, transport: &mut snow::TransportState) -> String {
+    let ct = read_frame(client).await.unwrap();
+    let mut pt = vec![0u8; ct.len()];
+    let n = transport.read_message(&ct, &mut pt).unwrap();
+    std::str::from_utf8(&pt[..n]).unwrap().to_string()
 }
 
 #[tokio::test]
@@ -613,24 +628,27 @@ async fn unknown_transport_selector_byte_is_dropped() {
 }
 
 #[tokio::test]
-async fn legacy_hello_with_correct_psk_receives_event() {
+async fn cleartext_hello_with_correct_psk_is_refused() {
+    // G2: the legacy cleartext hello is gone — even the correct PSK
+    // in a `{"op":"hello",...}` line must not authenticate, or the
+    // shop PSK stays harvestable off the wire.
     let (server_handle, mut client, tx) = spawn_psk_peer("s3cret").await;
     tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"op\":\"hello\",\"psk\":\"s3cret\"}\n")
         .await
         .unwrap();
-    tx.send("{\"event\":\"legacy\"}".into()).unwrap();
+    tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
     drop(tx);
 
     let mut buf = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
         .await
         .unwrap();
-    assert!(String::from_utf8_lossy(&buf).contains("{\"event\":\"legacy\"}"));
+    assert!(buf.is_empty(), "cleartext-hello peer must receive nothing");
     server_handle.await.unwrap();
 }
 
 #[tokio::test]
-async fn legacy_hello_with_wrong_psk_is_dropped() {
+async fn cleartext_hello_with_wrong_psk_is_dropped() {
     let (server_handle, mut client, _tx) = spawn_psk_peer("s3cret").await;
     tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"op\":\"hello\",\"psk\":\"nope\"}\n")
         .await
@@ -639,7 +657,7 @@ async fn legacy_hello_with_wrong_psk_is_dropped() {
     tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
         .await
         .unwrap();
-    assert!(buf.is_empty(), "bad-hello peer must receive nothing");
+    assert!(buf.is_empty(), "cleartext-hello peer must receive nothing");
     server_handle.await.unwrap();
 }
 
@@ -749,7 +767,7 @@ fn snapshot_provider() -> KdsQueueProvider {
 
 #[tokio::test]
 async fn passive_legacy_peer_receives_scoped_kds_events() {
-    // Fail-open: a pre-kds-sync peer (no hello, no discover) must see
+    // Fail-open: a pre-kds-sync peer (no discover) must see
     // station-scoped lines exactly like any other traffic.
     let (tx, rx) = broadcast::channel(16);
     let (server_handle, mut client, _) = spawn_test_peer(rx, vec![]).await;
@@ -855,59 +873,57 @@ async fn station_peer_reconnect_replays_only_matching_buffered_events() {
 }
 
 #[tokio::test]
-async fn psk_hello_peer_receives_scoped_events_without_subscription() {
-    // Byte-for-byte pre-kds-sync hello line + provider-less PSK peer:
-    // the scoped event still arrives (legacy behavior intact).
+async fn noise_peer_without_discover_receives_scoped_events() {
+    // A noise peer that never discovers has no subscription: scoped
+    // events still arrive (see-everything default intact).
     let (server_handle, mut client, tx) = spawn_psk_peer("s3cret").await;
-    tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"op\":\"hello\",\"psk\":\"s3cret\"}\n")
-        .await
-        .unwrap();
+    let mut transport = noise_initiator(&mut client, "s3cret").await;
     tx.send(placed_line(&["grill"])).unwrap();
     drop(tx);
-    let mut buf = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
-        .await
-        .unwrap();
-    assert!(String::from_utf8_lossy(&buf).contains("kds.order_placed"));
+    let delivered = noise_recv(&mut client, &mut transport).await;
+    assert!(delivered.contains("kds.order_placed"), "got {delivered}");
     server_handle.await.unwrap();
 }
 
 #[tokio::test]
-async fn psk_hello_with_station_ids_filters_scoped_events() {
+async fn noise_discover_with_station_ids_filters_scoped_events() {
     let (tx, rx) = broadcast::channel(16);
-    let (server_handle, mut client) = spawn_peer_with(rx, vec![], Some("s3cret"), None, None).await;
-    tokio::io::AsyncWriteExt::write_all(
+    let (server_handle, mut client) =
+        spawn_peer_with(rx, vec![], Some("s3cret"), Some(DISCOVERY_BASE), None).await;
+    let mut transport = noise_initiator(&mut client, "s3cret").await;
+    noise_send(
         &mut client,
-        b"{\"op\":\"hello\",\"psk\":\"s3cret\",\"station_ids\":[\"grill\"],\"device_id\":\"kds-2\"}\n",
+        &mut transport,
+        "{\"op\":\"discover\",\"station_ids\":[\"grill\"],\"device_id\":\"kds-2\"}",
     )
-    .await
-    .unwrap();
+    .await;
+    let response = noise_recv(&mut client, &mut transport).await;
+    assert!(response.contains("restaurant_pos_id"), "got {response}");
+
     tx.send(placed_line(&["fry"])).unwrap();
     tx.send(placed_line(&["grill"])).unwrap();
     drop(tx);
-    let mut buf = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
-        .await
-        .unwrap();
-    let text = String::from_utf8_lossy(&buf);
-    assert!(text.contains("grill"), "matching station delivered: {text}");
+    let delivered = noise_recv(&mut client, &mut transport).await;
     assert!(
-        !text.contains("fry"),
-        "non-matching station filtered on PSK hello: {text}"
+        delivered.contains("grill"),
+        "matching station delivered: {delivered}"
+    );
+    assert!(
+        !delivered.contains("fry"),
+        "non-matching station filtered on noise discover: {delivered}"
     );
     server_handle.await.unwrap();
 }
 
 #[tokio::test]
-async fn discover_pipelined_with_hello_is_answered() {
-    // Regression (Phase-0 over-read): a client that writes its hello and
-    // its discover line in ONE segment (`hello\ndiscover\n`) used to
-    // lose the discover line — the transient phase-0 BufReader filled
-    // its 8 KB buffer past the newline and dropped the remainder, so
-    // phase 1 blocked on a fresh socket read until its 5 s timeout and
-    // no discovery response was ever sent. The single connection-level
-    // reader must consume BOTH lines: discovery is answered from the
-    // buffer, and the hello's subscription still filters live traffic.
+async fn discover_frame_pipelined_with_noise_handshake_is_answered() {
+    // Regression (Phase-0 over-read): a client that writes handshake
+    // message 3 and its discover frame in ONE segment used to risk
+    // losing the discover frame to a transient phase-0 BufReader that
+    // filled its 8 KB buffer past the frame and dropped the remainder.
+    // The single connection-level reader must consume BOTH: discovery
+    // is answered from the buffer, and the discover's subscription
+    // still filters live traffic.
     let (tx, rx) = broadcast::channel(16);
     let (server_handle, mut client) = spawn_peer_with(
         rx,
@@ -917,42 +933,65 @@ async fn discover_pipelined_with_hello_is_answered() {
         Some(snapshot_provider()),
     )
     .await;
-    let burst = concat!(
-        "{\"op\":\"hello\",\"psk\":\"s3cret\",\"station_ids\":[\"grill\"],\"device_id\":\"kds-1\"}\n",
-        "{\"op\":\"discover\",\"want_queue\":true}\n",
-    );
-    tokio::io::AsyncWriteExt::write_all(&mut client, burst.as_bytes())
+
+    // Initiator handshake, but msg3 + discover frame go out in a
+    // single write (noise_initiator writes msg3 on its own).
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[NOISE_MAGIC_BYTE])
         .await
         .unwrap();
+    let params: snow::params::NoiseParams = NOISE_PATTERN.parse().unwrap();
+    let static_secret = noise_static_secret("s3cret");
+    let psk_bytes = noise_psk_bytes("s3cret");
+    let mut hs = snow::Builder::new(params)
+        .local_private_key(&static_secret)
+        .unwrap()
+        .psk(3, &psk_bytes)
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    let msg2 = read_frame(&mut client).await.unwrap();
+    let mut pt = vec![0u8; msg2.len()];
+    hs.read_message(&msg2, &mut pt).unwrap();
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    let msg3 = buf[..n].to_vec();
+    let mut transport = hs.into_transport_mode().unwrap();
+    let discover = "{\"op\":\"discover\",\"want_queue\":true,\"station_ids\":[\"grill\"],\"device_id\":\"kds-1\"}";
+    let mut out = vec![0u8; discover.len() + 32];
+    let dn = transport
+        .write_message(discover.as_bytes(), &mut out)
+        .unwrap();
+    // One segment: [len][msg3][len][discover frame].
+    let mut burst = Vec::new();
+    burst.extend_from_slice(&(msg3.len() as u32).to_be_bytes());
+    burst.extend_from_slice(&msg3);
+    burst.extend_from_slice(&(dn as u32).to_be_bytes());
+    burst.extend_from_slice(&out[..dn]);
+    tokio::io::AsyncWriteExt::write_all(&mut client, &burst)
+        .await
+        .unwrap();
+
+    let response = noise_recv(&mut client, &mut transport).await;
+    let parsed = parse_discovery(&response);
+    assert_eq!(parsed.restaurant_pos_id, "pos-1");
+    assert!(
+        parsed.active_queue.is_some(),
+        "pipelined want_queue discover must receive the snapshot: {response}"
+    );
 
     tx.send(placed_line(&["grill"])).unwrap();
     tx.send(placed_line(&["fry"])).unwrap();
     drop(tx);
-
-    let mut buf = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
-        .await
-        .unwrap();
-    let text = String::from_utf8_lossy(&buf);
-    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-    assert_eq!(
-        lines.len(),
-        2,
-        "same-segment hello+discover must yield response + filtered event: {text}"
-    );
-    let parsed = parse_discovery(lines[0]);
-    assert_eq!(parsed.restaurant_pos_id, "pos-1");
+    let delivered = noise_recv(&mut client, &mut transport).await;
     assert!(
-        parsed.active_queue.is_some(),
-        "buffered want_queue discover must receive the snapshot: {text}"
+        delivered.contains("kds.order_placed") && delivered.contains("grill"),
+        "discover-carried subscription must still stream events: {delivered}"
     );
     assert!(
-        lines[1].contains("kds.order_placed") && lines[1].contains("grill"),
-        "hello-carried subscription must still stream events: {text}"
-    );
-    assert!(
-        !text.contains("fry"),
-        "grill subscriber must not receive fry: {text}"
+        !delivered.contains("fry"),
+        "grill subscriber must not receive fry: {delivered}"
     );
     server_handle.await.unwrap();
 }
@@ -1080,9 +1119,9 @@ async fn noise_peer_subscribes_and_receives_snapshot_and_filter() {
 // like the desktop-client live suite. No read is unbounded: every wait
 // has an explicit timeout.
 
-/// PSK for the live device-replay suite (no discovery payload — the
-/// subscription rides entirely on the legacy hello, so phase 1 never
-/// stalls and the peer's first server line is an event).
+/// PSK for the live device-replay suite. Peers speak noise-psk-v1
+/// and carry their subscription on the discover frame (G2 removed
+/// the legacy hello the subscription used to ride on).
 const RP_PSK: &str = "replay-test-psk";
 
 /// Non-`kds.*` end-of-stream marker: `should_deliver` has no opinion
@@ -1096,30 +1135,32 @@ const RP_PING: &str = r#"{"type":"ping"}"#;
 /// one heartbeat interval; a timeout panics instead of hanging.
 const RP_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Byte-for-byte pre-kds-sync hello line (no subscription fields).
-fn rp_hello_legacy() -> String {
-    serde_json::json!({ "op": "hello", "psk": RP_PSK }).to_string()
+/// Discover frame with no subscription fields (device-less peer).
+fn rp_discover_unscoped() -> String {
+    serde_json::json!({ "op": "discover" }).to_string()
 }
 
-/// Legacy-psk-v1 hello carrying a kds-sync subscription.
-fn rp_hello_station(device: &str, stations: &[&str]) -> String {
+/// Discover frame carrying a kds-sync subscription.
+fn rp_discover_station(device: &str, stations: &[&str]) -> String {
     serde_json::json!({
-        "op": "hello", "psk": RP_PSK, "station_ids": stations, "device_id": device,
+        "op": "discover", "station_ids": stations, "device_id": device,
     })
     .to_string()
 }
 
-/// Start a live forwarder (PSK, no discovery) on a dynamically reserved
-/// loopback port, retrying if the probe→bind window loses the port. The
-/// liveness probe connection itself is refused the handshake by the PSK
-/// phase 0 (no hello) — harmless, same as the desktop live suite.
+/// Start a live forwarder (PSK + discovery, as in production) on a
+/// dynamically reserved loopback port, retrying if the probe→bind
+/// window loses the port. The liveness probe connection itself is
+/// refused the handshake by the PSK phase 0 — harmless, same as the
+/// desktop live suite.
 async fn rp_spawn() -> (LanEventForwarder, std::net::SocketAddr) {
     for _attempt in 0..8u32 {
         let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let fwd = LanEventForwarder::new(addr.to_string(), Some(RP_PSK.to_string()));
+        let fwd = LanEventForwarder::new(addr.to_string(), Some(RP_PSK.to_string()))
+            .with_discovery(DISCOVERY_BASE.to_string());
         let hub = fwd.clone();
         tokio::spawn(fwd.run());
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -1133,26 +1174,25 @@ async fn rp_spawn() -> (LanEventForwarder, std::net::SocketAddr) {
     panic!("could not bring up a live LAN forwarder on a free loopback port");
 }
 
-/// One live PSK peer with owned halves so buffered bytes survive across
-/// line reads (a fresh reader per line would coalesce-drop events —
-/// same discipline as the desktop-client live suite).
+/// One live noise-psk-v1 peer. Reads decrypt whole frames, so no
+/// buffered bytes can be coalesce-dropped between reads.
 struct RpPeer {
-    /// The local (peer-side) `ip:port` the server keys a legacy queue by.
+    /// The local (peer-side) `ip:port` the server keys a device-less queue by.
     addr: std::net::SocketAddr,
-    w: tokio::net::tcp::OwnedWriteHalf,
-    r: tokio::io::BufReader<tokio::net::tcp::OwnedReadHalf>,
+    stream: TcpStream,
+    transport: snow::TransportState,
 }
 
 impl RpPeer {
     /// Connect (optionally bound to an exact local port so the server
-    /// sees a chosen address) and send `hello` as the phase-0 line, then
-    /// pace briefly so the accept task has consumed it — the hello
-    /// arriving before the first send attempt is what makes the RST
-    /// below deterministic.
+    /// sees a chosen address), complete the noise handshake and send
+    /// `discover` as the first transport frame. Reading the discovery
+    /// response back is the barrier that makes the RST below
+    /// deterministic: the subscription is bound before any send.
     #[allow(deprecated)]
     async fn connect(
         server: std::net::SocketAddr,
-        hello: &str,
+        discover: &str,
         bind: Option<std::net::SocketAddr>,
     ) -> RpPeer {
         let mut last_err = String::from("no attempt");
@@ -1183,38 +1223,50 @@ impl RpPeer {
             };
             stream.set_linger(Some(std::time::Duration::ZERO)).ok();
             let addr = stream.local_addr().expect("peer local_addr");
-            let (r, w) = stream.into_split();
-            let mut peer = RpPeer {
-                addr,
-                w,
-                r: tokio::io::BufReader::new(r),
-            };
-            peer.write_line(hello).await;
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let mut peer = RpPeer::handshake(stream, addr, discover).await;
+            peer.pace().await;
             return peer;
         }
         panic!("peer could not reach {server} from {bind:?}: {last_err}");
     }
 
-    /// Write one `\n`-terminated line to the server.
-    async fn write_line(&mut self, line: &str) {
-        tokio::io::AsyncWriteExt::write_all(&mut self.w, format!("{line}\n").as_bytes())
-            .await
-            .expect("peer write line");
+    /// Noise handshake + discover frame + discovery-response barrier.
+    async fn handshake(
+        mut stream: TcpStream,
+        addr: std::net::SocketAddr,
+        discover: &str,
+    ) -> RpPeer {
+        let mut transport = noise_initiator(&mut stream, RP_PSK).await;
+        noise_send(&mut stream, &mut transport, discover).await;
+        let response = noise_recv(&mut stream, &mut transport).await;
+        assert!(
+            response.contains("restaurant_pos_id"),
+            "discovery response expected, got {response}"
+        );
+        RpPeer {
+            addr,
+            stream,
+            transport,
+        }
     }
 
-    /// Read one line under a hard timeout. `None` only on EOF.
+    /// Brief settle so the accept task has entered the stream loop.
+    async fn pace(&mut self) {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    /// Read one event under a hard timeout. `None` only on EOF.
     async fn read_line(&mut self) -> Option<String> {
-        let mut buf = Vec::new();
-        match tokio::time::timeout(
-            RP_LINE_TIMEOUT,
-            tokio::io::AsyncBufReadExt::read_until(&mut self.r, b'\n', &mut buf),
-        )
-        .await
-        {
-            Ok(Ok(0)) => None,
-            Ok(Ok(_)) => Some(String::from_utf8_lossy(&buf).trim_end().to_string()),
-            Ok(Err(e)) => panic!("peer read failed: {e}"),
+        match tokio::time::timeout(RP_LINE_TIMEOUT, read_frame(&mut self.stream)).await {
+            Ok(Ok(ct)) => {
+                let mut pt = vec![0u8; ct.len()];
+                let n = self
+                    .transport
+                    .read_message(&ct, &mut pt)
+                    .expect("peer decrypt frame");
+                Some(std::str::from_utf8(&pt[..n]).unwrap().to_string())
+            }
+            Ok(Err(_)) => None,
             Err(_) => panic!("peer read timed out after {RP_LINE_TIMEOUT:?}"),
         }
     }
@@ -1256,7 +1308,7 @@ async fn rp_wait_buffered(fwd: &LanEventForwarder, want: usize) -> bool {
 #[allow(deprecated)]
 async fn rp_connect_new_port(
     server: std::net::SocketAddr,
-    hello: &str,
+    discover: &str,
     avoid: std::net::SocketAddr,
 ) -> RpPeer {
     let base = avoid.port();
@@ -1282,14 +1334,8 @@ async fn rp_connect_new_port(
         stream.set_linger(Some(std::time::Duration::ZERO)).ok();
         let addr = stream.local_addr().expect("peer local_addr");
         assert_ne!(addr.port(), base, "reconnect must use a different port");
-        let (r, w) = stream.into_split();
-        let mut peer = RpPeer {
-            addr,
-            w,
-            r: tokio::io::BufReader::new(r),
-        };
-        peer.write_line(hello).await;
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let mut peer = RpPeer::handshake(stream, addr, discover).await;
+        peer.pace().await;
         return peer;
     }
     panic!("no free loopback port near {avoid} to reconnect from");
@@ -1302,7 +1348,7 @@ async fn device_peer_reconnect_from_new_port_replays_buffered_events() {
     // the one the failed write happened on.
     let (fwd, server) = rp_spawn().await;
 
-    let p1 = RpPeer::connect(server, &rp_hello_station("kds-9", &["grill"]), None).await;
+    let p1 = RpPeer::connect(server, &rp_discover_station("kds-9", &["grill"]), None).await;
     let addr1 = p1.addr;
     // Simulated kitchen-tablet dropout: linger-0 close → RST.
     drop(p1);
@@ -1329,7 +1375,7 @@ async fn device_peer_reconnect_from_new_port_replays_buffered_events() {
             .len_for(&ReplayKey::Device("kds-9".into()))
             .await,
         1,
-        "the line must be keyed by the hello's device_id, not the dead port",
+        "the line must be keyed by the discover's device_id, not the dead port",
     );
     assert_eq!(
         fwd.offline_buffer
@@ -1339,7 +1385,8 @@ async fn device_peer_reconnect_from_new_port_replays_buffered_events() {
     );
 
     // Reconnect the SAME device from a provably different local port.
-    let mut p2 = rp_connect_new_port(server, &rp_hello_station("kds-9", &["grill"]), addr1).await;
+    let mut p2 =
+        rp_connect_new_port(server, &rp_discover_station("kds-9", &["grill"]), addr1).await;
     fwd.broadcast(placed_line_id("t-live", &["grill"]));
     fwd.broadcast(RP_SENTINEL.to_string());
 
@@ -1354,7 +1401,7 @@ async fn device_peer_reconnect_from_new_port_replays_buffered_events() {
     assert_eq!(
         fwd.buffered_count().await,
         0,
-        "the reconnecting hello must drain the device queue",
+        "the reconnecting peer must drain the device queue",
     );
 }
 
@@ -1381,7 +1428,7 @@ async fn station_filter_applies_to_device_keyed_replay() {
         .await;
     assert_eq!(fwd.buffered_count().await, 2);
 
-    let mut peer = RpPeer::connect(server, &rp_hello_station("kds-f", &["grill"]), None).await;
+    let mut peer = RpPeer::connect(server, &rp_discover_station("kds-f", &["grill"]), None).await;
     fwd.broadcast(RP_SENTINEL.to_string());
 
     let lines = peer.read_until_sentinel().await;
@@ -1398,13 +1445,13 @@ async fn station_filter_applies_to_device_keyed_replay() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_peer_without_device_id_stays_addr_keyed() {
+async fn device_less_peer_without_device_id_stays_addr_keyed() {
     // Old clients unaffected: a pre-kds-sync peer's buffer keys by its
     // address, follows NO new port, and is found again only when that
     // exact address reconnects.
     let (fwd, server) = rp_spawn().await;
 
-    let l1 = RpPeer::connect(server, &rp_hello_legacy(), None).await;
+    let l1 = RpPeer::connect(server, &rp_discover_unscoped(), None).await;
     let addr1 = l1.addr;
     drop(l1);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1419,7 +1466,7 @@ async fn legacy_peer_without_device_id_stays_addr_keyed() {
     }
     assert!(
         !buffered_id.is_empty(),
-        "legacy write failure never buffered"
+        "device-less write failure never buffered"
     );
     assert_eq!(
         fwd.offline_buffer
@@ -1429,12 +1476,12 @@ async fn legacy_peer_without_device_id_stays_addr_keyed() {
         "a device-less peer must stay keyed by its peer address",
     );
 
-    // A legacy peer on any OTHER address must not inherit the queue.
-    let mut stranger = rp_connect_new_port(server, &rp_hello_legacy(), addr1).await;
+    // A device-less peer on any OTHER address must not inherit the queue.
+    let mut stranger = rp_connect_new_port(server, &rp_discover_unscoped(), addr1).await;
     fwd.broadcast(RP_SENTINEL.to_string());
     assert!(
         stranger.read_until_sentinel().await.is_empty(),
-        "a different address must not replay a legacy queue parked at {addr1}",
+        "a different address must not replay a device-less queue parked at {addr1}",
     );
     assert_eq!(
         fwd.buffered_count().await,
@@ -1443,14 +1490,14 @@ async fn legacy_peer_without_device_id_stays_addr_keyed() {
     );
 
     // The SAME address reconnecting (the pre-kds-sync contract) gets it.
-    let mut same = RpPeer::connect(server, &rp_hello_legacy(), Some(addr1)).await;
+    let mut same = RpPeer::connect(server, &rp_discover_unscoped(), Some(addr1)).await;
     fwd.broadcast(placed_line_id("t-after", &["grill"]));
     fwd.broadcast(RP_SENTINEL.to_string());
     let lines = same.read_until_sentinel().await;
     assert_eq!(
         lines.len(),
         2,
-        "same-address legacy reconnect stream: {lines:?}"
+        "same-address device-less reconnect stream: {lines:?}"
     );
     assert_eq!(lines[0], placed_line_id(&buffered_id, &["grill"]));
     assert_eq!(lines[1], placed_line_id("t-after", &["grill"]));
@@ -1465,7 +1512,7 @@ async fn two_devices_alternating_addresses_do_not_cross_deliver() {
     let (fwd, server) = rp_spawn().await;
 
     // Phase A: device-a drops at its port, one event fails to write.
-    let a1 = RpPeer::connect(server, &rp_hello_station("dev-a", &["grill"]), None).await;
+    let a1 = RpPeer::connect(server, &rp_discover_station("dev-a", &["grill"]), None).await;
     let addr_a = a1.addr;
     drop(a1);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1483,7 +1530,7 @@ async fn two_devices_alternating_addresses_do_not_cross_deliver() {
     // Phase B: device-b drops at ITS OWN port (explicitly distinct from
     // A's — ephemeral reuse after an RST is otherwise possible), one
     // event fails to write.
-    let b1 = rp_connect_new_port(server, &rp_hello_station("dev-b", &["grill"]), addr_a).await;
+    let b1 = rp_connect_new_port(server, &rp_discover_station("dev-b", &["grill"]), addr_a).await;
     let addr_b = b1.addr;
     drop(b1);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -1511,8 +1558,12 @@ async fn two_devices_alternating_addresses_do_not_cross_deliver() {
 
     // Device A reconnects from B's OLD address: only A's queue replays.
     let from_b = std::net::SocketAddr::new("127.0.0.1".parse().unwrap(), addr_b.port());
-    let mut a2 =
-        RpPeer::connect(server, &rp_hello_station("dev-a", &["grill"]), Some(from_b)).await;
+    let mut a2 = RpPeer::connect(
+        server,
+        &rp_discover_station("dev-a", &["grill"]),
+        Some(from_b),
+    )
+    .await;
     fwd.broadcast(RP_SENTINEL.to_string());
     let lines = a2.read_until_sentinel().await;
     assert_eq!(

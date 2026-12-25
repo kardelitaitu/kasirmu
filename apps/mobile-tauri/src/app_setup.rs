@@ -29,7 +29,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             None
         }
     };
-    let _ = kasirmu_logging::try_init_with_file_or_stdout(log_dir.as_deref(), "kasirmu", 30);
+    // An Err here means the global subscriber was already taken (e.g.
+    // tokio-console via platform_startup in a console-feature build):
+    // file logging then never installs, so say so on stderr instead
+    // of discarding it -- silence would look like an empty log dir.
+    if let Err(error) =
+        kasirmu_logging::try_init_with_file_or_stdout(log_dir.as_deref(), "kasirmu", 30)
+    {
+        eprintln!(
+            "[kasirmu] file logging not installed ({error}); earlier subscriber keeps the output"
+        );
+    }
 
     // ── Crash telemetry panic hook (Phase 2.2) ────────────────────
     kasirmu_bridge::diagnostics::install_panic_hook(log_dir.clone());

@@ -14,6 +14,7 @@
 use foundation::{Currency, Money};
 use kasirmu_payment::PaymentProcessor;
 use kasirmu_payment::drivers::square::SquarePaymentProcessor;
+use kasirmu_payment::error::PaymentError;
 use kasirmu_payment::types::{PaymentMethod, PaymentRequest};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -599,5 +600,192 @@ async fn authorize_network_error() {
     assert!(
         msg.contains("network error"),
         "expected network error, got: {msg}"
+    );
+}
+
+// ── Response cross-checks ────────────────────────────────────────────
+
+#[tokio::test]
+async fn authorize_amount_mismatch_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_wrong_amount",
+                "status": "APPROVED",
+                "amount_money": {"amount": 9999, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc.authorize(&request(15)).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn authorize_currency_mismatch_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_wrong_currency",
+                "status": "APPROVED",
+                "amount_money": {"amount": 1500, "currency": "EUR"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc.authorize(&request(15)).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn capture_other_payment_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments/sq_mine/complete"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_someone_else",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 1500, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc.capture("sq_mine").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn receipt_other_payment_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_mine"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_someone_else",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 1500, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc.receipt("sq_mine").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn receipt_unsettled_payment_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_held"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_held",
+                "status": "APPROVED",
+                "amount_money": {"amount": 1500, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc.receipt("sq_held").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn refund_exceeding_original_is_refused_locally() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_small"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "payment": {
+                "id": "sq_small",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 1500, "currency": "USD"},
+                "created_at": "2026-06-30T12:00:00Z"
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "refund": {
+                "id": "sq_refund_too_big",
+                "status": "COMPLETED",
+                "amount_money": {"amount": 2000, "currency": "USD"}
+            }
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        MOCK_API_KEY,
+        MOCK_LOCATION_ID,
+        &mock_server.uri(),
+    );
+    let err = proc
+        .refund(
+            "sq_small",
+            Some(Money {
+                minor_units: 2000,
+                currency: usd(),
+            }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let received = mock_server.received_requests().await.unwrap();
+    assert!(
+        received.iter().all(|r| r.url.path() != "/refunds"),
+        "refund must be refused before submitting"
     );
 }

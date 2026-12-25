@@ -739,18 +739,25 @@ fn set_tracked_survives_missing_delta_table() {
     assert!(Settings::get_version(&conn, "receipt.footer", "term-a").is_err());
 }
 
-/// Empty terminal_id is valid — `set_tracked` should not panic or error.
+/// Empty terminal_id refuses (2026-12-25, local-door alignment with
+/// the sync receiving door): it stamps the delta ledger with no
+/// origin. Both shells substitute `"unknown"` when no terminal is
+/// provisioned, so no legitimate write carries an empty identity.
+/// This reverses the previous pin that empty was a valid identifier.
 #[test]
 fn set_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
-    Settings::set_tracked(&conn, "store.name", "Shop", "").unwrap();
-    assert_eq!(
-        Settings::get(&conn, "store.name").unwrap(),
-        Some("Shop".into())
+    let err = Settings::set_tracked(&conn, "store.name", "Shop", "")
+        .expect_err("an empty terminal_id must refuse");
+    assert!(
+        err.to_string().contains("terminal_id"),
+        "refusal names the field: {err}"
     );
+    assert_eq!(Settings::get(&conn, "store.name").unwrap(), None);
     assert_eq!(
         Settings::get_version(&conn, "store.name", "").unwrap(),
-        Some(1)
+        None,
+        "no delta is stamped for a refused write"
     );
 }
 
@@ -1441,18 +1448,18 @@ fn settings_updated_at_changes_on_overwrite() {
     assert_ne!(ts1, ts2, "updated_at should change on overwrite");
 }
 
-/// `set_batch_tracked` with an empty terminal_id should work
-/// — empty string is a valid terminal identifier.
+/// `set_batch_tracked` with an empty terminal_id refuses batch-wide
+/// before any write — same alignment as `set_tracked_empty_terminal_id`
+/// above, reversing the previous pin.
 #[test]
 fn set_batch_tracked_empty_terminal_id() {
     let conn = fresh_with_delta();
     let rows: Vec<(String, String)> =
         vec![("bt.k1".into(), "v1".into()), ("bt.k2".into(), "v2".into())];
-    Settings::set_batch_tracked(&conn, &rows, "").unwrap();
-    assert_eq!(Settings::get(&conn, "bt.k1").unwrap(), Some("v1".into()));
-    assert_eq!(Settings::get(&conn, "bt.k2").unwrap(), Some("v2".into()));
-    assert_eq!(Settings::get_version(&conn, "bt.k1", "").unwrap(), Some(1));
-    assert_eq!(Settings::get_version(&conn, "bt.k2", "").unwrap(), Some(1));
+    Settings::set_batch_tracked(&conn, &rows, "")
+        .expect_err("an empty terminal_id must refuse the batch");
+    assert_eq!(Settings::get(&conn, "bt.k1").unwrap(), None);
+    assert_eq!(Settings::get(&conn, "bt.k2").unwrap(), None);
 }
 
 /// Stress test: 1,000 consecutive `write_delta` calls on the same
@@ -1637,13 +1644,13 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // `decrypt(value).unwrap_or(value)`:
 //
 //   typed.rs:414  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:445  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:532  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:658  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:754  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:451  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:538  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:664  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:760  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
-// typed.rs:381 and :757; the map is by function name so a reader can re-derive
+// typed.rs:67 and :778; the map is by function name so a reader can re-derive
 // it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
@@ -1994,5 +2001,31 @@ fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {
         Settings::get_lan_server_psk(&conn).unwrap(),
         Some(String::new()),
         "an empty LAN PSK is still the empty string, not an error"
+    );
+}
+
+#[test]
+fn whitespace_sync_terminal_id_reads_as_unpaired() {
+    // A whitespace-only stored id (legacy/corrupt/direct-written row)
+    // passed the is_empty filter and was presented as the terminal
+    // identity: origin stamps and client-credentials minting carried a
+    // blank terminal that can never match the paired id. Whitespace
+    // means "not paired"; a padded id means the id it names (same
+    // stored-config shape as the pg_sync target fields).
+    let conn = fresh();
+    seed_bare_row(&conn, keys::SYNC_TERMINAL_ID, "   ");
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "whitespace-only terminal id must read as unpaired"
+    );
+    conn.execute(
+        "UPDATE settings SET value = '  term-42  ' WHERE key = ?1",
+        params![keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("term-42")
     );
 }

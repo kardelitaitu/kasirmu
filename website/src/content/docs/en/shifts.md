@@ -1,6 +1,6 @@
 ---
 title: Shifts & Reconciliation
-description: Close cashier shifts cleanly with a full audit trail.
+description: "Open and close cashier shifts cleanly in kasir.mu: cash payouts, closing reconciliation, shift history, end of day, and the audit trail."
 category: guides
 order: 2
 updated: "2026-10-01"
@@ -48,6 +48,7 @@ reconciliation (total opening vs total counted vs total expected, with a net
 difference), a payment breakdown, and sales by hour — printable and
 exportable.
 
+<!--
 ## Audit history
 
 Every sale, void, refund, payout, and stock adjustment is recorded with the
@@ -55,3 +56,4 @@ user and terminal that made it, so every shift reconciles back to a complete
 audit trail.
 
 > last audited 11-10-26 by docs-auditor
+-->

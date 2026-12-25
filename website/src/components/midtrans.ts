@@ -18,6 +18,8 @@
  */
 
 import { licenseApiUrl } from '../lib/runtime-config';
+import { authFetch } from '../lib/auth-flow';
+import { createSingleFlight } from '../lib/checkout';
 import { getSessionToken } from '../lib/session';
 
 declare global {
@@ -36,8 +38,16 @@ declare global {
   }
 }
 
-/** Called once when the Snap overlay closes, with whether the payment succeeded. */
-export type OnSnapClosed = (completed: boolean) => void;
+/**
+ * How a Snap session ended. `pending` (e.g. an unpaid VA number was issued)
+ * is NOT a failure and `closed` (overlay dismissed) is NOT a cancelled
+ * charge — the server/webhook is the only truth about money; these labels
+ * only decide what landing the buyer sees.
+ */
+export type SnapOutcome = 'success' | 'pending' | 'error' | 'closed';
+
+/** Called once when the Snap overlay closes, with success flag + outcome. */
+export type OnSnapClosed = (completed: boolean, outcome: SnapOutcome) => void;
 
 /**
  * Load the Snap.js script once, resolving when window.snap is ready. On a
@@ -82,7 +92,22 @@ export function loadSnap(): Promise<void> {
  * openPaddleCheckout: the callback stays the 3rd argument so existing
  * callers that pass it positionally are unaffected.
  */
-export async function openMidtransCheckout(
+const snapGate = createSingleFlight();
+
+export function openMidtransCheckout(
+  tierKey: string,
+  period: 'monthly' | 'yearly',
+  onClosed?: OnSnapClosed,
+  bundle?: string,
+): Promise<void> {
+  // One intent, one snap token: concurrent calls (second tier button,
+  // account page, Enter behind the open overlay) join the in-flight
+  // checkout instead of minting another token. Resolves on overlay
+  // close, so callers stay busy/disabled while Snap is open.
+  return snapGate.run(() => openSnap(tierKey, period, onClosed, bundle));
+}
+
+async function openSnap(
   tierKey: string,
   period: 'monthly' | 'yearly',
   onClosed?: OnSnapClosed,
@@ -103,7 +128,7 @@ export async function openMidtransCheckout(
   // build with the config present POSTed to the runtime host.
   const api = licenseApiUrl();
   if (!token || !api) throw new Error('midtrans not configured');
-  const res = await fetch(`${api}/api/v1/midtrans/snap`, {
+  const res = await authFetch(`${api}/api/v1/midtrans/snap`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -118,16 +143,33 @@ export async function openMidtransCheckout(
   await loadSnap();
   if (!window.snap) throw new Error('snap unavailable');
 
-  let completed = false;
-  window.snap.pay(data.token, {
-    onSuccess: () => {
-      completed = true;
+  // Outcome precedence: success is terminal (a later error/pending callback
+  // must not downgrade a paid session); pending outranks error (a VA issued
+  // then an overlay error still leaves a payable instruction). Duplicate
+  // finish/close callbacks fire onClosed exactly once.
+  let outcome: SnapOutcome = 'closed';
+  let reported = false;
+  await new Promise<void>((resolve, reject) => {
+    try {
+      window.snap!.pay(data.token, {
+        onSuccess: () => {
+      outcome = 'success';
     },
-    onError: () => {
-      completed = false;
+        onPending: () => {
+      if (outcome !== 'success') outcome = 'pending';
     },
-    onClose: () => {
-      if (onClosed) onClosed(completed);
+        onError: () => {
+      if (outcome === 'closed') outcome = 'error';
     },
+        onClose: () => {
+          if (reported) return;
+          reported = true;
+          if (onClosed) onClosed(outcome === 'success', outcome);
+          resolve();
+        },
+      });
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error('snap pay failed'));
+    }
   });
 }

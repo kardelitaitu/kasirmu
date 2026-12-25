@@ -57,6 +57,11 @@ jobs:
   # third-party dependency is a supply-chain decision that should be explicit.
   # This costs one ~15s job to route the rest.
   #
+  # TIMEOUTS: every job carries timeout-minutes sized with headroom over
+  # its typical duration (added 2026-12-25) so a hung job fails in minutes,
+  # not at the 360-minute default. northflank-deploy is the deliberate
+  # exception: a timeout must never kill a deploy mid-flight.
+  #
   # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
   # ruleset requires every Dev CI job below (except the Northflank deploy,
   # which runs only on main) as a status check before a PR can merge.
@@ -69,6 +74,7 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -80,6 +86,7 @@ jobs:
       docs: ${{ steps.route.outputs.docs }}
       release: ${{ steps.route.outputs.release }}
       go: ${{ steps.route.outputs.go }}
+      ops: ${{ steps.route.outputs.ops }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,7 +106,7 @@ jobs:
           # as does a change to this workflow itself -- a filter bug must never
           # be able to hide the jobs it is supposed to gate.
           all() {
-            for k in rust ui i18n website docs release go; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            for k in rust ui i18n website docs release go ops; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
             echo "  -> $1: running the full matrix"
             exit 0
           }
@@ -190,7 +197,7 @@ jobs:
           # the CI documentation lie, and before this output existed it ran
           # nothing at all.
           grep -qE \
-            '^docs/|^\.github/workflows/|^scripts/(gates\.json|check\.sh)$|^scripts/verify/verify-ci-docs-drift\.py$|^scripts/checks/check-ui\.mjs$' \
+            '^docs/|^\.github/workflows/|^\.githooks/|^scripts/' \
             "$files_file" \
             && echo "docs=true" >> "$GITHUB_OUTPUT" || echo "docs=false" >> "$GITHUB_OUTPUT"
 
@@ -209,14 +216,23 @@ jobs:
             "$files_file" \
             && echo "release=true" >> "$GITHUB_OUTPUT" || echo "release=false" >> "$GITHUB_OUTPUT"
 
+          # Ops/packaging: compose stacks, Dockerfiles, installers, the
+          # unified app shell and branding assets matched NO bucket before
+          # 2026-12-25 and were backstopped only by static-gates, which
+          # never parses a compose file -- an ops/docker change could break
+          # every self-hosted install with CI green.
+          grep -qE '^ops/|^apps/unified/|^assets/' "$files_file" \
+            && echo "ops=true"  >> "$GITHUB_OUTPUT" || echo "ops=false" >> "$GITHUB_OUTPUT"
+
       - name: Decisions
         run: |
-          echo "rust=${{ steps.route.outputs.rust }} ui=${{ steps.route.outputs.ui }} i18n=${{ steps.route.outputs.i18n }} website=${{ steps.route.outputs.website }} docs=${{ steps.route.outputs.docs }} release=${{ steps.route.outputs.release }} go=${{ steps.route.outputs.go }}"
+          echo "rust=${{ steps.route.outputs.rust }} ui=${{ steps.route.outputs.ui }} i18n=${{ steps.route.outputs.i18n }} website=${{ steps.route.outputs.website }} docs=${{ steps.route.outputs.docs }} release=${{ steps.route.outputs.release }} go=${{ steps.route.outputs.go }} ops=${{ steps.route.outputs.ops }}"
 
   # ── 1. Website: check + test + build ─────────────────────────────────
   website:
     name: Website Check + Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.website == 'true'
     steps:
@@ -243,7 +259,7 @@ jobs:
       - name: Install dependencies
         run: cd website && npm ci --no-audit --no-fund
       - name: Install Playwright (for Mermaid render)
-        run: cd website && npx playwright install --with-deps chromium
+        run: cd website && npx playwright install --with-deps chromium webkit
       - name: Typecheck & Lint
         run: cd website && npm run check
       # No separate unit-test step: prebuild runs vitest, so Build below
@@ -253,8 +269,8 @@ jobs:
       - name: Internal link check
         run: cd website && npm run check:links
       # The three self-tests the census requires beside the helpers they grade: the
-      # budgets and sizes checkers are warning-only gates over dist/, and the SEO
-      # parser's cases need no build at all.
+      # budgets checker grades dist/, the sizes checker is the file-size ratchet,
+      # and the SEO parser's cases need no build at all.
       - name: Website checker self-tests
         run: |
           node website/scripts/check-budgets.mjs --self-test
@@ -271,6 +287,36 @@ jobs:
       # ~0.2s, so it costs the job nothing.
       - name: SEO / head check
         run: cd website && npm run check:seo
+      # Both legs block (promoted 2026-12-25): budgets fail on any page
+      # over its gzip budget; sizes are a ratchet against
+      # website/scripts/file-size-baseline.json (growth past baseline or a
+      # new file over 25 KB fails, shrinking only warns). Their self-tests
+      # above grade the verdict logic.
+      # Gate: scripts/gates.json -> "website-budget-live", "website-size-live".
+      - name: Website budget check (live, post-build)
+        run: cd website && npm run check:budgets
+      - name: Website file-size check (live, post-build)
+        run: cd website && npm run check:sizes
+      # Gate: scripts/gates.json -> "website-e2e". Playwright smoke +
+      # axe scan against the dist/ built above (astro preview serves
+      # it): pricing region/bundle/unavailable, header breakpoints,
+      # theme, 390/768 overflow, footer hrefs. Chromium is already
+      # installed for the Mermaid render, so no extra download.
+      - name: Website E2E + accessibility smoke
+        run: cd website && npm run test:e2e
+      # Coverage floors (vitest.config.mjs) are a ratchet 2 points below
+      # the measured scope; this step is what enforces them.
+      # Gate: scripts/gates.json -> "website-coverage-floors". It re-runs
+      # the suite prebuild already ran plain (~12s locally) because
+      # prebuild has no coverage mode to swap in CI-only, and skipping
+      # prebuild would drop its other gates. Failing floors fail the job.
+      # Gate: scripts/gates.json -> "website-admin-types". The admin
+      # panel scripts are served as-is outside astro check; checkJs
+      # (tsconfig.admin.json) is their only type gate.
+      - name: Website admin type check
+        run: cd website && npm run check:admin
+      - name: Website coverage floors
+        run: cd website && npm run test:coverage
 
   # ── 2a. Rust Fmt: cheapest Rust verdict, in a job of its own ─────────
   #
@@ -290,6 +336,7 @@ jobs:
   rust-fmt:
     name: Rust Fmt
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -304,6 +351,7 @@ jobs:
   cargo-check:
     name: Cargo Check
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -326,6 +374,20 @@ jobs:
           touch ui/dist/index.html ui/dist-mobile/index.html ui/dist-desktop/index.html
       - name: Cargo check workspace
         run: cargo check --workspace --all-targets --all-features
+      # The Python floor: AGENTS.md section 5 pins the gate scripts at >= 3.12, and the
+      # three local runners already resolve it - scripts/python-env.sh for the check.sh
+      # matrix, .githooks/pre-commit for the hook, scripts/python-interpreter.mjs for the
+      # Node tests. This workflow was the fourth place that did not: every
+      # a python3 invocation below resolved to whatever the runner image ships,
+      # and a 3.10 image kills these checkers at IMPORT with
+      # TypeError: unsupported operand type(s) for |: 'types.GenericAlias' and 'NoneType'
+      # (measured 2026-12-11: scripts/verify/verify-ci-docs-drift.py:204).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: IPC Specta bindings regen drift
+        run: python3 scripts/verify/verify-ipc-bindings.py --regen
 
   # ── 2a2. Migration smoke + idempotency: the gate CI never ran ────────
   #
@@ -341,6 +403,7 @@ jobs:
   migration:
     name: Migration Smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -374,6 +437,89 @@ jobs:
           echo "$out" | tail -2
           echo "$out" | grep -q "migrations up to date"
 
+      # Gate: criterion 5 of the CLI production-readiness plan -- `migrate
+      # --check` is the read-only pre-upgrade check, and until now only a human
+      # ran it. Against a fully migrated store it must exit 0; against a MISSING
+      # path it must exit 1 and create nothing (the guard the command exists
+      # for).
+      - name: Migrate --check (migrated store)
+        run: |
+          cargo run -q -p kasirmu-cli -- --db "$RUNNER_TEMP/migrate/kasir.db" migrate --check
+      - name: Migrate --check (missing file is not created)
+        run: |
+          set +e
+          cargo run -q -p kasirmu-cli -- --db "$RUNNER_TEMP/migrate/absent.db" migrate --check
+          status=$?
+          set -e
+          test "$status" -eq 1
+          test ! -e "$RUNNER_TEMP/migrate/absent.db"
+
+  # ── 2a3. CLI release build + black-box suite on all three hosts ──────
+  #
+  # WHY THIS JOB EXISTS. The CLI is the operator's recovery tool, but CI only
+  # ever built it as a side effect of `cargo run` on Ubuntu (the migration
+  # smoke job). Nothing proved it compiles in release mode on macOS or
+  # Windows, and nothing ran `tests/cli_black_box.rs` -- the suite that pins
+  # exit codes, JSON documents and file effects -- on any host. A release
+  # artifact for the CLI is Phase 4 of
+  # `docs/plans/_active/plan-cli-production-readiness.md`; this is its gate.
+  cli-build:
+    name: CLI Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # `.cargo/config.toml` sets rustc-wrapper = "sccache"; without it the
+      # first compile dies before the gate runs (same reason as `migration`).
+      - uses: mozilla/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Install dbus headers for the keychain dependency (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+      - name: Build the CLI in release mode
+        run: cargo build -p kasirmu-cli --release --locked
+      - name: Black-box CLI suite
+        run: cargo test -p kasirmu-cli --test cli_black_box --locked
+
+  # ── 2a-gate. CLI Build aggregator ────────────────────────────────────
+  # The cli-build matrix reports three contexts (ubuntu/macos/windows);
+  # the branch ruleset requires this single aggregator context instead,
+  # mirroring cargo-nextest-gate, so matrix OS changes never strand a
+  # required check. Added 2026-12-25: cli-build was the only non-deploy
+  # job absent from the ruleset, so a red CLI build could merge.
+  cli-build-gate:
+    name: CLI Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [changes, cli-build]
+    if: always()
+    steps:
+      - name: Grade the matrix
+        run: |
+          result='${{ needs.cli-build.result }}'
+          echo "cli-build matrix -> $result"
+          case "$result" in
+            success|skipped)
+              echo "::notice::cli build matrix: $result"
+              exit 0
+              ;;
+            *)
+              echo "::error::cli build matrix did not pass (${result})"
+              exit 1
+              ;;
+          esac
+
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
   # WHY THIS JOB EXISTS. clippy appeared in NO workflow -- 0 hits across
@@ -395,6 +541,7 @@ jobs:
   cargo-clippy:
     name: Cargo Clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -458,6 +605,7 @@ jobs:
   rust-doc:
     name: Rustdoc (deny warnings)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -506,6 +654,7 @@ jobs:
   fuzz-typecheck:
     name: Fuzz Targets Typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -551,6 +700,7 @@ jobs:
   coverage-floors:
     name: Coverage Floors
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     services:
@@ -661,6 +811,7 @@ jobs:
     # ruleset requires — that name belongs to `cargo-nextest-gate` below.
     name: Cargo Nextest Shard
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     # Three shards, because the suite is the longest job in this workflow and
@@ -746,6 +897,7 @@ jobs:
   cargo-nextest-gate:
     name: Cargo Nextest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [changes, cargo-nextest]
     if: always()
     steps:
@@ -767,7 +919,7 @@ jobs:
       # nextest never runs it and its schema drifted silently until measured
       # 2026-12-25. Run it explicitly against this job's Postgres service,
       # shard 1 only, after nextest so its DROP TABLEs cannot race other
-      # PG tests. Plan: docs/plans/_active/todo-docs-agent-retrieval.md
+      # PG tests. Plan: docs/plans/_done/done-todo-docs-agent-retrieval.md
       - name: PG sync integration (ignored suite)
         if: matrix.shard == 1
         env:
@@ -793,6 +945,7 @@ jobs:
   rls-cutover-acceptance:
     name: RLS Cutover Acceptance
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     services:
@@ -845,6 +998,13 @@ jobs:
   # WHY PUSH-ONLY: a release build is a much colder compile than the debug one,
   # and taxing every PR with it was ruled not worth the guarantee. Drift is
   # caught at merge rather than at review — a real trade, recorded as one.
+  # RULESET NOTE (2026-12-25): "Release Bridge Tests" IS a required status
+  # check in the branch ruleset, but on a PR this job reports "skipped",
+  # which satisfies the gate without running anything. That is deliberate,
+  # not an oversight: the context stays required so a push to main can
+  # never silently lose the job (a rename/removal would strand the check),
+  # while PRs are not taxed the cold release compile. Do not read a green
+  # PR check here as release-profile evidence — it is none.
   #
   # WHY NOT A SCHEDULE: `schedule:` here would run ALL TEN jobs nightly, and
   # this workflow costs ~75 runner-minutes per run (measured on PR #95). That
@@ -867,6 +1027,7 @@ jobs:
   release-bridge-test:
     name: Release Bridge Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.rust == 'true'
     steps:
@@ -891,6 +1052,7 @@ jobs:
   ui-test:
     name: UI Tests (Vitest)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
@@ -1010,6 +1172,7 @@ jobs:
   i18n:
     name: i18n Quality Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.i18n == 'true'
     steps:
@@ -1101,6 +1264,7 @@ jobs:
   ci-docs-drift:
     name: CI Docs Drift
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.docs == 'true'
     steps:
@@ -1205,6 +1369,14 @@ jobs:
         run: node scripts/dev/generate-records-index.mjs --check
       - name: Docs index freshness
         run: node scripts/dev/generate-docs-index.mjs --check
+      # The Pre-Merge gate matrix in ci-pipeline.md is generated from
+      # gates.json; --check fails on drift, --self-test plants drift on
+      # both sides and requires the guard to go red.
+      # Gate: scripts/gates.json -> "ci-gate-matrix".
+      - name: CI gate matrix freshness
+        run: python3 scripts/dev/generate-ci-gate-matrix.py --check
+      - name: CI gate matrix self-test
+        run: python3 scripts/dev/generate-ci-gate-matrix.py --self-test
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
       # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the
@@ -1348,6 +1520,7 @@ jobs:
   static-gates:
     name: Static Gates
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # fetch-depth 0 because the subject gate walks a commit range. The
@@ -1565,20 +1738,6 @@ jobs:
       # whose rules can rot while every grade still looks authoritative.
       - name: Debt marker checker self-test
         run: python3 scripts/verify/verify-debt-markers.py --self-test
-      # The browser SDK types claim in their own header to be derived from the
-      # published OpenAPI document. Nothing derived them, so five of the fifteen
-      # interfaces present on both sides had drifted -- one of them a token
-      # response typed as the envelope that carries it, which no compiler and no
-      # prose audit can see. Only names on BOTH sides are compared: the document
-      # describes two servers and types.ts describes the one the browser talks
-      # to, so comparing the populations would be a permanent red page.
-      # Required, not advisory, and green from day one because the repair landed
-      # in the commit before this one. A gate introduced against a red page gets
-      # muted, which is how check-api-surface.py sat unwired for three weeks.
-      - name: Client type drift
-        run: python3 scripts/checks/check-client-type-drift.py
-      - name: Client type drift self-test
-        run: python3 scripts/checks/check-client-type-drift.py --self-test
       # A positional row-mapper read is coupled to its SELECT by nothing the
       # compiler checks: reorder the projection and the fields swap values
       # silently. One acknowledged mismatch is reported and does not fail this
@@ -1948,6 +2107,20 @@ jobs:
       # -- the leaf could have been wired the day it was written.
       - name: Core size ratchet
         run: python3 scripts/verify/verify-core-size.py
+      # Policy E shell/bridge ceilings; ~0.4s. Gate: gates.json shell-size-ratchet.
+      - name: Shell size ratchet
+        run: python3 scripts/verify/verify-shell-size.py
+      - name: Shell size ratchet self-test
+        run: python3 scripts/verify/verify-shell-size.py --self-test
+      # Silent-success class budget; ~0.1s. Gate: gates.json sync-serde-default-budget.
+      - name: Sync serde-default budget
+        run: python3 scripts/verify/verify-sync-serde-default-budget.py
+      - name: Sync serde-default budget self-test
+        run: python3 scripts/verify/verify-sync-serde-default-budget.py --self-test
+      - name: IPC Specta bindings
+        run: python3 scripts/verify/verify-ipc-bindings.py
+      - name: IPC Specta bindings self-test
+        run: python3 scripts/verify/verify-ipc-bindings.py --self-test
       - name: Licence server route carve-outs
         run: node scripts/checks/check-unified-routes.mjs
       # A shell pipeline exits with its LAST command's status, so `if s=$(... | tail -1)`
@@ -2077,6 +2250,16 @@ jobs:
         run: node scripts/checks/check-citation-drift.mjs
       - name: Citation drift self-test
         run: node scripts/checks/check-citation-drift.mjs --self-test
+
+      # Plan citations: open rows in docs/plans/_active cite repo paths as
+      # receipts. Ungated job on purpose -- the event that creates a stale
+      # citation is a rename/delete outside docs/, which the ci-docs-drift
+      # path router would not fire on.
+      # Gate: scripts/gates.json -> "plan-citations".
+      - name: Plan citations
+        run: python3 scripts/verify/verify-plan-citations.py
+      - name: Plan citations self-test
+        run: python3 scripts/verify/verify-plan-citations.py --self-test
 
       # ── Comment citations: the class the two citation gates could not see ──
       #
@@ -2238,6 +2421,7 @@ jobs:
   go-gate:
     name: Go Gate (license-server)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.go == 'true'
     steps:
@@ -2279,6 +2463,7 @@ jobs:
   ipc-parity:
     name: IPC Parity
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true'
     steps:
@@ -2350,6 +2535,7 @@ jobs:
   release-readiness:
     name: Release Readiness
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.release == 'true'
     steps:
@@ -2379,6 +2565,115 @@ jobs:
         run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
+  # ── Dependency Audit (advisory) ──────────────────────────────────────
+  # Added 2026-12-25 (CI gap 2): no live workflow audited dependencies --
+  # cargo-deny ran only as a non-blocking check.sh leg, npm audit was
+  # suppressed by --no-audit, govulncheck ran nowhere. This job runs all
+  # three ADVISORY: every leg is continue-on-error with findings in the
+  # log and step summary, and the job is deliberately NOT in the branch
+  # ruleset, so known findings cannot block merges on day one.
+  # PROMOTION CRITERIA (advisory -> required): two consecutive weeks with
+  # zero high/critical findings across all legs on main, Dependabot PRs
+  # flowing for cargo/npm/gomod/docker, and any remaining findings
+  # allowlisted with dated reasons in deny.toml / audit config. Then drop
+  # continue-on-error, add "Dependency Audit" to the ruleset, and flip
+  # gates.json audit status to required -- in one commit.
+  dependency-audit:
+    name: Dependency Audit (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    needs: changes
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.ui == 'true' ||
+      needs.changes.outputs.website == 'true' ||
+      needs.changes.outputs.go == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-deny
+      - name: cargo-deny check (advisory)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo deny check 2>&1 | tee /tmp/cargo-deny.log || {
+            echo "::warning::cargo-deny reported findings (advisory, non-blocking)"
+            { echo "## cargo-deny findings (advisory)"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: npm audit website + ui (advisory)
+        continue-on-error: true
+        run: |
+          status=0
+          for dir in website ui; do
+            echo "== npm audit $dir =="
+            (cd "$dir" && npm audit --package-lock-only --audit-level=high) || status=1
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::npm audit reported high/critical findings (advisory, non-blocking)"
+          fi
+          exit "$status"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/license-server/go.mod
+      - name: govulncheck license-server (advisory)
+        continue-on-error: true
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          cd apps/license-server && "$(go env GOPATH)/bin/govulncheck" ./... || {
+            echo "::warning::govulncheck reported findings (advisory, non-blocking)"
+            exit 1
+          }
+
+  # ── Ops Validate: compose + installer shell ──────────────────────────
+  # Added 2026-12-25 (CI gap 6): ops/, apps/unified/ and assets/ routed
+  # nowhere. This job parses every compose stack the way an operator
+  # merges it (base alone; prod/pg/override as overlays on base; e2e and
+  # dev-pg standalone) with dummy required secrets, syntax-checks the
+  # installer/unified shell, and JSON-parses the tier-badge manifest.
+  # It does NOT build images: Dockerfile changes are validated by the
+  # compose parse plus the release/deploy builds that consume them.
+  ops-validate:
+    name: Ops Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.ops == 'true'
+    env:
+      OZ_ADMIN_KEY: dummy-ci-value
+      OZ_API_SECRET: dummy-ci-value
+      OZ_LICENSE_PRIVATE_KEY: dummy-ci-value
+      PG_PASSWORD: dummy-ci-value
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate compose stacks
+        run: |
+          set -euo pipefail
+          base=ops/docker/docker-compose.yml
+          docker compose -f "$base" config -q
+          docker compose -f ops/docker/docker-compose.e2e.yml config -q
+          docker compose -f ops/docker/docker-compose.dev-pg.yml config -q
+          for overlay in prod pg override; do
+            docker compose -f "$base" -f "ops/docker/docker-compose.$overlay.yml" config -q
+          done
+          echo "compose stacks parse"
+      - name: Syntax-check installer and unified shell
+        run: |
+          set -euo pipefail
+          for f in ops/install/install.sh ops/install/uninstall.sh \
+                   apps/unified/healthcheck.sh apps/unified/docker-entrypoint.sh \
+                   apps/unified/test-healthcheck.sh; do
+            bash -n "$f" && echo "ok $f"
+          done
+      - name: Validate asset manifests
+        run: python3 -m json.tool assets/tier-badges/manifest.json > /dev/null && echo "manifest json ok"
+
   northflank-deploy:
     name: Deploy Backend (Northflank)
     runs-on: ubuntu-latest

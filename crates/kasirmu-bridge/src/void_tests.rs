@@ -86,7 +86,7 @@ fn void_sale_args_deserialize_frontend_camelcase() {
 #[test]
 fn void_sale_scoped_args_deserialize_frontend_camelcase() {
     // Exact payload shape the frontend sends for the scoped variant
-    // (ui/src/api/sales.ts:337 -> { args: { saleId, reason } }).
+    // (ui/src/api/sales.ts:757 -> { args: { saleId, reason } }).
     let json = r##"{"saleId":"s1","reason":"Wrong item"}"##;
     let args: VoidSaleScopedArgs = serde_json::from_str(json)
         .expect("VoidSaleScopedArgs must accept the frontend's camelCase payload");

@@ -1,37 +1,32 @@
 // ── Currency: Exchange rates, currency list ───────────────────────
+//
+// Specta pilot (2026-12-25): DTO types and command functions are
+// generated from Rust (ui/src/api/generated/tablet.ts — the subset both
+// shells register; desktop.ts adds currency_info_scoped). Generated
+// calls route through loggedInvoke. Do not hand-mirror these DTOs here.
 
-import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import type {
+  CreateExchangeRateArgs_Deserialize,
+  CurrencyDto,
+  CurrencyInfo,
+  ExchangeRateDto,
+  SetDefaultCurrencyArgs,
+} from './generated/tablet';
 
-/** Basic currency info including its minor unit exponent. */
-export interface CurrencyInfo {
-  code: string;
-  exponent: number;
-}
-
-/** A full currency definition. */
-export interface CurrencyDto {
-  code: string;
-  name: string;
-  minor_exponent: number;
-  symbol: string;
-}
-
-/** Arguments for setting the default currency. */
-export interface SetDefaultCurrencyArgs {
-  code: string;
-}
+export type { CurrencyDto, CurrencyInfo, ExchangeRateDto, SetDefaultCurrencyArgs };
+/** Arguments for creating a new exchange rate (generated Deserialize shape). */
+export type CreateExchangeRateArgs = CreateExchangeRateArgs_Deserialize;
 
 /** Get currency info (code and exponent) for a given currency code. */
-export const getCurrencyInfo = (code: string): Promise<CurrencyInfo> =>
-  loggedInvoke<CurrencyInfo>('currency_info', { code });
+export const getCurrencyInfo = (code: string): Promise<CurrencyInfo> => commands.currencyInfo(code);
 
 /** List all available currencies resolved from a session token. ADR #7. */
 export const listCurrenciesScoped = (sessionToken: string): Promise<CurrencyDto[]> =>
-  loggedInvoke<CurrencyDto[]>('list_currencies_scoped', { sessionToken });
+  commands.listCurrenciesScoped(sessionToken);
 
 /** Get the store's default currency code. */
-export const getDefaultCurrency = (): Promise<string | null> =>
-  loggedInvoke<string | null>('get_default_currency');
+export const getDefaultCurrency = (): Promise<string | null> => commands.getDefaultCurrency();
 
 // The unscoped `set_default_currency` wrapper was removed on 2026-12-24 with
 // the IPC door it called (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`): the write
@@ -40,41 +35,16 @@ export const getDefaultCurrency = (): Promise<string | null> =>
 
 /** ADR #7: Get the default currency in the store resolved from a session token. */
 export const getDefaultCurrencyScoped = (sessionToken: string): Promise<string | null> =>
-  loggedInvoke<string | null>('get_default_currency_scoped', { sessionToken });
+  commands.getDefaultCurrencyScoped(sessionToken);
 
 /** ADR #7: Set the default currency in the store resolved from a session token. */
 export const setDefaultCurrencyScoped = (
   sessionToken: string,
   args: SetDefaultCurrencyArgs,
 ): Promise<void> =>
-  loggedInvoke<void>('set_default_currency_scoped', { sessionToken, args });
+  commands.setDefaultCurrencyScoped(sessionToken, args).then(() => undefined);
 
 // ── Exchange Rates ────────────────────────────────────────────────
-
-/** An exchange rate between two currencies. */
-export interface ExchangeRateDto {
-  id: string;
-  from_currency: string;
-  to_currency: string;
-  /** Fixed-point rate in millionths: `rate_millionths / 1_000_000`. */
-  rate_millionths: number;
-  source: string;
-  effective_date: string;
-  created_at: string;
-}
-
-/** Arguments for creating a new exchange rate.
- *
- * Field names intentionally match the Rust DTO exactly. The value is
- * fixed-point millionths rather than a floating-point decimal.
- */
-export interface CreateExchangeRateArgs {
-  from_currency: string;
-  to_currency: string;
-  rate_millionths: number;
-  source?: string;
-  effective_date?: string;
-}
 
 /** Convert a validated fixed-point rate to a display/calculation decimal. */
 export function exchangeRateToDecimal(rate: Pick<ExchangeRateDto, 'rate_millionths'>): number {
@@ -181,7 +151,7 @@ export function formatExchangeRate(rate: Pick<ExchangeRateDto, 'rate_millionths'
 
 /** List all exchange rates in the store resolved from a session token. ADR #7. */
 export const listExchangeRatesScoped = (sessionToken: string): Promise<ExchangeRateDto[]> =>
-  loggedInvoke<ExchangeRateDto[]>('list_exchange_rates_scoped', { sessionToken });
+  commands.listExchangeRatesScoped(sessionToken);
 
 /**
  * The CURRENT rate for every pair (CUR-11), bounded — one row per
@@ -190,18 +160,17 @@ export const listExchangeRatesScoped = (sessionToken: string): Promise<ExchangeR
  * editor keeps `listExchangeRatesScoped`.
  */
 export const listLatestExchangeRatesScoped = (sessionToken: string): Promise<ExchangeRateDto[]> =>
-  loggedInvoke<ExchangeRateDto[]>('list_latest_exchange_rates_scoped', { sessionToken });
+  commands.listLatestExchangeRatesScoped(sessionToken);
 
 /** ADR #7: Create an exchange rate in the store resolved from a session token. */
 export const createExchangeRateScoped = (
   sessionToken: string,
   args: CreateExchangeRateArgs,
-): Promise<ExchangeRateDto> =>
-  loggedInvoke<ExchangeRateDto>('create_exchange_rate_scoped', { sessionToken, args });
+): Promise<ExchangeRateDto> => commands.createExchangeRateScoped(sessionToken, args);
 
 /** ADR #7: Delete an exchange rate in the store resolved from a session token. */
 export const deleteExchangeRateScoped = (sessionToken: string, id: string): Promise<void> =>
-  loggedInvoke<void>('delete_exchange_rate_scoped', { sessionToken, id });
+  commands.deleteExchangeRateScoped(sessionToken, id).then(() => undefined);
 
 /** Arguments for the latest-rate query (CUR-04). */
 export interface GetLatestExchangeRateArgs {
@@ -218,9 +187,9 @@ export const getLatestExchangeRateScoped = (
   sessionToken: string,
   args: GetLatestExchangeRateArgs,
 ): Promise<ExchangeRateDto | null> =>
-  loggedInvoke<ExchangeRateDto | null>('get_latest_exchange_rate_scoped', {
+  commands.getLatestExchangeRateScoped(
     sessionToken,
-    fromCurrency: args.fromCurrency,
-    toCurrency: args.toCurrency,
-    ...(args.effectiveDate ? { effectiveDate: args.effectiveDate } : {}),
-  });
+    args.fromCurrency,
+    args.toCurrency,
+    args.effectiveDate ?? null,
+  );

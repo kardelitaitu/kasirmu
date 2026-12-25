@@ -64,6 +64,123 @@ pub const OFFLINE_OUTBOX_PROBE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM offline_
 pub const OFFLINE_OUTBOX_LEGACY_FALLBACK_SQL: &str = "SELECT EXISTS(SELECT 1 FROM offline_queue
               WHERE sale_id IS NULL AND status = 'pending' AND action = ?1 AND instr(payload, ?2) > 0)";
 
+/// Validate an enqueue `action` + `payload` pair and return the
+/// payload canonicalised (object keys sorted recursively, array
+/// order preserved — array order is meaning).
+///
+/// `action` must be a bare name the dispatcher could match verbatim:
+/// non-empty, starting alphanumeric, then alphanumerics, `.`, `_` or
+/// `-`. Whitespace-padded or punctuated actions are unknown actions
+/// wearing a known one's clothes. `payload` must parse as a JSON
+/// object; every producer writes objects and every pull arm parses
+/// objects, so a scalar, array or unparseable payload is drift that
+/// would only dead-letter after a round-trip to the server.
+///
+/// This is the ONE door policy for the offline queue: every core
+/// `enqueue_offline*` door applies it, and the sync-side
+/// `SyncQueue::enqueue*` doors call it too, so the two layers cannot
+/// drift into accepting different shapes. A garbage item accepted at
+/// enqueue rides to the server, is rejected there, and lands in
+/// push-side `failed`, which has no requeue path; refusing here
+/// makes the caller's bug visible at the call site instead. The
+/// canonicalised payload is what gets stored, so the stored bytes
+/// name the effect, not one serialisation of it — which is also
+/// what lets the dedup probe see a rebuilt payload as the same
+/// effect.
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] naming `action` or `payload`.
+pub fn validate_offline_enqueue(action: &str, payload: &str) -> Result<String, CoreError> {
+    let mut chars = action.chars();
+    let action_ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && action
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !action_ok {
+        return Err(CoreError::Validation {
+            field: "action",
+            message: format!("not a bare sync action name: {action:?}"),
+        });
+    }
+    let value: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| CoreError::Validation {
+            field: "payload",
+            message: format!("payload is not valid JSON: {e}"),
+        })?;
+    if !value.is_object() {
+        return Err(CoreError::Validation {
+            field: "payload",
+            message: "payload must be a JSON object".to_string(),
+        });
+    }
+    let mut canonical = String::with_capacity(payload.len());
+    write_canonical_json(&value, &mut canonical);
+    Ok(canonical)
+}
+
+/// Validate an enqueue tenant stamp: non-empty, unpadded, no control
+/// characters. A row stamped with a tenant no push ever lists for
+/// (`""`, `" store-a"`) strands silently, so the stamp is checked
+/// where it is applied rather than discovered at sync time.
+///
+/// # Errors
+///
+/// Returns [`CoreError::Validation`] naming `tenant_id`.
+pub fn validate_offline_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
+    if tenant_id.is_empty()
+        || tenant_id.trim() != tenant_id
+        || tenant_id.chars().any(char::is_control)
+    {
+        return Err(CoreError::Validation {
+            field: "tenant_id",
+            message: format!("not a usable tenant id: {tenant_id:?}"),
+        });
+    }
+    Ok(())
+}
+
+/// Serialise `value` with object keys sorted at every depth, so two
+/// serialisations of the same JSON value produce the same bytes.
+/// Written by hand rather than trusting `serde_json::Map` ordering,
+/// which flips with the `preserve_order` feature another crate in
+/// the workspace may unify in.
+fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
+                out.push(':');
+                write_canonical_json(&map[*key], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
 impl Store<'_> {
     /// Enqueue a transaction for later sync (default tenant).
     pub fn enqueue_offline(
@@ -88,9 +205,13 @@ impl Store<'_> {
         action: &str,
         payload: &str,
     ) -> Result<Option<OfflineQueueItem>, CoreError> {
+        // Same door policy as every enqueue: refuse garbage, and
+        // probe with the canonical bytes the store writes, so a
+        // payload rebuilt in another key order still dedups.
+        let canonical = validate_offline_enqueue(action, payload)?;
         let exists: bool = match self.conn.query_row(
             OFFLINE_ENQUEUE_DEDUP_PROBE_SQL,
-            params![action, payload],
+            params![action, canonical],
             |row| row.get(0),
         ) {
             Ok(v) => v,
@@ -105,7 +226,7 @@ impl Store<'_> {
         if exists {
             return Ok(None);
         }
-        self.enqueue_offline(action, payload).map(Some)
+        self.enqueue_offline(action, &canonical).map(Some)
     }
 
     /// Re-enqueue an EXISTING queue item, preserving the row identity the
@@ -136,15 +257,24 @@ impl Store<'_> {
         &self,
         item: &OfflineQueueItem,
     ) -> Result<OfflineQueueItem, CoreError> {
+        // Identity is preserved verbatim; the door policy is not
+        // waived for it. A merged winner carrying a padded action, a
+        // non-object payload or an unusable tenant would strand or
+        // dead-letter exactly like a fresh garbage enqueue, so it
+        // refuses here where the resolver can see it. The payload is
+        // stored canonicalised like every other door.
+        let canonical = validate_offline_enqueue(&item.action, &item.payload)?;
+        validate_offline_tenant_id(&item.tenant_id)?;
         self.enforce_pos_writable_for_tenant(&item.tenant_id)?;
 
         let mut stored = item.clone();
+        stored.payload = canonical;
         stored.status = OfflineQueueStatus::Pending;
         stored.synced_at = None;
         self.conn.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![stored.id, stored.action, stored.payload, stored.status.as_stored_str(), stored.retry_count, stored.last_error, stored.created_at, stored.synced_at, stored.tenant_id, stored.priority as i32, stored.origin_terminal_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![stored.id, stored.action, stored.payload, stored.status.as_stored_str(), stored.retry_count, stored.last_error, stored.created_at, stored.synced_at, stored.tenant_id, stored.priority as i32, stored.origin_terminal_id, i64::from(stored.v)],
         )?;
         Ok(stored)
     }
@@ -213,6 +343,17 @@ impl Store<'_> {
             tenant_id,
             SyncPriority::Low,
         )?;
+        // G3.3: align the stored winning stamp with the wire stamp.
+        // The local set stamped itself a few milliseconds before this
+        // item was minted; peers will store the ITEM's created_at, so
+        // the originator must hold that same stamp or a write landing
+        // between the two instants would win here and lose there.
+        // Best-effort on an unmigrated fixture database (no stamp
+        // columns): the enqueue above is the durable fact.
+        let _ = self.conn.execute(
+            "UPDATE settings SET origin_created_at = ?1, origin_terminal_id = ?2 WHERE key = ?3",
+            params![fresh.created_at, terminal_id, key],
+        );
         // Supersede older pending items for the SAME key AND SAME
         // terminal, exempting the item just created — it IS the newest
         // intent. The terminal filter keeps the supersede per-terminal:
@@ -239,17 +380,19 @@ impl Store<'_> {
         tenant_id: &str,
         priority: SyncPriority,
     ) -> Result<OfflineQueueItem, CoreError> {
+        let canonical = validate_offline_enqueue(action, payload)?;
+        validate_offline_tenant_id(tenant_id)?;
         // Enforce subscription offline grace period / read-only lock.
         // Once the offline grace period expires, transactions cannot be enqueued.
         self.enforce_pos_writable_for_tenant(tenant_id)?;
 
-        let mut item = OfflineQueueItem::with_tenant(action, payload, tenant_id);
+        let mut item = OfflineQueueItem::with_tenant(action, &canonical, tenant_id);
         item.priority = priority;
         item.origin_terminal_id = enqueue_origin(self.conn)?;
         self.conn.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id, i64::from(item.v)],
         )?;
         Ok(item)
     }
@@ -304,7 +447,13 @@ impl Store<'_> {
         priority: SyncPriority,
         sale_id: Option<&str>,
     ) -> Result<OfflineQueueItem, CoreError> {
-        let mut item = OfflineQueueItem::with_tenant(action, payload, tenant_id);
+        // The outbox writers pass fixed actions and `json!` objects,
+        // so this only fires on a caller bug — and firing rolls the
+        // settlement back visibly instead of committing a sale whose
+        // sync row can never push.
+        let canonical = validate_offline_enqueue(action, payload)?;
+        validate_offline_tenant_id(tenant_id)?;
+        let mut item = OfflineQueueItem::with_tenant(action, &canonical, tenant_id);
         item.priority = priority;
         item.sale_id = sale_id.map(str::to_string);
         // C3 S5a: same origin stamp as the non-transactional lane. This is the
@@ -312,9 +461,9 @@ impl Store<'_> {
         // dormant for exactly the mutation the double deduction was seen on.
         item.origin_terminal_id = enqueue_origin(tx)?;
         tx.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id, i64::from(item.v)],
         )?;
         Ok(item)
     }
@@ -332,15 +481,24 @@ impl Store<'_> {
     /// Tenant comes from the sale row, not from a literal: the queue is read
     /// per tenant and `enqueue_offline_priority` hardcodes "default".
     ///
-    /// The payload is SHAPED like the one `SaleSyncEnqueuer` builds today
-    /// (`sale_id` / `total_minor` / currency / `customer_id` / `line_items` with the
-    /// same five line keys) so the apply side cannot tell the two writers
-    /// apart. It is NOT relied on to be byte-identical to it - which is why
-    /// the guard below keys on the sale id and not on the string.
+    /// The payload is the ENRICHED `complete_sale` shape
+    /// (`Sale::complete_sale_sync_payload`, ARCH-01 D-A): the legacy thin
+    /// keys plus `payment_method`, the sale's `created_at`, and — when
+    /// the sale's fields prove the money identity — the
+    /// subtotal/tax/discount/tip/service block the cloud materializer
+    /// re-derives exactly. `SaleSyncEnqueuer` (the legacy lane) still
+    /// emits the thin shape; both parse on every apply side, which is
+    /// why the guard keys on the sale id and not on the string.
+    ///
+    /// Currency comes from the sale's typed `Currency`, canonicalised
+    /// by `currency_str` at this producer — parity with the refund
+    /// producer (`7a18d19a6`). There is no caller-supplied `&str`
+    /// spelling to copy verbatim, and garbage bytes refuse here,
+    /// rolling the settlement back, instead of dead-lettering on
+    /// every other terminal.
     pub fn enqueue_sale_outbox_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sale: &crate::Sale,
-        currency: &str,
     ) -> Result<(), CoreError> {
         let (tenant_id, store_id): (String, Option<String>) = tx.query_row(
             "SELECT COALESCE(tenant_id, 'default'), store_id FROM sales WHERE id = ?1",
@@ -361,26 +519,8 @@ impl Store<'_> {
             .as_deref()
             .and_then(|loc_id| crate::regional::load_active_market_profile(tx, loc_id).ok());
 
-        let line_items: Vec<serde_json::Value> = sale
-            .lines
-            .iter()
-            .map(|l| {
-                serde_json::json!({
-                    "sku": l.sku,
-                    "qty": l.qty,
-                    "unit_price_minor": l.unit_price.minor_units,
-                    "tax_minor": l.tax_amount.minor_units,
-                    "tax_rate_id": l.tax_rate_id,
-                })
-            })
-            .collect();
-        let mut payload_map = serde_json::json!({
-            "sale_id": sale.id,
-            "total_minor": sale.total.minor_units,
-            "currency": currency,
-            "customer_id": sale.customer_id,
-            "line_items": line_items,
-        });
+        let currency = currency_str(sale.currency, "currency")?;
+        let mut payload_map = sale.complete_sale_sync_payload(&currency);
         if let Some(profile) = market_profile {
             payload_map["market_profile"] =
                 serde_json::to_value(profile).unwrap_or(serde_json::Value::Null);
@@ -433,7 +573,7 @@ impl Store<'_> {
         // Fail-closed on a malformed currency, exactly as `create_refund` does
         // before it writes the row: a payload the applier cannot read is a
         // dead-lettered refund, not a silent one.
-        let currency = currency_str(&refund.total.currency, "currency")?;
+        let currency = currency_str(refund.total.currency, "currency")?;
         let mut lines = Vec::with_capacity(refund.lines.len());
         for line in &refund.lines {
             lines.push(serde_json::json!({
@@ -443,7 +583,7 @@ impl Store<'_> {
                 "qty": line.qty,
                 "unit_minor": line.unit_price.minor_units,
                 "line_minor": line.line_total.minor_units,
-                "currency": currency_str(&line.unit_price.currency, "refund_line.currency")?,
+                "currency": currency_str(line.unit_price.currency, "refund_line.currency")?,
                 "created_at": line.created_at,
             }));
         }
@@ -510,12 +650,17 @@ impl Store<'_> {
     /// `payments.id` otherwise - both are carried, the key only when present.
     ///
     /// Tenant comes from the sale row: `payments` has no tenant column.
+    ///
+    /// Currency arrives as the typed `Currency` and is canonicalised
+    /// by `currency_str` at this producer — parity with the refund
+    /// producer (`7a18d19a6`); garbage bytes refuse here instead of
+    /// dead-lettering downstream.
     pub fn enqueue_payment_recorded_outbox_in_tx(
         tx: &rusqlite::Transaction<'_>,
         payment_id: &str,
         sale_id: &str,
         split: &crate::PaymentSplitArg,
-        currency: &str,
+        currency: crate::money::Currency,
         created_at: &str,
     ) -> Result<(), CoreError> {
         let tenant_id: String = tx.query_row(
@@ -528,7 +673,7 @@ impl Store<'_> {
             "sale_id": sale_id,
             "method": split.method,
             "amount_minor": split.amount_minor,
-            "currency": currency,
+            "currency": currency_str(currency, "currency")?,
             "created_at": created_at,
             "gateway_reference": split.gateway_reference,
             "gateway_status": split.gateway_status,

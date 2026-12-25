@@ -57,10 +57,22 @@ describe('homepage carousel contract', () => {
     expect(carousel).toContain("aria-hidden={i === 0 ? 'false' : 'true'}");
   });
 
-  it('still renders the rich first slide and the placeholder captions', () => {
-    expect(carousel).toContain('<RestaurantMockup />');
-    expect(carousel).toContain('{descriptions[id]}');
-    expect(carousel).toContain('{comingSoon}');
+  it('renders a rich mockup on every slide, with no placeholder left', () => {
+    for (const mockup of [
+      'RestaurantMockup',
+      'RetailMockup',
+      'KitchenMockup',
+      'WarehouseMockup',
+      'TopologyMockup',
+    ]) {
+      expect(carousel).toContain(`<${mockup} />`);
+      expect(existsSync(new URL(`../components/mockups/${mockup}.astro`, import.meta.url))).toBe(true);
+    }
+    // No placeholder plumbing: every slide is ready, so auto-advance cycles
+    // all five, and the coming-soon caption is gone from both components.
+    expect(carousel).toContain('data-slide-ready="true"');
+    expect(carousel).not.toContain('comingSoon');
+    expect(hero).not.toContain('comingSoon');
     // The money screen inside slide 1 — a regression here is a visual loss.
     expect(read('../components/mockups/RestaurantMockup.astro')).toContain('Bayar · QRIS');
   });

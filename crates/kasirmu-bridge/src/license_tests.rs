@@ -558,12 +558,12 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 //
 // THE TRAP, named so a release failure is never misread as a bad assertion:
 // the only signature a test can seed is the BOOTSTRAP_FREE sentinel, and
-// kasirmu-core/src/license_verification.rs:391-393 accepts it under
+// kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:594 and returns InvalidSignature before a single date
+// rejects at license.rs:676 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
-// the expired-past-grace branch (license.rs:670-683, is_active: false +
+// the expired-past-grace branch (license.rs:771-781, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
 // signature made with the license server's private key, and
 // license_verification embeds only the public half.
@@ -746,4 +746,34 @@ async fn get_license_status_active_payload_is_the_control_that_passes_in_debug()
         );
         assert!(!dto.is_active);
     }
+}
+
+// G5.1 follow-up: ciphertext-shaped values that fail decryption must fail
+// closed, never fall back to being sent as a legacy plaintext api_key.
+#[test]
+fn sealed_api_key_refuses_ciphertext_that_fails_decryption() {
+    let conn = crate::testing::temp_conn();
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    Settings::set(&conn, "license.api_key", &sealed).expect("seed");
+    assert!(
+        sealed_api_key(&conn, "machine-b").is_err(),
+        "ciphertext bound to another machine must refuse, not pass through as plaintext"
+    );
+}
+
+#[test]
+fn sealed_api_key_refuses_unknown_envelope_version() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.api_key", "kasirmu.v99.kid.payload").expect("seed");
+    assert!(sealed_api_key(&conn, "machine-a").is_err());
+}
+
+#[test]
+fn sealed_api_key_still_accepts_legacy_plaintext() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.api_key", "oz-live-legacy-key").expect("seed");
+    assert_eq!(
+        sealed_api_key(&conn, "machine-a").expect("legacy"),
+        Some("oz-live-legacy-key".to_string())
+    );
 }

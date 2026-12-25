@@ -44,8 +44,10 @@ describe('region helpers (localStorage get/set)', () => {
 
   it('falls back to "global" for an unrecognized value', () => {
     localStorage.setItem('oz_region', 'eu');
-    // getRegion returns whatever is in localStorage (cast to Region),
-    // but isIndonesia checks strictly for 'id'.
+    // A stale/corrupt stored value must not leak through the Region cast:
+    // pricing display and payment routing both key on this value.
+    expect(getRegion()).toBe('global');
+    expect(getExplicitRegion()).toBeNull();
     expect(isIndonesia()).toBe(false);
   });
 });

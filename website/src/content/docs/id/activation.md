@@ -1,6 +1,6 @@
 ---
 title: Aktivasi Lisensi
-description: Dapatkan kunci lisensi, aktifkan di aplikasi, dan kelola perangkat Anda.
+description: Dapatkan kunci lisensi kasir.mu, aktifkan di aplikasi, ikat perangkat, dan pulihkan akses setelah instal ulang, termasuk masa tenggang offline.
 category: gettingStarted
 order: 4
 updated: "2026-12-08"
@@ -11,7 +11,8 @@ updated: "2026-12-08"
 ## Dapatkan kunci lisensi
 
 Paket berbayar dibeli di situs web: buka [halaman harga](../../pricing/),
-pilih paket, lalu bayar lewat checkout Paddle. Pembayaran bersifat
+pilih paket, lalu bayar lewat checkout (Midtrans untuk Indonesia; Paddle untuk
+global, belum diaktifkan). Pembayaran bersifat
 register-first — checkout meminta Anda masuk dengan email (kode sekali pakai
 atau kata sandi), sehingga langganan terhubung ke akun Anda. Kunci lisensi
 dan tanda terima dikirim otomatis ke email Anda.
@@ -81,8 +82,13 @@ paket gratis. Lihat [Lisensi & Paket](../licensing/).
 
 ---
 
+Aktivasi ditolak? Lihat [Pemecahan Masalah](../troubleshooting/).
+
 Lanjut membaca · **Sebelumnya:** [Wizard Pengaturan](../setup-wizard/) · **Berikutnya:** [Transaksi Pertama Anda](../first-sale/)
 
+<!--
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — contoh kunci hanya separuh kelompok dari kunci sungguhan
 
 Alur pemulihan tepat seperti tertulis. Kode **6 digit** dikirim lewat email dan diverifikasi terhadap penyimpanan OTP: `recovery_code` (`apps/license-server/license_recover.go:19-28`). Pembatasan rotasi adalah **satu per tenant per 24 jam** — `window` (`apps/license-server/activate.go:73`). Setiap rotasi selalu mengirim surel pemberitahuan: `sendAPIKeyRotationNotice` (`apps/license-server/activate.go:86`). Permintaan kode dibatasi terpisah 3 per 15 menit oleh `recoverLimiter` (`apps/license-server/license_recover.go:43`). Perilaku offline juga nyata: jendela tenggang lalu turun ke gratis lewat `effective_tier` (`crates/kasirmu-core/src/availability.rs:266`), dengan tenggang per paket dalam satuan hari di `offlineGraceDays` (`apps/license-server/expiry.go:27`). Checkout register-first tetap berlaku: masuk ke situs terjadi sebelum pembayaran.
@@ -104,3 +110,4 @@ pencabutan jarak jauh oleh admin tenant; pemasangan ulang dengan email dan kunci
 yang menampilkan kunci, paket, dan masa berlaku.
 
 > last audited 08-12-26 by docs-auditor
+-->

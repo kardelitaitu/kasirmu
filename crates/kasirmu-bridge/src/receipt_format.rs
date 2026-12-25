@@ -180,7 +180,6 @@ pub async fn set_receipt_content_scoped(
         decimal_separator: content.decimal_separator.clone(),
         tax_id_label: content.tax_id_label.clone(),
         tax_regime: content.tax_regime.clone(),
-        statutory_rounding: content.statutory_rounding.clone(),
     };
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     store.set_receipt_content_for_entity(&entity_id, &core_content, &now)?;
@@ -208,9 +207,8 @@ pub struct ReceiptContentArgs {
     #[serde(default)]
     /// Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`).
     pub tax_regime: Option<String>,
-    #[serde(default)]
-    /// Statutory rounding mode (`half_up` | `truncate`).
-    pub statutory_rounding: Option<String>,
+    // No `statutoryRounding` submission field (Phase 0 7B); a legacy
+    // client still sending it is accepted and the key is dropped.
 }
 
 #[cfg(test)]

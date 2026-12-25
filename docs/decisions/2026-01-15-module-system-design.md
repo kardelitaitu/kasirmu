@@ -1,3 +1,10 @@
+---
+num: 1
+area: module-system
+title: ADR #1: Module System Design
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-01-15-module-system-design-audit-stamps.md -->
 
 # ADR #1: Module System Design

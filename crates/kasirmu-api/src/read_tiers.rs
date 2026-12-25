@@ -3,8 +3,9 @@
 //!
 //! A token may carry an optional `permissions` claim — a list of registry
 //! keys. Reads are gated through [`kasirmu_core::has_permission`] against a
-//! static route-to-key map. A token without the claim = legacy full-read
-//! (grandfathered, backward compatible).
+//! static route-to-key map. A token without the claim = legacy: full-read
+//! on every mount, and full-write only on a loopback (single-tenant)
+//! mount — on a multi-tenant mount its non-GETs are refused (ADR-75).
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
 //! tokens bind the `terminal` preset unconditionally; admin-key mints
@@ -12,7 +13,7 @@
 
 use axum::{
     Json,
-    extract::Request,
+    extract::{Request, State},
     http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
@@ -223,12 +224,27 @@ fn insufficient_scope() -> Response {
         .into_response()
 }
 
+/// ADR-75 refusal: a legacy (unscoped) token writing on a multi-tenant
+/// mount. Same `insufficient_scope` code, with the remedy named — the
+/// caller must re-mint with scopes, there is no header that fixes it.
+fn legacy_write_refused() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "insufficient_scope",
+            "message": "this mount needs a scoped token: a legacy token without a permissions claim is read-only here",
+        })),
+    )
+        .into_response()
+}
+
 /// The one WRITE a read-tier token may still call: the terminal memo channel.
 ///
 /// Terminals are minted with the `terminal` read preset and their memo sync/ack
 /// endpoints are writes by design (`memos.rs` requires the terminal credential for
 /// them). Denying those here would silently stop operator messages reaching
-/// tablets. Every other write needs an unscoped (legacy) token or the operator
+/// tablets. Every other write needs an unscoped (legacy) token on a loopback
+/// mount (ADR-75: legacy is read-only on a multi-tenant mount) or the operator
 /// admin key — that is what `require_admin_write` already demands of master-data
 /// routes.
 fn terminal_write_allowed(method: &str, path: &str) -> bool {
@@ -243,7 +259,13 @@ fn terminal_write_allowed(method: &str, path: &str) -> bool {
 /// Must run AFTER [`crate::auth::auth_middleware`] so that
 /// `ApiTokenClaims` are available in request extensions.
 ///
-/// - Claims with `permissions: None` → pass (legacy full-read).
+/// - Claims with `permissions: None` (legacy) → GET passes on every
+///   mount (full read, ADR-75 D1); non-GET passes only when the mount
+///   declared itself single-tenant/loopback (`multi_tenant: false`,
+///   D2) and is refused `403 insufficient_scope` on a multi-tenant
+///   mount, naming the scoped-token remedy. The terminal memo channel
+///   exception does not extend to legacy tokens — it belongs to scoped
+///   terminal tokens (D3).
 /// - Claims with `permissions: Some(list)` → check the current
 ///   (method, path) against [`READ_KEY_MAP`]; if found, assert
 ///   `has_permission(key)`; if denied → 403 `insufficient_scope`.
@@ -255,7 +277,11 @@ fn terminal_write_allowed(method: &str, path: &str) -> bool {
 ///   memo channel (`API-WRITE-READ-TIER-01`). A read-tier token is sold as least
 ///   privilege; before this arm it could POST a sale and PATCH it to `completed`.
 #[allow(clippy::result_large_err)]
-pub async fn read_gate_middleware(req: Request, next: Next) -> Result<Response, Response> {
+pub async fn read_gate_middleware(
+    State(multi_tenant): State<bool>,
+    req: Request,
+    next: Next,
+) -> Result<Response, Response> {
     // Claims inserted by auth_middleware — must be ordered after it.
     let Some(claims) = req.extensions().get::<ApiTokenClaims>() else {
         // No claims means PUBLIC BY CONSTRUCTION, not a missing check: this
@@ -270,7 +296,13 @@ pub async fn read_gate_middleware(req: Request, next: Next) -> Result<Response, 
     };
 
     let Some(permissions) = &claims.permissions else {
-        // Legacy token — no read restriction.
+        // Legacy token. ADR-75: full read everywhere; full write only
+        // where the loopback premise holds (the operator is the
+        // tenant). The mount declares that fact via `multi_tenant` —
+        // no route-by-route check, no second authority.
+        if multi_tenant && req.method().as_str() != "GET" {
+            return Err(legacy_write_refused());
+        }
         return Ok(next.run(req).await);
     };
 

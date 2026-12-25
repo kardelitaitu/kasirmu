@@ -24,7 +24,12 @@ name now appears in both is reported STALE.
 
 HOW THE NAMES ARE READ
 
-Only the argument list of `tauri::generate_handler![...]` is parsed. A grep for
+Only the argument lists of `tauri::generate_handler![...]` and
+`tauri_specta::collect_commands![...]` are parsed, unioned (Specta
+foundation slice 2026-12-25: pilot commands sit in BOTH lists while
+dispatch routes their names to the Specta builder first, and the union
+is what lets a later slice drop them from `generate_handler!` without
+this gate reading a deregistration that never happened). A grep for
 `commands::<module>::<fn>` over the whole file picks up a bare `pub const` re-export
 and a direct function CALL -- both measured as false positives on 2026-10-25
 (`TOPOLOGY_REVISION_RESTORABLE_KEEP` and `start_and_store`) before this parser existed.
@@ -74,50 +79,62 @@ SHELLS = {
 # plain call cannot match. Only applied INSIDE the handler list.
 HANDLER_ENTRY_RE = re.compile(r"commands::\w+::([A-Za-z_]\w*)")
 
-HANDLER_MACRO_RE = re.compile(r"(?:tauri::)?generate_handler!\s*\[", re.S)
+HANDLER_MACRO_RE = re.compile(
+    r"(?:(?:tauri::)?generate_handler!|(?:tauri_specta::)?collect_commands!)\s*\[", re.S
+)
 
 
 def handler_names(source: str) -> set:
-    """Every command path inside `generate_handler![...]`, and nothing else."""
-    match = HANDLER_MACRO_RE.search(source)
-    if match is None:
+    """Every command path inside a registry macro list, and nothing else.
+
+    Both registry shapes count: `generate_handler![...]` (legacy dispatch)
+    and `collect_commands![...]` (Specta builder dispatch). A name in both
+    is one registration; the set union is the transition shape.
+    """
+    names = set()
+    found = False
+    for match in HANDLER_MACRO_RE.finditer(source):
+        found = True
+        start = match.end() - 1  # the opening bracket
+        depth = 0
+        end = None
+        for i in range(start, len(source)):
+            ch = source[i]
+            if ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is None:
+            raise ValueError("generate_handler![ has no closing bracket")
+        body = source[start + 1 : end]
+        # Strip line comments so a commented-out entry is not read as registered.
+        body = re.sub(r"//[^\n]*", "", body)
+        names |= set(HANDLER_ENTRY_RE.findall(body))
+    if not found:
         raise ValueError("no generate_handler![...] list found")
-    start = match.end() - 1  # the opening bracket
-    depth = 0
-    end = None
-    for i in range(start, len(source)):
-        ch = source[i]
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                end = i
-                break
-    if end is None:
-        raise ValueError("generate_handler![ has no closing bracket")
-    body = source[start + 1 : end]
-    # Strip line comments so a commented-out entry is not read as registered.
-    body = re.sub(r"//[^\n]*", "", body)
-    return set(HANDLER_ENTRY_RE.findall(body))
+    return names
 
 
 def registry_source(path: str) -> str:
-    """The text of whichever file under the shell's src/ holds the handler list.
+    """The concatenated text of every file under the shell's src/ holding a
+    registry list (`generate_handler![...]` in app_builder.rs,
+    `collect_commands![...]` in ipc_specta.rs since the Specta pilot).
 
-    The list has lived in the shell's lib.rs since the crate was created, but the shell
-    split of 2026-12-10 moved `generate_handler![...]` into a sibling `app_builder.rs`
-    while lib.rs kept only the module doc; this gate then read no list and refused a tree
-    that has one. The holder is resolved by CONTENT: the entry point's own text when it
-    parses to at least one name, else the first non-test `.rs` beside it that does. The
-    entry point's text is returned unchanged when nothing holds a list, so the caller's
+    Resolved by CONTENT, not filename: the entry point's own text plus each
+    non-test sibling `.rs` that parses to at least one registered name. A
+    prose mention is not a holder. When nothing holds a list, the entry
+    point's text is returned unchanged so the caller's
     "no generate_handler![...] list found" refusal still fires.
     """
     with io.open(path, encoding="utf-8") as fh:
         text = fh.read()
+    parts = []
     try:
         if handler_names(text):
-            return text
+            parts.append(text)
     except ValueError:
         pass
     directory = os.path.dirname(path)
@@ -134,10 +151,10 @@ def registry_source(path: str) -> str:
             continue
         try:
             if handler_names(other):
-                return other
+                parts.append(other)
         except ValueError:
             continue
-    return text
+    return "\n".join(parts) if parts else text
 
 
 def load_divergence_table(path: str) -> dict:
@@ -241,6 +258,22 @@ def self_test() -> int:
          "create_sale" in handler_names(wrapped), True)
     case("a re-exported const inside the list is read as a name",
          "TOPOLOGY_REVISION_RESTORABLE_KEEP" in handler_names(wrapped), True)
+
+    # 1b. The Specta registry shape counts too, and unions with the legacy
+    # list (pilot commands sit in both during the transition).
+    collect_only = (
+        "tauri_specta::collect_commands![\n"
+        "commands::sales::specta_only,\n"
+        "// commands::sales::commented_out,\n"
+        "]\n"
+    )
+    case("a collect_commands! entry is registered",
+         "specta_only" in handler_names(collect_only), True)
+    case("a commented-out collect_commands! entry is not registered",
+         "commented_out" in handler_names(collect_only), False)
+    case("both registry shapes union",
+         handler_names(wrapped + collect_only)
+         >= {"create_sale", "specta_only"}, True)
 
     # 2. A file with no handler list is malformed, not empty.
     try:

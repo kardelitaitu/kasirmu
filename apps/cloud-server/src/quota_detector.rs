@@ -231,9 +231,10 @@ pub fn count_tenant_staff_sqlite(
 /// Count locations for a tenant on SQLite.
 ///
 /// Returns `Err` when the count could not be read, for the same reason as
-/// [`count_tenant_products_sqlite`]. Note this is the DEVICE path in the C36
-/// sense: the cloud cannot see these rows, but the shared function is still
-/// the one that must not answer `0` for a failed read.
+/// [`count_tenant_products_sqlite`]. Note this is the DEVICE path: the
+/// cloud counts its own materialized copy (see
+/// [`count_tenant_locations_pg`], C36 closed 2026-12-25), and this shared
+/// function must not answer `0` for a failed read either.
 pub fn count_tenant_locations_sqlite(
     conn: &rusqlite::Connection,
     tenant_id: &str,
@@ -423,41 +424,19 @@ pub async fn count_tenant_staff_pg(
 
 /// Count locations for a tenant on PostgreSQL.
 ///
-/// PIN (C36): this axis is STRUCTURALLY INERT — it can never fire. The query
-/// is retained deliberately and unchanged; the fix is owner decision D10 (give
-/// the cloud a locations write path, or stop counting an axis it cannot see).
-///
-/// The measured facts, not a guess:
-///
-/// - locations has NO writer into PostgreSQL anywhere in the repo. Every
-///   literal `INSERT INTO locations` is a test fixture (quota_detector_tests.rs,
-///   sync_api_tests.rs, sync_store_tests.rs, kasirmu-api pg_tests.rs). The
-///   production writers — `Store::create_location_profile` in
-///   crates/kasirmu-core/src/db/locations.rs, reached from the desktop/tablet
-///   commands — all target the DEVICE's SQLite file.
-/// - locations is absent from the PG copy surface: `DEFAULT_TABLES` in
-///   apps/cloud-server/src/bin/migrate_sqlite_to_pg/main.rs:72-89 carries
-///   products and users but not locations.
-/// - the sync pipeline cannot carry it either: the action vocabulary
-///   (platform/sync/src/queue.rs:449-462) has no location action, and the sync
-///   store writes only offline_queue / sync_conflicts / sync_entity_vectors.
-///
-/// Therefore this query returns 0 for every tenant, forever.
-///
-/// The consequence: `SubscriptionTier::max_locations()` is Some(1) for
-/// Free/OneTime/Plus, Some(2) for Pro, Some(5) for Premium
-/// (crates/kasirmu-core/src/subscription.rs:151-157), and the axis fires on
-/// `count > cap`. `0 > 1` is false, so the axis CAN NEVER FIRE — and it stays
-/// inert even for an operator legitimately running 40 stores, because the cloud
-/// cannot see them.
-///
-/// What makes this a finding rather than a footnote: products and users DO
-/// reach PostgreSQL — via the copier's `DEFAULT_TABLES` and via
-/// crates/kasirmu-api/src/pg/users.rs:78 and pg/products.rs:698
-/// two axes are live and meaningful. locations is the only counted axis with no
-/// PG writer and no copy entry.
-///
-/// Pinned by `test_locations_axis_is_structurally_inert`.
+/// The cloud copy is written by the sync push materializer
+/// (`sync_store::materialize`): an Accepted `location.created` /
+/// `location.updated` upserts a namespaced `{tenant_id}:{location_id}`
+/// row under the AUTHENTICATED tenant (never a payload tenant), and
+/// `location.deleted` removes it, all inside the push transaction.
+/// That writer is what makes this axis observable — before it landed
+/// (C36) the query returned 0 for every tenant forever, because
+/// locations had no PG writer and no copy-surface entry, so the
+/// `count > cap` predicate (Free/OneTime/Plus cap 1, Pro 2, Premium 5)
+/// could never fire. The copy is quota-count fidelity, not a faithful
+/// replica: `is_primary` is forced 0 and the legal-entity / index /
+/// ticket-prefix columns are omitted, so FK identity and snapshot
+/// translation are not claimed.
 pub async fn count_tenant_locations_pg(
     client: &deadpool_postgres::Client,
     tenant_id: &str,
@@ -644,6 +623,9 @@ pub async fn process_violation(
         html_body: format!("<pre>{escaped_body}</pre>"),
     };
 
+    // The operator address is PII: it is the send target only and
+    // must not land in logs (f43aacc9d policy) — the log lines below
+    // name the single recipient by position/count.
     match send_email(
         &smtp_config,
         &report_email,
@@ -654,7 +636,8 @@ pub async fn process_violation(
         Ok(()) => {
             info!(
                 tenant = %v.tenant_id,
-                recipient = %config.admin_email,
+                recipient_position = 1,
+                recipient_count = 1,
                 condition = %condition,
                 "quota_detector: alert email delivered to operator"
             );
@@ -663,7 +646,8 @@ pub async fn process_violation(
         Err(e) => {
             error!(
                 tenant = %v.tenant_id,
-                recipient = %config.admin_email,
+                recipient_position = 1,
+                recipient_count = 1,
                 error = %e,
                 "quota_detector: failed to deliver alert email — cooldown not stamped"
             );

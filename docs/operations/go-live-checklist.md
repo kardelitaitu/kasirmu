@@ -4,16 +4,22 @@
 
 <!-- Superseded audit marker (2026-09-09 · DSH, body kept verbatim) · DSH · status: VERIFIED-TRUE, no content change (1 cross-ref added) · First audit evidence this page ever carried. Nearly every claim on it is checkable, so all of them were. · The fail-fast headline is TRUE and traced, not assumed: the two Paddle variables are not merely request-path errors. paddle_webhook.go:400 verifyPaddleConfig is called at boot from main.go:110 and its own comment at :388 says so; the only other boot Fatals are OZ_LICENSE_PRIVATE_KEY (main.go:71,76,86,91). So the stated apply order - env in Northflank before or with the deploy that ships the image - is correct and load-bearing. health.go:74 keeps /api/health in sync with the same gate, which is why the §0 probe table reads the way it does. · Every OZ_/PADDLE_ name on the page exists in code except two, and both are deliberate: OZ_SMTP_STARTTLS and OZ_SMTP_IMPLICIT_TLS appear here only in the line telling you NOT to set them, so their absence from the binary is the point. My first pass flagged four names as absent from the code, which was my scan scope, not the doc: OZ_HEALTH_SMTP_MAX_FAILS and OZ_HEALTH_PADDLE_MAX_FAILS are real and read by apps/unified/healthcheck.sh:62 and :100, a different app directory. · The one genuine gap was not this page but the coverage it defers to: five variables the server reads were in no document at all (three of them the login lockout). Fixed in apps/license-server/DEPLOY.md section 7.7, and now gated by .agents/skills/docs-auditor/scripts/check-env-docs.py, so the deferral in the next paragraph is enforceable rather than a promise. · §0 probed 2026-08-17 is left exactly as written: a dated observation of a deployed image, not a claim about this tree. The date is already inline, which is what makes it re-readable. -->
 
-> One page to take the deployed license server from "pre-fail-fast image, no SMTP, no
-> Paddle" to "sandbox live". Companion to [`DEPLOY.md`](https://github.com/kardelitaitu/kasirmu/blob/main/apps/license-server/DEPLOY.md) §7 (which documents
+> One page to take the deployed license server live for the ID-only beta:
+> Midtrans billing on, Paddle in declared disabled mode
+> (`PADDLE_ENABLED=false`, `885e8d561`). Paddle enablement steps are kept
+> below, marked enablement-only — they are not go-live blockers. Companion to [`DEPLOY.md`](https://github.com/kardelitaitu/kasirmu/blob/main/apps/license-server/DEPLOY.md) §7 (which documents
 > every variable in full) and [`uptime-monitor.md`](https://github.com/kardelitaitu/kasirmu/blob/main/apps/license-server/uptime-monitor.md) (how to watch the
 > gates once they're set).
 >
-> **Why order matters:** the current deployed image predates the fail-fast boot gates.
-> The next image built from this branch **will not boot** without
-> `PADDLE_WEBHOOK_SECRET` + `PADDLE_PRICE_TIERS` (and `OZ_SMTP_FROM` when
-> `OZ_SMTP_HOST` is set). So the env must be in Northflank **before or with** the deploy
-> that ships the new image — or the rollout fails fast (by design).
+> **Why order matters:** the image **will not boot** without
+> `MIDTRANS_SERVER_KEY` + canonical `MIDTRANS_PRICE_TIERS` (and
+> `OZ_SMTP_FROM` when `OZ_SMTP_HOST` is set). Paddle is the opposite:
+> unset `PADDLE_ENABLED` means *enabled* (code default, preserving
+> fail-fast for existing deploys), so the ID-only beta must set
+> `PADDLE_ENABLED=false` explicitly — then boot succeeds with no
+> `PADDLE_WEBHOOK_SECRET`/`PADDLE_PRICE_TIERS` and no `pri_…` ids are
+> needed until enablement. Env must be in Northflank **before or with**
+> the deploy — or the rollout fails fast (by design).
 
 ---
 
@@ -38,7 +44,7 @@ group (see §3), **before** the next deploy.
 | # | Variable | Value | Where to copy it from |
 |---|---|---|---|
 | 1 | `OZ_SMTP_USER` | **THE ONE BLOCKER** — Brevo SMTP **login id**, format `7a5647001@smtp-brevo.com` (NOT your Gmail, NOT the key) | Brevo → **Settings → SMTP & API** → copy the **Login** field |
-| 2 | `OZ_SMTP_FROM` | `adikaradwiatmaja@gmail.com` — but only after it is **verified** | Brevo → **Sender Identity** → verify the email (Brevo sends a confirmation link). Until verified, the relay rejects sends with `550 Sender address is not verified` |
+| 2 | `OZ_SMTP_FROM` | the maintainer verified sender address — but only after it is **verified** | Brevo → **Sender Identity** → verify the email (Brevo sends a confirmation link). Until verified, the relay rejects sends with `550 Sender address is not verified` |
 | 3 | `PADDLE_WEBHOOK_SECRET` | (endpoint secret — shown once, never via API) | Paddle (sandbox) → **Developer tools → Notifications** → edit destination `ntfset_01m05htpgfq0qmcvb0er6byrsx` → **Endpoint secret** |
 
 > If the login id is still missing, everything else can be prepared: the remaining
@@ -46,25 +52,26 @@ group (see §3), **before** the next deploy.
 
 ---
 
-## 1b. Two Paddle dashboard actions (one-time, only you can click)
+## 1b. Two Paddle dashboard actions (enablement-only — skip for ID-only beta)
 
-Both are dashboard-only clicks that unblock the sandbox end-to-end loop — no API call or
-code change can do them. Do them **before** the §3 deploy so the checkout overlay and
-webhook delivery work the moment the new image is up.
+Both are dashboard-only clicks that unblock the Paddle sandbox end-to-end loop — no
+API call or code change can do them. They matter only when Paddle is enabled
+(`PADDLE_ENABLED` unset/true with real `pri_…` ids); in declared disabled mode
+skip this section entirely.
 
 1. **Set the default payment link** — Paddle (sandbox) → **Checkout → Checkout settings →
    Default payment link** heading → enter a URL (the site homepage, e.g.
-   `https://ozpos.my.id`) → Save. This is a **URL input field**,
+   `https://kasir.mu`) → Save. This is a **URL input field**,
    NOT a product picker. Without it the checkout service rejects every transaction with
    `transaction_default_checkout_url_not_set` and the overlay dies with
    **"Something went wrong"** before Paddle even opens. `https://localhost/` is also
    accepted for sandbox testing (docs: "If you don't have one, enter https://localhost/").
 2. **Webhook destination — DONE (verified 2026-08-17 via the Paddle API):**
    `ntfset_01m05htpgfq0qmcvb0er6byrsx` now posts to
-   `https://license.ozpos.my.id/api/v1/paddle/webhook` (the production custom
+   `https://license.kasir.mu/api/v1/paddle/webhook` (the production custom
    domain for the unified auth+sync service). If it ever regresses: Paddle (sandbox) →
    **Developer tools → Notifications** → edit destination `ntfset_01m05htpgfq0qmcvb0er6byrsx` →
-   **Endpoint URL** → the `license.ozpos.my.id` URL → Save. While in that same edit
+   **Endpoint URL** → the `license.kasir.mu` URL → Save. While in that same edit
    screen, copy the **Endpoint secret** into §1 #3 — it is shown once and never returned by any API.
 
 ---
@@ -72,23 +79,34 @@ webhook delivery work the moment the new image is up.
 ## 2. Full env block (paste-ready)
 
 ```ini
-# ── Paddle (sandbox) — REQUIRED at boot (fail-fast gates) ────────────
-PADDLE_WEBHOOK_SECRET=<copy from §1 #3>
-# NOTE (2026-08-31): the six sandbox prices are catalogued from the Paddle
-# dashboard (Plus/Pro/Premium × monthly/yearly). PADDLE_PRICE_TIERS must
-# list every price id → tier_key pair (plus_monthly/plus_yearly → plus,
-# etc.) so the webhook can provision each one; the `:period` segment
-# cross-checks the billing cycle.
-PADDLE_PRICE_TIERS=pro_01m1amcb41qkbr7zzd1kxa3qnd:plus:month,pro_01m1amdj2swb3q21r2mwcy3krh:plus:year,pro_01m1amdwp700jp6183k9zjsgaz:pro:month,pro_01m1ame8ckw8vzjnf8y4q15mww:pro:year,pro_01m1amema8yj6w5mfm8wx8jwhm:premium:month,pro_01m1amf0vpbyfndg5rkvxvyqj4:premium:year
-PADDLE_API_URL=https://sandbox-api.paddle.com
-PADDLE_API_KEY=<copy from Paddle (sandbox) → Developer tools → Authentication>
+# ── Midtrans (Indonesia) — REQUIRED at boot (fail-fast gates) ────────
+MIDTRANS_SERVER_KEY=<Mid-server-… production / SB-Mid-server-… sandbox>
+# Canonical amounts (yearly = 10x monthly). Checkout refuses a mapped
+# amount disagreeing with the published price book (400, fail-safe), so
+# a stale map cannot bill the wrong amount. Drop the restaurant_starter
+# pair if the bundle is not live.
+MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
+# MIDTRANS_SNAP_URL=https://app.sandbox.midtrans.com  # sandbox only
+
+# ── Paddle — declared disabled mode for the ID-only beta ─────────────
+# Unset PADDLE_ENABLED means ENABLED (boot then requires the secret +
+# real pri_… tiers). Set false explicitly; no secret/tiers needed and
+# the webhook answers 503 paddle is disabled. A tier map that IS set
+# must still parse even when disabled (non-pri_ keys are fatal).
+PADDLE_ENABLED=false
+# Enablement only (copy real pri_… ids from Catalog → Products → Prices;
+# never paste pro_… product ids — the parser rejects them at boot):
+# PADDLE_WEBHOOK_SECRET=
+# PADDLE_PRICE_TIERS=pri_<plus-monthly>:plus:month,pri_<plus-yearly>:plus:year,pri_<pro-monthly>:pro:month,pri_<pro-yearly>:pro:year,pri_<premium-monthly>:premium:month,pri_<premium-yearly>:premium:year
+# PADDLE_API_URL=https://sandbox-api.paddle.com
+# PADDLE_API_KEY=
 
 # ── SMTP (Brevo) — required once OZ_SMTP_HOST is set ─────────────────
 OZ_SMTP_HOST=smtp-relay.brevo.com
 OZ_SMTP_PORT=587            # or 465 (implicit TLS) — both supported
 OZ_SMTP_USER=<copy from §1 #1>
 OZ_SMTP_PASSWORD=<copy from Brevo → SMTP & API → SMTP key (Master Password)>
-OZ_SMTP_FROM=adikaradwiatmaja@gmail.com   # must be verified in Brevo Sender Identity first
+OZ_SMTP_FROM=<verified-sender-address>   # must be verified in Brevo Sender Identity first
 
 # ── Optional (defaults are fine) ─────────────────────────────────────
 # OZ_DISCORD_WEBHOOK=            # support-contact target (Discord channel webhook); unset → /contact 503s
@@ -100,9 +118,11 @@ OZ_SMTP_FROM=adikaradwiatmaja@gmail.com   # must be verified in Brevo Sender Ide
 ```
 
 Notes:
-- **Sandbox vs live:** the block above is for the sandbox go-live. When the live Paddle
-  catalog exists, swap `PADDLE_API_URL` → `https://api.paddle.com`, the API key → a
-  `pdl_live_…` key, and `PADDLE_PRICE_TIERS` → the **live** price ids (same shape).
+- **Paddle enablement (later):** remove/true `PADDLE_ENABLED`, set the endpoint
+  secret, and fill `PADDLE_PRICE_TIERS` with real `pri_…` price ids copied from
+  Catalog → Products → Prices (never `pro_…` product ids). Sandbox vs live:
+  `PADDLE_API_URL=https://sandbox-api.paddle.com` + sandbox key/ids first, then
+  swap to `https://api.paddle.com`, a `pdl_live_…` key, and live `pri_…` ids.
 - `OZ_LICENSE_PRIVATE_KEY` is already set — leave it untouched.
 - Do **not** set `OZ_SMTP_STARTTLS` / `OZ_SMTP_IMPLICIT_TLS` — they are not read by the
   code; the transport is chosen by `OZ_SMTP_PORT` alone (465 = implicit TLS, anything
@@ -112,15 +132,15 @@ Notes:
 
 ## 3. Apply order (do this before the next deploy)
 
-1. **Paddle dashboard actions** (§1b) — set the default payment link and repoint the
-   webhook destination. Grab the **Endpoint secret** for `PADDLE_WEBHOOK_SECRET` while
-   you're in the Notifications edit screen.
-2. **Paddle gates** (unconditional boot requirements):
-   - Copy `PADDLE_WEBHOOK_SECRET` (§1 #3) and `PADDLE_PRICE_TIERS` into the
-     `license-server-secrets` secret group (Northflank → project → **Secrets** →
-     `license-server-secrets` → Add secrets).
+1. **Midtrans gates** (unconditional boot requirements): copy
+   `MIDTRANS_SERVER_KEY` and the canonical `MIDTRANS_PRICE_TIERS` (§2) into the
+   `license-server-secrets` secret group (Northflank → project → **Secrets** →
+   `license-server-secrets` → Add secrets). Set the Midtrans webhook
+   notification URL to `https://license.kasir.mu/api/v1/midtrans/webhook`.
+2. **Paddle disabled mode**: set `PADDLE_ENABLED=false` in the same secret
+   group. (§1b dashboard actions and the endpoint secret are enablement-only.)
 3. **Verify the Brevo sender** (blocking for SMTP):
-   - Brevo → **Sender Identity** → verify `adikaradwiatmaja@gmail.com`.
+   - Brevo → **Sender Identity** → verify the maintainer sender address.
 4. **SMTP vars**: add `OZ_SMTP_HOST`, `OZ_SMTP_PORT`, `OZ_SMTP_USER` (§1 #1),
    `OZ_SMTP_PASSWORD`, `OZ_SMTP_FROM` to the same secret group.
 5. **Optional extras**: `OZ_DISCORD_WEBHOOK`, session TTL / health max-fails overrides.
@@ -140,7 +160,7 @@ Notes:
 ## 4. Post-deploy verification
 
 ```bash
-B=https://license.ozpos.my.id
+B=https://license.kasir.mu
 
 # 1. Gate statuses — expect all true (probe is cached ~60s after boot)
 curl -sS "$B/api/health"
@@ -150,22 +170,24 @@ curl -sS "$B/api/health"
 curl -sS -X POST "$B/api/v1/web/request-otp" \
   -H "Content-Type: application/json" -d '{"email":"you@gmail.com"}'
 
-# 3. Webhook — the 503 is gone; a bogus body now fails with 401 (signature
-#    check), proving PADDLE_WEBHOOK_SECRET is loaded
+# 3. Paddle webhook — in declared disabled mode this answers
+#    503 paddle is disabled (expected, not a failure). When Paddle is
+#    enabled, a bogus body instead fails with 401 (signature check),
+#    proving PADDLE_WEBHOOK_SECRET is loaded
 curl -sS -X POST "$B/api/v1/paddle/webhook" \
   -H "Content-Type: application/json" -d '{}'
 
-# 4. Real delivery — with the destination repointed (§1b #2), send a test
-#    notification from Paddle → Developer tools → Notifications → destination →
-#    "Send test notification" and confirm the container log logs the event
+# 4. Midtrans health — /api/health midtrans block must report
+#    server_key_configured:true, price_tiers_configured:true.
+#    (Paddle test notification applies at enablement only, §1b.)
 ```
 
 | Check | Pass condition |
 |---|---|
-| `/api/health` | `"smtp":{"configured":true,"verified":true}`, `"paddle":{"secret_configured":true,"price_tiers_configured":true,"price_tiers_mappings":N}` (N = mapped prices; 2 today with the legacy ids, **6** once the new catalog ships), `"rsa":{"configured":true}` |
+| `/api/health` | `"smtp":{"configured":true,"verified":true}`, `"midtrans":{"server_key_configured":true,"price_tiers_configured":true,"price_tiers_mappings":8}` (6 without the bundle pair), `"paddle":{"enabled":false,...,"error":""}` in disabled mode, `"rsa":{"configured":true}` |
 | `request-otp` | `200` and a real 6-digit code email arrives (not spam) |
-| `paddle/webhook` | `401` (not `503`) — secret loaded, signature verified |
-| test notification | Paddle's "Send test notification" reaches the container log (proves the repointed destination + secret) |
+| `paddle/webhook` | `503 paddle is disabled` in disabled mode (expected); `401` once enabled — secret loaded, signature verified |
+| Midtrans webhook | signed test notification provisions; unsigned answers `401` and creates nothing |
 
 Then wire the alerting from `uptime-monitor.md` (`"verified":false` keyword monitor) so
 a broken relay or rotated secret pages someone.
@@ -174,17 +196,20 @@ a broken relay or rotated secret pages someone.
 
 ## 5. Remaining go-live items outside Northflank (pointers)
 
-- **Website secrets** (GitHub Actions → Settings → Secrets, consumed by `website.yml`
+- **Website secrets** (enablement-era Paddle items below are not ID-beta
+  blockers; GitHub Actions → Settings → Secrets, consumed by `website.yml`
   and baked at build time): `PUBLIC_LICENSE_API_URL` (the `code.run` URL),
   `PUBLIC_PADDLE_CLIENT_TOKEN` — **DONE (2026-08-17): minted via `POST /client-tokens`
   with the sandbox API key and set as a GH secret** (id `ctkn_01m07k8eyefpfbp3e3bf35qzvv`;
   dashboard path if ever regenerated: Paddle (sandbox) → **Developer tools →
   Authentication → Client-side tokens** → New — sandbox tokens start `test_`),
   `PUBLIC_PADDLE_ENVIRONMENT=sandbox`. The runtime override lives in `website/wrangler.toml` → `[vars] LICENSE_API_URL` — update it there (or the Worker dashboard) when the host changes; no rebuild needed.
-- **Paddle sandbox checkout** is unblocked by the **default payment link** — now a
-  checklist step in §1b #1 (do it before the §3 deploy).
-- **Domain + SPF/DKIM/DMARC** is the real inbox-not-spam fix once `ozpos.my.id` is owned
+- **Paddle sandbox checkout** (enablement only) is unblocked by the **default
+  payment link** — checklist step in §1b #1.
+- **Domain + SPF/DKIM/DMARC** is the real inbox-not-spam fix for `kasir.mu`
   (see `DEPLOY.md` §7).
 - **Auto-deploy wiring — LIVE.** A push to **`main`** deploys via `dev-ci.yml#northflank-deploy` (`dev-ci.yml:1886`): the job is gated (`dev-ci.yml:1976`) on `push`/`workflow_dispatch` to `refs/heads/main` and consumes `secrets.NORTHFLANK_API_TOKEN` (`dev-ci.yml:1989`), with the project/service ids held on the Northflank side (see runbook §8.5). The retired `deploy.yml` ships as `.github/workflows/attic/deploy.yml.bak`. So land code on `main` and the backend ships itself; the Northflank **Redeploy** button is only needed for **env-only** changes (the §2/§3 secret-group vars — no hot reload), as §3 already says.
 
 > last audited 08-12-26 by docs-auditor
+
+- [ ] Pilot schema freeze (ADR-79 G6.1): this deploy carries no cloud PG schema change.

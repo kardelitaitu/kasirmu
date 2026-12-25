@@ -48,7 +48,7 @@ line. the last column is the point of this file.
 | `ui/src/api/topology.ts:203` `list_topology_templates` | `apps/desktop-tauri/src/commands/topology/commands.rs:102` | `dev_mock` :220, `tablet` :119 | no reason recorded — bare string |
 | `ui/src/api/topology.ts:214` `delete_topology_template` | `apps/desktop-tauri/src/commands/topology/commands.rs:115` | `dev_mock` :218, `tablet` :60 | no reason recorded — bare string |
 | `ui/src/api/gateway.ts:24` `gateway_status` | `apps/desktop-tauri/src/commands/settings.rs:259` (tablet twin `apps/mobile-tauri/src/commands/settings.rs:508`) | `dev_mock` :219, no tablet entry | no reason recorded — bare string |
-| `ui/src/api/staff.ts:572` `refresh_picker_ticket` | `apps/desktop-tauri/src/commands/auth.rs:294`, forwarding to `crates/oz-bridge/src/auth.rs:739` | `dev_mock` :232, `tablet` :152 | no reason recorded — bare string |
+| `ui/src/api/staff.ts:572` `refresh_picker_ticket` | `apps/desktop-tauri/src/commands/auth.rs:294`, forwarding to `crates/kasirmu-bridge/src/auth.rs:739` | `dev_mock` :232, `tablet` :152 | no reason recorded — bare string |
 | `ui/src/api/localApi.ts:28` `local_api_status_scoped` | `apps/desktop-tauri/src/commands/local_api.rs:275` | `dev_mock` :227, `tablet` :131 | no reason recorded — bare string |
 | `ui/src/api/localApi.ts:32` `local_api_set_enabled_scoped` | `apps/desktop-tauri/src/commands/local_api.rs:291` | `dev_mock` :224, `tablet` :128 | no reason recorded — bare string |
 | `ui/src/api/localApi.ts:36` `local_api_set_port_scoped` | `apps/desktop-tauri/src/commands/local_api.rs:306` | `dev_mock` :225, `tablet` :129 | no reason recorded — bare string |

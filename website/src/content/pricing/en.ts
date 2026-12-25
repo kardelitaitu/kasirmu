@@ -51,16 +51,16 @@ export const pricing: PricingTier[] = [
     bundle: {
       id: 'restaurant_starter',
       label: 'Restaurant Starter bundle',
-      note: '10% off à la carte',
+      note: 'POS + Kitchen Display bundle',
       prices: {
         monthly: { price: '$7.99', period: '/month', priceId: 'pri_placeholder_plus_bundle_monthly' },
-        yearly: { price: '$74.99', period: '/year', priceId: 'pri_placeholder_plus_bundle_yearly' },
+        yearly: { price: '$79.90', period: '/year', priceId: 'pri_placeholder_plus_bundle_yearly' },
       },
     },
     features: [
       { label: '1 location', included: true },
       { label: '2 registers', included: true },
-      { label: 'e-wallet, cards by Midtrans', included: true },
+      { label: 'e-wallet, cards by Midtrans (WIP)', included: true },
       { label: 'Daily Sales Dashboard', included: true },
       { label: 'Cloud sync', included: true },
     ],
@@ -91,7 +91,7 @@ export const pricing: PricingTier[] = [
       { label: '2 Kitchen Display', included: true },
       { label: 'Reports & analytics', included: true },
       { label: 'Memo', included: true },
-      { label: 'Stripe gateway', included: true },
+      { label: 'Stripe gateway (WIP)', included: true },
       { label: 'Cloud sync', included: true },
     ],
   },
@@ -100,7 +100,7 @@ export const pricing: PricingTier[] = [
     tierKey: 'premium',
     name: 'Premium',
     currency: 'USD',
-    description: 'For multi-location chains — whitelabel, loyalty, and automation.',
+    description: 'For multi-location chains — loyalty, warehouses, and automation.',
     cta: 'Subscribe',
     prices: {
       monthly: { price: '$39.99', period: '/month', priceId: 'pri_placeholder_premium_monthly', productId: 'pro_01m1amema8yj6w5mfm8wx8jwhm' },
@@ -109,7 +109,6 @@ export const pricing: PricingTier[] = [
     features: [
       { label: '5 locations', included: true },
       { label: 'Unlimited registers', included: true },
-      { label: 'Whitelabel branding', included: true },
       { label: 'Loyalty program', included: true },
       { label: 'Lua scripting', included: true },
       { label: 'Priority support (1h)', included: true },
@@ -181,7 +180,7 @@ export const featureRows: FeatureRow[] = [
   // integration is not shippable yet, and `stripeNote` says so rather than
   // letting a ✓ read as "available today".
   { label: 'Dynamic amount QRIS*', values: { free: true, plus: true, pro: true, premium: true, enterprise: true } },
-  { label: 'Midtrans Gateway (e-wallet, debit/credit cards)*', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
+  { label: 'Midtrans Gateway (WIP) (e-wallet, debit/credit cards)*', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Stripe Gateway (WIP)*', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Cloud sync', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Daily Sales Dashboard', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
@@ -189,7 +188,7 @@ export const featureRows: FeatureRow[] = [
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Full audit logging', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Audit log retention', values: { free: 'None', plus: '90 days', pro: '180 days', premium: '1 year', enterprise: '3 years' } },
-  { label: 'Whitelabel branding', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
+  { label: 'Whitelabel branding', values: { free: false, plus: false, pro: false, premium: false, enterprise: true } },
   { label: 'Scheduled report emails', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Loyalty program', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Lua scripting', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },

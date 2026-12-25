@@ -34,14 +34,124 @@ impl Settings {
     }
 
     /// Insert or update a setting.
+    ///
+    /// A local set stamps itself (G3.3): the row records
+    /// `(now, sync_terminal_id)` as its winning origin stamp, so a
+    /// remote write older than this edit cannot overwrite it on
+    /// arrival. An unpaired terminal stamps an empty terminal id,
+    /// which sorts before any paired id at the same instant.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+        match conn.execute(
+            "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                            origin_created_at = excluded.origin_created_at,
+                                            origin_terminal_id = excluded.origin_terminal_id",
             params![key, value],
-        )?;
-        Ok(())
+        ) {
+            Ok(_) => Ok(()),
+            // An unmigrated fixture database (the raw-settings tests
+            // build the pre-G3.3 table shape) has no stamp columns;
+            // degrade to the unstamped write there. A migrated
+            // database never takes this arm.
+            Err(e) if e.to_string().contains("no column") => {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                    params![key, value],
+                )?;
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The winning origin stamp stored for `key`, if the row exists
+    /// and carries one (G3.3). `None` for an absent key, a pre-stamp
+    /// row, or an unmigrated fixture database.
+    pub fn origin_stamp(
+        conn: &Connection,
+        key: &str,
+    ) -> Result<Option<(String, String)>, PlatformError> {
+        let mut stmt = match conn
+            .prepare("SELECT origin_created_at, origin_terminal_id FROM settings WHERE key = ?1")
+        {
+            Ok(stmt) => stmt,
+            Err(e) if e.to_string().contains("no column") => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut rows = stmt.query_map(params![key], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })?;
+        match rows.next() {
+            Some(Ok((Some(created_at), Some(terminal_id)))) => Ok(Some((created_at, terminal_id))),
+            Some(Ok(_)) => Ok(None),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    /// Insert or update a setting under an explicit [`IngestPolicy`]
+    /// and origin stamp (G3.3): the write lands only if
+    /// `(created_at, terminal_id)` sorts after the stamp stored for
+    /// the key (or the row is absent/unstamped). An EQUAL stamp from
+    /// the same terminal also lands: two successive writes from one
+    /// till inside the same millisecond share a stamp, and refusing
+    /// the second would lose it — while a redelivery of the same
+    /// write re-landing the same value is harmless. Equal timestamps
+    /// from DIFFERENT terminals still resolve by terminal_id alone. Returns `true` when
+    /// the row was written; `false` when the policy refused the key
+    /// OR the stamp lost — a stale remote write is consumed, never an
+    /// error, and the caller writes no delta for it. The comparison
+    /// is one SQL statement, so the check and the write cannot race.
+    /// `created_at` must be normalised to the UTC millisecond shape
+    /// (`%Y-%m-%dT%H:%M:%fZ`) every producer here emits, so the
+    /// lexicographic row-value comparison is the chronological one.
+    pub fn set_with_policy_and_stamp(
+        conn: &Connection,
+        key: &str,
+        value: &str,
+        policy: impl IngestPolicyKind,
+        created_at: &str,
+        terminal_id: &str,
+    ) -> Result<bool, PlatformError> {
+        if !policy.admits(key) {
+            tracing::warn!(
+                key,
+                policy = policy.label(),
+                "settings key refused by ingest policy (skipped, batch continues)"
+            );
+            return Ok(false);
+        }
+        match conn.execute(
+            "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                            origin_created_at = excluded.origin_created_at,
+                                            origin_terminal_id = excluded.origin_terminal_id
+             WHERE settings.origin_created_at IS NULL
+                OR (excluded.origin_created_at, excluded.origin_terminal_id)
+                   > (settings.origin_created_at, COALESCE(settings.origin_terminal_id, ''))
+                OR (excluded.origin_created_at = settings.origin_created_at
+                    AND excluded.origin_terminal_id
+                        = COALESCE(settings.origin_terminal_id, ''))",
+            params![key, value, created_at, terminal_id],
+        ) {
+            Ok(changed) => Ok(changed > 0),
+            // Unmigrated fixture database: no stamp columns, degrade
+            // to the unstamped policy write (see `set`).
+            Err(e) if e.to_string().contains("no column") => {
+                Self::set_with_policy(conn, key, value, policy)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Delete a setting. Returns `true` if the key existed.
@@ -136,12 +246,8 @@ impl Settings {
     pub fn set_batch(conn: &Connection, rows: &[(String, String)]) -> Result<(), PlatformError> {
         let tx = conn.unchecked_transaction()?;
         for (key, value) in rows {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-                params![key, value],
-            )?;
+            // Each row stamps itself like `set` (G3.3).
+            Self::set(&tx, key, value)?;
         }
         tx.commit()?;
         Ok(())
@@ -406,6 +512,99 @@ impl Settings {
             "{key} is managed by the {owner} controls — use those"
         ))
     }
+
+    /// The typed-value gate as a QUESTION, returning the value to store
+    /// (canonicalised where the typed reader re-parses it).
+    ///
+    /// This is the ONE definition both settings doors apply: the local
+    /// tracked funnel ([`Settings::set_tracked_in_tx`], which the
+    /// generic single and batch doors on both shells funnel through)
+    /// and the sync receiving door (`settings.update` ingest in
+    /// platform-sync, which asks through the `kasirmu_core` facade).
+    /// Before 2026-12-25 only the receiving door checked, so the
+    /// generic local batch could write garbage typed values locally —
+    /// peers refused the replication, but local readers saw the
+    /// garbage: a planted `currency.default` re-denominates the store
+    /// into a code no reader round-trips, a negative
+    /// `credit.max_limit` reads as NO ceiling at checkout (the `> 0`
+    /// gate), garbage there errors the getter and blocks credit
+    /// sales, and an unknown `tax.rounding_mode` silently falls back
+    /// at read time. A whitespace-padded (or empty) key writes a
+    /// distinct row no reader reads; an empty `terminal_id` stamps
+    /// the delta ledger with no origin (origin stamps proper are the
+    /// G3 lane; this only refuses the empty identity — both shells
+    /// substitute `"unknown"` when no terminal is provisioned, so no
+    /// legitimate local write is refused).
+    ///
+    /// Producer evidence (2026-12-25): the typed local doors emit exact
+    /// keys, a real terminal id, canonical currency codes (the
+    /// store-settings door parses `Currency` before writing), a
+    /// non-negative integer `credit.max_limit`, and
+    /// `half_up`/`truncate` for `tax.rounding_mode` (validating
+    /// setter). Spelling variants those producers can emit (padded /
+    /// lower-case currency, padded integer) canonicalise rather than
+    /// refuse, through the same `foundation::Currency` parser.
+    ///
+    /// Unknown keys and free-text values pass through verbatim: the
+    /// namespace is deliberately open (exclusion policy), and values
+    /// like `store.logo` are legitimately large, so no size cap is
+    /// invented. Hazard keys are NOT decided here — the credential
+    /// refusal in the funnel and the ingest policy at the receiving
+    /// door keep their established semantics and ordering; callers
+    /// ask those first.
+    pub fn validated_value(
+        key: &str,
+        value: &str,
+        terminal_id: &str,
+    ) -> Result<String, PlatformError> {
+        if key.trim().is_empty() {
+            return Err(PlatformError::Validation {
+                field: "key",
+                message: "key must not be empty".to_string(),
+            });
+        }
+        if key.trim() != key {
+            return Err(PlatformError::Validation {
+                field: "key",
+                message: format!("settings key {key:?} is whitespace-padded"),
+            });
+        }
+        if terminal_id.trim().is_empty() {
+            return Err(PlatformError::Validation {
+                field: "terminal_id",
+                message: "terminal_id must not be empty".to_string(),
+            });
+        }
+        let invalid = |what: &str| PlatformError::Validation {
+            field: "value",
+            message: format!("settings {key} value {value:?} is not {what}"),
+        };
+        match key {
+            crate::settings::keys::DEFAULT_CURRENCY
+            | crate::settings::keys::OLD_DEFAULT_CURRENCY
+            | crate::settings::keys::RATE_SYNC_BASE_CURRENCY => value
+                .trim()
+                .parse::<foundation::Currency>()
+                .map(|c| c.to_string())
+                .map_err(|_| invalid("an ISO-4217 code")),
+            crate::settings::keys::CREDIT_MAX_LIMIT => {
+                let limit: i64 = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| invalid("a non-negative integer"))?;
+                if limit < 0 {
+                    return Err(invalid("a non-negative integer"));
+                }
+                Ok(limit.to_string())
+            }
+            crate::settings::keys::TAX_ROUNDING_MODE => match value {
+                "half_up" | "truncate" => Ok(value.to_string()),
+                _ => Err(invalid("half_up or truncate")),
+            },
+            _ => Ok(value.to_string()),
+        }
+    }
+
     /// Refuse to store a deny-listed credential in cleartext through the
     /// tracked funnel: the question above, turned into an error.
     ///
@@ -483,7 +682,7 @@ impl Settings {
         key: &str,
         value: &str,
         terminal_id: &str,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<String, PlatformError> {
         // Refuse BEFORE the begin: a caller already inside a transaction
         // that hit the old order got the rusqlite nested-BEGIN error (whose
         // exact wording rusqlite 0.31 does not guarantee) instead of the
@@ -491,10 +690,14 @@ impl Settings {
         // it here costs nothing and the canonical body asks it again
         // harmlessly.
         Self::refuse_cleartext_credential(key)?;
+        // Same pre-BEGIN discipline for the typed-value gate: a caller
+        // inside its own transaction gets the validation refusal, not
+        // the nested-BEGIN error. The canonical body asks again.
+        Self::validated_value(key, value, terminal_id)?;
         let tx = conn.unchecked_transaction()?;
-        Self::set_tracked_in_tx(&tx, key, value, terminal_id)?;
+        let written = Self::set_tracked_in_tx(&tx, key, value, terminal_id)?;
         tx.commit()?;
-        Ok(())
+        Ok(written)
     }
 
     /// Set a value AND write a delta record INSIDE the caller's transaction.
@@ -531,15 +734,20 @@ impl Settings {
         key: &str,
         value: &str,
         terminal_id: &str,
-    ) -> Result<(), PlatformError> {
+    ) -> Result<String, PlatformError> {
         Self::refuse_cleartext_credential(key)?;
-        Self::set(tx, key, value)?;
+        // The typed-value gate, AFTER the credential refusal so hazard
+        // ordering is unchanged. The canonical value is what lands in
+        // the row AND the delta, and what the caller gets back as the
+        // value-as-written for audit/replication.
+        let value = Self::validated_value(key, value, terminal_id)?;
+        Self::set(tx, key, &value)?;
         // Inline delta write within the caller's transaction: no nested BEGIN
         // (SQLite does not support nested transactions).
-        if let Err(e) = Self::write_delta_on_tx(tx, key, value, terminal_id) {
+        if let Err(e) = Self::write_delta_on_tx(tx, key, &value, terminal_id) {
             tracing::warn!(key, terminal_id, error = %e, "delta write failed (non-fatal)");
         }
-        Ok(())
+        Ok(value)
     }
 
     /// Batch write with delta tracking for every row.
@@ -579,6 +787,11 @@ impl Settings {
         // the way the bridge did. Kept because it is the guard for that door.
         for (key, _) in rows {
             Self::refuse_cleartext_credential(key)?;
+        }
+        // Same batch-wide shape for the typed-value gate: one garbage
+        // typed row aborts before any write, not after its siblings.
+        for (key, value) in rows {
+            Self::validated_value(key, value, terminal_id)?;
         }
         let tx = conn.unchecked_transaction()?;
         for (key, value) in rows {

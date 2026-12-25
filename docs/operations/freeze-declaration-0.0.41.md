@@ -1,5 +1,5 @@
-<!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR (historical record) · P2-5b: HEAD is branch 0.0.42 and 0.0.42 shipped 2026-12-07 (see CHANGELOG [0.0.42]), so this 0.0.41 freeze read as current in the present tense with no supersession marker. Added a dated HISTORICAL header and converted Status FROZEN to past tense; footer added per convention. The file is intentionally NOT renamed — its name is the 0.0.41 record. -->
-<!-- Audit stamp: 2026-11-13 · dev · status: ACCURATE · version lock: 0.0.41 -->
+<!-- Audited — full stamp history: docs/records/audits/operations-freeze-declaration-0.0.41-audit-stamps.md -->
+
 # v0.0.41 Code Freeze Declaration & Bug Triage Policy
 
 > **HISTORICAL — superseded by the 0.0.42 freeze; see CHANGELOG [0.0.42].**

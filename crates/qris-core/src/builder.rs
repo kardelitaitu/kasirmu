@@ -180,6 +180,12 @@ impl QrisBuilder {
         self
     }
 
+    /// Set a consumer-prompted tip (tag 55 = `"01"`, no detail tag).
+    pub fn tip_prompted(mut self) -> Self {
+        self.tip = Some(Tip::Prompted);
+        self
+    }
+
     /// Clear the convenience fee block.
     pub fn clear_tip(mut self) -> Self {
         self.tip = None;
@@ -253,23 +259,169 @@ impl QrisBuilder {
     ///
     /// # Errors
     /// - [`QrisError::MissingNmid`] — `nmid` not set
+    /// - [`QrisError::InvalidNmid`] — `nmid` is not `ID<4-digit acquirer><digits>`
     /// - [`QrisError::MissingTag`] — `merchant_name`, `merchant_city`, or `mcc` not set
+    /// - [`QrisError::InvalidTagValue`] — malformed MCC/currency/country, or
+    ///   merchant name/city past the EMVCo 25/15-character caps (refused,
+    ///   never silently truncated)
     /// - [`QrisError::InvalidAmount`] — amount string is not a valid decimal
     pub fn build(self) -> Result<QrisPayload, QrisError> {
-        let nmid = self.nmid.ok_or(QrisError::MissingNmid)?;
+        // Empty strings are missing values, and malformed MCC/currency/
+        // country would build payloads the strict parser (and scanners)
+        // refuse — refuse them here, where the caller can fix the input.
+        let nmid = self
+            .nmid
+            .filter(|v| !v.is_empty())
+            .ok_or(QrisError::MissingNmid)?;
         let merchant_name = self
             .merchant_name
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_NAME))?;
         let merchant_city = self
             .merchant_city
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MERCHANT_CITY))?;
         let merchant_category_code = self
             .merchant_category_code
+            .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MCC))?;
+        crate::nmid::NmidInfo::parse(&nmid)?;
+        if !crate::validate::is_valid_merchant_name(&merchant_name) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_NAME,
+                value: merchant_name,
+                reason: "merchant name must carry text and be at most 25 characters",
+            });
+        }
+        if !crate::validate::is_valid_merchant_city(&merchant_city) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_CITY,
+                value: merchant_city,
+                reason: "merchant city must carry text and be at most 15 characters",
+            });
+        }
+        if !crate::validate::is_valid_mcc(&merchant_category_code) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MCC,
+                value: merchant_category_code,
+                reason: "merchant category code must be four decimal digits",
+            });
+        }
+        if let Some(ref c) = self.currency
+            && !crate::validate::is_valid_currency(c)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_CURRENCY,
+                value: c.clone(),
+                reason: "currency must be the three-digit ISO 4217 numeric code",
+            });
+        }
+        if let Some(ref c) = self.country_code
+            && !crate::validate::is_valid_country(c)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_COUNTRY,
+                value: c.clone(),
+                reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+            });
+        }
+        if let Some(ref g) = self.guid
+            && g.is_empty()
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_INFO_START,
+                value: g.clone(),
+                reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+            });
+        }
 
-        // Validate amount string if provided
-        if let Some(ref a) = self.amount {
-            crate::amount::parse_amount(a)?;
+        // Optional fields set to "" are missing values, not values: they
+        // used to emit empty sub-tags a reader cannot distinguish from
+        // absent. Refuse where the caller can fix the input.
+        fn refuse_empty(value: &Option<String>, tag: u8) -> Result<(), QrisError> {
+            match value {
+                Some(v) if v.is_empty() => Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: v.clone(),
+                    reason: "optional field must not be empty when set",
+                }),
+                _ => Ok(()),
+            }
+        }
+        refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
+        refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
+        if let Some(pc) = &self.postal_code
+            && !crate::validate::is_valid_postal_code(pc)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                value: pc.clone(),
+                reason: "postal code must be 1-10 characters",
+            });
+        }
+        for field in [
+            &self.additional_data.bill_number,
+            &self.additional_data.mobile_number,
+            &self.additional_data.store_label,
+            &self.additional_data.loyalty_number,
+            &self.additional_data.reference_label,
+            &self.additional_data.customer_label,
+            &self.additional_data.terminal_label,
+            &self.additional_data.purpose,
+        ] {
+            refuse_empty(field, TAG_ADDITIONAL_DATA)?;
+        }
+
+        // Extra merchant accounts are emitted unchecked no longer: a bad
+        // NMID, missing GUID, duplicate/reserved slot tag, or a known
+        // sub-tag smuggled through extra_sub_tags would build a payload
+        // strict parse refuses — or that settles to the wrong merchant.
+        let mut extra_tags: Vec<u8> = Vec::new();
+        for account in &self.extra_accounts {
+            if !(27..=TAG_MERCHANT_INFO_END).contains(&account.tag)
+                || extra_tags.contains(&account.tag)
+            {
+                return Err(QrisError::InvalidTagValue {
+                    tag: account.tag,
+                    value: account.nmid.clone(),
+                    reason: "extra merchant account tag must be unique and within 27-51",
+                });
+            }
+            extra_tags.push(account.tag);
+            if account.guid.is_empty() {
+                return Err(QrisError::InvalidTagValue {
+                    tag: account.tag,
+                    value: account.guid.clone(),
+                    reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+                });
+            }
+            crate::nmid::NmidInfo::parse(&account.nmid)?;
+            refuse_empty(&account.merchant_pan, account.tag)?;
+            refuse_empty(&account.criteria, account.tag)?;
+            if account
+                .extra_sub_tags
+                .iter()
+                .any(|(t, _)| matches!(*t, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03))
+            {
+                return Err(QrisError::DuplicateTag(account.tag));
+            }
+        }
+
+        // Validate amount/tip strings in wire format, so builder output
+        // always satisfies the strict parser.
+        if let Some(ref a) = self.amount
+            && (!crate::amount::is_valid_wire_amount(a) || crate::amount::parse_amount(a)? == 0)
+        {
+            return Err(QrisError::InvalidAmount(a.clone()));
+        }
+        match &self.tip {
+            Some(Tip::Fixed { amount }) if !crate::amount::is_valid_wire_amount(amount) => {
+                return Err(QrisError::InvalidAmount(amount.clone()));
+            }
+            Some(Tip::Percentage { percent }) if !crate::amount::is_valid_wire_percent(percent) => {
+                return Err(QrisError::InvalidAmount(percent.clone()));
+            }
+            _ => {}
         }
 
         let initiation = if self.amount.is_some() {

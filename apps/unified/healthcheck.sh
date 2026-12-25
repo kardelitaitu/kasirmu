@@ -92,9 +92,11 @@ if [ "$smtp_present" = "1" ] || [ "$smtp_present" = "true" ]; then
 fi
 
 # ── 3: Paddle webhook secret gate ─────────────────────────────────────
-# Unlike SMTP, Paddle has no supported "not configured" mode — the webhook
-# endpoint is always mounted and the boot gate requires the secret — so a
-# missing secret_configured (e.g. the secret was rotated out from under the
+# Declared disabled mode (PADDLE_ENABLED=false, reported as
+# paddle.enabled=false) skips this gate and clears its counter — the
+# ID-only beta boots with no Paddle secret by design. When Paddle is
+# enabled (including payloads predating the enabled field), a missing
+# secret_configured (e.g. the secret was rotated out from under the
 # running service) counts as a failure after N consecutive probes.
 # Payloads without the paddle block (pre-field images) are skipped.
 max_paddle_fails="${OZ_HEALTH_PADDLE_MAX_FAILS:-3}"
@@ -104,17 +106,23 @@ paddle_present=0
 paddle_secret=0
 if command -v jq >/dev/null 2>&1; then
     paddle_present="$(printf '%s' "$license_health" | jq -r 'has("paddle")' 2>/dev/null)"
+    paddle_enabled="$(printf '%s' "$license_health" | jq -r 'if .paddle.enabled == false then 0 else 1 end' 2>/dev/null)"
     paddle_secret="$(printf '%s' "$license_health" | jq -r '.paddle.secret_configured // false' 2>/dev/null)"
 else
     paddle_block="$(printf '%s' "$license_health" | grep -o '"paddle":{[^}]*}' || true)"
     if [ -n "$paddle_block" ]; then
         paddle_present=1
+        paddle_enabled="$(printf '%s' "$paddle_block" | grep -c '"enabled":false' || true)"
+        if [ "$paddle_enabled" = "1" ]; then paddle_enabled=0; else paddle_enabled=1; fi
         paddle_secret="$(printf '%s' "$paddle_block" | grep -c '"secret_configured":true' || true)"
     fi
 fi
 
 if [ "$paddle_present" = "1" ] || [ "$paddle_present" = "true" ]; then
-    if [ "$paddle_secret" != "1" ] && [ "$paddle_secret" != "true" ]; then
+    if [ "$paddle_enabled" = "0" ]; then
+        # Declared disabled mode — not a failure; clear any prior counter.
+        reset_consecutive "$paddle_fail_state"
+    elif [ "$paddle_secret" != "1" ] && [ "$paddle_secret" != "true" ]; then
         count_consecutive "$paddle_fail_state" "$max_paddle_fails" "Paddle webhook secret not configured"
     else
         reset_consecutive "$paddle_fail_state"

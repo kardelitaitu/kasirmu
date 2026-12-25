@@ -56,11 +56,42 @@ impl Store<'_> {
     ///   deductions in REVERSE, crediting the most recently deducted location
     ///   first, stopping when the refund qty is satisfied.
     pub fn create_refund(&self, refund: &Refund) -> Result<(), CoreError> {
-        let cur_str =
-            std::str::from_utf8(&refund.total.currency.0).map_err(|e| CoreError::Validation {
-                field: "currency",
-                message: format!("invalid UTF-8 in currency bytes: {e}"),
-            })?;
+        // Originator parity with the sync ingest currency audit
+        // (2b73d96c5): `Currency`'s bytes are pub, so a caller can mint
+        // `Currency(*b"usd")` — or garbage — bypassing `FromStr`
+        // normalisation. Parse to the typed value here; the canonical
+        // code is what is compared, summed, and stored below, never
+        // the caller's bytes. Garbage refuses as Validation, not as a
+        // mismatch against the sale.
+        // MONEY-COMPOSITION-02: typed sign/qty refusal at the door
+        // (schema CHECKs refuse too, as raw DB errors). Zero stays legal.
+        let bad_line = refund
+            .lines
+            .iter()
+            .any(|l| l.qty <= 0 || l.unit_price.minor_units < 0 || l.line_total.minor_units < 0);
+        if refund.total.minor_units < 0 || bad_line {
+            return Err(CoreError::Validation {
+                field: "total",
+                message: "refund amounts must be non-negative, line qty positive".into(),
+            });
+        }
+        let refund_currency = canonical_money_currency(&refund.total, "currency")?;
+        let cur_str = refund_currency.to_string();
+        // Line currencies likewise: a line denominated unlike its
+        // header would measure foreign minor units against the
+        // per-line ceiling and store the foreign code verbatim. Both
+        // unit price and line total are read — the total's currency
+        // was previously never looked at.
+        for line in &refund.lines {
+            for money in [&line.unit_price, &line.line_total] {
+                if canonical_money_currency(money, "refund_line.currency")? != refund_currency {
+                    return Err(CoreError::CurrencyMismatch(
+                        cur_str.clone(),
+                        String::from_utf8_lossy(&money.currency.0).into_owned(),
+                    ));
+                }
+            }
+        }
 
         // COR-25: the guard reads and the refund writes share one
         // transaction, so the check-then-act window is closed against any
@@ -137,17 +168,21 @@ impl Store<'_> {
         // against the wrong total (and could be repeated once per currency
         // to bypass the guard). Enforced here so no caller has to be
         // trusted to have folded with `Money::zero(sale.currency)`.
-        if cur_str != sale_currency {
-            return Err(CoreError::CurrencyMismatch(
-                sale_currency,
-                cur_str.to_owned(),
-            ));
+        // Spelling variants of the sale's currency are the same money
+        // (a legacy sale row spelled ` usd ` must not refuse a USD
+        // refund); an unparseable sale currency proves nothing and
+        // refuses in the same direction as a foreign one.
+        if sale_currency.trim().parse::<Currency>().ok() != Some(refund_currency) {
+            return Err(CoreError::CurrencyMismatch(sale_currency, cur_str.clone()));
         }
         // COR-25: fail CLOSED — a failed cumulative read must abort the
         // refund, never be mistaken for "no refunds yet" via unwrap_or(0).
         let already_refunded: i64 = tx
             .query_row(
-                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
+                // UPPER(TRIM(...)): a prior refund stored under a
+                // spelling variant is still money already refunded.
+                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2",
                 params![refund.sale_id, cur_str],
                 |row| row.get(0),
             )
@@ -172,7 +207,7 @@ impl Store<'_> {
         let uncollected: i64 = tx
             .query_row(
                 "SELECT COALESCE(SUM(amount_minor), 0) FROM payments
-                 WHERE sale_id = ?1 AND currency = ?2
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2
                    AND (gateway_status = 'pending'
                         OR method IN ('open_bill', 'pay_later', 'credit'))",
                 params![refund.sale_id, cur_str],
@@ -262,7 +297,13 @@ impl Store<'_> {
                 } else {
                     claimed_sku.insert(line.sale_line_id.as_str(), line.sku.as_str());
                 }
-                *requested_qty.entry(&line.sale_line_id).or_insert(0) += line.qty;
+                let requested = requested_qty.entry(&line.sale_line_id).or_insert(0);
+                *requested = requested
+                    .checked_add(line.qty)
+                    .ok_or(CoreError::Validation {
+                        field: "refund_line.qty",
+                        message: "refund quantity overflow".into(),
+                    })?;
                 let claimed = claimed_value.entry(&line.sale_line_id).or_insert(0);
                 *claimed = claimed
                     .checked_add(line.line_total.minor_units)
@@ -449,17 +490,13 @@ impl Store<'_> {
         )?;
 
         for line in &refund.lines {
-            let line_cur = std::str::from_utf8(&line.unit_price.currency.0).map_err(|e| {
-                CoreError::Validation {
-                    field: "currency",
-                    message: format!("invalid UTF-8 in currency bytes: {e}"),
-                }
-            })?;
+            // Canonical header code: line currencies were validated
+            // equal to it at the door, so this stores one spelling.
             tx.execute(
                 "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![line.id, line.refund_id, line.sale_line_id, line.sku, line.qty,
-                        line.unit_price.minor_units, line.line_total.minor_units, line_cur, line.created_at],
+                        line.unit_price.minor_units, line.line_total.minor_units, cur_str, line.created_at],
             )?;
         }
 
@@ -532,11 +569,15 @@ impl Store<'_> {
         if let Some(customer_id) = sale_customer_id.as_deref()
             && let Err(e) = reverse_customer_spend_on_refund(
                 &tx,
-                customer_id,
-                refund.total.minor_units,
-                sale_total,
-                sale_base_total,
-                &refund.created_at,
+                CustomerSpendReversal {
+                    customer_id,
+                    sale_id: &refund.sale_id,
+                    refund_id: &refund.id,
+                    refund_total_minor: refund.total.minor_units,
+                    sale_total_minor: sale_total,
+                    sale_base_total_minor: sale_base_total,
+                    at: &refund.created_at,
+                },
             )
         {
             tracing::warn!(
@@ -606,7 +647,7 @@ impl Store<'_> {
                              END,
                     updated_at = ?3
               WHERE sale_id = ?1
-                AND currency = ?4
+                AND UPPER(TRIM(currency)) = ?4
                 AND status IN ('open','partial')",
             // `applied`, not the refund total: the cash half of a refund must not
             // also come off the debt (that is how a kasbon refund paid out money
@@ -777,6 +818,23 @@ impl Store<'_> {
     }
 }
 
+/// Parse a `Money`'s currency bytes into the typed [`Currency`],
+/// normalising spelling (`usd` -> `USD`) and refusing garbage bytes
+/// the pub field let a caller mint. Same acceptance as `FromStr`
+/// everywhere else: any three ASCII letters, no ISO-list check.
+fn canonical_money_currency(money: &Money, field: &'static str) -> Result<Currency, CoreError> {
+    std::str::from_utf8(&money.currency.0)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<Currency>().ok())
+        .ok_or_else(|| CoreError::Validation {
+            field,
+            message: format!(
+                "currency bytes {:?} are not an ISO-4217 code",
+                String::from_utf8_lossy(&money.currency.0)
+            ),
+        })
+}
+
 pub mod credit;
 
 impl Store<'_> {
@@ -860,6 +918,7 @@ impl Store<'_> {
         let _ = sale_total_unused;
         let sale_currency: Currency =
             sale_currency_str
+                .trim()
                 .parse()
                 .map_err(|e| CoreError::Validation {
                     field: "currency",
@@ -868,8 +927,9 @@ impl Store<'_> {
         let total: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 AND currency = ?2",
-                params![sale_id, sale_currency_str],
+                "SELECT COALESCE(SUM(total_minor), 0) FROM refunds
+                 WHERE sale_id = ?1 AND UPPER(TRIM(currency)) = ?2",
+                params![sale_id, sale_currency.to_string()],
                 |row| row.get(0),
             )
             // Propagate, do not default: the `COALESCE(SUM(...), 0)` above
@@ -904,17 +964,49 @@ impl Store<'_> {
     }
 }
 
+/// Arguments for [`reverse_customer_spend_on_refund`], all of them required.
+///
+/// Bundled into a struct so the three ids and the three minor-unit totals
+/// are named at every call site and cannot be transposed positionally —
+/// the originator and the sync lane assemble the same values from
+/// different rows (a `Refund` plus its sale row, a replicated payload plus
+/// its sale row), which is exactly where a swapped pair would hide.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomerSpendReversal<'a> {
+    /// `customers.id` whose lifetime spend is reversed.
+    pub customer_id: &'a str,
+    /// `sales.id` the refund belongs to.
+    pub sale_id: &'a str,
+    /// `refunds.id` being applied; distinguishes an already-recorded
+    /// refund row from one the caller has yet to record.
+    pub refund_id: &'a str,
+    /// This refund's total in minor units; a negative value is clamped
+    /// to zero rather than credited (see the function doc).
+    pub refund_total_minor: i64,
+    /// The original sale total in minor units — the denominator the
+    /// refund's share of the base-currency accrual is measured against.
+    pub sale_total_minor: i64,
+    /// The sale total in base currency, minor units, when the sale
+    /// recorded one; `None` reverses against the sale total itself.
+    pub sale_base_total_minor: Option<i64>,
+    /// The refund's timestamp, stamped on the customer row.
+    pub at: &'a str,
+}
+
 /// CRM-06: reverse the customer's lifetime spend for a refund — the ONE
 /// writer of this money value.
 ///
 /// The completion hook accrues spend in BASE currency, so the refund
-/// converts its amount at the rate recorded on the sale:
-/// `refund_base = refund_total × base_total / total`, integer round-half-up
-/// in i128 (no float ever touches money). The update floors at zero
-/// (`MAX(..., 0)`) for legacy customers who accrued nothing during the
-/// projection-gap window. A legacy sale with no recorded base total — or one
-/// whose base total equals its total, i.e. no conversion to make — reverses
-/// the raw refund total.
+/// reverses its share of that accrual at the rate recorded on the sale.
+/// The share is CUMULATIVE (`foundation::lifetime_spend_reversal_delta`,
+/// the CRM twin of the loyalty reversal): rounding each partial refund
+/// on its own undershoots a full refund paid in thirds and overshoots
+/// it in sevenths, while the delta to the cumulative rounded share
+/// telescopes to exactly the accrued base total. The update floors at
+/// zero (`MAX(..., 0)`) for legacy customers who accrued nothing during
+/// the projection-gap window. A legacy sale with no recorded base total
+/// — or a non-positive one, which the accrual likewise disbelieves —
+/// reverses against the sale total itself.
 ///
 /// Public because it is the ONE writer of this effect: the local refund path
 /// ([Store::create_refund], step 2c) and the sync lane's remote
@@ -932,11 +1024,7 @@ impl Store<'_> {
 /// and stock already credited.
 pub fn reverse_customer_spend_on_refund(
     conn: &rusqlite::Connection,
-    customer_id: &str,
-    refund_total_minor: i64,
-    sale_total_minor: i64,
-    sale_base_total_minor: Option<i64>,
-    at: &str,
+    args: CustomerSpendReversal<'_>,
 ) -> Result<(), CoreError> {
     // A NEGATIVE reversal amount would run the clamp the wrong way. The clamped
     // UPDATE is `MAX(total_spent_minor - ?1, 0)`, so subtracting a negative
@@ -950,37 +1038,34 @@ pub fn reverse_customer_spend_on_refund(
     // Clamped at the source rather than in the SQL: `max(0)` here also covers the
     // base-currency conversion below, which is where a sign would otherwise be
     // reintroduced.
-    if refund_total_minor < 0 {
+    if args.refund_total_minor < 0 {
         tracing::warn!(
-            customer_id,
-            refund_total_minor,
+            customer_id = args.customer_id,
+            refund_total_minor = args.refund_total_minor,
             "negative refund total on a spend reversal; clamping to zero rather than crediting the customer"
         );
     }
-    let refund_total_minor = refund_total_minor.max(0);
-    let refund_base = match (sale_base_total_minor, sale_total_minor) {
-        (Some(base), total) if total > 0 && base != total => {
-            let num = i128::from(refund_total_minor) * i128::from(base);
-            let den = i128::from(total);
-            // Half-up in i128, then CLAMP rather than narrow with `as`: a
-            // client-supplied `base` far above `total` makes the quotient exceed
-            // `i64::MAX`, and `as` wraps it negative — which turns the clamped
-            // `MAX(total_spent_minor - ?, 0)` into a credit (measured: refund 1000
-            // at base `i64::MAX` against total 1 wraps to exactly -1000, so spend
-            // 500 became 1500). An unrepresentable conversion means "the whole
-            // lifetime spend is refunded", never "the customer gains".
-            num.checked_mul(2)
-                .and_then(|doubled| doubled.checked_add(den))
-                .map(|numerator| numerator / (den * 2))
-                .and_then(|quotient| i64::try_from(quotient).ok())
-                .unwrap_or(i64::MAX)
-        }
-        _ => refund_total_minor,
-    };
+    let refund_total_minor = args.refund_total_minor.max(0);
+    // Cumulative share, mirroring reverse_loyalty_on_refund: callers
+    // record the refund row first; an unrecorded caller adds its own.
+    // `prior` is the cumulative share before this refund either way, so
+    // the delta telescopes across partials and caps at the base total.
+    let (recorded_total, this_recorded): (i64, bool) = conn.query_row(
+        "SELECT COALESCE(SUM(total_minor), 0), EXISTS(SELECT 1 FROM refunds WHERE id = ?2) FROM refunds WHERE sale_id = ?1",
+        params![args.sale_id, args.refund_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let cumulative_refunded =
+        recorded_total.saturating_add(if this_recorded { 0 } else { refund_total_minor });
+    let refund_base = crate::foundation::lifetime_spend_reversal_delta(
+        args.sale_base_total_minor,
+        cumulative_refunded,
+        args.sale_total_minor,
+        cumulative_refunded.saturating_sub(refund_total_minor),
+    );
     // Phase 5 P5.3: through the core-owned crm surface, the single writer of
     // `customers.total_spent_minor` (the mirror of the completion accrual).
-    crate::db::Store::reverse_lifetime_spend_in_tx(conn, customer_id, refund_base, at)?;
-    Ok(())
+    Store::reverse_lifetime_spend_in_tx(conn, args.customer_id, refund_base, args.at).map(|_| ())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

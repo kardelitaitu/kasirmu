@@ -25,6 +25,7 @@ use kasirmu_core::offline::{OfflineQueueItem, OfflineQueueStatus, SyncPriority};
 use platform_sync::transport::PushOutcome;
 
 use super::MULTIROW_CHUNK;
+use super::materialize::{LocationMaterialize, parse_location_item};
 
 /// PostgreSQL multi-row fast path for
 /// [`SyncStore::push_batch`](super::SyncStore::push_batch).
@@ -81,20 +82,23 @@ pub(super) async fn pg_push_batch_multirow(
 
     for chunk in items.chunks(MULTIROW_CHUNK) {
         let n = chunk.len();
-        // Build "($1,...,$11),($12,...,$22),…" numbered placeholders.
+        // Build "($1,...,$12),($13,...,$24),…" numbered placeholders.
         let mut sql = String::from(
             "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id) VALUES ",
+             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v) VALUES ",
         );
+        // G3.1: `v` forwarded opaquely; owned here because the bind
+        // list borrows and `item.v` needs widening to BIGINT.
+        let envelope_vs: Vec<i64> = chunk.iter().map(|item| i64::from(item.v)).collect();
         let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-            Vec::with_capacity(n * 11);
+            Vec::with_capacity(n * 12);
         for (r, item) in chunk.iter().enumerate() {
             if r > 0 {
                 sql.push(',');
             }
-            let base = r * 11;
+            let base = r * 12;
             sql.push_str(&format!(
-                "(${},${},${},${},${},${},${},${},${},${},${})",
+                "(${},${},${},${},${},${},${},${},${},${},${},${})",
                 base + 1,
                 base + 2,
                 base + 3,
@@ -105,7 +109,8 @@ pub(super) async fn pg_push_batch_multirow(
                 base + 8,
                 base + 9,
                 base + 10,
-                base + 11
+                base + 11,
+                base + 12
             ));
             params.extend_from_slice(&[
                 &item.id,
@@ -119,6 +124,7 @@ pub(super) async fn pg_push_batch_multirow(
                 &tenant_id,
                 &item.origin_terminal_id,
                 &item.sale_id,
+                &envelope_vs[r],
             ]);
         }
         sql.push_str(" ON CONFLICT (id) DO NOTHING RETURNING id");
@@ -132,13 +138,14 @@ pub(super) async fn pg_push_batch_multirow(
         }
 
         let mut remaining = inserted;
+        let mut chunk_results = Vec::with_capacity(chunk.len());
         for item in chunk {
             match remaining.get_mut(&item.id) {
                 Some(count) if *count > 0 => {
                     *count -= 1;
-                    results.push(PushOutcome::Accepted);
+                    chunk_results.push(PushOutcome::Accepted);
                 }
-                _ => results.push(PushOutcome::Rejected {
+                _ => chunk_results.push(PushOutcome::Rejected {
                     reason: format!(
                         "{} {}",
                         kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
@@ -147,10 +154,118 @@ pub(super) async fn pg_push_batch_multirow(
                 }),
             }
         }
+        // Location materialize rides the same transaction (tenant GUC
+        // already set, so RLS sees the authenticated tenant), Accepted
+        // rows only. A failure aborts the fast path and the SAVEPOINT
+        // fallback classifies it item by item.
+        for (item, outcome) in chunk.iter().zip(&chunk_results) {
+            if matches!(outcome, PushOutcome::Accepted) {
+                dispatch_location_pg(&tx, tenant_id, item)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        results.extend(chunk_results);
     }
 
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(results)
+}
+
+/// Postgres twin of `sqlite::dispatch_location_sqlite`: materialize
+/// one Accepted location item inside the caller's push transaction.
+/// Malformed payloads are pre-filtered by `push_batch`; the error here
+/// is a plain string so the SAVEPOINT fallback can report it as the
+/// per-item Rejected verdict it is.
+pub(super) async fn dispatch_location_pg(
+    tx: &deadpool_postgres::Transaction<'_>,
+    tenant_id: &str,
+    item: &OfflineQueueItem,
+) -> Result<(), PgDispatchError> {
+    let Some(parsed) = parse_location_item(&item.action, &item.payload) else {
+        return Ok(());
+    };
+    let materialize = parsed
+        .map_err(|e| PgDispatchError::Malformed(format!("location payload rejected: {e}")))?;
+    materialize_location_pg(tx, tenant_id, &materialize)
+        .await
+        .map_err(PgDispatchError::Db)
+}
+
+/// Why a PG location dispatch failed: a malformed payload (row
+/// verdict) or a database error (classified by the caller through
+/// `pg_error_is_store_failure`).
+pub(super) enum PgDispatchError {
+    /// Malformed location payload; terminal per-item Rejected.
+    Malformed(String),
+    /// Database error from the materialize statement.
+    Db(tokio_postgres::Error),
+}
+
+impl std::fmt::Display for PgDispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Malformed(reason) => f.write_str(reason),
+            Self::Db(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Upsert/delete the namespaced cloud copy on Postgres: authenticated
+/// tenant stamped here (the transaction's `oz.tenant_id` GUC already
+/// carries it for RLS), `is_primary` forced 0, legal-entity/index/
+/// ticket columns omitted, monotonic `updated_at` guard, tenant guard
+/// on conflict. See `materialize::LocationMaterialize::cloud_id`.
+pub(super) async fn materialize_location_pg(
+    tx: &deadpool_postgres::Transaction<'_>,
+    tenant_id: &str,
+    materialize: &LocationMaterialize,
+) -> Result<(), tokio_postgres::Error> {
+    let cloud_id = materialize.cloud_id(tenant_id);
+    match materialize {
+        LocationMaterialize::Upsert(p) => {
+            let address = p.address.as_deref().unwrap_or_default();
+            let tax_id = p.tax_id.as_deref().unwrap_or_default();
+            let currency = p.currency.as_deref().unwrap_or("USD");
+            let timezone = p.timezone.as_deref().unwrap_or("UTC");
+            let created_at = p.created_at.as_deref().unwrap_or(&p.updated_at);
+            let locale = p.locale.as_deref().unwrap_or_default();
+            tx.execute(
+                "INSERT INTO locations (id, name, address, tax_id, currency, timezone, \
+                 is_primary, created_at, updated_at, tenant_id, locale) \
+                 VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10) \
+                 ON CONFLICT (id) DO UPDATE SET \
+                   name = EXCLUDED.name, address = EXCLUDED.address, \
+                   tax_id = EXCLUDED.tax_id, currency = EXCLUDED.currency, \
+                   timezone = EXCLUDED.timezone, is_primary = 0, \
+                   updated_at = EXCLUDED.updated_at, locale = EXCLUDED.locale \
+                 WHERE locations.tenant_id = EXCLUDED.tenant_id \
+                   AND locations.updated_at <= EXCLUDED.updated_at",
+                &[
+                    &cloud_id,
+                    &p.name,
+                    &address,
+                    &tax_id,
+                    &currency,
+                    &timezone,
+                    &created_at,
+                    &p.updated_at,
+                    &tenant_id,
+                    &locale,
+                ],
+            )
+            .await?;
+        }
+        LocationMaterialize::Delete(p) => {
+            tx.execute(
+                "DELETE FROM locations WHERE id = $1 AND tenant_id = $2 \
+                 AND ($3::text IS NULL OR updated_at <= $3)",
+                &[&cloud_id, &tenant_id, &p.updated_at],
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 // ── Postgres implementations ──────────────────────────────────────────────
@@ -192,7 +307,7 @@ pub(super) async fn pg_pull_items(
 ) -> Result<Vec<OfflineQueueItem>, String> {
     const SELECT: &str = "SELECT id, action, payload, status, retry_count, last_error, \
                           created_at, synced_at, tenant_id, priority, origin_terminal_id, \
-                          sale_id \
+                          sale_id, v \
                           FROM offline_queue";
 
     // D1 (ADR #43): prepare each query shape once; the connection-level
@@ -287,6 +402,8 @@ fn pg_row_to_item(row: &tokio_postgres::Row) -> Result<OfflineQueueItem, String>
             .try_get("origin_terminal_id")
             .map_err(|e| e.to_string())?,
         sale_id: row.try_get("sale_id").map_err(|e| e.to_string())?,
+        v: u32::try_from(row.try_get::<_, i64>("v").map_err(|e| e.to_string())?)
+            .unwrap_or(u32::MAX),
     })
 }
 

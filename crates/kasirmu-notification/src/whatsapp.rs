@@ -16,7 +16,9 @@ next: none | perf: N/A
 //! - `WHATSAPP_APP_SECRET` — App secret for webhook signature verification
 
 use async_trait::async_trait;
+#[cfg(test)]
 use hmac::{Hmac, Mac};
+#[cfg(test)]
 use sha2::Sha256;
 
 use crate::{
@@ -24,6 +26,7 @@ use crate::{
     TemplateParameter,
 };
 
+#[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 
 /// Build the bounded HTTP client used for every Meta Graph call.
@@ -37,22 +40,26 @@ type HmacSha256 = Hmac<Sha256>;
 /// 10s connect / 30s total. This is a small JSON POST to a well-known API,
 /// not a bulk transfer, so it follows the 30s convention already used by
 /// `sync_client.rs` rather than the 120s budget the export path needs.
-fn http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+fn http_client() -> Option<reqwest::Client> {
+    match reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
-        // The builder only fails if the TLS backend cannot initialise,
-        // which is fatal for any HTTPS use anyway. Falling back to
-        // Client::new() would quietly restore the unbounded hang, so it is
-        // logged rather than swallowed.
-        .unwrap_or_else(|e| {
+    {
+        Ok(client) => Some(client),
+        Err(e) => {
+            // The builder only fails if the TLS backend cannot
+            // initialise, which is fatal for any HTTPS use anyway.
+            // Falling back to Client::new() would quietly restore the
+            // unbounded hang COR-31 bounded (and may itself panic on
+            // the same TLS failure), so sends refuse as Config.
             tracing::error!(
                 error = %e,
-                "could not build bounded HTTP client for WhatsApp; requests are unbounded"
+                "could not build bounded HTTP client for WhatsApp; sends will refuse"
             );
-            reqwest::Client::new()
-        })
+            None
+        }
+    }
 }
 
 /// WhatsApp Cloud API client for sending messages via the Meta Graph API.
@@ -68,7 +75,6 @@ fn http_client() -> reqwest::Client {
 ///     Some("id"),
 /// ).await?;
 /// ```
-#[derive(Debug)]
 pub struct WhatsAppClient {
     /// WhatsApp Business phone number ID.
     phone_number_id: String,
@@ -76,10 +82,91 @@ pub struct WhatsAppClient {
     access_token: String,
     /// App secret for webhook verification (optional).
     app_secret: Option<String>,
-    /// HTTP client for API requests.
-    http_client: reqwest::Client,
+    /// HTTP client for API requests; `None` when the bounded client
+    /// could not be built, in which case sends refuse as Config.
+    http_client: Option<reqwest::Client>,
     /// Base URL for the WhatsApp Cloud API.
     base_url: String,
+}
+
+/// Manual `Debug`: the derived impl printed `access_token` and
+/// `app_secret` verbatim, so any `{:?}` log of the client leaked both
+/// credentials. Only the non-secret routing fields are shown.
+impl std::fmt::Debug for WhatsAppClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WhatsAppClient")
+            .field("phone_number_id", &self.phone_number_id)
+            .field("access_token", &"<redacted>")
+            .field(
+                "app_secret",
+                &self.app_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parse a `Retry-After` header value: delta-seconds, or an
+/// HTTP-date (IMF-fixdate, RFC 9110) converted to seconds from
+/// `now_epoch_secs` (a past date is 0). Anything else is `None` and
+/// the caller applies its default. The date form used to fall
+/// through to the 60s default whatever it said.
+fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(secs);
+    }
+    // "Wed, 01 Jan 2098 00:00:00 GMT"
+    let mut parts = value.split_whitespace();
+    let weekday = parts.next()?;
+    if !matches!(
+        weekday,
+        "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat," | "Sun,"
+    ) {
+        return None;
+    }
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut time = parts.next()?.split(':');
+    let hour: u64 = time.next()?.parse().ok()?;
+    let minute: u64 = time.next()?.parse().ok()?;
+    let second: u64 = time.next()?.parse().ok()?;
+    if time.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
+        return None;
+    }
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days from civil date (Howard Hinnant's algorithm), then epoch.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let epoch = days
+        .checked_mul(86_400)?
+        .checked_add((hour * 3600 + minute * 60 + second) as i64)?;
+    if epoch <= 0 {
+        return Some(0);
+    }
+    Some((epoch as u64).saturating_sub(now_epoch_secs))
 }
 
 impl WhatsAppClient {
@@ -99,15 +186,24 @@ impl WhatsAppClient {
     /// Reads `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, and
     /// optionally `WHATSAPP_APP_SECRET`.
     pub fn from_env() -> NotificationResult<Self> {
-        let phone_number_id = std::env::var("WHATSAPP_PHONE_NUMBER_ID").map_err(|_| {
-            NotificationError::Config(
-                "WHATSAPP_PHONE_NUMBER_ID environment variable not set".into(),
-            )
-        })?;
-        let access_token = std::env::var("WHATSAPP_ACCESS_TOKEN").map_err(|_| {
-            NotificationError::Config("WHATSAPP_ACCESS_TOKEN environment variable not set".into())
-        })?;
-        let app_secret = std::env::var("WHATSAPP_APP_SECRET").ok();
+        // A set-but-blank variable is a misconfiguration, not a
+        // credential: `WHATSAPP_PHONE_NUMBER_ID=" "` used to build a
+        // client that failed every send at the API instead of failing
+        // closed at wiring time.
+        fn required_env(name: &str) -> NotificationResult<String> {
+            match std::env::var(name) {
+                Ok(v) if !v.trim().is_empty() => Ok(v.trim().to_owned()),
+                _ => Err(NotificationError::Config(format!(
+                    "{name} environment variable not set"
+                ))),
+            }
+        }
+        let phone_number_id = required_env("WHATSAPP_PHONE_NUMBER_ID")?;
+        let access_token = required_env("WHATSAPP_ACCESS_TOKEN")?;
+        let app_secret = std::env::var("WHATSAPP_APP_SECRET")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
 
         Ok(Self {
             phone_number_id,
@@ -120,33 +216,62 @@ impl WhatsAppClient {
 
     /// Set the app secret for webhook signature verification.
     pub fn with_app_secret(mut self, secret: impl Into<String>) -> Self {
-        self.app_secret = Some(secret.into());
+        // A blank secret is "not configured", never a verification key:
+        // HMAC with the empty key is computable by anyone.
+        let secret = secret.into();
+        self.app_secret = if secret.trim().is_empty() {
+            None
+        } else {
+            Some(secret)
+        };
         self
     }
 
     /// Set a custom HTTP client (useful for testing with wiremock).
     #[doc(hidden)]
     pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
-        self.http_client = client;
+        self.http_client = Some(client);
         self
     }
 
-    /// Validate that a phone number is in international format.
-    fn validate_phone(to: &str) -> NotificationResult<()> {
-        if to.is_empty() || !to.starts_with('+') {
-            return Err(NotificationError::InvalidPhoneNumber(format!(
-                "phone number must be in international format (e.g., +6281234567890): {to}"
-            )));
+    fn http(&self) -> NotificationResult<&reqwest::Client> {
+        self.http_client.as_ref().ok_or_else(|| {
+            NotificationError::Config("could not build bounded HTTP client for WhatsApp".into())
+        })
+    }
+
+    /// Point the client at a local stub server in tests. Without this
+    /// seam no send path was testable: `with_http_client` alone cannot
+    /// redirect the hardcoded graph.facebook.com base URL.
+    #[cfg(test)]
+    pub(crate) fn with_base_url_for_test(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Refuse to send with blank/non-numeric routing config instead of
+    /// issuing a doomed (or path-mangled) API call. Meta phone-number
+    /// IDs are numeric; anything else in the URL path is misconfig.
+    fn validate_config(&self) -> NotificationResult<()> {
+        if self.phone_number_id.trim().is_empty()
+            || !self.phone_number_id.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err(NotificationError::Config(
+                "WHATSAPP_PHONE_NUMBER_ID must be the numeric phone number id".into(),
+            ));
         }
-        // Must have at least 7 digits after the + (shortest valid country
-        // numbering plans); the doc comment previously claimed 10.
-        let digits: String = to.chars().filter(|c| c.is_ascii_digit()).collect();
-        if digits.len() < 7 {
-            return Err(NotificationError::InvalidPhoneNumber(format!(
-                "phone number has too few digits: {to}"
-            )));
+        if self.access_token.trim().is_empty() {
+            return Err(NotificationError::Config(
+                "WHATSAPP_ACCESS_TOKEN not set".into(),
+            ));
         }
         Ok(())
+    }
+
+    /// Validate that a phone number is strict E.164 (see
+    /// [`crate::validate_phone_number`]).
+    fn validate_phone(to: &str) -> NotificationResult<()> {
+        crate::validate_phone_number(to)
     }
 
     /// Build the API URL for sending messages.
@@ -179,21 +304,81 @@ impl WhatsAppClient {
     /// refusal. If a real body ever carries a pacing value this comparison
     /// rejects, capture that body as a fixture first and revisit the arm.
     /// (`message_id` from `messages[0].id` is the part this crate relies on.)
-    fn parse_response(body: &serde_json::Value) -> NotificationStatus {
+    fn parse_response(body: &serde_json::Value) -> NotificationResult<NotificationStatus> {
         let message = &body["messages"][0];
-        let message_id = message["id"].as_str().map(|s| s.to_string());
+        let message_id = message["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|s| s.to_string());
+        // A 2xx body with no message id carries no acceptance signal.
+        // Returning Ok(accepted=false) let handlers log "sent" for a
+        // message Meta never took, so this is an error, not a status.
+        let Some(message_id) = message_id else {
+            return Err(NotificationError::Api(
+                "WhatsApp API success response carried no message id".into(),
+            ));
+        };
         let message_status = message["message_status"].as_str();
         // Present `message_status` is the template arm's own signal; an absent
         // one means a non-template send, which is never a refusal.
         let accepted = match message_status {
             Some(status) => status == "accepted",
-            None => message_id.is_some(),
+            None => true,
         };
-        NotificationStatus {
-            message_id,
+        Ok(NotificationStatus {
+            message_id: Some(message_id),
             accepted,
             status: if accepted { "accepted" } else { "rejected" }.into(),
+        })
+    }
+
+    /// Shared send-response handling for template and text sends, which
+    /// previously diverged: text 429s were plain `Api` errors (so the
+    /// retry wrapper never backed off), generic code-100 errors were
+    /// labelled TemplateNotFound, and non-JSON error bodies collapsed
+    /// to "unknown error" with no HTTP status.
+    async fn handle_send_response(
+        response: reqwest::Response,
+        template_name: Option<&str>,
+    ) -> NotificationResult<NotificationStatus> {
+        let status = response.status();
+        // Capture Retry-After before the body consumes the response.
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                parse_retry_after(s, now)
+            });
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+
+        if status.is_success() {
+            return Self::parse_response(&body);
         }
+        let error = body["error"]["message"].as_str();
+        let code = body["error"]["code"].as_i64();
+        if status.as_u16() == 429 {
+            return Err(NotificationError::RateLimited {
+                retry_after_seconds: retry_after_header.unwrap_or(60),
+                message: error.unwrap_or("rate limited").to_string(),
+            });
+        }
+        // 132001 is Meta's template-does-not-exist code; 100 is generic
+        // invalid-parameter and must not send operators template-hunting.
+        if code == Some(132001)
+            && let Some(name) = template_name
+        {
+            return Err(NotificationError::TemplateNotFound(name.to_string()));
+        }
+        Err(NotificationError::Api(match (error, code) {
+            (Some(msg), Some(code)) => format!("{msg} (code {code}, HTTP {status})"),
+            (Some(msg), None) => format!("{msg} (HTTP {status})"),
+            _ => format!("WhatsApp API error (HTTP {status})"),
+        }))
     }
 }
 
@@ -206,7 +391,9 @@ impl NotificationClient for WhatsAppClient {
         parameters: &[TemplateParameter],
         language: Option<&str>,
     ) -> NotificationResult<NotificationStatus> {
+        self.validate_config()?;
         Self::validate_phone(to)?;
+        crate::validate_template_request(template_name, parameters, language)?;
 
         let lang_code = language.unwrap_or("id");
 
@@ -264,47 +451,20 @@ impl NotificationClient for WhatsAppClient {
         });
 
         let response = self
-            .http_client
+            .http()?
             .post(self.messages_url())
             .bearer_auth(&self.access_token)
             .json(&payload)
             .send()
             .await?;
 
-        let status = response.status();
-        // N-2 fix: capture Retry-After before the body consumes the response.
-        let retry_after_header = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-
-        if status.is_success() {
-            Ok(Self::parse_response(&body))
-        } else {
-            let error = body["error"]["message"].as_str().unwrap_or("unknown error");
-
-            if status.as_u16() == 429 {
-                // N-2 fix: honour the server-supplied Retry-After header
-                // when present instead of hardcoding 60 seconds; fall back
-                // to 60 when the header is missing or unparseable.
-                Err(NotificationError::RateLimited {
-                    retry_after_seconds: retry_after_header.unwrap_or(60),
-                    message: error.to_string(),
-                })
-            } else if body["error"]["code"].as_i64() == Some(100) {
-                Err(NotificationError::TemplateNotFound(
-                    template_name.to_string(),
-                ))
-            } else {
-                Err(NotificationError::Api(error.to_string()))
-            }
-        }
+        Self::handle_send_response(response, Some(template_name)).await
     }
 
     async fn send_text(&self, to: &str, body: &str) -> NotificationResult<NotificationStatus> {
+        self.validate_config()?;
         Self::validate_phone(to)?;
+        crate::validate_text_body(body)?;
 
         let payload = serde_json::json!({
             "messaging_product": "whatsapp",
@@ -318,22 +478,14 @@ impl NotificationClient for WhatsAppClient {
         });
 
         let response = self
-            .http_client
+            .http()?
             .post(self.messages_url())
             .bearer_auth(&self.access_token)
             .json(&payload)
             .send()
             .await?;
 
-        let status = response.status();
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-
-        if status.is_success() {
-            Ok(Self::parse_response(&body))
-        } else {
-            let error = body["error"]["message"].as_str().unwrap_or("unknown error");
-            Err(NotificationError::Api(error.to_string()))
-        }
+        Self::handle_send_response(response, None).await
     }
 
     fn verify_webhook_signature(
@@ -341,25 +493,7 @@ impl NotificationClient for WhatsAppClient {
         payload: &[u8],
         signature_header: &str,
     ) -> NotificationResult<bool> {
-        let app_secret = self.app_secret.as_ref().ok_or_else(|| {
-            NotificationError::Config(
-                "WHATSAPP_APP_SECRET not configured — cannot verify webhook signatures".into(),
-            )
-        })?;
-
-        // The signature header format is: "sha256=<hex-encoded-hmac>"
-        let expected_sig = signature_header
-            .strip_prefix("sha256=")
-            .unwrap_or(signature_header);
-
-        let mut mac = HmacSha256::new_from_slice(app_secret.as_bytes())
-            .map_err(|e| NotificationError::Config(format!("HMAC init failed: {e}")))?;
-        mac.update(payload);
-
-        let expected_bytes = hex::decode(expected_sig)
-            .map_err(|e| NotificationError::Api(format!("invalid hex signature: {e}")))?;
-
-        Ok(mac.verify_slice(&expected_bytes).is_ok())
+        crate::verify_webhook_hmac(self.app_secret.as_deref(), payload, signature_header)
     }
 }
 

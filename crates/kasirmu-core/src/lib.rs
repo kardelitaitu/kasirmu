@@ -101,7 +101,7 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 #![allow(clippy::case_sensitive_file_extension_comparisons)]
 
 /// Immutable audit log — cash management and data-modification events.
-pub mod attestation;
+pub use kasirmu_license::attestation;
 /// Desktop device-link client (ADR #54 §2.5): PKCE plus the two link calls.
 pub mod desktop_link;
 
@@ -155,8 +155,110 @@ pub mod kasirpkg;
 pub mod kds;
 /// Organization/Tenant legal business identity.
 pub mod legal_entity;
+/// Licence cache/store lane (SQLite half; pure+HTTP in kasirmu-license).
+pub mod license_cache;
 /// License server client — verify, activate, renew subscriptions (ADR #9).
-pub mod license_verification;
+///
+/// Pure + HTTP licence code lives in `kasirmu-license` since 2026-12-25
+/// (core-ceiling policy E extraction); re-exported here with the core
+/// cache/store functions so `kasirmu_core::license_verification::…` call
+/// sites are unchanged. The `Result` wrappers preserve the historical
+/// `CoreError` surface via `From<LicenseError>`.
+pub mod license_verification {
+    pub use kasirmu_license::*;
+
+    pub use crate::license_cache::{
+        apply_crl_to_cache, apply_license_verdict_to_cache, is_revoked_in_cached_crl,
+        refresh_subscription_status_from_server, store_subscription,
+    };
+
+    use crate::error::CoreError;
+
+    /// Activate a licence key (core-error surface; see kasirmu-license).
+    pub async fn activate_license(
+        req: &ActivateLicenseRequest,
+    ) -> Result<ActivateLicenseResponse, CoreError> {
+        Ok(kasirmu_license::activate_license(req).await?)
+    }
+
+    /// Renew a licence (core-error surface; see kasirmu-license).
+    pub async fn renew_license(
+        req: &RenewLicenseRequest,
+    ) -> Result<RenewLicenseResponse, CoreError> {
+        Ok(kasirmu_license::renew_license(req).await?)
+    }
+
+    /// Check licence status (core-error surface; see kasirmu-license).
+    pub async fn check_license_status(
+        api_key: &str,
+        machine_id: &str,
+        build_fingerprint: Option<&str>,
+        hardware_fingerprint: Option<&str>,
+        hardware_token: Option<&str>,
+    ) -> Result<LicenseStatusResponse, CoreError> {
+        Ok(kasirmu_license::check_license_status(
+            api_key,
+            machine_id,
+            build_fingerprint,
+            hardware_fingerprint,
+            hardware_token,
+        )
+        .await?)
+    }
+
+    /// Pause a subscription (core-error surface; see kasirmu-license).
+    pub async fn pause_subscription(
+        api_key: &str,
+        pause_months: u8,
+    ) -> Result<PauseResumeResponse, CoreError> {
+        Ok(kasirmu_license::pause_subscription(api_key, pause_months).await?)
+    }
+
+    /// Resume a subscription (core-error surface; see kasirmu-license).
+    pub async fn resume_subscription(api_key: &str) -> Result<PauseResumeResponse, CoreError> {
+        Ok(kasirmu_license::resume_subscription(api_key).await?)
+    }
+
+    /// Verify a licence signature (core-error surface; see kasirmu-license).
+    pub fn verify_license_signature(
+        payload: &str,
+        signature_base64: &str,
+    ) -> Result<(), CoreError> {
+        Ok(kasirmu_license::verify_license_signature(
+            payload,
+            signature_base64,
+        )?)
+    }
+
+    /// Verify a CRL signature (core-error surface; see kasirmu-license).
+    pub fn verify_crl_signature(
+        payload: &str,
+        signature_base64: &str,
+    ) -> Result<CrlPayload, CoreError> {
+        Ok(kasirmu_license::verify_crl_signature(
+            payload,
+            signature_base64,
+        )?)
+    }
+
+    /// Verify a CRL signature with an explicit PEM (core-error surface).
+    pub fn verify_crl_signature_with_pem(
+        payload: &str,
+        signature_base64: &str,
+        pem: &str,
+    ) -> Result<CrlPayload, CoreError> {
+        Ok(kasirmu_license::verify_crl_signature_with_pem(
+            payload,
+            signature_base64,
+            pem,
+        )?)
+    }
+
+    /// Fetch the licence CRL (core-error surface; see kasirmu-license).
+    pub async fn fetch_license_crl(base_url: Option<&str>) -> Result<CrlResponse, CoreError> {
+        Ok(kasirmu_license::fetch_license_crl(base_url).await?)
+    }
+}
 /// Location profile settings.
 pub mod location_profile;
 /// Workspace-to-location resolution — which inventory location should a POS deduct from? (ADR-19 §4).
@@ -164,7 +266,10 @@ pub mod location_resolver;
 /// Loyalty program — points, tiers, and redemption.
 pub mod loyalty;
 /// Memo lifecycle — status/delivery state machines, duration, and stop rule.
-pub mod memo;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
+pub use foundation::memo;
 /// SQL migration definitions embedded at compile time.
 pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
@@ -209,9 +314,9 @@ pub mod sale_deduction;
 /// payment and device connectivity, and the license-server classifier.
 /// Server origin resolution — the one compiled definition of the unified
 /// auth+sync deployment URL (ADR #55).
-pub mod server_origin;
+pub use kasirmu_license::server_origin;
 
-pub mod service_health;
+pub use kasirmu_license::service_health;
 /// Active user session state.
 pub mod session;
 /// Persistent key-value settings store.
@@ -253,13 +358,19 @@ pub mod terminal_override;
 pub mod terminal_profile;
 pub mod timezone;
 /// Semantic validation for the topology graph (ADR #34 contract gates).
-pub mod topology;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::topology::…` call sites are unchanged.
+pub use foundation::topology;
 /// Staff user accounts and role-based access control.
 pub mod user;
 /// Per-user display preferences (card size, font size, etc.).
 pub mod user_preferences;
 /// Workspace type keys — the vertical a workspace instance is licensed for.
-pub mod workspace_type;
+///
+/// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
+/// re-exported so `kasirmu_core::workspace_type::…` call sites are unchanged.
+pub use foundation::workspace_type;
 
 /// Generate a new time-ordered UUIDv7 primary key.
 ///

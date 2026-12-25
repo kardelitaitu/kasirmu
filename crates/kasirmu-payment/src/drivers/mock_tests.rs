@@ -131,3 +131,44 @@ fn mock_lock_unwraps_carry_the_panic_inventory_marker() {
         "the mock should still contain lock unwraps to document"
     );
 }
+
+// ── Amount preflight: the mock must not mask what real drivers refuse ──
+
+#[tokio::test]
+async fn mock_refuses_zero_and_negative_amounts_like_a_real_driver() {
+    let p = MockPaymentProcessor::new();
+    for minor in [0, -100] {
+        let mut req = make_req();
+        req.amount = Money {
+            minor_units: minor,
+            currency: usd(),
+        };
+        let err = p.authorize(&req).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "authorize minor={minor}: got {err:?}"
+        );
+        let err = p.sale(&req).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "sale minor={minor}: got {err:?}"
+        );
+        let err = p
+            .refund("txn_001", Some(req.amount), None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "refund minor={minor}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mock_refund_reports_the_refunded_amount() {
+    let p = MockPaymentProcessor::new();
+    let amount = Money::from_major(4, usd()).unwrap();
+    let result = p.refund("txn_001", Some(amount), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged, amount);
+}

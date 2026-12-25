@@ -1658,3 +1658,33 @@ async fn routing_unknown_order_fails_with_invalid() {
     let result = crate::kds_routing::resolve_kds_targets(&app.ctx(), "tok", "no-such-order").await;
     assert!(matches!(result, Err(BridgeError::Invalid(_))));
 }
+
+// ── Specta event payloads (foundation slice) ────────────────────────
+
+#[test]
+fn kds_orders_changed_payload_is_json_null() {
+    // Wire identity with the existing Value::Null emit sites.
+    assert_eq!(
+        serde_json::to_value(KdsOrdersChanged(())).unwrap(),
+        serde_json::Value::Null
+    );
+    let back: KdsOrdersChanged = serde_json::from_value(serde_json::Value::Null).unwrap();
+    assert_eq!(back, KdsOrdersChanged(()));
+}
+
+#[test]
+fn kds_course_fired_tolerates_missing_and_extra_fields() {
+    let full: KdsCourseFired =
+        serde_json::from_str(r#"{"course":"main","display_number":7,"type":"order.course_fired"}"#)
+            .unwrap();
+    assert_eq!(full.course.as_deref(), Some("main"));
+    assert_eq!(full.display_number, Some(7));
+    let empty: KdsCourseFired = serde_json::from_str("{}").unwrap();
+    assert_eq!(
+        empty,
+        KdsCourseFired {
+            course: None,
+            display_number: None
+        }
+    );
+}

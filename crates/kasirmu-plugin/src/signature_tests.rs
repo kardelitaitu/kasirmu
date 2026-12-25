@@ -230,20 +230,89 @@ fn disk_scripts(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn no_signature_and_no_key_is_allowed() {
-    // The opt-in default: an install that configures no key behaves as before.
+fn no_signature_and_no_key_is_refused_by_default() {
+    // G8.1: signing is required for non-bundled plugins. An install with no
+    // key configured must refuse an unsigned plugin, not load it as before;
+    // unsigned loads only under explicit dev mode.
     let dir = kasirmu_test_support::tempdir();
     plugin_with_sig(dir.path(), None);
-    let ok = verify_plugin(
+    let err = verify_plugin(
         dir.path(),
         "p",
         "1.0.0",
         &perms(&["cart:read"]),
         &disk_scripts(dir.path()),
         None,
+        SigningPolicy::Required,
     )
-    .unwrap();
-    assert!(!ok, "should report 'no signature present'");
+    .expect_err("an unsigned plugin with no key must be refused by default")
+    .to_string();
+    assert!(err.contains("requires signed plugins"), "got: {err}");
+}
+
+#[test]
+fn no_signature_is_allowed_only_in_explicit_dev_mode() {
+    // The G8.1 escape hatch: dev mode waives the *absence* of a signature,
+    // with or without a key configured, and reports "none present".
+    let dir = kasirmu_test_support::tempdir();
+    plugin_with_sig(dir.path(), None);
+    let (_, pem) = test_keypair();
+    for key in [None, Some(pem.as_str())] {
+        let ok = verify_plugin(
+            dir.path(),
+            "p",
+            "1.0.0",
+            &perms(&["cart:read"]),
+            &disk_scripts(dir.path()),
+            key,
+            SigningPolicy::AllowUnsignedDevMode,
+        )
+        .unwrap();
+        assert!(!ok, "dev mode should report 'no signature present'");
+    }
+}
+
+#[test]
+fn dev_mode_does_not_waive_a_present_but_bad_signature() {
+    // Dev mode must never train an author to ignore a broken signature:
+    // present signatures are checked exactly as under Required.
+    let dir = kasirmu_test_support::tempdir();
+    let (private, pem) = test_keypair();
+    let perms_list = perms(&["cart:read"]);
+    write_script(dir.path(), "return 1");
+    sign_on_disk(dir.path(), &private, "p", "1.0.0", &perms_list);
+    std::fs::write(dir.path().join("discount.lua"), "return 2").unwrap();
+
+    let err = verify_plugin(
+        dir.path(),
+        "p",
+        "1.0.0",
+        &perms_list,
+        &disk_scripts(dir.path()),
+        Some(&pem),
+        SigningPolicy::AllowUnsignedDevMode,
+    )
+    .expect_err("a tampered script must be refused even in dev mode")
+    .to_string();
+    assert!(err.contains("did not verify"), "got: {err}");
+}
+
+#[test]
+fn dev_mode_does_not_waive_a_signature_with_no_configured_key() {
+    let dir = kasirmu_test_support::tempdir();
+    plugin_with_sig(dir.path(), Some("AAAA"));
+    let err = verify_plugin(
+        dir.path(),
+        "p",
+        "1.0.0",
+        &perms(&["cart:read"]),
+        &disk_scripts(dir.path()),
+        None,
+        SigningPolicy::AllowUnsignedDevMode,
+    )
+    .expect_err("an unverifiable signature must be reported even in dev mode")
+    .to_string();
+    assert!(err.contains("no plugin public key"), "got: {err}");
 }
 
 #[test]
@@ -259,6 +328,7 @@ fn no_signature_is_refused_when_a_key_is_configured() {
         &perms(&["cart:read"]),
         &disk_scripts(dir.path()),
         Some(&pem),
+        SigningPolicy::Required,
     )
     .expect_err("a key is configured, so an unsigned plugin must be refused")
     .to_string();
@@ -279,6 +349,7 @@ fn a_signature_with_no_configured_key_is_refused_not_ignored() {
         &perms(&["cart:read"]),
         &disk_scripts(dir.path()),
         None,
+        SigningPolicy::Required,
     )
     .expect_err("a present-but-unverifiable signature must be reported")
     .to_string();
@@ -301,6 +372,7 @@ fn a_valid_on_disk_signature_verifies_end_to_end() {
         &perms_list,
         &disk_scripts(dir.path()),
         Some(&pem),
+        SigningPolicy::Required,
     )
     .unwrap();
     assert!(ok, "a correctly signed plugin must verify");
@@ -327,6 +399,7 @@ fn editing_the_script_after_signing_refuses_the_plugin() {
         &perms_list,
         &disk_scripts(dir.path()),
         Some(&pem),
+        SigningPolicy::Required,
     )
     .expect_err("a changed script body must invalidate the signature")
     .to_string();
@@ -346,7 +419,16 @@ fn widening_a_permission_after_signing_refuses_the_plugin() {
     let widened = perms(&["cart:read", "cart:write"]);
     let scripts = disk_scripts(dir.path());
     assert!(
-        verify_plugin(dir.path(), "p", "1.0.0", &widened, &scripts, Some(&pem)).is_err(),
+        verify_plugin(
+            dir.path(),
+            "p",
+            "1.0.0",
+            &widened,
+            &scripts,
+            Some(&pem),
+            SigningPolicy::Required,
+        )
+        .is_err(),
         "a permission added after signing must invalidate the signature"
     );
 }

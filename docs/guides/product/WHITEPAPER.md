@@ -48,7 +48,7 @@ kasirmu-logging      →  structured logging (tracing)
 kasirmu-api          →  HTTP API server (axum)
 kasirmu-notification →  email & push notification dispatching
 kasirmu-plugin       →  plugin sandbox & lifecycle (Lua scripting bridge)
-kasirmu-cli          →  command-line tools (migrations, backup, export)
+kasirmu-cli          →  command-line tools (migrations, backup, export; internal-only for beta, ADR-79)
 kasirmu-crypto       →  AES-256-GCM encryption helpers (data at rest)
 kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — implemented, wired to nothing
 ```
@@ -78,7 +78,7 @@ The `kasirmu-` prefix signals: *this is part of the wizard's toolkit.*
 | **Windows PC** | Windows 10/11, modern hardware (x86‑64) | Full desktop UI, peripheral support (USB, Bluetooth, NFC). |
 | **Linux PC** | Ubuntu, Debian, Fedora (x86‑64) | Open‑source OS, robust networking, wide driver support. |
 | **Android Tablet** | Android 8.0+ tablets (ARM, minSdk 26) | Portable POS, touchscreen UI, integrated Wi‑Fi/Cellular. |
-| **iPad** | iPadOS (ARM) | Premium touch UI, Apple Pay integration, high‑resolution display. |
+| **iPad** | iPadOS (ARM) | Not a beta/pilot platform (ADR-79, 2026-12-25) - no build or support promise; listed only as a possible future target. |
 
 **Hardware Abstraction Layer (HAL):**
 - Implemented in Rust using `#[async_trait]` async traits (`BarcodeScanner`, `ReceiptPrinter`, `CashDrawer`, `CustomerDisplay`, `WeightScale`, `EdcTerminal`), allowing drivers for barcode scanners, receipt printers, cash drawers, customer displays, weight scales, and EDC payment terminals to be swapped seamlessly.

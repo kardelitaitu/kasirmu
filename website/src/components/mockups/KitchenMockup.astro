@@ -1,0 +1,70 @@
+---
+/**
+ * Kitchen display mockup — order tickets flowing Baru → Dimasak → Siap.
+ * Same visual language as RestaurantMockup: token cards, Indonesian app UI
+ * text, status colours from the semantic tokens, no state.
+ */
+const columns: Array<{
+  title: string;
+  chip: string;
+  tickets: Array<[string, string, string[], string]>;
+}> = [
+  {
+    title: 'Baru',
+    chip: 'bg-info/15 text-info',
+    tickets: [
+      ['Meja 7', '#1048', ['2× Nasi Goreng', '1× Es Teh'], 'baru saja'],
+      ['Meja 3', '#1049', ['1× Mie Goreng', '2× Kopi Susu'], '1 mnt'],
+    ],
+  },
+  {
+    title: 'Dimasak',
+    chip: 'bg-warning/15 text-warning',
+    tickets: [
+      ['Meja 12', '#1044', ['3× Ayam Geprek', '1× Sambal extra'], '6 mnt'],
+      ['Bawa Pulang', '#1045', ['2× Roti Bakar'], '4 mnt'],
+      ['Meja 5', '#1046', ['1× Nasi Ayam', '1× Es Jeruk'], '3 mnt'],
+    ],
+  },
+  {
+    title: 'Siap Diantar',
+    chip: 'bg-success/15 text-success',
+    tickets: [
+      ['Meja 9', '#1041', ['2× Kopi Tubruk', '1× Pisang Goreng'], 'selesai'],
+      ['Meja 2', '#1042', ['1× Nasi Goreng'], 'selesai'],
+    ],
+  },
+];
+---
+
+<div class="flex h-full flex-col gap-4 overflow-hidden p-6">
+  <!-- Kitchen header -->
+  <div class="flex items-center gap-3">
+    <p class="text-sm font-semibold">Layar Dapur</p>
+    <span class="rounded-full bg-success/15 px-2.5 py-1 text-[10px] font-semibold text-success">● Terhubung</span>
+    <span class="ml-auto text-[11px] text-muted">Rata-rata masak <span class="font-semibold text-ink/90">8 mnt</span></span>
+  </div>
+
+  <!-- Ticket columns -->
+  <div class="grid min-h-0 flex-1 grid-cols-3 gap-4">
+    {columns.map((column) => (
+      <div class="flex min-h-0 flex-col gap-3 rounded-xl border border-ink/5 bg-surface/60 p-3">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-semibold">{column.title}</p>
+          <span class={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${column.chip}`}>{column.tickets.length}</span>
+        </div>
+        {column.tickets.map(([table, order, items, age]) => (
+          <div class="rounded-lg border border-ink/5 bg-surface/95 p-3 shadow-sm">
+            <div class="mb-2 flex items-center justify-between">
+              <p class="text-xs font-semibold">{table}</p>
+              <span class="text-[10px] text-muted">{order} · {age}</span>
+            </div>
+            {items.map((item) => (
+              <p class="text-[11px] leading-5 text-ink/80">{item}</p>
+            ))}
+          </div>
+        ))}
+      </div>
+    ))}
+  </div>
+</div>

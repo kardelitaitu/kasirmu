@@ -644,7 +644,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         // PATCH attributes (ADR #36): absent/null keeps for cost, null clears
         // the text fields. Cost is omitted entirely without products:edit_cost
         // (the backend rejects cost writes for staff regardless).
-        costMinor: canEditCost ? (updatedProduct.cost_minor ?? null) : undefined,
+        costMinor: canEditCost ? (updatedProduct.cost_minor ?? null) : null,
         brand: updatedProduct.brand ?? null,
         rackLocation: updatedProduct.rack_location ?? null,
         notes: updatedProduct.notes ?? null,

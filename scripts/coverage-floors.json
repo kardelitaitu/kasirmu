@@ -23,13 +23,94 @@
     "pin_dev_profile": "Default dev profile only: never --release, never a stray CARGO_PROFILE. The line denominator is spanned lines inside coverage regions -- in-function comment lines count -- and it shrinks under release inlining/strip. Measured 2026-12-25: platform-sync read 80.09% in release against 64.16% in dev with identical covered lines. A release number compared against these floors is not a pass; it is a different metric.",
     "no_report_regeneration": "Never use `cargo llvm-cov report` regeneration as evidence. It reads whatever objects/profdata happen to be in the shared target dir, which may not be the run you think you are grading.",
     "verify_repeatability": "When a number matters (setting or moving a floor, claiming a target met), run the measurement twice: denominators must match exactly. A mismatch means object-set contamination, not a coverage change -- find the contamination, do not average the two numbers.",
-    "record": "Record HEAD, covered/total lines, and regions % -- not just the percentage. Covered lines are the stable signal; a denominator jump with unchanged covered lines is a metric artifact, and recording the pair is what makes that visible after the fact."
+    "record": "Record HEAD, covered/total lines, and regions % -- not just the percentage. Covered lines are the stable signal; a denominator jump with unchanged covered lines is a metric artifact, and recording the pair is what makes that visible after the fact.",
+    "stale_object_phantom": "After file splits/renames (and generally as code changes under a long-lived shared llvm-cov-target), profraw-only clean leaves stale objects from older crate hashes in the target dir; their functions keep counting in the denominator at old line spans, unreachable by any test. Measured 2026-12-25: platform-sync read 5784/10261 = 56.37% with the phantom (queue/appliers.rs 0/526 although the file is a 76-line re-export shim) and 5784/6446 = 89.73% after a full cargo llvm-cov clean -- covered lines identical, denominator inflated by 3815 stale lines across files, not just the shim. Guard: sanity-check per-file denominators against actual file sizes in the full JSON (a denominator implausibly large for the file, or a shim/deleted file still present, means phantom); when suspected, full-clean (cargo llvm-cov clean, not --profraw-only) in a quiet window with no concurrent cargo/coverage work, then re-measure twice. Floor/ratchet decisions must state which denominator they were made against; numbers measured against a phantom denominator understate coverage and must not be used to lower floors."
+  },
+  "_targets": {
+    "_note": "Goal targets by risk tier (Adikara, 2026-12-25): Critical 90, Platform/API 85, Modules/support 80, foundation 97. Targets are the bar the foundation goal is judged against; floors below are the enforced ratchet (measured minus 2). A floor below target is honest, not a failure -- raising it toward target is the work.",
+    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency"],
+    "foundation_97": ["foundation"],
+    "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+  },
+  "_measured_2026_12_25": {
+    "date": "2026-12-25",
+    "method": "Per-crate diagnostic baseline (01:11-01:43 WIB, HEAD moving c15326546 -> 4990b0560 in shared checkout): cargo llvm-cov -p <crate> --all-features --json --summary-only, sequential, macOS. Platform-sync re-measured canonically later that morning under _measurement_protocol (twice, identical denominators): 4840/8257 = 58.62%, regions 57.86.",
+    "caveat": "Per-crate numbers under-count cross-crate exercise (foundation 95.56 per-crate vs 99.4 in the 2026-09-27 workspace run; modules-inventory 92.12 per-crate vs 78.4 workspace in Sept -- direction varies, measure do not assume). CI grades a WORKSPACE nextest run (Linux, Postgres service, kasirmu-bridge excluded -- dev-ci coverage-floors job), not these per-crate runs. New floors below are set 2 points under the per-crate measurement so the method delta has margin; the first CI workspace run after this change is the confirmation. If a new floor reds SOLELY on method delta (denominator/object-set, covered lines unchanged), re-baseline it as a recorded act per _moving_a_floor -- do not ignore the gate and do not lower silently.",
+    "measured_line_pct": {
+      "kasirmu-payment": 78.95,
+      "qris-core": 79.41,
+      "kasirmu-crypto": 93.70,
+      "modules-sales": 91.76,
+      "modules-tax": 93.59,
+      "modules-currency": 96.38,
+      "platform-sync": 58.62
+    },
+    "covered_total": {
+      "kasirmu-payment": "1039/1316",
+      "qris-core": "972/1224",
+      "kasirmu-crypto": "327/349",
+      "modules-sales": "234/255",
+      "modules-tax": "73/78",
+      "modules-currency": "399/414",
+      "platform-sync": "4840/8257"
+    },
+    "platform_sync_floor_lowered": "66.0 -> 56.6, deliberate recorded act per _moving_a_floor. Not a coverage regression: covered lines ROSE (3863 at baseline -> 4840) while the denominator became honest (5892 -> 8257) after daemon/transport test seams exposed async bodies previously undercounted in test binaries. The old floor sat ABOVE the canonical measurement (66 > 58.62), so it either fired forever or was ignored -- both destroy the gate. New floor = 58.62 - 2, rounded down. Target stays 90.",
+    "floors_not_lowered": "foundation (97), kasirmu-core (81) and modules-inventory (76) keep their 2026-09-27 workspace-measured floors. Their per-crate diagnostics (95.56 / 73.92 / 92.12) are not evidence to lower or raise: the canonical workspace run decides."
+  },
+  "_not_floored": {
+    "kasirmu-security": "Critical target 90, NO floor: unmeasurable 2026-12-25 -- 2 macOS keychain tests fail over SSH (user interaction not allowed), llvm-cov aborts, no JSON. Floor it from the first green workspace/CI measurement, not by guessing.",
+    "kasirmu-api": "Platform/API target 85, NO floor: unmeasurable 2026-12-25 -- 3 Postgres tests failed (resource unreachable + schema error) against uncommitted changes. CI has the PG service; floor from a workspace run.",
+    "kasirmu-lua": "Platform/API target 85, NO floor: checkpoint 2026-12-25 read 34.21 but denominator still moving across object sets; needs canonical-protocol repeatability (twice, identical denominators) before a floor is evidence. See _rebaseline_2026_12_25_checkpoint.",
+    "kasirmu-export": "Modules/support target 80, NO floor yet: new crate 2026-12-25 (policy-E extraction from kasirmu-core); its tests moved with the code, but no canonical-protocol measurement exists. Floor it measured-minus-2 from the first green per-crate/workspace llvm-cov run, not by guessing.",
+    "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
+  },
+  "_rebaseline_2026_12_25_checkpoint": {
+    "date": "2026-12-25",
+    "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
+    "why": "Denominator expansion, not coverage regression: covered lines ROSE in every re-baselined crate (kasirmu-payment +178, qris-core +104, kasirmu-notification +213 vs earlier baseline) while honest denominators grew faster as new driver/parser/notification surfaces entered the object set. Old payment/qris floors sat above the canonical measurement, so they either fired forever or were ignored.",
+    "measured": {
+      "kasirmu-payment": {
+        "covered_total": "1267/2117",
+        "line_pct": 59.85,
+        "floor": "76.9 -> 57.9"
+      },
+      "qris-core": {
+        "covered_total": "1455/2069",
+        "line_pct": 70.32,
+        "floor": "77.4 -> 68.3"
+      },
+      "kasirmu-notification": {
+        "covered_total": "516/1014",
+        "line_pct": 50.89,
+        "floor": "none -> 48.9 (new floor, Modules/support target 80)"
+      },
+      "kasirmu-plugin": {
+        "covered_total": "1324/2121",
+        "line_pct": 62.42,
+        "regions_pct": 60.03,
+        "floor": "none -> 60.4 (new floor, Platform/API target 85)",
+        "method": "Re-measured post-signing (8f43caa1c) per _measurement_protocol: sequential, quiet-checked, cargo llvm-cov clean --profraw-only before each, per-crate --all-features dev profile, twice identical denominators (1324/2121 both runs, HEAD aacf3cac6). Supersedes stale pre-signing 75.86."
+      },
+      "kasirmu-lua": {
+        "line_pct": 34.21,
+        "floor": "none, stays unfloored: denominator still moving across object sets; floor only after canonical-protocol repeatability (twice, identical denominators). Target 85 unchanged."
+      }
+    }
   },
   "floors": {
     "foundation": 97.0,
     "kasirmu-core": 81.0,
     "modules-inventory": 76.0,
-    "platform-sync": 66.0
+    "platform-sync": 56.6,
+    "kasirmu-payment": 57.9,
+    "qris-core": 68.3,
+    "kasirmu-crypto": 91.7,
+    "modules-sales": 89.7,
+    "modules-tax": 91.5,
+    "modules-currency": 94.3,
+    "kasirmu-notification": 48.9,
+    "kasirmu-plugin": 60.4
   },
   "_measured_ui": {
     "date": "2026-10-28",

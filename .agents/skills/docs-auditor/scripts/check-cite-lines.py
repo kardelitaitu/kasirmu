@@ -19,6 +19,10 @@ WHAT IT GRADES, AND WHAT IT REFUSES TO GUESS
       DRIFTED     symbol is in the file, but not near N (report the real line)
       SYMBOL-GONE symbol appears nowhere in the file
       NO-ANCHOR   the doc line names no symbol -> NOT GRADED, not a pass
+      OUT-OF-RANGE  N (or the range end) is past EOF -> graded finding,
+                    anchor or not (added 2026-12-25: 16 such pins hid in
+                    the ungraded shorthand/bare population; bounds need
+                    no symbol to be certainly wrong)
 
     NO-ANCHOR is counted separately on purpose. Reporting it as clean would be
     the exact failure this file exists to prevent: a green that can not be made
@@ -256,6 +260,11 @@ def citation_scope_end(line: str, cite: str) -> int:
 
 
 def _grade_anchors(tlines, anchors, n):
+    verdict, hit, _anchor = _grade_anchors_named(tlines, anchors, n)
+    return verdict, hit
+
+
+def _grade_anchors_named(tlines, anchors, n):
     """("OK" | "DRIFTED" | "SYMBOL-GONE", line) for one citation.
 
     Test EVERY anchor and let a near hit anywhere win. An earlier version broke on
@@ -272,11 +281,14 @@ def _grade_anchors(tlines, anchors, n):
         if not where:
             continue
         if [w for w in where if lo <= w <= hi]:
-            return "OK", n
+            return "OK", n, sym
         cand = min(where, key=lambda w: abs(w - n))
-        if far is None or abs(cand - n) < abs(far - n):
-            far = cand
-    return ("DRIFTED", far) if far is not None else ("SYMBOL-GONE", 0)
+        if far is None or abs(cand - n) < abs(far[0] - n):
+            far = (cand, sym)
+    # Report the WINNING anchor: rows used to print anchors[0] while the hit
+    # came from any anchor, so adjudicators chased the wrong symbol (2026-12-25).
+    return (("DRIFTED", far[0], far[1]) if far is not None
+            else ("SYMBOL-GONE", 0, anchors[0][0] if anchors else ""))
 
 
 def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
@@ -295,6 +307,10 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
                 results.append((rel, i + 1, target, n, "SUPPRESSED", "", full))
                 continue
             tlines = tp.read_text(encoding="utf-8", errors="replace").split("\n")
+            end = int(m.group(3)) if m.group(3) else n
+            if n > len(tlines) or end > len(tlines):
+                results.append((rel, i + 1, target, n, "OUT-OF-RANGE", len(tlines), full))
+                continue
             own = anchors_on(line, full)
             # A prose citation usually puts the symbol on the NEXT line — or the
             # previous one when the coordinate ends the sentence and the symbol
@@ -354,11 +370,121 @@ def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
     return results
 
 
+# --- Advisory shorthand grading (2026-12-25, Doc Auditor plan Block 2) ---
+# Shorthand pins (`dev-ci.yml:1886`, `commands/data.rs:177`) and comma forms
+# (`offline.rs:28,41`) never matched CITE-as-root-path, so ~235 pins were
+# invisible. Measured precision of naive grading ~50%; with unique-suffix
+# resolution + stamp/history exclusion the STRONG tier was 8/8 on the
+# runbook/ARCHITECTURE/agent-gates sample. Advisory ONLY: rows never affect
+# exit code. Promotion criteria: strong tier >=90% precision on a
+# hand-adjudicated sample across two runs AND strong backlog cleared.
+ADV_CITE = re.compile(
+    r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)`")
+HIST_WORDS = re.compile(
+    r"audit stamp|superseded|kept verbatim|now removed|earlier revision|"
+    r"had drifted|used to|formerly|deleted|retired|re-pointed|repointed|"
+    r"dated pointer correction|stands verbatim|coordinates re-verified|"
+    r"deliberately not rewritten", re.I)
+ADV_STOP = frozenset("test check dead required needs actually strict name deploy "
+                     "server cloud main grep tail workflow None true false".split())
+_SKIP_DIRS = {".git", "node_modules", "target", "dist", ".next"}
+
+def _file_index(root):
+    idx = {}
+    for p in root.rglob("*"):
+        if any(part in _SKIP_DIRS for part in p.parts):
+            continue
+        if p.is_file():
+            idx.setdefault(p.name, []).append(p)
+    return idx
+
+def advisory(root, docs):
+    """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
+    index = _file_index(root)
+    rows, counts = [], {"parsed": 0, "unique": 0, "ambiguous": 0,
+                        "no-candidate": 0, "historical": 0, "no-anchor": 0,
+                        "strong": 0, "weak": 0, "oor": 0, "gone": 0, "ok": 0}
+    cache = {}
+    for doc in docs:
+        if not doc.is_file():
+            continue
+        lines = doc.read_text(encoding="utf-8", errors="replace").split("\n")
+        rel = doc.relative_to(root).as_posix()
+        for i, line in enumerate(lines):
+            pin_matches = list(ADV_CITE.finditer(line))
+            for pi, m in enumerate(pin_matches):
+                target, nums = m.group(1), m.group(2)
+                if (root / target).is_file() and "," not in nums:
+                    continue  # already graded by the main arm
+                counts["parsed"] += 1
+                # History wording often sits in the bullet/blockquote head,
+                # not on the pin's own line; scan +-2 lines. Patterns require
+                # verbatim/superseded wording, never a bare date, so dated
+                # but live guidance still accuses (2026-12-25 adjudication).
+                hist_ctx = "\n".join(lines[max(0, i - 2):i + 2])
+                if suppressed(lines, i) or HIST_WORDS.search(hist_ctx):
+                    counts["historical"] += 1
+                    continue
+                cands = [c for c in index.get(pathlib.PurePath(target).name, [])
+                         if c.relative_to(root).as_posix().endswith("/" + target)
+                         or c.relative_to(root).as_posix() == target]
+                if not cands:
+                    counts["no-candidate"] += 1
+                    continue
+                if len(cands) > 1:
+                    counts["ambiguous"] += 1
+                    continue
+                counts["unique"] += 1
+                tp = cands[0]
+                trel = tp.relative_to(root).as_posix()
+                if trel not in cache:
+                    cache[trel] = tp.read_text(
+                        encoding="utf-8", errors="replace").split("\n")
+                tlines = cache[trel]
+                # Pin-segment anchor scoping: on a multi-pin line each pin
+                # owns only the anchors between the neighbouring pins.
+                # Whole-line anchors accused exact pins on a sibling pin's
+                # symbol (agent-gates:3039, 2026-12-25 adjudication).
+                seg_lo = pin_matches[pi - 1].end() if pi else 0
+                seg_hi = (pin_matches[pi + 1].start()
+                          if pi + 1 < len(pin_matches) else len(line))
+                segment = line[seg_lo:seg_hi]
+                anchors = [(s, d) for s, d in anchors_on(segment, m.group(0))
+                           if s not in ADV_STOP]
+                for part in nums.split(","):
+                    n = int(part.split("-")[0])
+                    end = int(part.split("-")[1]) if "-" in part else n
+                    if n > len(tlines) or end > len(tlines):
+                        counts["oor"] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-OOR", "", len(tlines)))
+                        continue
+                    if not anchors:
+                        counts["no-anchor"] += 1
+                        continue
+                    verdict, hit, win = _grade_anchors_named(tlines, anchors, n)
+                    if verdict == "OK":
+                        counts["ok"] += 1
+                    elif verdict == "SYMBOL-GONE":
+                        counts["gone"] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-SYMBOL-GONE?", win, 0))
+                    else:
+                        tier = "weak" if abs(hit - n) <= 20 else "strong"
+                        counts[tier] += 1
+                        rows.append((rel, i + 1, m.group(0), trel,
+                                     "ADV-DRIFTED?-" + tier.upper(),
+                                     win, hit))
+    return rows, counts
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--file", help="grade one doc instead of the live set")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--list-advisory", action="store_true",
+                    help="list advisory shorthand-pin rows (never affects exit)")
     ap.add_argument(
         "--list-no-anchor",
         action="store_true",
@@ -391,16 +517,19 @@ def main() -> int:
         okc = "crates/kasirmu-core/src/lib.rs:%d" % ok_line
         cases = [
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line, ok_sym), "OK"),
-            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (nline + 50, ok_sym), "DRIFTED"),
+            ("`crates/kasirmu-core/src/lib.rs:%d` `%s`" % (ok_line + 50, ok_sym), "DRIFTED"),
             ("`crates/kasirmu-core/src/lib.rs:1` `zz_no_such_symbol_here`", "SYMBOL-GONE"),
             ("`crates/kasirmu-core/src/lib.rs:1`", "NO-ANCHOR"),
+            # Bounds need no anchor: past-EOF is certainly wrong.
+            ("`crates/kasirmu-core/src/lib.rs:%d`" % (ok_line + 500), "OUT-OF-RANGE"),
+            ("`crates/kasirmu-core/src/lib.rs:1-%d`" % (ok_line + 500), "OUT-OF-RANGE"),
             # A keyword-only anchor must NOT be graded: `pub mod` is not a symbol.
             ("`crates/kasirmu-core/src/lib.rs:%d` `pub mod`" % ok_line, "NO-ANCHOR"),
             # A BARE identifier must NOT anchor. This is the false-OK this tool
             # shipped for one run: prose `attestation` appears early in the file,
             # so a citation naming it on a long line graded "OK" against a line
             # that has nothing to do with it. Backticks only.
-            ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (nline + 50), "NO-ANCHOR"),
+            ("`crates/kasirmu-core/src/lib.rs:%d` attestation" % (ok_line + 50), "NO-ANCHOR"),
             # ADJACENT-LINE anchor, the prose shape: the coordinate ends one line
             # and the symbol starts the next. Must grade OK, not NO-ANCHOR.
             ("Replaying a refund (`%s`):\n`%s` is the module that owns it." % (okc, ok_sym), "OK"),
@@ -408,7 +537,7 @@ def main() -> int:
             # line carries `ok_sym` for a wrong line, and a neighbour naming a
             # symbol that happens to sit at that line must not rescue it.
             ("`crates/kasirmu-core/src/lib.rs:%d` `%s`\n`%s`"
-             % (nline + 50, ok_sym, ok_sym), "DRIFTED"),
+             % (ok_line + 50, ok_sym, ok_sym), "DRIFTED"),
             # A symbol in the NEXT SENTENCE of the same line is a different claim.
             # Borrowing it reported a correct citation as DRIFTED on 2026-12-09
             # comment-citation: allow: deliberate worked example of the DRIFTED class
@@ -420,7 +549,7 @@ def main() -> int:
             # 2026-12-09 false drift: `cli.rs:33` took `Export` from the bullet below
             # and "drifted" to :74, where `Export` really is.
             ("The coordinate ends here\n  at `crates/kasirmu-core/src/lib.rs:%d`.\n"
-             "- `%s` is the next bullet." % (nline + 50, ok_sym), "NO-ANCHOR"),
+             "- `%s` is the next bullet." % (ok_line + 50, ok_sym), "NO-ANCHOR"),
             # ...but a neighbour that CONTINUES the sentence still anchors, and a
             # same-sentence symbol before a wrapped citation still grades.
             ("The module that owns it is\n`%s`, cited at `crates/kasirmu-core/src/lib.rs:%d`."
@@ -438,30 +567,58 @@ def main() -> int:
             if got != want:
                 bad += 1
             print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
+        # Advisory arm: ambiguous basename must never be accused; a unique
+        # shorthand drift is reported but cannot change the exit code.
+        doc = root / "SELFTEST.md"
+        doc.write_text("`dev-ci.yml:999999` `northflank`\n\n\n"
+                       "`lib.rs:1` `desktop_link`\n"
+                       "`dev-ci.yml:1` `northflank`\n"
+                       # Segment scoping: the second pin's segment must not
+                       # borrow the first pin's anchor, and vice versa.
+                       "`check.sh:1` `zz_no_such_symbol_here` then "
+                       "`dev-ci.yml:2665` `northflank-deploy`\n"
+                       # History wording in the block head suppresses.
+                       "Dated pointer correction, stamp stands verbatim:\n"
+                       "`dev-ci.yml:1` `northflank`\n", encoding="utf-8")
+        try:
+            adv_rows, adv_counts = advisory(root, [doc])
+        finally:
+            doc.unlink()
+        adv_ok = (adv_counts["oor"] >= 1
+                  and adv_counts["ambiguous"] >= 1
+                  and adv_counts["historical"] >= 1
+                  and all("lib.rs" not in r[2] for r in adv_rows)
+                  and all("2665" not in r[2] for r in adv_rows))
+        print("  %s advisory ambiguous-not-accused counts=%s"
+              % ("ok " if adv_ok else "BAD", adv_counts))
+        if not adv_ok:
+            bad += 1
         print("SELF-TEST %s (%d cases, no tracked file touched)"
-              % ("OK" if bad == 0 else "FAILED", len(cases)))
+              % ("OK" if bad == 0 else "FAILED", len(cases) + 1))
         return 0 if bad == 0 else 1
 
     docs = [root / args.file] if args.file else live_docs(root)
-    counts = {"OK": 0, "DRIFTED": 0, "SYMBOL-GONE": 0, "NO-ANCHOR": 0, "SUPPRESSED": 0}
+    counts = {"OK": 0, "DRIFTED": 0, "SYMBOL-GONE": 0, "NO-ANCHOR": 0, "SUPPRESSED": 0,
+              "OUT-OF-RANGE": 0}
     findings = []
     for doc in docs:
         if not doc.is_file():
             continue
         for row in grade(root, doc, args.verbose):
             counts[row[4]] = counts.get(row[4], 0) + 1
-            if row[4] in ("DRIFTED", "SYMBOL-GONE"):
+            if row[4] in ("DRIFTED", "SYMBOL-GONE", "OUT-OF-RANGE"):
                 findings.append(row)
             if args.list_no_anchor and row[4] == "NO-ANCHOR":
                 findings.append(row)
 
-    graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"]
+    graded = counts["OK"] + counts["DRIFTED"] + counts["SYMBOL-GONE"] + counts["OUT-OF-RANGE"]
     print("check-cite-lines: %d live doc(s), %d citation(s)"
           % (len(docs), sum(counts.values())))
     print("  graded      : %d" % graded)
     print("    OK        : %d" % counts["OK"])
     print("    DRIFTED   : %d   <- right file, wrong line" % counts["DRIFTED"])
     print("    SYMBOL-GONE: %d" % counts["SYMBOL-GONE"])
+    print("    OUT-OF-RANGE: %d  <- past EOF, anchor or not" % counts["OUT-OF-RANGE"])
     # TWO DIFFERENT THINGS, and summing them was a reporting error measured 2026-10-25
     # (round 183). NO-ANCHOR is a GAP: the doc line names no backticked symbol, so this
     # tool cannot grade it and a reader should treat the number as a floor. SUPPRESSED is
@@ -474,12 +631,33 @@ def main() -> int:
           % counts["NO-ANCHOR"])
     print("  suppressed  : %d  (explicit `dead-ref: ok:` -- a decision, not a gap)"
           % counts["SUPPRESSED"])
+    adv_rows, adv_counts = advisory(root, docs)
+    print("  advisory    : parsed %(parsed)d unique %(unique)d ambiguous "
+          "%(ambiguous)d no-candidate %(no-candidate)d historical "
+          "%(historical)d no-anchor %(no-anchor)d ok %(ok)d | "
+          "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "
+          "ADV-SYMBOL-GONE? %(gone)d (symbol arm not graded; ADV-OOR is exit-affecting)"
+          % adv_counts)
+    if args.list_advisory or args.verbose:
+        for rel, dl, pin, trel, verdict, anchor, hit in adv_rows:
+            print("  %s:%d  %s  -> %s  %s anchor=%s nearest :%s"
+                  % (rel, dl, pin, trel, verdict, anchor, hit))
 
+    adv_oor = [r for r in adv_rows if r[4] == "ADV-OOR"]
+    if adv_oor:
+        print("")
+        for rel, dl, pin, trel, verdict, anchor, hit in adv_oor:
+            print("  %s:%d  %s  -> %s  ADV-OOR (past EOF, %s lines)"
+                  % (rel, dl, pin, trel, hit))
+        print("DRIFT: shorthand pin past EOF; re-derive or suppress with `dead-ref: ok:`.")
+        return 1
     if findings:
         print("")
         for rel, dl, target, n, verdict, hit, full in findings:
             if verdict == "DRIFTED":
                 print("  %s:%d  %s  %s -> actually :%d" % (rel, dl, full, target, hit))
+            elif verdict == "OUT-OF-RANGE":
+                print("  %s:%d  %s  %s has %d lines" % (rel, dl, full, target, hit))
             elif verdict == "NO-ANCHOR":
                 print("  %s:%d  %s  no symbol on the doc line" % (rel, dl, full))
             else:

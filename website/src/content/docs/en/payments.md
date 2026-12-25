@@ -1,6 +1,6 @@
 ---
 title: Payments & QRIS
-description: Accept cash and QRIS on every plan — static and dynamic QR, no extra hardware.
+description: Accept cash and QRIS on every kasir.mu plan, static and dynamic QR with no extra hardware, plus open bills, hold orders, and refunds.
 category: guides
 order: 1
 updated: "2026-12-08"
@@ -70,6 +70,8 @@ next one, and resume when the first customer is ready to pay.
 A refund requires manager permission and writes a matching stock movement, so
 inventory and the audit log stay consistent.
 
+
+<!--
 ### Re-verified 2026-12-08 — every claim holds, three coordinates do not
 
 The prose on this page is still exactly right, and it is right in the four places where a
@@ -106,3 +108,4 @@ one document: a stamp is a photograph of a tree that keeps growing. Read the sen
 coordinates only to get near the code.
 
 > last audited 08-12-26 by docs-auditor
+-->

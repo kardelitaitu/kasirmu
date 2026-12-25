@@ -1,6 +1,6 @@
 ---
 title: Peran Pengguna
-description: Lima preset izin menentukan apa yang bisa dilakukan dan dilihat setiap akun staf.
+description: Lima preset izin kasir.mu menentukan apa yang bisa dilakukan dan dilihat setiap akun staf, plus cara peran kustom disusun dan ditegakkan.
 category: guides
 order: 6
 updated: "2026-12-08"
@@ -106,6 +106,10 @@ dapat dihapus.
 Karena penugasanlah yang diperiksa aplikasi, layar ini juga menampilkan
 akun mana yang memegang sebuah peran.
 
+Kunci izin yang sama juga membatasi token baca API — lihat
+[Tingkatan Baca API](../api-read-tiers/) — dan kontrol staf serta keamanan
+sehari-hari ada di [Pengaturan & Data](../settings/).
+
 ## Status implementasi
 
 Empat celah dalam rencana telah ditutup:
@@ -140,6 +144,8 @@ Empat celah dalam rencana telah ditutup:
 > disebut halaman terverifikasi: manager pada pelanggan/riwayat/dashboard,
 > analytics + analytics:view, layar Peran dengan staff:manage_roles
 > (rbac.rs:440).
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — matriksnya tepat, satu kalimat tidak
 
 Matriks izin dua puluh baris di atas diturunkan ulang baris demi baris dari `ROLE_PRESETS` di
@@ -173,3 +179,4 @@ dengan gerbang `staff:read` / `staff:manage_roles` / `staff:delete`, dan `isMana
 `isAdmin || role === 'manager' || role === 'role-manager'` (`ui/src/registries/page-registry/index.ts:212`).
 
 > last audited 08-12-26 by docs-auditor
+-->

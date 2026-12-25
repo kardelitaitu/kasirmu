@@ -1,12 +1,19 @@
+---
+num: 33
+area: architecture
+title: ADR #33: Panic Policy & Production unwrap/expect Enforcement
+status: Implemented (2026-08-03)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-03-panic-policy-audit-stamps.md -->
 
 # ADR #33: Panic Policy & Production unwrap/expect Enforcement
-<!-- Superseded audit marker (2026-09-09 · DSH, body kept verbatim) · dsh · status: HISTORICAL-RECORD, annotated not rewritten (3 findings from .agents/skills/docs-auditor/scripts/check-ci-claims.py, all in one family: the ADR names the `rust-panic-inventory` CI job twice and `.github/workflows/ci.yml` once, and that workflow was renamed to `.github/workflows/ci.yml.bak` by `23c963303` on 2026-09-02 so GitHub never executes it) · NOTHING HERE WAS REWRITTEN: dated ADR (front-matter `status: Implemented (2026-08-03)`, dated section headers), so the original sentences stand verbatim and each flagged line carries a `ci-claim: ok` pragma pointing at the Currency note added at the end of ## Status, which is where the correction lives · VERIFIED, not recalled: enforcement moved rather than vanished — `.github/workflows/dev-ci.yml:483` runs `python3 scripts/scan-unwrap-panic.py --fail-on-recoverable` as the static-gates step "Panic inventory (ADR #33)" (`dev-ci.yml:482`), and `scripts/gates.json` maps gate `panic-inventory` to dev-ci.yml/static-gates with status `required` · RE-MEASURED: `python3 scripts/scan-unwrap-panic.py --json` → total 130, invariant_annotated 130, recoverable 0, 26 files; `--fail-on-recoverable` exits 0, so the ADR's actual contract still holds while its 98/98 figure is stale-as-of-today · LEFT ALONE: the 2026-08-03 status prose, commit citations (`d82b133d`, `6f7307b3`), and the deferred-ideas paragraph — none is a CI claim this pass is entitled to touch. -->
+<!-- Superseded audit marker (2026-09-09 · DSH, body kept verbatim) · dsh · status: HISTORICAL-RECORD, annotated not rewritten (3 findings from .agents/skills/docs-auditor/scripts/check-ci-claims.py, all in one family: the ADR names the `rust-panic-inventory` CI job twice and `.github/workflows/ci.yml` once, and that workflow was renamed to `.github/workflows/ci.yml.bak` by `23c963303` on 2026-09-02 so GitHub never executes it) · NOTHING HERE WAS REWRITTEN: dated ADR (front-matter `status: Implemented (2026-08-03)`, dated section headers), so the original sentences stand verbatim and each flagged line carries a `ci-claim: ok` pragma pointing at the Currency note added at the end of ## Status, which is where the correction lives · VERIFIED, not recalled: enforcement moved rather than vanished — `.github/workflows/dev-ci.yml:483` runs `python3 scripts/dev/scan-unwrap-panic.py --fail-on-recoverable` as the static-gates step "Panic inventory (ADR #33)" (`dev-ci.yml:482`), and `scripts/gates.json` maps gate `panic-inventory` to dev-ci.yml/static-gates with status `required` · RE-MEASURED: `python3 scripts/dev/scan-unwrap-panic.py --json` → total 130, invariant_annotated 130, recoverable 0, 26 files; `--fail-on-recoverable` exits 0, so the ADR's actual contract still holds while its 98/98 figure is stale-as-of-today · LEFT ALONE: the 2026-08-03 status prose, commit citations (`d82b133d`, `6f7307b3`), and the deferred-ideas paragraph — none is a CI claim this pass is entitled to touch. -->
 
 **Status:** Implemented (2026-08-03) — invariant violated 2026-09-13 15:57, **restored 19:05 by `2accc5513`**; both records below, read them in date order
 > **Live re-measurement (2026-09-13, 15:57) — the contractual zero in this record is
 > violated, and the recipe this file gives for checking it cannot detect that.** Measured
-> on this checkout, `python3 scripts/scan-unwrap-panic.py --fail-on-recoverable` exits
+> on this checkout, `python3 scripts/dev/scan-unwrap-panic.py --fail-on-recoverable` exits
 > **1** with **4** recoverable calls, `crates/oz-bridge/src/testing.rs:255,266,268` and
 > `crates/oz-cli/src/commands/credential_deltas.rs:676`, while `--json` reports
 > **total 136 / invariant_annotated 132 / recoverable 4** (all figures as at 15:57; superseded by
@@ -28,7 +35,7 @@
 > **Closed (2026-09-13, 19:06) — the contractual zero holds again, and the check that proves it
 > is the exit code, not the figure.** All four calls were annotated by `2accc5513` (2 files,
 > `crates/oz-bridge/src/testing.rs` +15, `crates/oz-cli/src/commands/credential_deltas.rs` +7).
-> Re-measured on the committed tree at 19:05: `python3 scripts/scan-unwrap-panic.py
+> Re-measured on the committed tree at 19:05: `python3 scripts/dev/scan-unwrap-panic.py
 > --fail-on-recoverable` exits **0** where it exited **1** at 18:40, and the bare run still exits
 > **0**, so `dev-ci.yml#static-gates` is green here for the first time in this session.
 > **The invariant is an equation, not a count.** `--json` now reports `total 136 /
@@ -74,7 +81,7 @@ must be a `Result`.
 Panic is a **fallback of last resort reserved for proven-impossible states**.
 Every production `unwrap`/`expect` that is not a documented invariant is a
 defect. The line between the two categories is defined below and enforced by
-`scripts/scan-unwrap-panic.py` as an inventory gate wired into
+`scripts/dev/scan-unwrap-panic.py` as an inventory gate wired into
 `scripts/check.sh`.
 
 ### When a panic is acceptable
@@ -136,7 +143,7 @@ Rule of thumb: **if a human, a file, the network, or another thread can make it
 fail, it is `Result`. If only a programming error can make it fail, it is a
 documented invariant panic — or better, a test.**
 
-### How `scripts/scan-unwrap-panic.py` enforces it
+### How `scripts/dev/scan-unwrap-panic.py` enforces it
 
 The script is a **grep-precise inventory** — it makes the policy auditable
 rather than pretending textual analysis can prove invariants. It is
@@ -156,7 +163,7 @@ verifiable.
   per-file counts; plain mode prints every finding with its `[INVARIANT]` tag.
   `--fail-on-recoverable` prints a single summary line on success and the
   failing findings on failure (exit 1).
-- **Gate (fail-closed):** `scripts/scan-unwrap-panic.py --fail-on-recoverable`
+- **Gate (fail-closed):** `scripts/dev/scan-unwrap-panic.py --fail-on-recoverable`
   exits 1 when any finding lacks a documented invariant comment; wired into
   both `scripts/check.sh` and the CI `rust-panic-inventory` job. The rule is <!-- ci-claim: ok: dated ADR record (2026-08-03), kept verbatim per docs-auditor rule E; see the Currency note at the end of ## Status -->
   now enforced mechanically: **the recoverable set (non-INVARIANT) must stay
@@ -176,7 +183,7 @@ verifiable.
   every invocation that omitted the flag — including the `--json` re-measure recipe
   this very ADR names — printed a clean-looking inventory over undocumented panics.
   `scripts/check.sh:385` passes `--fail-on-recoverable` (a no-op now, still correct);
-  `dev-ci.yml:1098` runs the bare `python3 scripts/scan-unwrap-panic.py`, which is
+  `dev-ci.yml:1098` runs the bare `python3 scripts/dev/scan-unwrap-panic.py`, which is
   now the STRICT form. Re-measured 2026-10-11: `--json` reports **total 157 /
   invariant_annotated 157 / recoverable 0** — the count has grown from 98 (and from
   the 130 the 2026-09-09 note recorded), which is expected and immaterial; only the
@@ -196,7 +203,7 @@ remediated in audit 25 (Rust Backend audit; full record in `docs/records/finding
 
 **2026-08-03 — upgraded to a hard gate.** The gate is now fail-closed in both
 `scripts/check.sh` and CI (`rust-panic-inventory` job in <!-- ci-claim: ok: dated ADR record (2026-08-03), kept verbatim per docs-auditor rule E; see the Currency note at the end of ## Status -->
-`.github/workflows/ci.yml`): `scripts/scan-unwrap-panic.py --fail-on-recoverable` <!-- ci-claim: ok: dated ADR record (2026-08-03), kept verbatim per docs-auditor rule E; see the Currency note at the end of ## Status -->
+`.github/workflows/ci.yml`): `scripts/dev/scan-unwrap-panic.py --fail-on-recoverable` <!-- ci-claim: ok: dated ADR record (2026-08-03), kept verbatim per docs-auditor rule E; see the Currency note at the end of ## Status -->
 exits 1 when any finding lacks a documented invariant comment, so the
 recoverable-set-at-zero rule is enforced mechanically, not by review.
 
@@ -211,7 +218,7 @@ tracked baseline JSON to chart inventory history over time.
 > executes a `.bak`. **The gate itself survived the retirement and is still enforced,
 > under a different name and location:** `dev-ci.yml#static-gates`, step
 > "Panic inventory (ADR #33)", running
-> `python3 scripts/scan-unwrap-panic.py --fail-on-recoverable` at
+> `python3 scripts/dev/scan-unwrap-panic.py --fail-on-recoverable` at
 > `.github/workflows/dev-ci.yml:483`, plus `scripts/check.sh` locally. `scripts/gates.json`
 > records gate id `panic-inventory` as `required` with
 > `"ci": {"workflow": "dev-ci.yml", "job": "static-gates"}` and a `_note` saying exactly
@@ -220,7 +227,7 @@ tracked baseline JSON to chart inventory history over time.
 > `pull_request` targeting `main` and `workflow_dispatch`, with **no push trigger**, so
 > "fail-closed in CI" now means "on a PR", not on a push.
 > **How to re-measure:** `git grep -n scan-unwrap-panic -- .github/workflows/dev-ci.yml`
-> for the wiring, and `python3 scripts/scan-unwrap-panic.py --json` for the inventory —
+> for the wiring, and `python3 scripts/dev/scan-unwrap-panic.py --json` for the inventory —
 > re-run today it reports **total 130 / invariant_annotated 130 / recoverable 0**
 > across 26 files, so the *rule* this ADR set (recoverable set at zero) still holds even
 > though the 98/98 figure quoted above is a 2026-08-03 measurement that the tree has
@@ -228,7 +235,7 @@ tracked baseline JSON to chart inventory history over time.
 
 
 > **Repair (2026-10-04): the marker word is load-bearing, and a prior reword
-> silently dropped it.** `scripts/scan-unwrap-panic.py` accepts a documented
+> silently dropped it.** `scripts/dev/scan-unwrap-panic.py` accepts a documented
 > invariant when the comment matches `INVARIANT_COMMENT_RE`
 > (`(INVARIANT|SAFETY|cannot fail|must not fail|impossible)`, scanner line 144).
 > The PAY-10 hygiene pass (which removed `// SAFETY:` from safe `.lock().unwrap()`
@@ -245,7 +252,7 @@ tracked baseline JSON to chart inventory history over time.
 > `crates/kasirmu-payment/src/drivers/mock_tests.rs`) assert every code
 > `.lock().unwrap()` in those mocks carries the accepted marker on the same or
 > immediately preceding line, so a future reword cannot drop it again without a
-> test failure. Re-measured 2026-10-04: `python scripts/scan-unwrap-panic.py`
+> test failure. Re-measured 2026-10-04: `python scripts/dev/scan-unwrap-panic.py`
 > exits 0.
 
 > last audited 11-10-26 by docs-auditor

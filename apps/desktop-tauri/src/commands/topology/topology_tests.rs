@@ -27,7 +27,7 @@ pub(crate) fn fresh_conn() -> Connection {
     // clones a pre-migrated snapshot, measured at ~3 ms. This helper is
     // called 35 times across the four topology test files, so replaying the
     // chain was ~10.6 s per run spent re-deriving schema the snapshot
-    // already holds. (O-T01; measurements in docs/plans/_active/todo-optimize-crates.md §11F.)
+    // already holds. (O-T01; measurements in docs/plans/_done/done-todo-optimize-crates.md §11F.)
     migrations::fresh_db()
 }
 

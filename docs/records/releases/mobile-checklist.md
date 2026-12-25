@@ -15,14 +15,13 @@
 
 - [ ] **APK builds without errors**
   - Trigger: GitHub Actions **Android Build** workflow (`android.yml` — ✅ LIVE, runs on a `v*`
-    tag or `workflow_dispatch`; no PR trigger by design). **An absent keystore secret yields an
-    UNSIGNED apk**, which is still a valid compile proof but will fail the signing check below.
+    tag or `workflow_dispatch`; no PR trigger by design). On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check may produce an unsigned APK, and it must not be distributed.
   - Download the APK artifact
 - [ ] **APK is signed**
-  - `apksigner verify --print-certs kasirmu-tablet-aarch64.apk`
-    (the artifact `android.yml` uploads is named `kasirmu-tablet-aarch64`; the APK on disk is
-    `kasirmu-mobile-arm64-v8a.apk`. The earlier text said `oz-pos-tablet-aarch64.apk`, the
-    pre-rebrand name that no workflow produces.)
+  - `apksigner verify --print-certs kasirmu-v<v>-universal-release.apk`
+    (`kasirmu-tablet-aarch64` is only the upload-artifact label in
+    `android.yml`; the APK inside is `kasirmu-v<v>-universal-release.apk`,
+    `-unsigned` when built without a keystore.)
   - CN matches the release keystore DN
 - [ ] **APK size is reasonable**
   - Compare against previous release (±5 MB is normal)
@@ -31,7 +30,7 @@
 ### Installation
 
 - [ ] **APK installs cleanly**
-  - `adb install kasirmu-tablet-aarch64.apk`  <!-- substitute your own artifact name -->
+  - `adb install kasirmu-v<v>-universal-release.apk`  <!-- substitute your own artifact name -->
   - No INSTALL_FAILED_* errors
 - [ ] **App launches without crash**
   - Cold start ≤ 5 seconds on a mid-range device (e.g., Samsung A54)

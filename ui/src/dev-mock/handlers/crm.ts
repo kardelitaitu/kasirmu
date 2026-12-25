@@ -35,7 +35,7 @@ export const crmHandlers: Record<string, MockHandler> = {
   'delete_customer': () => null,
 
   // DEV-MOCK-CUSTOMER-SCOPED-NULL-01 (round 12). The customer screen calls the
-  // `_scoped` spellings (api/customers.ts:115,122,126 — `{ sessionToken, args }`
+  // `_scoped` spellings (api/customers.ts:72,78,84 — `{ sessionToken, args }`
   // for create/update, `{ sessionToken, id }` for delete). Before these,
   // applyScopedAliases() aliased the scoped names to the base handlers above,
   // whose writes only RETURN a record and never commit it — so the screen

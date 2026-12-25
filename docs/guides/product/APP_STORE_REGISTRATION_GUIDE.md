@@ -7,6 +7,8 @@
 
 This guide provides end-to-end instructions for registering, signing, building, and publishing **kasir.mu** on the **Microsoft Store (Windows Desktop)** and **Google Play Store (Android Tablet)**.
 
+> **Pilot distribution (ADR-79 G7.3): Android is a signed APK via sideload or a closed track; Play Store production is not a pilot requirement and §2 is future/optional. iOS/iPad is out for beta (ADR-79 G7.1).**
+
 ---
 
 ## 🪟 1. Microsoft Store (Windows Desktop Client)
@@ -42,7 +44,7 @@ with `scripts/release/updater-key-from-seed.py`). For a local unsigned build pas
 
 ---
 
-## 🤖 2. Google Play Store (Android Tablet Client)
+## 🤖 2. Google Play Store (future/optional — not the pilot channel)
 
 ### Step 1: Create a Google Play Console Account
 1. Go to the [Google Play Console](https://play.google.com/console).
@@ -61,7 +63,7 @@ Build the signed APK (the current CI pipeline produces **APKs only** — AAB/Pla
 cd apps/mobile-tauri
 cargo tauri android build --apk --target aarch64
 ```
-- **Output Artifact**: `apps/mobile-tauri/gen/android/app/build/outputs/apk/release/kasirmu-mobile-arm64-v8a.apk`. (Named from the mobile crate's `productName`/`applicationId` `mu.kasir.mobile`; the exact APK filename is bundler-generated — see `.agents/skills/deploy-northflank` sibling notes. The retired `oz-pos-tablet` spelling is wrong.)
+- **Output Artifact**: `apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk`. (Named by the Gradle rename hook in `build.gradle.kts`, not from `productName`; `-unsigned` suffix when no keystore. The retired `oz-pos-tablet` spelling is wrong.)
 
 ### Step 3: Create Play Store Release Submission
 1. Log into Google Play Console → Click **Create App**.
@@ -77,9 +79,9 @@ cargo tauri android build --apk --target aarch64
    - Complete Content Rating survey.
    - Declare Data Safety details (kasir.mu stores data locally on edge SQLite, zero tracking cookies).
    - Provide Privacy Policy URL.
-5. Create a **Production Release**:
+5. **Pilot release instead:** distribute the signed APK by sideload or closed track (ADR-79 G7.3). A Play **Production Release** is a post-pilot option, not a pilot step — create one only then:
    - Go to **Release** → **Production** → **Create New Release**.
-   - Upload `kasirmu-mobile.aab` (the bundler's AAB name; `oz-pos-tablet.aab` was the pre-rebrand name).
+   - Upload the AAB discovered via `find apps/mobile-tauri/gen/android/app/build/outputs/bundle -name "*.aab"` (no live workflow builds one today).
    - Add Release Notes: *"Version <version> - Multi-store topology, KDS, Kiosk, and offline SQLite sync."* (`<version>` is the release lock, `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4` — this example carried `0.0.41` until 2026-12-08.)
 6. Click **Review and Roll Out to Production**. Review typically takes **1 to 3 days**.
 
@@ -92,7 +94,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
 - **Desktop Release Automated Build — LIVE**: `.github/workflows/release.yml` runs on a `v*` tag
   push and compiles the Tauri desktop installers (Linux, Windows MSI, macOS), signs the updater
   manifests, attests provenance and publishes the GitHub Release. Its jobs are `release-validate`,
-  `release-build` and `release-publish`. It was restored desktop-only by `3b10ea3a2` on 2026-09-04
+  `release-build`, `cli-package` and `release-publish` (`cli-package` output is an internal workflow artifact only — ADR-79 D-CLI forbids CLI archives in the published release; see `docs/operations/ci-pipeline.md`). It was restored desktop-only by `3b10ea3a2` on 2026-09-04
   after `23c963303` had retired it; mobile was never part of the restoration — the file's own header
   names `android.yml.bak` as never part of this file (`.github/workflows/release.yml:24`).
 - **Android Automated Build — RESTORED 2026-09-22.** `.github/workflows/android.yml#android-build`
@@ -114,7 +116,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
   nothing."* **That is the opposite of the truth** and it is the dangerous direction to be wrong in.
   `dev-ci.yml:3-8` declares `pull_request: branches: [main]`, `push: branches: [main]` **and**
   `workflow_dispatch`. A push to `main` therefore runs the full gate suite, and it also **deploys the
-  backend**: `northflank-deploy` (`dev-ci.yml:1582`) is gated at `:1672` on
+  backend**: `northflank-deploy` (`dev-ci.yml:2677`) is gated at `:2767` on
   `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref ==
   'refs/heads/main'`. It still builds no installers — that part was right — so a push to `main` runs
   CI *and* ships the server, while producing no APK or desktop artifact.

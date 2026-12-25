@@ -48,6 +48,9 @@ is that the list was enumerated rather than assumed:
   ci.step      the step exists in that job ............ THIS FILE
   self_test    the command names a real script that
                declares the flag ...................... THIS FILE
+  status       required-gate count within the budget
+               baseline, and every post-baseline
+               required gate carries a budget_note .... THIS FILE
   status       one of required / advisory /
                required-on-push / retired ............ verify-ci-docs-drift.py load_gates()
   label        present on every gate .................. by construction; no gate lacks one
@@ -66,7 +69,28 @@ This is the full field set of a gate record. If a NEW field is added, it is unva
 definition until something reads it — which is the gap rounds 148-152 each closed one axis
 at a time.
 
-Exit 0 clean, 1 unclaimed step(s), 2 usage or self-test failure.
+THE GATE BUDGET (formalized 2026-12-25)
+=======================================
+
+Gates only ever accumulated: 148 required at the baseline freeze, each added for a
+locally good reason, none ever asked what it displaced. The budget rule makes the
+trade explicit. A NEW required gate (one not in the frozen grandfathered roster in
+scripts/gate-budget-baseline.json) must carry a `budget_note` in gates.json naming
+what it replaces — `replaces <gate-id>: <why>`, where the named gate still exists in
+the manifest and is no longer required — or why it is net-new — `net-new: <why
+nothing existing covers this>`. The required-gate count (status `required` or
+`required-on-push`, so the push-only status cannot be used to slip the budget) may
+not exceed the baseline's `required_gate_count`: a replacement keeps the count flat,
+and a net-new gate bumps the baseline in the same commit as its note, so the growth
+is a reviewed act rather than drift. Retiring without replacement drops the count
+below the baseline and does not fail — punishing retirement would teach lanes to
+keep dead gates — but the headroom it leaves is not free to spend silently, because
+any gate spending it still owes a budget_note. This axis lives in THIS file rather
+than a new verifier precisely so the budget rule does not itself add a required
+gate: gate-completeness is already wired in check.sh and dev-ci.yml#static-gates.
+
+Exit 0 clean, 1 finding(s) on any axis above, 2 usage, missing evidence, or
+self-test failure.
 """
 
 from __future__ import annotations
@@ -105,9 +129,15 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # (166 -> 164), left the step it backed claimed by nothing, and EVERY checker still
 # exited 0. A field is unvalidated by definition until something reads it.
 GATE_FIELDS = frozenset({
-    "id", "label", "status", "runners", "ci", "self_test",
+    "id", "label", "status", "runners", "ci", "self_test", "budget_note",
     "note", "_note", "_runner_note", "_parser_note",
 })
+
+# Statuses that spend gate budget. required-on-push blocks on push, so it counts:
+# excluding it would let a gate dodge the budget by choosing the push-only status.
+REQUIRED_STATUSES = frozenset({"required", "required-on-push"})
+
+BUDGET_BASELINE_REL = Path("scripts") / "gate-budget-baseline.json"
 RUNNER_FIELDS = frozenset({"check.sh", "check:all"})
 CI_FIELDS = frozenset({"workflow", "job", "step", "steps"})
 
@@ -219,6 +249,92 @@ def schema_findings(manifest: dict) -> list[str]:
             out.append("%s: unknown runners.* key %r" % (gid, key))
         for key in sorted(set(gate.get("ci") or {}) - CI_FIELDS):
             out.append("%s: unknown ci.* key %r" % (gid, key))
+    return out
+
+
+def _budget_note_finding(gate: dict, by_id: dict) -> str | None:
+    """Why this gate's budget_note is not a valid replaces/net-new claim, or None.
+
+    The form is deliberately rigid -- a prefix a machine can grade, then prose a
+    human can argue with. A free-text note would let "added for safety" satisfy a
+    rule whose whole point is naming the trade."""
+    gid = gate.get("id")
+    note = gate.get("budget_note")
+    if not isinstance(note, str) or not note.strip():
+        return ("%s: new required gate has no budget_note -- name what it "
+                "replaces ('replaces <gate-id>: <why>') or why it is net-new "
+                "('net-new: <why nothing existing covers this>')" % gid)
+    note = note.strip()
+    m = re.match(r"replaces\s+([A-Za-z0-9_-]+)\s*:\s*(.+)$", note, re.DOTALL)
+    if m:
+        target_id, why = m.group(1), m.group(2).strip()
+        if target_id == gid:
+            return "%s: budget_note replaces itself" % gid
+        target = by_id.get(target_id)
+        if target is None:
+            return ("%s: budget_note replaces %r, which is not in gates.json -- "
+                    "keep the replaced gate's row (retired) so the trade stays "
+                    "readable, or claim net-new" % (gid, target_id))
+        if target.get("status") in REQUIRED_STATUSES:
+            return ("%s: budget_note replaces %r, which is still %s -- a "
+                    "replacement retires or demotes what it replaces"
+                    % (gid, target_id, target.get("status")))
+        if len(why) < 20:
+            return ("%s: budget_note 'replaces %s:' reason is too thin to review "
+                    "(%d chars, want a sentence)" % (gid, target_id, len(why)))
+        return None
+    m = re.match(r"net-new\s*:\s*(.+)$", note, re.DOTALL)
+    if m:
+        if len(m.group(1).strip()) < 20:
+            return ("%s: budget_note 'net-new:' reason is too thin to review "
+                    "(%d chars, want a sentence)"
+                    % (gid, len(m.group(1).strip())))
+        return None
+    return ("%s: budget_note must start 'replaces <gate-id>:' or 'net-new:', "
+            "got %r" % (gid, note[:60]))
+
+
+def budget_findings(manifest: dict, baseline: dict) -> list[str]:
+    """The gate-budget ratchet: count ceiling plus a named trade per new gate.
+
+    Two arms, and each is load-bearing alone. The count ceiling without the note
+    rule lets a lane retire a gate it dislikes to fund one it wants, silently.
+    The note rule without the ceiling lets every gate arrive with a plausible
+    paragraph while the roster grows without bound -- which is how it reached
+    the baseline count in the first place."""
+    out: list[str] = []
+    gates = manifest.get("gates", [])
+    by_id = {g.get("id"): g for g in gates}
+    required = [g for g in gates if g.get("status") in REQUIRED_STATUSES]
+    ceiling = baseline.get("required_gate_count")
+    grandfathered = baseline.get("grandfathered_required_ids") or []
+    if isinstance(ceiling, int) and len(required) > ceiling:
+        out.append("required gate count %d exceeds budget baseline %d -- retire "
+                   "or demote a gate this one replaces, or bump "
+                   "required_gate_count in scripts/gate-budget-baseline.json in "
+                   "the same commit as the new gate's budget_note"
+                   % (len(required), ceiling))
+    # A grandfathered id that left the manifest entirely is residue: a future
+    # gate reusing the id would inherit the exemption without owing a note.
+    for gid in grandfathered:
+        if gid not in by_id:
+            out.append("grandfathered gate %r is no longer in gates.json -- "
+                       "remove it from scripts/gate-budget-baseline.json in the "
+                       "same commit, or its exemption is inherited by the next "
+                       "gate that reuses the id" % gid)
+    exempt = set(grandfathered)
+    for gate in gates:
+        # A note that IS present is graded wherever it sits (an advisory gate's
+        # note is the claim its later promotion will rely on); a note is OWED
+        # only by a required gate outside the grandfathered roster.
+        if "budget_note" in gate:
+            finding = _budget_note_finding(gate, by_id)
+            if finding:
+                out.append(finding)
+        elif gate.get("status") in REQUIRED_STATUSES and gate.get("id") not in exempt:
+            finding = _budget_note_finding(gate, by_id)
+            if finding:
+                out.append(finding)
     return out
 
 
@@ -399,6 +515,75 @@ def _self_test() -> int:
          {"id": "g", "label": "G", "status": "required", "runners": {"check.shh": ["x"]}}, 1),
         ("ci.steps is a known key, not a typo of ci.step",
          {"id": "g", "label": "G", "status": "required", "ci": {"workflow": "w", "job": "j", "steps": []}}, 0),
+        ("budget_note is a known key, read by the budget axis",
+         {"id": "g", "label": "G", "status": "required",
+          "budget_note": "net-new: a reason long enough to review"}, 0),
+    ]
+    # The gate-budget axis. Each mutation isolates ONE arm: the no-note case
+    # stays within the count ceiling, and the over-ceiling case carries a valid
+    # note, so neither arm can hide behind the other (the round-155 lesson).
+    def _bg(gid, status="required", note=None):
+        gate = {"id": gid, "label": gid, "status": status}
+        if note is not None:
+            gate["budget_note"] = note
+        return gate
+
+    _net_new = "net-new: no existing gate grades this surface at all"
+    budget_cases: list[tuple[str, dict, dict, int]] = [
+        ("a grandfathered required gate at the ceiling is clean",
+         {"gates": [_bg("g1")]},
+         {"required_gate_count": 1, "grandfathered_required_ids": ["g1"]}, 0),
+        ("MUTATION: a new required gate without a budget_note fails",
+         {"gates": [_bg("g1"), _bg("new")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a new required gate with a net-new note within budget is clean",
+         {"gates": [_bg("g1"), _bg("new", note=_net_new)]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 0),
+        ("MUTATION: count above the baseline fails even with a valid note",
+         {"gates": [_bg("g1"), _bg("new", note=_net_new)]},
+         {"required_gate_count": 1, "grandfathered_required_ids": ["g1"]}, 1),
+        ("replacing a retired gate keeps the count flat and is clean",
+         {"gates": [_bg("g1"), _bg("old", status="retired"),
+                    _bg("new", note="replaces old: same surface, graded "
+                                    "mechanically instead of by grep")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1", "old"]}, 0),
+        ("replacing a gate that is still required is a finding",
+         {"gates": [_bg("g1"),
+                    _bg("new", note="replaces g1: same surface, graded "
+                                    "mechanically instead of by grep")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("replacing a gate absent from the manifest is a finding",
+         {"gates": [_bg("g1"),
+                    _bg("new", note="replaces ghost: same surface, graded "
+                                    "mechanically instead of by grep")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a gate replacing itself is a finding",
+         {"gates": [_bg("g1"),
+                    _bg("new", note="replaces new: same surface, graded "
+                                    "mechanically instead of by grep")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a net-new note with a trivial reason is a finding",
+         {"gates": [_bg("g1"), _bg("new", note="net-new: needed")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a budget_note with no replaces/net-new prefix is a finding",
+         {"gates": [_bg("g1"),
+                    _bg("new", note="added for safety, see the plan file")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a new ADVISORY gate owes no note until it is promoted",
+         {"gates": [_bg("g1"), _bg("new", status="advisory")]},
+         {"required_gate_count": 1, "grandfathered_required_ids": ["g1"]}, 0),
+        ("required-on-push spends budget like required",
+         {"gates": [_bg("g1"), _bg("new", status="required-on-push")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1"]}, 1),
+        ("a grandfathered id that left the manifest is a finding",
+         {"gates": [_bg("g1")]},
+         {"required_gate_count": 2, "grandfathered_required_ids": ["g1", "gone"]}, 1),
+        ("retiring below the baseline does not fail",
+         {"gates": [_bg("g1", status="retired")]},
+         {"required_gate_count": 1, "grandfathered_required_ids": ["g1"]}, 0),
+        ("an empty budget_note on a grandfathered gate is still graded",
+         {"gates": [_bg("g1", note="  ")]},
+         {"required_gate_count": 1, "grandfathered_required_ids": ["g1"]}, 1),
     ]
     st_cases: list[tuple[str, str, int]] = [
         ("an accurate self_test command passes",
@@ -517,10 +702,18 @@ def _self_test() -> int:
             print("  %-52s FAIL want=%d got=%d" % (name, want, got))
         else:
             print("  %-52s ok" % name)
+    for name, manifest, baseline, want in budget_cases:
+        got = len(budget_findings(manifest, baseline))
+        if got != want:
+            bad += 1
+            print("  %-52s FAIL want=%d got=%d" % (name, want, got))
+        else:
+            print("  %-52s ok" % name)
     print("SELF-TEST %s (%d cases, no files touched)"
           % ("FAILED" if bad else "OK",
              len(cases) + len(ci_cases) + len(st_cases) + len(schema_cases)
-             + len(dup_cases) + len(re_cases) + len(cls_cases) + len(stale_cases)))
+             + len(dup_cases) + len(re_cases) + len(cls_cases) + len(stale_cases)
+             + len(budget_cases)))
     if bad:
         return 1
     return shell_ladder()
@@ -572,7 +765,7 @@ def _shell_ladder_body() -> int:
         return rc, buf.getvalue()
 
     def build(tmp, *, steps=(), labels=(), classified=None, extra_gate=None,
-              workflows=None, write_evidence=True):
+              workflows=None, write_evidence=True, budget="default"):
         base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
         manifest = {"gates": [{"id": "g1", "label": "G1", "status": "required",
                                "runners": {"check.sh": list(labels)}}]}
@@ -588,6 +781,18 @@ def _shell_ladder_body() -> int:
                 encoding="utf-8", newline="\n")
             (sc / "gates.json").write_text(_json.dumps(manifest, indent=1),
                                            encoding="utf-8", newline="\n")
+            # The default baseline grandfathers the fixture's own required
+            # roster, so the pre-budget rungs grade only their own axis; the
+            # budget rungs pass an explicit baseline (or None for absent).
+            if budget == "default":
+                req = [g["id"] for g in manifest["gates"]
+                       if g.get("status") in REQUIRED_STATUSES]
+                budget = {"required_gate_count": len(req),
+                          "grandfathered_required_ids": req}
+            if budget is not None:
+                (sc / "gate-budget-baseline.json").write_text(
+                    _json.dumps(budget, indent=1),
+                    encoding="utf-8", newline="\n")
         for name, text in (workflows or {}).items():
             wf = base / ".github" / "workflows"
             wf.mkdir(parents=True, exist_ok=True)
@@ -699,6 +904,57 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 10: the budget note arm through argv/root -- a new required gate
+        # with no budget_note fails even though the count is within baseline
+        root = build(tmp, steps=("alpha",), labels=("alpha",),
+                     extra_gate={"id": "new", "label": "N", "status": "required",
+                                 "runners": {"check.sh": ["alpha"]}},
+                     budget={"required_gate_count": 2,
+                             "grandfathered_required_ids": ["g1"]})
+        rc, said = run(root)
+        if rc != 1 or "new required gate has no budget_note" not in said:
+            print("  x rung 10: a new required gate without a budget_note must "
+                  "fail rc 1 (rc=%r said=%r)" % (rc, said[-240:]),
+                  file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 11: the count arm -- a valid note does not buy count headroom
+        root = build(tmp, steps=("alpha",), labels=("alpha",),
+                     extra_gate={"id": "new", "label": "N", "status": "required",
+                                 "runners": {"check.sh": ["alpha"]},
+                                 "budget_note": "net-new: no existing gate "
+                                                "grades this surface at all"},
+                     budget={"required_gate_count": 1,
+                             "grandfathered_required_ids": ["g1"]})
+        rc, said = run(root)
+        if rc != 1 or "exceeds budget baseline" not in said:
+            print("  x rung 11: a count above the baseline must fail rc 1 "
+                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 12: note plus same-commit baseline bump greens
+        root = build(tmp, steps=("alpha",), labels=("alpha",),
+                     extra_gate={"id": "new", "label": "N", "status": "required",
+                                 "runners": {"check.sh": ["alpha"]},
+                                 "budget_note": "net-new: no existing gate "
+                                                "grades this surface at all"},
+                     budget={"required_gate_count": 2,
+                             "grandfathered_required_ids": ["g1"]})
+        rc, said = run(root)
+        if rc != 0 or "gate budget" not in said:
+            print("  x rung 12: a noted net-new gate within a bumped baseline "
+                  "must green (rc=%r said=%r)" % (rc, said[-240:]),
+                  file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 13: no baseline file is refused, never graded hollow
+        root = build(tmp, steps=("alpha",), labels=("alpha",), budget=None)
+        rc, said = run(root)
+        if rc != 2 or "gate-budget-baseline.json" not in said:
+            print("  x rung 13: a missing budget baseline must refuse rc 2 "
+                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+            return 1
+        shell += 1
 
     print("GATE-COMPLETENESS SHELL LADDER OK (%d cases through argv and root, no repository file touched)" % shell)
     return 0
@@ -723,10 +979,19 @@ def main(argv=None, root=None) -> int:
         root = ROOT
     check_sh = root / "scripts" / "check.sh"
     gates_json = root / "scripts" / "gates.json"
-    for path in (check_sh, gates_json):
+    budget_json = root / BUDGET_BASELINE_REL
+    for path in (check_sh, gates_json, budget_json):
         if not path.is_file():
             print("refused: %s does not exist" % path)
             return 2
+    baseline = json.loads(budget_json.read_text(encoding="utf-8"))
+    if not isinstance(baseline.get("required_gate_count"), int) \
+            or not isinstance(baseline.get("grandfathered_required_ids"), list) \
+            or not all(isinstance(g, str) and g.strip()
+                       for g in baseline["grandfathered_required_ids"]):
+        print("refused: %s must carry an integer required_gate_count and a "
+              "grandfathered_required_ids list of gate ids" % budget_json)
+        return 2
 
     steps = check_steps(check_sh.read_text(encoding="utf-8", errors="replace"))
     manifest = json.loads(gates_json.read_text(encoding="utf-8"))
@@ -745,6 +1010,7 @@ def main(argv=None, root=None) -> int:
     ci_bad = ci_claim_findings(manifest, root)
     st_bad = selftest_findings(manifest, root)
     schema_bad = schema_findings(manifest)
+    budget_bad = budget_findings(manifest, baseline)
 
     for name in stale:
         print("  stale classification: %r -- names no check.sh step any more" % name)
@@ -758,6 +1024,8 @@ def main(argv=None, root=None) -> int:
         print("  bad self_test claim: %s" % line)
     for line in schema_bad:
         print("  unknown field: %s" % line)
+    for line in budget_bad:
+        print("  gate budget: %s" % line)
     print("checked %d check.sh step(s) against %d declared runner label(s)"
           % (len(steps), len(labels)))
     print("checked %d classified step(s): unrowed-by-decision or branch alternates"
@@ -768,6 +1036,13 @@ def main(argv=None, root=None) -> int:
           % sum(1 for g in manifest.get("gates", []) if g.get("self_test")))
     print("checked the field vocabulary: %d gate field(s), %d runners.* key(s), %d ci.* key(s)"
           % (len(GATE_FIELDS), len(RUNNER_FIELDS), len(CI_FIELDS)))
+    print("checked the gate budget: %d required gate(s) against baseline %d "
+          "(%d grandfathered, %d carrying a budget_note)"
+          % (sum(1 for g in manifest.get("gates", [])
+                 if g.get("status") in REQUIRED_STATUSES),
+             baseline["required_gate_count"],
+             len(baseline["grandfathered_required_ids"]),
+             sum(1 for g in manifest.get("gates", []) if g.get("budget_note"))))
     if dupes:
         print("FAIL: %d step label(s) declared more than once. A duplicate runs its command"
               " twice and makes the file claim a coverage it does not have." % len(dupes))
@@ -791,6 +1066,12 @@ def main(argv=None, root=None) -> int:
               "to verify-ci-docs-drift.py, which iterates the gates PRESENT in the "
               "manifest -- so it can never be reported as required-but-unenforced."
               % len(missing))
+        return 1
+    if budget_bad:
+        print("FAIL: %d gate-budget finding(s). A new required gate must name what "
+              "it replaces or why it is net-new, and the required count may not "
+              "exceed scripts/gate-budget-baseline.json -- growth is a reviewed "
+              "act, not drift." % len(budget_bad))
         return 1
     print("OK: every check.sh step is named by a gates.json runner label, "
           "or classified without one")

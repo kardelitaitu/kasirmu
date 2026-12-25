@@ -1,3 +1,10 @@
+---
+num: 45
+area: topology
+title: ADR #45: Topology Semantic Contract v2 — Endpoint Predicates, Kind Registry, Deliberate Cold Start, and Theme Parity
+status: Accepted — §1–§3, §4.1, §5, §4.2 storage + IPC + migration function, §4.3 ordering rule + backend parity implemented (2026-09-02); §4.2 UI swap and §4.3 checklist UI proposed
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md -->
 
 # ADR #45: Topology Semantic Contract v2
@@ -20,7 +27,7 @@ for what may connect.
 A design review of the topology surface (2026-09-02) found that the *row table*
 is in fact a single source of truth, and is well guarded: the Rust crate vendors
 a copy (`crates/kasirmu-core/src/topologySemantics.json`, embedded via `include_str!`
-at `crates/kasirmu-core/src/topology.rs:36`), `scripts/verify-topology-parity.py:61-68`
+at `foundation/src/topology.rs:36`), `scripts/verify/verify-topology-parity.py:61-68`
 byte-compares the two copies, and `vendored_contract_matches_ui_canonical` in
 `crates/kasirmu-core/src/topology_tests.rs` fails the build on drift. The two files are byte-identical today.
 
@@ -383,7 +390,7 @@ live, silent, cross-language failure mode with a recorded precedent.
 
 ## Verification
 
-- `python3 scripts/verify-topology-parity.py` — byte parity **and** the generated
+- `python3 scripts/verify/verify-topology-parity.py` — byte parity **and** the generated
   corpus verdict comparison.
 - `cargo test -p kasirmu-core topology` — the vendored-contract drift test plus the
   semantic validation suites.
@@ -897,7 +904,7 @@ Every gate run together for the first time, after all implementation commits:
 | Full UI suite (`--maxWorkers=2`) | 7732 passed / 18 skipped / **4 failed** |
 | `cargo test -p kasirmu-core --lib topology` | 52 / 52 |
 | `cargo test -p kasirmu-app --lib topology` | 329 / 329 |
-| `scripts/verify-topology-parity.py` | exit 0, both phases |
+| `scripts/verify/verify-topology-parity.py` | exit 0, both phases |
 
 The four UI failures are the same four as the first full run, one commit earlier,
 and the totals differ by exactly the six migration tests added in between — so
@@ -933,7 +940,7 @@ count on this machine, which is an environment limit and not a test failure.
    give better messages and should stay, but the contract should generate them.
 
    **Done for `invalid-operation-source` (2026-09-02)**, in both languages:
-   `topologyContract.ts` and `crates/kasirmu-core/src/topology.rs` now ask
+   `topologyContract.ts` and `foundation/src/topology.rs` now ask
    `pairingAdmitsKinds` / `pairing_admits_kinds` rather than testing a type key
    alone. The Rust set was also inconsistent with its own neighbour —
    `restaurant_pos_ids` checked type key only while `retail_pos_ids` checked kind

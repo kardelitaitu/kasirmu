@@ -1,3 +1,10 @@
+---
+num: 13
+area: release
+title: ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration
+status: Partially Implemented (2026-07-16) — Settings About page UI is live; see ADR #14 for release automation
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-16-desktop-app-updater-audit-stamps.md -->
 
 # ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration
@@ -9,14 +16,14 @@
 >
 > | Cited in this ADR | Real path today | Why |
 > |---|---|---|
-> | `apps/desktop-client/…` (`src/lib.rs`, `tauri.conf.json`, `capabilities/default.json`) | `apps/desktop-tauri/…` | The desktop shell was renamed in the rebrand; `apps/desktop-client/` does not exist. The plugin is registered at `apps/desktop-tauri/src/lib.rs:136`. |
+> | `apps/desktop-client/…` (`src/lib.rs`, `tauri.conf.json`, `capabilities/default.json`) | `apps/desktop-tauri/…` | The desktop shell was renamed in the rebrand; `apps/desktop-client/` does not exist. The plugin is registered at `apps/desktop-tauri/src/lib.rs:116`. |
 > | `oz-pos-updater.key.pub` | `kasirmu-updater.key.pub` (repo root) | Public key renamed with the project. The old name is committed nowhere. |
 > | `ui/src/locales/shared.ftl`, `ui/src/locales/settings.ftl` | `shared-ui/locales/shared.ftl`, `shared-ui/locales/settings.ftl` | The Fluent corpus moved to `shared-ui/` (P9a). `ui/src/locales/` no longer exists. |
 > | `ui/src/app/UpdateBanner.tsx` | `ui/src/app/UpdateBanner.tsx` ✅ still correct | (the `components/` twin was retired 2026-10-09, as this ADR's own stamp already records) |
 > | Settings About-page UI target `ui/src/features/settings/SettingsPage.tsx` | `ui/src/features/settings/sections/AboutSection.tsx` | The About card was extracted out of `SettingsPage.tsx` into its own section component; the updater strings it references are `settings-check-for-updates` / `settings-up-to-date` / `settings-install-update`. |
 > | Endpoint list in `tauri.conf.json` | `beta.json` **then** `latest.json` | The config now lists a beta channel ahead of stable. This record describes only the `latest.json` path. |
 >
-> **Verified still true:** the plugin is registered (`apps/desktop-tauri/src/lib.rs:136`),
+> **Verified still true:** the plugin is registered (`apps/desktop-tauri/src/lib.rs:116`),
 > `@tauri-apps/plugin-updater ^2.10.1` is in `ui/package.json`, `tauri.conf.json` carries a
 > non-empty `pubkey` plus `windows.installMode: "basicUi"`, `bundle.targets` is `"all"`, the
 > `settings-*` updater Fluent strings exist in both `shared-ui/locales/settings.ftl` and

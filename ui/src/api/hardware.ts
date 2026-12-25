@@ -79,7 +79,6 @@ export interface PrintSalesReceiptArgs {
   taxId?: string | null | undefined;
   taxIdLabel?: string | null | undefined;
   taxRegime?: string | null | undefined;
-  statutoryRounding?: string | null | undefined;
   documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | undefined;
   isInvoice?: boolean | undefined;
   statutoryNumber?: string | null | undefined;
@@ -88,6 +87,14 @@ export interface PrintSalesReceiptArgs {
   dueDate?: string | null | undefined;
   outstandingBalance?: { minorUnits: number; currency: string } | null | undefined;
   customerTaxId?: string | null | undefined;
+  /** ADR-74 D2 interim: localized stamp printed on every reprint copy
+   *  (`REPRINT` / `CETAK ULANG`). Absent on an original checkout receipt. */
+  reprintStamp?: string | undefined;
+  /** ADR-74 D2 interim: localized line printed INSTEAD of tender rows when
+   *  the reprint cannot prove the recorded breakdown (split / pay_later /
+   *  legacy null method) — `payments` is empty in that case, never one
+   *  fabricated full-total row. */
+  tendersUnavailableNote?: string | undefined;
   printerTarget?: string | null | undefined;
 }
 

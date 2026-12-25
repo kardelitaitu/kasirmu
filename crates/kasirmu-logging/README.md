@@ -6,25 +6,30 @@ Structured logging facade wrapping the `tracing` ecosystem.
 
 ## Public API
 
-Eleven public functions: five `try_*` initialisers that return `Result`, and six panicking
-wrappers for the cases where a failure to log is a startup failure. **The shells use the
-`try_*` side** — see *Which initialiser to call* below.
+Twelve public functions: five `try_*` initialisers that return `Result`, four panicking
+wrappers for the cases where a failure to log is a startup failure, and the shutdown/drop
+accounting trio. **The shells use the `try_*` side** — see *Which initialiser to call* below.
 
 | Function | Format | Output | On failure |
 |----------|--------|--------|-----------|
 | `try_init()` | Human-readable text | stdout | `Err(LoggingError)` |
 | `try_init_json()` | Newline-delimited JSON | stdout | `Err(LoggingError)` |
-| `try_init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | `Err(LoggingError)` |
-| `try_init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | `Err(LoggingError)` |
-| `try_init_with_file_or_stdout(Option<dir>, prefix, days)` | Human-readable text | stdout + rolling file, **or stdout alone** | `Err` only if stdout itself cannot be set up |
+| `try_init_with_file(dir, prefix, days)` | Human-readable text | rolling file | `Err(LoggingError)` |
+| `try_init_json_with_file(dir, prefix, days)` | JSON | rolling file | `Err(LoggingError)` |
+| `try_init_with_file_or_stdout(Option<dir>, prefix, days)` | Human-readable text | rolling file, **or stdout alone** when the directory is unusable | `Err` only if stdout itself cannot be set up |
 | `init()` | Human-readable text | stdout | panics |
 | `init_json()` | Newline-delimited JSON | stdout | panics |
-| `init_with_file(dir, prefix, days)` | Human-readable text | stdout + rolling file | panics |
-| `init_json_with_file(dir, prefix, days)` | JSON | stdout + rolling file | panics |
+| `init_with_file(dir, prefix, days)` | Human-readable text | rolling file | panics |
+| `init_json_with_file(dir, prefix, days)` | JSON | rolling file | panics |
+| `shutdown_file_logging()` | — | flushes/drains the file writer | returns `FileLogShutdown` |
+| `dropped_log_lines()` | — | lossy-writer drop total | — |
+| `retained_file_log_guards()` | — | retained guard count (ops/tests) | — |
 
-The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
+The file initialisers write to the file **only** — there is no stdout tee, and neither shell
+adds its own stdout layer; stdout is the fallback when no usable log directory resolves. File
+output carries no ANSI colour codes. The panicking forms are thin wrappers that `.expect()` the corresponding `try_*` call; they
 exist so a `main` can log without threading a `Result` through. Every initialiser reads
-`RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable, which
+`RUST_LOG` and falls back to `info` — including when `RUST_LOG` is set but unparseable or non-UTF8, which
 warns once on stderr rather than silencing the process.
 
 ### Which initialiser to call
@@ -49,7 +54,7 @@ kasirmu_logging::init();                                        // panics if std
 ### Retention
 
 The rolling appender rotates **hourly**, and a background retainer deletes files past
-`retention_days`. `retention_days == 0` keeps everything. The sweep is driven by
+`retention_days`. `retention_days == 0` keeps everything; values above `MAX_RETENTION_DAYS` (3650) are refused with `InvalidRetentionDays` before anything is created. The sweep is driven by
 `RETENTION_SWEEP_INTERVAL` (one hour) and nudged by `RETENTION_HEARTBEAT` (thirty minutes), so a
 pending sweep runs within half an interval even when nothing is being logged, and a laptop that
 was suspended runs one catch-up sweep on wake rather than one per missed interval. A sweep
@@ -57,6 +62,17 @@ returns a `SweepReport` whose `failed` field names files it could not remove and
 permissions problem is distinguishable from an empty backlog. The retained writer guards are
 kept in a process-global registry (the L-1 fix); `retained_file_log_guards()` exposes the count
 for tests and ops.
+
+### Shutdown and dropped lines
+
+The file writer is non-blocking and **lossy** by design: at queue capacity it drops lines
+rather than blocking a till thread on disk I/O. Drops are counted — `dropped_log_lines()`
+exposes the running total. Buffered lines flush when the writer guard drops, and the
+process-global registry never drops it on its own, so a shell must call
+`shutdown_file_logging()` after its last log line (e.g. from its exit/run-event handler) for
+an orderly exit; it drains the guards, stops the retention heartbeat, and reports the drop
+total. **Neither Tauri shell calls it yet** — that wiring belongs to the shell lanes; until it
+lands, lines buffered in the final moments before exit can still be lost.
 
 ### Platform modules — removed
 
@@ -104,14 +120,14 @@ from the last actual sweep (a suspended laptop runs one catch-up sweep on wake i
 one interval per suspend), and that a `SweepReport` distinguishes "could not remove" from "nothing
 to remove" — the O-M60 fix.
 
-**Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:54`;
+**Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:71`;
 `missing_docs` inherited from `[workspace.lints]` (`crates/kasirmu-logging/Cargo.toml:10`, which
 says so in a comment); the syslog/eventlog removal still holds — the only two occurrences
-tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:46`,
+tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:63`,
 not any surviving module; `RUST_LOG` fallback to `info`, including the once-only stderr warning
-when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:110`, warning
-emitted `:120`); and hourly rotation, still `tracing_appender::rolling::hourly` at
-`crates/kasirmu-logging/src/lib.rs:382` and `:455` for the two `file_appender` initialisers.
+when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:226`, warning
+emitted `:249`); and hourly rotation, still `tracing_appender::rolling::hourly` at
+`crates/kasirmu-logging/src/lib.rs:629`, the single `file_appender` initialiser both file paths share.
 
 **NOT re-measured:** a live log write, and a retention sweep against a real log directory. Those
 need a running process; nothing on this page depends on their outcome.

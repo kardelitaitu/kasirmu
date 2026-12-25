@@ -3,7 +3,7 @@
 // ── kasir.mu CLI — Windows application manifest (build script) ───────
 //
 // Embeds `app.manifest` (a `<requestedExecutionLevel level="asInvoker"/>`
-// assembly manifest) into the Windows `oz.exe`. Without an embedded
+// assembly manifest) into the Windows `kasir.exe`. Without an embedded
 // manifest, Windows applies unknown-app/installer-detection heuristics to
 // this unsigned binary, raising a UAC consent prompt on every launch (seen
 // empirically on the updater-compat harness — see the `.rc` comment for the

@@ -50,6 +50,7 @@ pub async fn create_exchange_rate(
 }
 
 #[command]
+#[specta::specta]
 /// List exchange rates in the store resolved from a session token. ADR #7.
 pub async fn list_exchange_rates_scoped(
     session_token: String,
@@ -62,6 +63,7 @@ pub async fn list_exchange_rates_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// The current rate for every pair (CUR-11), store resolved from a session
 /// token. ADR #7.
 ///
@@ -79,6 +81,7 @@ pub async fn list_latest_exchange_rates_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Create an exchange rate in the store resolved from a session token. ADR #7.
 pub async fn create_exchange_rate_scoped(
     session_token: String,
@@ -92,6 +95,7 @@ pub async fn create_exchange_rate_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Delete an exchange rate in the store resolved from a session token. ADR #7.
 pub async fn delete_exchange_rate_scoped(
     session_token: String,
@@ -105,6 +109,7 @@ pub async fn delete_exchange_rate_scoped(
 }
 
 #[command]
+#[specta::specta]
 /// Return the latest exchange rate for a pair effective on/before
 /// `effective_date` in the session store (CUR-04).
 ///

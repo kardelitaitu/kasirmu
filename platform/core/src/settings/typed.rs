@@ -429,7 +429,13 @@ impl Settings {
     /// Get the registered sync terminal identifier (ADR sync-auth-hardening
     /// P3). `None` when the terminal has not been paired yet.
     pub fn get_sync_terminal_id(conn: &Connection) -> Result<Option<String>, PlatformError> {
-        Ok(Self::get(conn, keys::SYNC_TERMINAL_ID)?.filter(|s| !s.is_empty()))
+        // Trim before the missing check (stored-config parity with the
+        // pg_sync target fields): a whitespace-only row is "not
+        // paired", not a blank terminal identity to stamp origins and
+        // mint credentials with; a padded id means the id it names.
+        Ok(Self::get(conn, keys::SYNC_TERMINAL_ID)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()))
     }
 
     /// Set the registered sync terminal identifier (ADR sync-auth-hardening P3).
@@ -798,8 +804,9 @@ impl Settings {
     /// get an error where its secret used to be, bricking the local API. So the
     /// discriminator is stated **positively** here instead: a value that fails
     /// to decrypt and is exactly the legacy shape is pre-encryption plaintext
-    /// and is returned unchanged. A real ciphertext is 92 bytes → 124 base64url
-    /// chars, so the two shapes cannot collide.
+    /// and is returned unchanged. A real v2 ciphertext is a 28-char
+    /// `kasirmu.v2.<key-id>.` header plus 124 base64url chars, so the two
+    /// shapes cannot collide.
     pub fn get_local_api_secret(conn: &Connection) -> Result<Option<String>, PlatformError> {
         let raw = Self::get(conn, keys::LOCAL_API_SECRET)?;
         raw.filter(|s| !s.trim().is_empty())
@@ -821,7 +828,7 @@ impl Settings {
     /// Returns `true` when a row was migrated.
     ///
     /// Idempotent, and safe to call on every boot: a row that is already
-    /// ciphertext is left untouched (a 124-char base64url envelope can never
+    /// ciphertext is left untouched (a v2 envelope can never
     /// match the 64-char legacy shape, so the test cannot misfire), a missing
     /// row is a no-op, and a row that is neither shape is left for
     /// [`Self::get_local_api_secret`] to refuse. Without this, C14(a) would only
@@ -844,30 +851,18 @@ impl Settings {
 
 // ── Fail-closed decrypt ──────────────────────────────────────────────
 
-/// A local restatement of the PRIVATE `kasirmu_crypto::looks_like_ciphertext`,
-/// which this crate cannot call: there is no public shape discriminator, so
-/// the same predicate is copied here — and it must stay copied, because the
-/// fallback below turns on it. A value has ciphertext shape when it decodes
-/// as base64 to at least a 12-byte nonce plus a 16-byte GCM tag.
-///
-/// # Round 34: the dialect the ENCODER emits, not the union a reader tolerates
-///
-/// This restatement accepted the STANDARD `+/=` alphabet too, so it called a
-/// value `kasirmu_crypto::base64_encode` (base64url, no padding) could never
-/// have written "ciphertext-shaped" — and [`decrypt_or_fail_closed`] then
-/// refused to return a pre-encryption credential in that dialect as
-/// *corrupt or written by another install*, when the operator had simply
-/// typed a token containing `+`, `/` or `=`. The gate now names the one
-/// alphabet the writer emits: URL-safe characters, no padding. Corrupted
-/// ciphertext this repo wrote is still URL-safe, so it still reads as
-/// tampered and still fails closed.
+/// The crypto crate's public shape discriminator (G5.1), delegated to
+/// rather than restated: this file used to carry a private copy of the
+/// predicate because none was public, and a copy is exactly what drifts
+/// when the envelope changes — under envelope v2 the copy would have
+/// called a `kasirmu.v2.…` value "not ciphertext" and
+/// [`decrypt_or_fail_closed`] would have handed a tampered or
+/// unknown-version envelope back as a credential. The delegated gate
+/// covers v1 shape, v2 envelopes, and unknown/malformed envelope
+/// versions (fail closed), while a STANDARD-alphabet legacy credential
+/// (`+`, `/`, `=`) still reads as never-encrypted (round 34).
 fn has_ciphertext_shape(value: &str) -> bool {
-    // 12-byte nonce + 16-byte tag = 28 bytes = 38 base64url characters at
-    // minimum (ceil(28 * 8 / 6)), so the length floor is unchanged.
-    value.len() >= 38
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    kasirmu_crypto::has_ciphertext_shape(value)
 }
 
 /// Read one stored credential: decrypt it, pass legacy plaintext through, and

@@ -31,12 +31,15 @@ Extraction rules (mirrors the ADR #7 command layout):
   under the production `ui/src` trees (api, hooks, frontend, components,
   contexts, features, utils). `__tests__/` is excluded — the dev-mock
   there registers its own superset and would mask real gaps (F-008).
-- Shell side: the single `generate_handler![...]` block under
-  `apps/<shell>-tauri/src/`, resolved by CONTENT (the entry point `lib.rs`,
-  else the sibling file a split moved it into -- measured 2026-12-10, when
-  the shell split moved it into `app_builder.rs` and this gate read an empty
-  registry from lib.rs); entries are `commands::mod::fn` paths or bare `fn`
-  names; the last path segment is the command name.
+- Shell side: every `generate_handler![...]` / `collect_commands![...]`
+  block under `apps/<shell>-tauri/src/`, resolved by CONTENT (the entry
+  point `lib.rs` plus sibling files holding a registry list -- measured
+  2026-12-10, when the shell split moved it into `app_builder.rs` and this
+  gate read an empty registry from lib.rs; Specta foundation 2026-12-25
+  added `collect_commands!` in `ipc_specta.rs`, unioned so pilot commands
+  can later leave `generate_handler!` without reading as deregistered);
+  entries are `commands::mod::fn` paths or bare `fn` names; the last path
+  segment is the command name.
 - Dev-mock side: every `.ts`/`.tsx` file under `ui/src/dev-mock/`, read
   recursively, because that surface is a tree now and not a file -- the
   gate walks the whole tree as of cb0175ce26, and read only the router
@@ -130,6 +133,27 @@ UI_INVOKE_RE = re.compile(
     r"(?:loggedInvoke|invoke)(?:<[^()]*>)?\(\s*['\"]([a-z0-9_]+)['\"]"
 )
 
+# Specta-generated bindings (pilot 2026-12-25): call sites read
+# `commands.listCurrenciesScoped(sessionToken)` with no command-string
+# literal anywhere -- the pilot deleted the loggedInvoke('...') literals
+# from ui/src/api/currency.ts (11 -> 1) and this gate's scoped-orphan leg
+# promptly flagged all 8 scoped pilot commands as caller-less. A
+# `commands.<camelCase>(` call in a file importing the generated bindings
+# IS a client invocation (per-shell aliases desktopCommands/tabletCommands
+# count too: products.ts imports both shells' bindings for the warehouse
+# pair, Specta H2); the accessor is the command name camelCased by
+# the generator, so snake_case it back. The generated files themselves
+# are excluded by the caller (their object literal defines accessors, it
+# does not call them -- counting a definition as a caller would make the
+# orphan leg unable to fail for any generated command).
+UI_GENERATED_CALL_RE = re.compile(
+    r"\b(?:commands|desktopCommands|tabletCommands)\.([a-z][A-Za-z0-9]*)\s*\("
+)
+
+
+def _camel_to_snake(name: str) -> str:
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
 ENTRY_RE = re.compile(r"^(?:[a-z0-9_]+(?:::[a-z0-9_]+)+|[a-z0-9_]+)$")
 COMMAND_FN_RE = re.compile(
     # Both spellings of the attribute. `#[command]` is the short form of the same token, used
@@ -170,6 +194,9 @@ def extract_ui_commands(root=None) -> dict[str, list[str]]:
                 continue
             for match in UI_INVOKE_RE.finditer(text):
                 found.setdefault(match.group(1), []).append(rel)
+            if "generated/" in text and "generated" not in path.parts:
+                for match in UI_GENERATED_CALL_RE.finditer(text):
+                    found.setdefault(_camel_to_snake(match.group(1)), []).append(rel)
     return found
 
 
@@ -415,8 +442,9 @@ def wrapper_reach(files: list[tuple[str, str]], cmd: str) -> dict[str, list[str]
 
     Three buckets, because "the UI invokes it" has been read as one claim where the tree
     holds three. `runtime` is a screen, hook, context or component -- code that runs in a
-    shipped build. `client` is `ui/src/api/client`, a programmatic facade that is a public
-    surface of its own and is legitimately callable from outside the app. `api` is a wrapper
+    shipped build. `client` was `ui/src/api/client`, a programmatic facade retired
+    2026-12-25 by owner ruling; the bucket is retained so any reintroduced facade is
+    classified here rather than as runtime. `api` is a wrapper
     file other than the one that defines it. A command whose only references are in
     `__tests__` and `ui/src/dev-mock` lands in none of them, which is what "the UI invokes
     it" was hiding: contract suites named
@@ -480,40 +508,49 @@ def ui_runtime_files(root=None) -> list[tuple[str, str]]:
 
 
 def handlers_in(text: str) -> list[str]:
-    """The command names in one generate_handler![...] block ([] when absent)."""
-    start = text.find("generate_handler![")
-    if start < 0:
-        return []
-    end = text.find("]", start)
-    block = text[start + len("generate_handler![") : end]
-    # Strip comments line-wise BEFORE splitting on commas: `$` without
-    # re.M never matches mid-string, so a per-chunk `//.*$` would leave
-    # comment prefixes attached and silently drop entries that follow a
-    # comment line (set_setting et al.).
-    code_lines = [line.split("//", 1)[0] for line in block.splitlines()]
+    """The command names in every registry macro block ([] when absent).
+
+    Both shapes count, unioned: `generate_handler![...]` (legacy dispatch)
+    and `collect_commands![...]` (Specta builder dispatch, ipc_specta.rs).
+    """
     names: list[str] = []
-    for raw_entry in ",".join(code_lines).split(","):
-        entry = raw_entry.strip()
-        if ENTRY_RE.match(entry):
-            names.append(entry.split("::")[-1])
+    for marker in ("generate_handler![", "collect_commands!["):
+        pos = 0
+        while True:
+            start = text.find(marker, pos)
+            if start < 0:
+                break
+            end = text.find("]", start)
+            if end < 0:
+                break
+            block = text[start + len(marker) : end]
+            # Strip comments line-wise BEFORE splitting on commas: `$` without
+            # re.M never matches mid-string, so a per-chunk `//.*$` would leave
+            # comment prefixes attached and silently drop entries that follow a
+            # comment line (set_setting et al.).
+            code_lines = [line.split("//", 1)[0] for line in block.splitlines()]
+            for raw_entry in ",".join(code_lines).split(","):
+                entry = raw_entry.strip()
+                if ENTRY_RE.match(entry):
+                    names.append(entry.split("::")[-1])
+            pos = end + 1
     return sorted(set(names))
 
 
 def registry_source(lib_path: Path) -> str:
-    """The text of whichever file under the shell's src/ holds the registry.
+    """The concatenated text of every file under the shell's src/ holding a
+    registry list.
 
     The registry has lived in the shell's lib.rs since the crate was created, but the
     shell split of 2026-12-10 moved `generate_handler![...]` into
-    `apps/<shell>-tauri/src/app_builder.rs` while lib.rs kept only the module doc -- at
-    which point this gate read an EMPTY registry from lib.rs and refused with "no
-    generate_handler![] in .../lib.rs" about a tree that has one. The entry point is
-    therefore resolved by CONTENT: its own text when it yields a non-empty block, else
-    any non-test `.rs` beside it in the same `src/` that does. A prose mention is not a
+    `app_builder.rs`, and the Specta pilot (2026-12-25) added
+    `collect_commands![...]` in `ipc_specta.rs`. Resolved by CONTENT: the
+    entry point plus each non-test sibling that parses to at least one
+    name, concatenated so both shapes union. A prose mention is not a
     holder -- the text must parse to at least one entry.
     """
     text = lib_path.read_text(encoding="utf-8")
-    if handlers_in(text):
-        return text
+    parts = [text] if handlers_in(text) else []
     for candidate in sorted(lib_path.parent.glob("*.rs")):
         if candidate == lib_path or candidate.name.endswith("_tests.rs"):
             continue
@@ -522,8 +559,8 @@ def registry_source(lib_path: Path) -> str:
         except (OSError, UnicodeDecodeError):
             continue
         if handlers_in(other):
-            return other
-    return text
+            parts.append(other)
+    return "\n".join(parts) if parts else text
 
 
 def extract_handlers(lib_path: Path) -> list[str]:
@@ -2939,6 +2976,54 @@ def self_test() -> int:
         split_names = extract_handlers(src / "lib.rs")
         case("case 5b the registry is found in a sibling file",
              {"alpha", "beta"} <= set(split_names))
+
+        # 5c: the Specta registry shape. collect_commands! in a sibling
+        # (ipc_specta.rs) unions with generate_handler! in app_builder.rs,
+        # so a pilot command can leave the legacy list without this gate
+        # reading it as deregistered; a commented-out entry stays out.
+        (src / "ipc_specta.rs").write_text(
+            "tauri_specta::collect_commands![\n"
+            "    commands::sales::beta,\n"
+            "    commands::sales::gamma,\n"
+            "    // commands::sales::delta,\n"
+            "]\n", encoding="utf-8")
+        union_names = extract_handlers(src / "lib.rs")
+        case("case 5c collect_commands! unions with generate_handler!",
+             {"alpha", "beta", "gamma"} <= set(union_names))
+        case("case 5c a commented-out collect entry is not registered",
+             "delta" not in union_names)
+
+    # 5d: generated-binding call sites are client invocations. The pilot
+    # replaced loggedInvoke('list_currencies_scoped') with
+    # commands.listCurrenciesScoped(...); without this leg every scoped
+    # pilot command reads as a caller-less orphan. The generated file's
+    # own definitions must NOT count, or the leg could never fail.
+    with tempfile.TemporaryDirectory() as tmp:
+        api = Path(tmp) / "ui" / "src" / "api"
+        (api / "generated").mkdir(parents=True)
+        (api / "currency.ts").write_text(
+            "import { commands } from './generated/tablet';\n"
+            "import { commands as desktopCommands } from './generated/desktop';\n"
+            "export const f = (t: string) => commands.listCurrenciesScoped(t);\n"
+            "export const g = (t: string) => desktopCommands.currencyInfoScoped(t);\n",
+            encoding="utf-8")
+        (api / "generated" / "tablet.ts").write_text(
+            "export const commands = {\n"
+            "  listCurrenciesScoped: (t: string) => __TAURI_INVOKE(\"x\"),\n"
+            "  orphanScoped: (t: string) => __TAURI_INVOKE(\"y\"),\n"
+            "};\n", encoding="utf-8")
+        (api / "plain.ts").write_text(
+            "export const g = () => commands.notGeneratedScoped();\n",
+            encoding="utf-8")
+        ui_found = extract_ui_commands(root=tmp)
+        case("case 5d a generated commands.* call is a client invocation",
+             "list_currencies_scoped" in ui_found)
+        case("case 5d a generated definition alone is not a caller",
+             "orphan_scoped" not in ui_found)
+        case("case 5d commands.* without a generated import is not counted",
+             "not_generated_scoped" not in ui_found)
+        case("case 5d a desktopCommands.* alias call is a client invocation",
+             "currency_info_scoped" in ui_found)
 
     # Location independence, both directions: the pass is found wherever it sits under the
     # tree, and a commented-out pass is NOT found.

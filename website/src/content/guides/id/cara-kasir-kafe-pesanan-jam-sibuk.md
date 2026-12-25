@@ -70,4 +70,6 @@ Melalui arsitektur lokal sistem [aplikasi kasir kafe](/id/cafe/) kasir.mu, kedai
 
 Dengan alur kerja pesanan yang jelas, pemisahan tagihan yang rapi, dan teknologi kasir yang tidak bergantung pada koneksi internet, kafe Anda dapat melewati jam sibuk terpadat sekalipun dengan tenang, cepat, dan profesional.
 
+Pelanggan tetap adalah pertumbuhan termurah bagi kafe; panduan [program poin member](/id/panduan/cara-membuat-program-poin-member/) menghitung tarif poin dari margin sebelum member pertama mendaftar.
+
 > last audited 08-12-26 by docs-auditor

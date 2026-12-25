@@ -138,6 +138,12 @@ fn classify_terminal_errors() {
         PaymentError::Unsupported("not ready".into()).classify(),
         ErrorClass::Terminal
     );
+    // Retrying an invalid amount can never succeed, and a fallback chain
+    // must not repeat the refusal on the next processor.
+    assert_eq!(
+        PaymentError::InvalidAmount("zero charge".into()).classify(),
+        ErrorClass::Terminal
+    );
 }
 
 #[test]

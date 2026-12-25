@@ -11,31 +11,64 @@
     module.exports = factory(); // Node/vitest
   } else {
     var utils = factory();      // browser
-    root.AdminUtils = utils;
+    (/** @type {any} */ (root)).AdminUtils = utils;
     // Also set individual globals so admin.js (which calls bare function
     // names like el(), escapeHtml()) works without changes.
-    Object.keys(utils).forEach(function (k) { root[k] = utils[k]; });
+    Object.keys(utils).forEach(function (k) { (/** @type {Record<string, any>} */ (root))[k] = (/** @type {Record<string, any>} */ (utils))[k]; });
   }
 }(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
+  /**
+   * Shared shapes for the chart/DOM helpers. Server payload rows stay
+   * Record<string, any> — the wire format is validated/coerced at the
+   * normalizeStats boundary, not per-field here.
+   * @typedef {Record<string, any>} ChartRow
+   * @typedef {Object} ChartOpts
+   * @property {boolean} [wide]
+   * @property {boolean} [phone]
+   * @property {boolean} [area]
+   * @property {string} [sourceKey]
+   * @property {string} [valueKey]
+   * @property {string} [color]
+   * @property {function(number): string} [fmt]
+   * @property {StackSegment[]} [stack]
+   * @typedef {Object} StackSegment
+   * @property {string} key
+   * @property {string} [color]
+   * @property {string} [label]
+   * @typedef {Object} TipSeries
+   * @property {string} key
+   * @property {string} label
+   */
+
   // Create a DOM element safely (never innerHTML with API data).
+  /**
+   * @template {keyof HTMLElementTagNameMap} K
+   * @param {K} tag
+   * @param {string|null} [cls]
+   * @param {unknown} [text]
+   * @returns {HTMLElementTagNameMap[K]}
+   */
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
+    if (text !== undefined) e.textContent = /** @type {string} */ (text);
     return e;
   }
 
   // Escape HTML entities for any API-sourced string interpolated into
   // innerHTML (defense-in-depth — donut legend labels, chart text).
+  /** @param {unknown} s @returns {string} */
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, function (ch) {
-      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch];
+      return (/** @type {Record<string, string>} */ ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }))[ch];
     });
   }
 
+  /** @param {number} val @returns {string} */
   function fmtIdr(val) { return 'Rp ' + Math.round(val).toLocaleString('id-ID'); }
+  /** @param {number} val @returns {string} */
   function fmtUsd(val) { return '$' + Number(val).toFixed(2); }
 
   // fmtMonthTick returns the x-axis month tick label for a "YYYY-MM"
@@ -43,6 +76,7 @@
   // empty — the first emitted tick), the label carries a year suffix so
   // a Dec→Jan boundary is unambiguous (e.g. "12" then "01/26"). Pure:
   // no state; the caller tracks the last emitted year.
+  /** @param {unknown} monthStr @param {string} prevYear @returns {{label: string, year: string}} */
   function fmtMonthTick(monthStr, prevYear) {
     if (!monthStr) return { label: '', year: prevYear };
     var mm = String(monthStr).slice(5);
@@ -56,15 +90,18 @@
   // statusLabel maps the server's status enum to a human label (B16).
   // Unknown values fall back to the raw string — never to a missing-key
   // placeholder, so a new server-side status still shows something real.
+  /** @param {unknown} status @returns {string} */
   function statusLabel(status) {
     if (status === undefined || status === null || status === '') return '—';
     var key = 'status.' + status;
-    return STRINGS[key] !== undefined ? STRINGS[key] : status;
+    var strings = /** @type {Record<string, string|undefined>} */ (STRINGS);
+    return strings[key] !== undefined ? /** @type {string} */ (strings[key]) : /** @type {string} */ (status);
   }
 
+  /** @param {unknown} status @returns {HTMLSpanElement} */
   function statusPill(status) {
-    var map = { active: ['pill-ok'], unused: ['pill-muted'], grace_period: ['pill-warn'], expired: ['pill-bad'], revoked: ['pill-bad'], paused: ['pill-warn'], free: ['pill-muted'], plus: ['pill-ok'], pro: ['pill-warn'], premium: ['pill-ok'], enterprise: ['pill-ok'] };
-    var cls = (map[status] || ['pill-muted'])[0];
+    var map = /** @type {Record<string, string[]>} */ ({ active: ['pill-ok'], unused: ['pill-muted'], grace_period: ['pill-warn'], expired: ['pill-bad'], revoked: ['pill-bad'], paused: ['pill-warn'], free: ['pill-muted'], plus: ['pill-ok'], pro: ['pill-warn'], premium: ['pill-ok'], enterprise: ['pill-ok'] });
+    var cls = (map[/** @type {string} */ (status)] || ['pill-muted'])[0];
     return el('span', 'pill ' + cls, statusLabel(status));
   }
 
@@ -77,6 +114,7 @@
     var n = 0;
     return {
       next: function () { n += 1; return n; },
+      /** @param {number} id */
       isCurrent: function (id) { return id === n; },
     };
   }
@@ -84,6 +122,7 @@
   // svgChart renders a multi-series line chart as an SVG string. Pure:
   // takes _id (unused, kept for signature compatibility with call sites
   // that pass a chart id), data + series + opts and returns an SVG string.
+  /** @param {string} _id @param {ChartRow[]|null|undefined} data @param {string[]} series @param {ChartOpts} [opts] @returns {string} */
   function svgChart(_id, data, series, opts) {
     if (!data || !Array.isArray(data) || data.length === 0) {
       return '<div class="chart-empty">No data</div>';
@@ -121,10 +160,10 @@
     var max = Math.max.apply(null, vals);
     var min = 0;
     var rng = max - min || 1;
-    var x = function (i) { return px + (i / (data.length - 1 || 1)) * pw; };
-    var y = function (v) { return py + ph - ((v - min) / rng) * ph; };
+    var x = /** @type {function(number): number} */ (function (i) { return px + (i / (data.length - 1 || 1)) * pw; });
+    var y = /** @type {function(number): number} */ (function (v) { return py + ph - ((v - min) / rng) * ph; });
     // Design-language semantic tokens — the chart re-themes with the page.
-    var colors = { usd: 'var(--primary)', idr: 'var(--success)', count: 'var(--primary)', mrr: 'var(--primary)' };
+    var colors = /** @type {Record<string, string>} */ ({ usd: 'var(--primary)', idr: 'var(--success)', count: 'var(--primary)', mrr: 'var(--primary)' });
     // Horizontal gridlines at each y-label (hairline borders, not fills).
     // non-scaling-stroke keeps the hairline 1 CSS px at any canvas scale.
     var grid = '';
@@ -140,10 +179,10 @@
     series.forEach(function (s) {
       if (sourceKey) {
         // Build segments of consecutive source values.
-        var segments = [];
-        var cur = null;
+        var segments = /** @type {{source: string, pts: string[]}[]} */ ([]);
+        var cur = /** @type {{source: string, pts: string[]}|null} */ (null);
         data.forEach(function (d, i) {
-          var src = String(d[sourceKey] || 'estimate');
+          var src = String(d[/** @type {string} */ (sourceKey)] || 'estimate');
           var val = Number(d[s]) || 0;
           var pt = x(i) + ',' + y(val);
           if (cur && cur.source === src) {
@@ -207,6 +246,7 @@
 
   // svgDonut renders a donut chart + legend. Pure; guards empty/zero data.
   // _id is unused (kept for signature compatibility).
+  /** @param {string} _id @param {ChartRow[]|null|undefined} data @param {string} labelKey @param {string} valueKey @param {string[]} [colors] @returns {{svg: string, legend: string}} */
   function svgDonut(_id, data, labelKey, valueKey, colors) {
     if (!data || !Array.isArray(data) || data.length === 0) {
       return { svg: '<div class="chart-empty">No data</div>', legend: '' };
@@ -268,6 +308,7 @@
 
   // kpiC builds a KPI stat card (label + value + optional sub + icon).
   // Pure DOM helper — unit-testable in jsdom.
+  /** @param {string} label @param {unknown} value @param {unknown} [sub] @param {string} [icon] @param {string} [iconCls] @returns {HTMLDivElement} */
   function kpiC(label, value, sub, icon, iconCls) {
     var s = el('div', 'kpi');
     if (icon) {
@@ -289,8 +330,9 @@
   // coloured fills never competes with the hero. variant:
   // primary|success|warning|danger|info; unknown variants fall back to
   // primary so a typo can never render an unstyled card.
+  /** @param {string} label @param {unknown} value @param {unknown} [sub] @param {string} [variant] @returns {HTMLDivElement} */
   function statC(label, value, sub, variant) {
-    var v = ['primary', 'success', 'warning', 'danger', 'info'].indexOf(variant) !== -1 ? variant : 'primary';
+    var v = ['primary', 'success', 'warning', 'danger', 'info'].indexOf(/** @type {string} */ (variant)) !== -1 ? variant : 'primary';
     var card = el('div', 'stat stat--' + v);
     card.appendChild(el('div', 'stat-label', label));
     card.appendChild(el('div', 'stat-value', value));
@@ -300,6 +342,7 @@
 
   // tableCard builds a card with a header + data table (or an empty state).
   // rows is an array of arrays of cell strings.
+  /** @param {string} heading @param {string[]} headers @param {Array<unknown>} rows @returns {HTMLDivElement} */
   function tableCard(heading, headers, rows) {
     var card = el('div', 'card table-card');
     card.appendChild(el('h2', null, heading));
@@ -338,6 +381,7 @@
   // INVARIANT: the parameter must NEVER be named `t` — it would shadow the
   // i18n t() helper (the B1 bug: the i18n refactor left `t('tenant.details')`
   // calling a tenant object, crashing the whole Tenants tab).
+  /** @param {Record<string, any>} tenant @param {function(any): void} onDetails @returns {HTMLTableRowElement} */
   function tenantRow(tenant, onDetails) {
     var row = el('tr');
     row.appendChild(el('td', null, tenant.email || '—'));
@@ -366,6 +410,7 @@
   // tenantDetailRows builds the [label, value] pairs for the tenant
   // detail modal's key/value grid (extracted from admin.js
   // showTenantDetail so the data mapping is unit-testable).
+  /** @param {Record<string, any>} data @returns {any[][]} */
   function tenantDetailRows(data) {
     var tenant = data.tenant || {}, lic = data.license || {}, sub = data.subscription || {};
     var devices = Array.isArray(data.devices) ? data.devices : []; // B37 class
@@ -384,7 +429,7 @@
       sub.graceUntil ? [t('tenant.graceUntil'), sub.graceUntil] : null,
       [t('th.devices'), devices.length],
     ];
-    return rows.filter(function (r) { return r; });
+    return /** @type {any[][]} */ (rows.filter(function (r) { return r; }));
   }
 
   // revokeConfirmModal builds the confirm-by-email dialog for destructive
@@ -395,6 +440,7 @@
   // wires cancel to its closeModal.
   // opts (Phase 4) reuses the same gate for "delete tenant": title, hint,
   // confirmLabel and an extraWarn paragraph (cascade consequences).
+  /** @param {string} email @param {function(): void} onConfirm @param {{title?: string, hint?: string, confirmLabel?: string, extraWarn?: string}} [opts] @returns {{box: HTMLDivElement, cancelBtn: HTMLButtonElement}} */
   function revokeConfirmModal(email, onConfirm, opts) {
     opts = opts || {};
     var box = el('div', 'modal');
@@ -446,6 +492,7 @@
   // (NaN-height) churn bars. Empty data gets the chart-empty state
   // instead of Math.max()=-Infinity / 420/0=Infinity geometry, and a
   // missing month degrades to '' instead of throwing.
+  /** @param {string} _id @param {ChartRow[]|null|undefined} data @param {ChartOpts} [opts] @returns {string} */
   function svgBarChart(_id, data, opts) {
     if (!data || !Array.isArray(data) || data.length === 0) {
       return '<div class="chart-empty">No data</div>';
@@ -501,6 +548,7 @@
   // opts.stack: [{ key, color, label }] — segment order (bottom → top).
   // opts.fmt:   value formatter for the total label (optional).
   // opts.wide/opts.phone: same canvas sizing as svgBarChart.
+  /** @param {string} _id @param {ChartRow[]|null|undefined} data @param {ChartOpts} [opts] @returns {string} */
   function svgStackedBars(_id, data, opts) {
     if (!data || !Array.isArray(data) || data.length === 0) {
       return '<div class="chart-empty">No data</div>';
@@ -560,19 +608,21 @@
   // unit-testable; bindChartTooltip wires them to a live SVG element.
 
   // chartMonthLabel formats a "YYYY-MM" bucket for tooltip display.
+  /** @param {unknown} monthStr @returns {string} */
   function chartMonthLabel(monthStr) {
     if (!monthStr) return '';
     var d = new Date(String(monthStr) + '-01T00:00:00Z');
-    return isNaN(d.getTime()) ? monthStr : d.toLocaleDateString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+    return isNaN(d.getTime()) ? /** @type {string} */ (monthStr) : d.toLocaleDateString('en', { month: 'short', year: 'numeric', timeZone: 'UTC' });
   }
 
   // chartTipText builds the tooltip text for one data row. series is
   // [{ key, label }]; fmt optionally formats each numeric value.
   // Pure — no DOM.
+  /** @param {ChartRow|null|undefined} row @param {TipSeries[]} series @param {function(number): string} [fmt] @returns {string} */
   function chartTipText(row, series, fmt) {
     if (!row || typeof row !== 'object' || !series || !series.length) return '';
     var month = chartMonthLabel(row.month);
-    var parts = [];
+    var parts = /** @type {string[]} */ ([]);
     series.forEach(function (s) {
       var v = Number(row[s.key]);
       if (!Number.isFinite(v)) return;
@@ -583,6 +633,7 @@
 
   // nearestChartIndex maps a hover x-ratio (0..1, cursor position within
   // the SVG's rendered width) to the nearest data index.
+  /** @param {number} ratio @param {number} count @returns {number} */
   function nearestChartIndex(ratio, count) {
     if (!(count > 1)) return 0;
     var r = Math.max(0, Math.min(1, ratio));
@@ -594,14 +645,15 @@
   // what each tooltip shows. Renders one absolutely-positioned tip inside
   // the chart card (which must be position:relative — see .chart-card).
   // kind: 'bar' (default, svgBarChart / svgStackedBars) or 'line' (svgChart).
+  /** @param {Element|null} svgEl @param {ChartRow[]} rows @param {TipSeries[]} series @param {function(number): string} [fmt] @param {string} [kind] @returns {void} */
   function bindChartTooltip(svgEl, rows, series, fmt, kind) {
     if (!svgEl || !rows || !rows.length || !series || !series.length) return;
     // Selector kept in a variable so the i18n audit regex (which scans for
     // t('...') substrings) does not misread closest('.chart-card') as a
     // translation key lookup.
     var cardSel = '.chart-card';
-    var card = svgEl.closest ? svgEl.closest(cardSel) : svgEl.parentNode;
-    if (!card) card = svgEl.parentNode;
+    var card = /** @type {HTMLElement} */ (svgEl.closest ? svgEl.closest(cardSel) : svgEl.parentNode);
+    if (!card) card = /** @type {HTMLElement} */ (svgEl.parentNode);
     var tip = el('div', 'chart-tip');
     tip.setAttribute('role', 'tooltip');
     tip.style.display = 'none';
@@ -618,8 +670,9 @@
     // ratio conversion still works as a fallback (the old behaviour).
     kind = kind || 'bar';
 
+    /** @param {MouseEvent} ev */
     function place(ev) {
-      var rect = svgEl.getBoundingClientRect();
+      var rect = (/** @type {Element} */ (svgEl)).getBoundingClientRect();
       if (!rect || rect.width === 0) return;
       var cssX = ev.clientX - rect.left; // CSS px from left edge
       var n = rows.length;
@@ -662,8 +715,8 @@
       tip.style.top = Math.max(0, ev.clientY - rect.top - tip.offsetHeight - 12) + 'px';
     }
     function hide() { tip.style.display = 'none'; }
-    svgEl.addEventListener('mousemove', place);
-    svgEl.addEventListener('mouseleave', hide);
+    (/** @type {HTMLElement} */ (svgEl)).addEventListener('mousemove', place);
+    (/** @type {HTMLElement} */ (svgEl)).addEventListener('mouseleave', hide);
   }
 
   // timeoutSignal builds an AbortSignal for a request, degrading to NO
@@ -671,8 +724,9 @@
   // Chrome/WebView 103+/Safari 16+; calling it unguarded threw TypeError
   // on older browsers and broke EVERY api() call — a regression
   // introduced by the B10/B12 timeout fixes). Un-timed beats broken.
+  /** @param {number|undefined} timeoutMs @param {number} fallbackMs @returns {AbortSignal|undefined} */
   function timeoutSignal(timeoutMs, fallbackMs) {
-    var ms = timeoutMs > 0 ? timeoutMs : fallbackMs;
+    var ms = timeoutMs && timeoutMs > 0 ? timeoutMs : fallbackMs;
     if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
       return AbortSignal.timeout(ms);
     }
@@ -686,6 +740,7 @@
   // for the browser's full connect timeout. The request now carries an
   // AbortSignal.timeout and any failure degrades to {live:false}, so the
   // caller falls back to the last-known/default rate immediately.
+  /** @param {function(string, {signal?: AbortSignal|null}=): Promise<any>} [fetchImpl] @param {number} [timeoutMs] @returns {Promise<{rate: number|null, updatedAt: string, live: boolean}>} */
   async function fetchFxRate(fetchImpl, timeoutMs) {
     var f = fetchImpl || fetch;
     try {
@@ -709,6 +764,7 @@
   // rather than render garbage; a zone-less string falls back to the
   // legacy raw "HH:MM UTC" (Date would parse it as browser-local and a
   // +7 shift would then double-apply).
+  /** @param {unknown} iso @returns {string} */
   function fxTimeLabel(iso) {
     if (!iso || typeof iso !== 'string') return '';
     var utcAnchored = /Z$/i.test(iso) || /[+-]\d{2}:?\d{2}$/.test(iso);
@@ -728,6 +784,7 @@
   // stripAnsi removes ANSI terminal escape sequences (colors, cursor
   // moves, OSC titles) that container logs carry, so the log panel shows
   // clean text.
+  /** @param {unknown} s @returns {string} */
   function stripAnsi(s) {
     return String(s == null ? '' : s)
       .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
@@ -738,6 +795,7 @@
   // logTsWib formats a log timestamp as HH:MM:SS in WIB (UTC+7) — the
   // same operating-timezone convention as the FX chip. Returns '' for
   // unparseable input; the row then simply omits the stamp.
+  /** @param {unknown} iso @returns {string} */
   function logTsWib(iso) {
     if (!iso || typeof iso !== 'string') return '';
     var d = new Date(iso);
@@ -752,6 +810,7 @@
   // logView renders the platform log lines (Northflank via the worker
   // proxy) as a terminal-style panel. Rows are built with el() →
   // textContent, so hostile log content can never inject markup.
+  /** @param {Array<Record<string, any>>|null|undefined} lines @returns {HTMLDivElement} */
   function logView(lines) {
     var wrap = el('div', 'log-view');
     if (!Array.isArray(lines) || lines.length === 0) {
@@ -774,6 +833,7 @@
   // first) as compact rows: deploy message with the git sha highlighted,
   // author, trigger chip and a WIB timestamp. Built with el() →
   // textContent; API data never touches innerHTML.
+  /** @param {Array<Record<string, any>>|null|undefined} deploys @returns {HTMLDivElement} */
   function cfDeployRows(deploys) {
     var wrap = el('div', 'deploy-list');
     if (!Array.isArray(deploys) || deploys.length === 0) {
@@ -807,6 +867,7 @@
   // relTime renders a coarse relative timestamp ("just now", "4m ago",
   // "3h ago", "2d ago"). nowMs is injectable so tests are deterministic.
   // Returns '' for junk input.
+  /** @param {unknown} iso @param {number} [nowMs] @returns {string} */
   function relTime(iso, nowMs) {
     if (!iso || typeof iso !== 'string') return '';
     var d = new Date(iso);
@@ -824,6 +885,7 @@
   // (caller sets innerHTML). buckets: [{t: ISO, req, err}] ascending.
   // Errors overlay as a red line scaled to their own max (error counts
   // are orders of magnitude smaller than requests).
+  /** @param {Array<Record<string, any>>} buckets @param {ChartOpts} [opts] @returns {string} */
   function sparkline(buckets, opts) {
     if (!Array.isArray(buckets) || buckets.length < 2) {
       return '<div class="chart-empty">' + escapeHtml(t('health.trafficEmpty')) + '</div>';
@@ -842,13 +904,13 @@
     if (maxR <= 0) {
       return '<div class="chart-empty">' + escapeHtml(t('health.trafficEmpty')) + '</div>';
     }
-    var x = function (i) { return pad + (i * plotW) / (buckets.length - 1); };
-    var yR = function (v) { return baseline - (v / maxR) * plotH; };
+    var x = /** @type {function(number): number} */ (function (i) { return pad + (i * plotW) / (buckets.length - 1); });
+    var yR = /** @type {function(number): number} */ (function (v) { return baseline - (v / maxR) * plotH; });
     // Gridlines at 0/25/50/75/100% of peak. The svg is rendered at a CSS
     // height of 150px with a 150-unit viewBox, so viewBox y maps 1:1 to
     // pixels and the HTML label column can align with top:18/43/68/93/118.
     var grid = '', yLabels = '';
-    var fmt = function (v) { v = Math.round(v); return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); };
+    var fmt = /** @type {function(number): string} */ (function (v) { v = Math.round(v); return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : String(v); });
     for (var gi = 0; gi <= 4; gi++) {
       var gy = top + (plotH / 4) * gi;
       grid += '<line x1="' + pad + '" y1="' + gy + '" x2="' + (w - pad) + '" y2="' + gy + '" stroke="var(--border)" stroke-width="1"' + (gi === 4 ? '' : ' stroke-dasharray="4 4"') + ' vector-effect="non-scaling-stroke"/>';
@@ -859,7 +921,7 @@
     var area = 'M ' + x(0) + ',' + baseline + ' L ' + pts + ' L ' + x(buckets.length - 1) + ',' + baseline + ' Z';
     var errs = '';
     if (maxE > 0) {
-      var yE = function (v) { return baseline - (v / maxE) * plotH; };
+      var yE = /** @type {function(number): number} */ (function (v) { return baseline - (v / maxE) * plotH; });
       var ePts = buckets.map(function (b, i) { return x(i) + ',' + yE(Number(b.err) || 0).toFixed(1); }).join(' ');
       errs = '<polyline points="' + ePts + '" fill="none" stroke="var(--danger)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>';
     }
@@ -881,12 +943,14 @@
   // nfStatusCard renders the Northflank service status (deployment,
   // build, running git sha, branch, region, instances) as a compact
   // key-value card. Built with el() → textContent.
+  /** @param {Record<string, any>|null|undefined} s @returns {HTMLDivElement} */
   function nfStatusCard(s) {
     var wrap = el('div', 'svc-grid');
     if (!s || typeof s !== 'object') {
       wrap.appendChild(el('p', 'empty', t('health.serviceEmpty')));
       return wrap;
     }
+    /** @param {string} label @param {unknown} valueText @param {string} [valueCls] */
     function kv(label, valueText, valueCls) {
       wrap.appendChild(el('span', 'muted', label));
       var v = el('span', valueCls || null, valueText);
@@ -916,6 +980,7 @@
 
   // uptimeRows renders the public-surface uptime checks: name, up dot,
   // latency in ms, and the failure reason when down. el() → textContent.
+  /** @param {Array<Record<string, any>>|null|undefined} checks @returns {HTMLDivElement} */
   function uptimeRows(checks) {
     var wrap = el('div', 'up-list');
     if (!Array.isArray(checks) || checks.length === 0) {
@@ -933,7 +998,7 @@
         row.appendChild(el('span', 'up-ms', (Number(c.ms) || 0) + ' ms'));
       } else {
         var err = el('span', 'up-err', String((c && c.error) || t('health.uptimeFailed')));
-        err.title = err.textContent;
+        err.title = /** @type {string} */ (err.textContent);
         row.appendChild(err);
       }
       wrap.appendChild(row);
@@ -945,18 +1010,21 @@
   // redirect URL. B13 fix: login.js concatenated body.code unguarded — a
   // 200 response without a code sent the browser to /?code=undefined, the
   // worker's consume failed, and it bounced back to login: a silent loop.
+  /** @param {unknown} body @returns {string} */
   function exchangeUrlFrom(body) {
-    if (!body || typeof body.code !== 'string' || body.code === '') {
+    var b = /** @type {{code?: unknown}|null|undefined} */ (body);
+    if (!b || typeof b.code !== 'string' || b.code === '') {
       var err = new Error('exchange-issue returned no code');
-      err.exchangeFailed = true;
+      (/** @type {any} */ (err)).exchangeFailed = true;
       throw err;
     }
-    return '/?code=' + encodeURIComponent(body.code);
+    return '/?code=' + encodeURIComponent(/** @type {string} */ (b.code));
   }
 
   // isLockoutActive reports whether a button currently carries a running
   // startLockoutCountdown timer. B14: login.js setAuthMode must not
   // overwrite the countdown label mid-lockout.
+  /** @param {(HTMLElement & {_ozLockoutTimer?: unknown})|null|undefined} btn @returns {boolean} */
   function isLockoutActive(btn) {
     return !!(btn && btn._ozLockoutTimer);
   }
@@ -986,13 +1054,14 @@
   }
 
   // busyWrap — single-flight async guard for action buttons (B19).
+  /** @param {HTMLButtonElement|null|undefined} btn @param {function(): unknown} fn @returns {function(): unknown} */
   function busyWrap(btn, fn) {
     var busy = false;
     return function () {
       if (busy) return Promise.resolve();
       busy = true;
       if (btn) btn.disabled = true;
-      var result;
+      var result = /** @type {any} */ (undefined);
       try {
         result = fn();
       } catch (e) {
@@ -1005,7 +1074,7 @@
         if (btn) btn.disabled = false;
         return result;
       }
-      return result.then(
+      return (/** @type {Promise<unknown>} */ (result)).then(
         function (v) { busy = false; if (btn) btn.disabled = false; return v; },
         function (e) { busy = false; if (btn) btn.disabled = false; return Promise.reject(e); }
       );
@@ -1020,6 +1089,7 @@
   // renderHealth pending forever: skeleton, no retry UI, no console error.
   // Every admin fetch now carries AbortSignal.timeout; a timeout surfaces
   // as a rejection the existing catch paths already render as errors.
+  /** @param {function(string, {signal?: AbortSignal|null}=): Promise<any>|undefined} fetchImpl @param {string} url @param {RequestInit} [opts] @param {number} [timeoutMs] @returns {Promise<Response>} */
   async function fetchWithTimeout(fetchImpl, url, opts, timeoutMs) {
     var f = fetchImpl || fetch;
     var o = opts || {};
@@ -1037,6 +1107,7 @@
   // such open leaked one listener that kept reacting to later ESCs
   // (clearing whatever modal was open then, and double-firing). One
   // idempotent close() now serves all three paths and always detaches.
+  /** @param {HTMLElement} modalRoot @param {HTMLElement} box @returns {function(): void} */
   function mountModal(modalRoot, box) {
     var m = el('div', 'modal-back');
     m.appendChild(box);
@@ -1060,20 +1131,22 @@
       document.removeEventListener('keydown', trapHandler); // B28: same lifecycle as esc — no leak
       // The opener may have been removed meanwhile (renderTenants
       // re-renders the table) — only restore into a live element.
-      if (prevFocus && prevFocus.focus && document.contains(prevFocus)) {
-        prevFocus.focus();
+      if (prevFocus && (/** @type {HTMLElement} */ (prevFocus)).focus && document.contains(prevFocus)) {
+        (/** @type {HTMLElement} */ (prevFocus)).focus();
       }
     }
+    /** @param {KeyboardEvent} e */
     function escHandler(e) { if (e.key === 'Escape') close(); }
     // B28 (WCAG 2.1.2): while the dialog is open, Tab must cycle inside
     // it — the old code let the keyboard walk out into the background
     // page behind the backdrop. Focusables are queried at event time so
     // content that arrives later (tenant detail after its fetch) is
     // included without re-wiring.
+    /** @param {KeyboardEvent} e */
     function trapHandler(e) {
       if (e.key !== 'Tab') return;
-      var f = box.querySelectorAll(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      var f = /** @type {NodeListOf<HTMLElement>} */ (box.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'));
       if (!f.length) return; // nothing to cycle through yet
       var firstEl = f[0], lastEl = f[f.length - 1];
       var active = document.activeElement;
@@ -1089,8 +1162,8 @@
     document.addEventListener('keydown', escHandler);
     document.addEventListener('keydown', trapHandler);
     modalRoot.appendChild(m);
-    var first = box.querySelector(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    var first = /** @type {HTMLElement|null} */ (box.querySelector(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'));
     (first || box).focus();
     return close;
   }
@@ -1100,6 +1173,7 @@
   // admin.js appended a bare div — screen readers never announced it, so
   // "Renewed ✓" / "Revoke failed" happened invisibly to AT users.
   // role=alert on the appended node makes assistive tech announce it.
+  /** @param {HTMLElement} container @param {string} msg @param {number} [ttlMs] @returns {HTMLDivElement} */
   function flashMessage(container, msg, ttlMs) {
     var f = el('div', 'flash', msg);
     f.setAttribute('role', 'alert');
@@ -1116,7 +1190,7 @@
   // node (same pattern as startLockoutCountdown), so visibility can
   // follow countdownActive(node).
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @param {number} seconds
    * @param {function(number): string} fmt
    * @param {function(): void} [onEnd]
@@ -1150,14 +1224,14 @@
   }
 
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    */
   function stopCountdown(node) {
     if (node && node._ozCdTimer) { clearInterval(node._ozCdTimer); node._ozCdTimer = null; }
   }
 
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @returns {boolean}
    */
   function countdownActive(node) {
@@ -1172,6 +1246,7 @@
   // (and could start the OTP cooldown on the password tab). opts
   // .isSubmitting() lets the caller veto the flip mid-submit; the
   // function returns whether it applied so login.js can gate currentMode.
+  /** @param {string} mode @param {Record<string, HTMLElement|null|undefined>} els @param {{isSubmitting?: function(): boolean}} [opts] @returns {boolean} */
   function setAuthMode(mode, els, opts) {
     els = els || {};
     if (opts && typeof opts.isSubmitting === 'function' && opts.isSubmitting()) return false;
@@ -1221,7 +1296,7 @@
   // label afterwards. The handle now lives on the button, so a new
   // countdown always supersedes the previous one.
   /**
-   * @param {HTMLElement|null} btn
+   * @param {(HTMLButtonElement & {_ozLockoutTimer?: any})|null} btn
    * @param {number} seconds
    * @param {function(number): string} fmt
    * @param {function(): string} restore
@@ -1308,18 +1383,18 @@
 
   /**
    * @typedef {Object} AdminStats
-   * @property {Array} revenueTrend
-   * @property {Array} subscriberGrowth
-   * @property {Array} tierDistribution
-   * @property {Array} providerSplit
-   * @property {Array} signupsPerMonth
-   * @property {Array} churnPerMonth
-   * @property {Array} topSubscribers
-   * @property {Array} recentSignups
-   * @property {Array} expiringSoon
-   * @property {Array} needsAttention
-   * @property {Array} recentRevenueEvents
-   * @property {Array} trialFunnel
+   * @property {Array<Record<string, any>>} revenueTrend
+   * @property {Array<Record<string, any>>} subscriberGrowth
+   * @property {Array<Record<string, any>>} tierDistribution
+   * @property {Array<Record<string, any>>} providerSplit
+   * @property {Array<Record<string, any>>} signupsPerMonth
+   * @property {Array<Record<string, any>>} churnPerMonth
+   * @property {Array<Record<string, any>>} topSubscribers
+   * @property {Array<Record<string, any>>} recentSignups
+   * @property {Array<Record<string, any>>} expiringSoon
+   * @property {Array<Record<string, any>>} needsAttention
+   * @property {Array<Record<string, any>>} recentRevenueEvents
+   * @property {Array<Record<string, any>>} trialFunnel
    * @property {AdminKpis} kpis
    */
 
@@ -1330,16 +1405,17 @@
   // Non-object input is tolerated; numeric KPIs are coerced (null/undefined
   // -> 0, numeric strings -> number) so fmtUsd/fmtIdr never see NaN text.
   /**
-   * @param {any} raw
+   * @param {unknown} raw
    * @returns {AdminStats}
    */
   function normalizeStats(raw) {
-    var m = (raw && typeof raw === 'object') ? raw : {};
-    var arr = function (v) { return Array.isArray(v) ? v : []; };
-    var num = function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; };
-    var k = (m.kpis && typeof m.kpis === 'object') ? m.kpis : {};
-    var kpis = {};
-    Object.keys(k).forEach(function (key) { kpis[key] = k[key]; });
+    var m = /** @type {Record<string, any>} */ ((raw && typeof raw === 'object') ? raw : {});
+    var arr = /** @type {function(unknown): Array<Record<string, any>>} */ (function (v) { return Array.isArray(v) ? v : []; });
+    var num = /** @type {function(unknown): number} */ (function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; });
+    var k = /** @type {Record<string, any>} */ ((m.kpis && typeof m.kpis === 'object') ? m.kpis : {});
+    var kpis = /** @type {AdminKpis} */ ({});
+    var kpisRec = /** @type {Record<string, any>} */ (kpis);
+    Object.keys(k).forEach(function (key) { kpisRec[key] = k[key]; });
     // B35 (fuzz-found): the copy above passes EVERY key raw and only the
     // old 7-key list was coerced — fxRate/mrrIdr/lifetimeUsd/lifetimeIdr
     // could reach the cards as NaN/Infinity ("Rp NaN"). Coerce the full
@@ -1352,7 +1428,7 @@
       'monthlyRefundUsd', 'monthlyRefundIdr',
       'lifetimePaddleUsd', 'lifetimePaddleIdr', 'lifetimeMidtransUsd', 'lifetimeMidtransIdr',
       'lifetimeRefundUsd', 'lifetimeRefundIdr']
-      .forEach(function (key) { kpis[key] = num(k[key]); });
+      .forEach(function (key) { kpisRec[key] = num(k[key]); });
     return {
       revenueTrend: arr(m.revenueTrend),
       subscriberGrowth: arr(m.subscriberGrowth),
@@ -1372,6 +1448,7 @@
 
   // Returns true when an HTTP status means "session not authorized" for the
   // admin panel (401 unauth'd, 403 non-admin tenant).
+  /** @param {number} status @returns {boolean} */
   function isAuthDenied(status) {
     return status === 401 || status === 403;
   }
@@ -1379,9 +1456,10 @@
   // Build the thrown Error for an auth-denied response. Marking
   // err.authDenied lets callers distinguish "fetch failed" from "auth was
   // the problem" so they never overwrite the access-denied screen.
+  /** @param {string} path @returns {Error} */
   function authDeniedError(path) {
     const err = new Error(path + ' (auth denied)');
-    err.authDenied = true;
+    (/** @type {any} */ (err)).authDenied = true;
     return err;
   }
 
@@ -1600,7 +1678,6 @@
     'status.paused': 'Paused',
     'status.unused': 'Unused',
     'login.resendPrompt': 'Did not receive code? Click below to resend.',
-    'login.signingIn': 'Signing in…',
     'login.resendIn': 'Resend code in ',
     'login.tryAgainIn': 'Try again in ',
     'login.seconds': 's',
@@ -1655,8 +1732,10 @@
     'auth.signInAgainAfter': '.',
   };
 
+  /** @param {string} key @returns {string} */
   function t(key) {
-    return STRINGS[key] !== undefined ? STRINGS[key] : key;
+    var strings = /** @type {Record<string, string|undefined>} */ (STRINGS);
+    return strings[key] !== undefined ? /** @type {string} */ (strings[key]) : key;
   }
 
   return {

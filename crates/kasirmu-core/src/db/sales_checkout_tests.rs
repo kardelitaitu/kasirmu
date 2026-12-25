@@ -219,6 +219,165 @@ fn a_split_marker_without_splits_is_still_refused_by_the_rail_surface() {
     );
 }
 
+/// Seed a configured rail surface (the named rails, enabled) on the canonical
+/// default location, the shape the two split-marker tests above build inline.
+fn seed_rail_surface(conn: &Connection, entity: &str, rails: &[&str]) {
+    conn.execute(
+        "INSERT OR IGNORE INTO legal_entities (id, tenant_id, name, legal_name,
+                registration_number, tax_id, status, country_code, locale,
+                timezone, currency, created_at, updated_at)
+         VALUES (?1, 'default', ?1, '', '', '', 'active', 'ID', '', '', '',
+                 '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')",
+        rusqlite::params![entity],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO locations (id, name, legal_entity_id, currency, timezone, locale)
+         VALUES (?1, 'Split Probe', ?2, 'IDR', 'UTC', '')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID, entity],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE locations SET legal_entity_id = ?2 WHERE id = ?1",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID, entity],
+    )
+    .unwrap();
+    let rails: Vec<crate::db::payment_methods::NewPaymentRail> = rails
+        .iter()
+        .map(|code| crate::db::payment_methods::NewPaymentRail {
+            rail_code: (*code).into(),
+            label: (*code).into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        })
+        .collect();
+    store(conn)
+        .replace_local_payment_methods("legal_entity", entity, &rails, "2026-12-24T00:00:00.000Z")
+        .unwrap();
+}
+
+fn split_legs(legs: &[(&str, i64)]) -> Vec<crate::PaymentSplitArg> {
+    legs.iter()
+        .map(|(method, amount_minor)| crate::PaymentSplitArg {
+            method: (*method).into(),
+            amount_minor: *amount_minor,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        })
+        .collect()
+}
+
+/// ADR-73 D3, the other half: accepting the marker must not stop the SPLITS
+/// being validated. A split sale whose card leg is not offered at a
+/// cash-only site is refused for the leg, exactly as a single card sale is.
+#[test]
+fn a_split_sale_with_an_unoffered_leg_is_refused() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-LEG-SKU");
+    seed_rail_surface(&conn, "ent-split-leg", &["cash"]);
+
+    let mut sale = single_line_sale("SPLIT-LEG-SKU", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_deduction(
+            &sale,
+            None,
+            &split_legs(&[("cash", 600), ("card", 400)]),
+            "cashier-1",
+            None,
+        )
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("card") && message.contains("not offered"),
+        "the unoffered split leg must be named: got {message}"
+    );
+    assert_eq!(sale_count(&conn), 0, "a refused split writes no sale");
+}
+
+/// ADR-73 D3 is an IFF: `split` with no splits is refused even where no rail
+/// surface is configured. "No surface means no opinion" is about RAILS; the
+/// marker without legs is not a tender at all, and accepting it files the
+/// sale under a bucket nothing can decompose.
+#[test]
+fn a_split_marker_without_splits_is_refused_without_a_rail_surface() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-BARE-SKU");
+
+    let mut sale = single_line_sale("SPLIT-BARE-SKU", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_deduction(&sale, None, &[], "cashier-1", None)
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("split") && message.contains("not offered"),
+        "the bare marker must be refused as a rail: got {message}"
+    );
+}
+
+/// The marker is not a rail on a LEG either: a split whose leg method is
+/// itself `split` would decompose into the marker again, forever.
+#[test]
+fn a_split_leg_named_split_is_refused() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-LEG-MARKER-SKU");
+
+    let mut sale = single_line_sale("SPLIT-LEG-MARKER-SKU", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_deduction(
+            &sale,
+            None,
+            &split_legs(&[("split", 1000)]),
+            "cashier-1",
+            None,
+        )
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("split") && message.contains("not offered"),
+        "a marker leg must be refused: got {message}"
+    );
+}
+
+/// The shortfall-retry door settles the same split sale, so it owes the same
+/// validation: marker accepted with legs, every leg checked against the
+/// surface. Before ADR-73 this door checked no tender at all, so a split
+/// retry could settle a rail the main door had just refused.
+#[test]
+fn the_shortfall_door_validates_split_legs_like_the_main_door() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SPLIT-SF-SKU");
+    seed_rail_surface(&conn, "ent-split-sf", &["cash"]);
+
+    let mut sale = single_line_sale("SPLIT-SF-SKU", Some("cashier-1"));
+    sale.payment_method = Some("split".into());
+    let err = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &split_legs(&[("cash", 600), ("card", 400)]),
+            "cashier-1",
+            None,
+            &[],
+            &[],
+        )
+        .unwrap_err();
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("card") && message.contains("not offered"),
+        "the shortfall door must refuse the unoffered leg: got {message}"
+    );
+    assert_eq!(sale_count(&conn), 0, "a refused split writes no sale");
+}
+
 // ── In-transaction audit row (door seat) ────────────────────────
 
 /// HEAD-failure: FAILS AGAINST HEAD. Before this change the wired door

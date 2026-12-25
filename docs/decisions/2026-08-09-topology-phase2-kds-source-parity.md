@@ -25,7 +25,7 @@ The Branch Location pairing to `operation-in` is removed. Both the pure frontend
 > `validate_semantic_json` maps a core failure onto the wire error
 > (`crates/kasirmu-bridge/src/topology/semantics.rs:39-40`) — but it **delegates**:
 > the code that decides `invalid-operation-source` is
-> `crates/kasirmu-core/src/topology.rs:761`, and the whole semantic engine lives
+> `foundation/src/topology.rs:761`, and the whole semantic engine lives
 > there. So the claim "the Rust Apply boundary reports invalid-operation-source"
 > is TRUE; only the named module is one level up the stack from where the rule is
 > written. Read `semantics.rs` as the adapter and `kasirmu_core::topology` as the

@@ -1,6 +1,6 @@
 ---
 title: Licensing & Plans
-description: Plans, the free-forever tier, expiry, and the grace period.
+description: "How kasir.mu plans and licensing work: the free-forever tier, buying and activating, expiry and grace period, and machine limits."
 category: reference
 order: 1
 updated: "2026-12-08"
@@ -81,6 +81,7 @@ until, max locations and POS instances, tenant ID, and allowed workspace types.
 The website's account page shows the same from your browser, with machine
 management. See [License Activation](../activation/).
 
+<!--
 **Re-verified 2026-12-08 — the matrix is still exact, the stamp's coordinates are not.** Every
 row of the table and both prose windows were re-derived against
 `crates/kasirmu-core/src/subscription/tier.rs` on 2026-12-08 and every value still holds:
@@ -109,3 +110,4 @@ gates entitlements). The 2026-12-08 reading above is preserved as the
 historical record of the old gate.
 
 > last audited 08-12-26 by docs-auditor
+-->

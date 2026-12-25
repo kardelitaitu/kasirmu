@@ -1,3 +1,10 @@
+---
+num: 5
+area: subscription
+title: ADR #5: Subscription Tier & Entitlement Architecture
+status: Superseded (2026-07-10) — tier lineup & quotas superseded by `subscription-tiers.md` (FINAL, approved 2026-08-17)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md -->
 
 # ADR #5: Subscription Tier & Entitlement Architecture

@@ -338,6 +338,7 @@ export interface ProductsApiOverrides {
   updateProductScoped?: ReturnType<typeof vi.fn>;
   deleteProductScoped?: ReturnType<typeof vi.fn>;
   adjustStockScoped?: ReturnType<typeof vi.fn>;
+  getProductTrackSerialScoped?: ReturnType<typeof vi.fn>;
   getRecipeScoped?: ReturnType<typeof vi.fn>;
   setRecipeScoped?: ReturnType<typeof vi.fn>;
   deleteRecipeScoped?: ReturnType<typeof vi.fn>;
@@ -345,7 +346,6 @@ export interface ProductsApiOverrides {
 
 export function createProductsApiMock(overrides: ProductsApiOverrides = {}) {
   return {
-    adjustStock: vi.fn(),
     listProductVariants: vi.fn(() => Promise.resolve([])),
     getProductVariant: vi.fn(() => Promise.resolve(null)),
     createProductVariant: vi.fn(),
@@ -362,6 +362,7 @@ export function createProductsApiMock(overrides: ProductsApiOverrides = {}) {
     updateProductScoped: vi.fn((_token: string) => Promise.resolve({ sku: 'updated' })),
     deleteProductScoped: vi.fn((_token: string, _sku: string) => Promise.resolve()),
     adjustStockScoped: vi.fn((_token: string) => Promise.resolve(0)),
+    getProductTrackSerialScoped: vi.fn((_token: string, _sku: string) => Promise.resolve(false)),
     getRecipeScoped: vi.fn((_token: string, _productId: string) => Promise.resolve(null)),
     setRecipeScoped: vi.fn((_token: string, _args: unknown) => Promise.resolve()),
     deleteRecipeScoped: vi.fn((_token: string, _productId: string) => Promise.resolve()),

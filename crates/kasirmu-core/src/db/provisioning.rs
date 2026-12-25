@@ -457,7 +457,7 @@ fn is_install_placeholder_location(id: &str, name: &str) -> bool {
 /// The transactional body, split out so the commit/rollback pairing above
 /// stays in one place and every early return here rolls back.
 fn provision_device_inner(
-    tx: &Connection,
+    tx: &rusqlite::Transaction<'_>,
     args: &ProvisionDeviceArgs,
 ) -> Result<ProvisionDeviceResult, CoreError> {
     let store = Store::new(tx);
@@ -528,7 +528,7 @@ fn provision_device_inner(
     // (scripts/db/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
     // 'default' — the cloud quota detector counts locations per tenant
-    // (apps/cloud-server/src/quota_detector.rs:330) and would score a paying
+    // (apps/cloud-server/src/quota_detector.rs:446) and would score a paying
     // tenant 0. The value is the caller's own claim, the SAME one this
     // function already trusts for the peer `provisioning` row at step 6
     // below (which binds `args.tenant_id` verbatim), so the two rows cannot
@@ -566,6 +566,11 @@ fn provision_device_inner(
         )?,
     };
     create_workspaces_in_tx(tx, &location_id, args.location_kind)?;
+    // LOCATIONS-QUOTA-AXIS-INERT-01: the provisioned location is a real
+    // counted location, so its `location.created` row rides this same tx —
+    // a provisioning rollback takes the queue row with it. No tenant_id in
+    // the payload (D9), even on the linked arm.
+    super::locations::enqueue_location_profile_in_tx(tx, "location.created", &location_id)?;
 
     // ── Step 4: the owner, in this transaction ───────────────────
     // Reuses the bridge bootstrap's validation + hashing so an owner created
@@ -583,7 +588,7 @@ fn provision_device_inner(
     // install has an active Free subscription so capabilities fail-closed
     // checks permit normal offline terminal operation.
     //
-    // All client quota readers load tenant "default" (see license.rs:143-154),
+    // All client quota readers load tenant "default" (see crates/kasirmu-bridge/src/license.rs:143-154),
     // so "default" MUST be populated even when args.tenant_id is a server-assigned ID.
     if args.mode == ProvisioningMode::Local {
         let allowed_types = match args.location_kind {

@@ -1,6 +1,6 @@
 ---
 title: Shift & Rekonsiliasi
-description: Tutup shift kasir dengan rapi dan jejak audit lengkap.
+description: "Buka dan tutup shift kasir dengan rapi di kasir.mu: penarikan tunai, rekonsiliasi penutupan, riwayat shift, akhir hari, dan jejak audit."
 category: guides
 order: 2
 updated: "2026-10-01"
@@ -47,6 +47,7 @@ void, diskon), rekonsiliasi tunai (total awal vs total dihitung vs total
 diharapkan, dengan selisih bersih), rincian pembayaran, dan penjualan per jam
 — dapat dicetak dan diekspor.
 
+<!--
 ## Riwayat audit
 
 Setiap transaksi, void, refund, penarikan, dan penyesuaian stok dicatat
@@ -58,3 +59,4 @@ direkonsiliasi kembali ke jejak audit yang lengkap.
 > di usePosShifts.ts:185-187; penjaga shift terbuka per pengguna kini juga
 > dijaga indeks unik parsial. Semua klaim tetap berlaku.
 > last audited 11-10-26 by docs-auditor
+-->

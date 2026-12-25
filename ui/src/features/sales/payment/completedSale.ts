@@ -27,7 +27,7 @@
 import { allocateProportionally } from './receiptTaxAllocation';
 import { formatStoreDayShort, storeDayOf } from '../eodReportRows';
 import { courseLabel, type CartLine, type Money } from '@/types/domain';
-import type { PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
+import type { LineItemDto, PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
 import type { ActiveMarketProfile } from '@/api/regional';
 import { bareTableNumber } from '../utils/tableLabel';
 
@@ -291,8 +291,9 @@ export function buildCompletedSaleReceipt({
   // (foundation/src/sales.rs:150-157) while SUBTOTAL does not; without that the
   // difference would be a tip shown as a discount (PROMO-DISCOUNTS-TIP-AND-SERVICE-01
   // saw the same conflation server-side). Statutory rounding is NOT part of the stored
-  // total — it is applied at print time from `statutoryRounding` — so it cannot leak in
-  // here.
+  // total, and no statutory rounding is applied at print time either
+  // (Phase 0 7B: the receipt declares no rounding mode), so neither can
+  // leak in here.
   const printedDiscountMinor = readBackDiscountMinor(completedSale, receiptTotalMinor);
 
   return {
@@ -382,7 +383,6 @@ export function buildCompletedSaleReceipt({
     ...(tableNumber ? { tableNumber } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),
-    ...(marketProfile?.statutory_rounding ? { statutoryRounding: marketProfile.statutory_rounding } : {}),
     ...(isInvoice ? { isInvoice: true, documentKind: 'invoice' as const } : {}),
     ...(statutoryNumber ? { statutoryNumber } : {}),
     ...(customerName ? { customerName } : {}),
@@ -605,3 +605,101 @@ export function buildKitchenChitReceipt({
   };
 }
 
+/** Localized paper strings for a reprint copy (ADR-74 D2). Resolved by the
+ *  caller from Fluent; the printer path has no locale of its own. */
+export interface ReprintReceiptLabels {
+  /** Stamp printed on every reprint (`sales-history-reprint-stamp`). */
+  reprintStamp: string;
+  /** Line printed instead of tender rows when the breakdown is unprovable
+   *  (`sales-history-reprint-tenders-unavailable`). */
+  tendersUnavailableNote: string;
+}
+
+/**
+ * Methods whose tender breakdown a `SaleDetail` cannot prove, so a reprint
+ * must omit tender rows rather than fabricate one full-total row
+ * (REPRINT-FABRICATES-TENDER-01 / ADR-74 D2 interim, paper-only):
+ *  - `split`: the recorded rows live in the `payments` table, which no IPC
+ *    surface exposes yet (post-freeze read path, ADR-74 D3 — not built here);
+ *    the detail carries only the `split` marker.
+ *  - `pay_later` / `credit` / `open_bill`: deferred, not settled — a
+ *    full-total tender row reads as paid where the original said owed, and
+ *    the detail carries no outstanding balance to print instead.
+ * A null/empty method (legacy rows) is unprovable for the same reason: the
+ * old code printed the generic localized "Payment" label as a method.
+ * Any other single recorded method keeps its one row: one tender whose
+ * amount equals the total is not a fabrication.
+ */
+const REPRINT_UNPROVABLE_METHODS = new Set(['split', 'pay_later', 'credit', 'open_bill']);
+
+/**
+ * Build the reprint of a recorded sale from its history detail.
+ *
+ * Every copy carries the REPRINT stamp. When the detail cannot prove the
+ * tender breakdown (see above) `payments` is empty and the copy carries the
+ * unavailable line — which also keeps a fabricated CASH row from pulsing
+ * the cash drawer on a reprint. Field-for-field the document
+ * `SalesHistoryScreen.handleReprint` built inline before, tender rows aside.
+ */
+export function buildReprintReceipt(
+  detail: SaleDetail,
+  labels: ReprintReceiptLabels,
+): PrintSalesReceiptArgs {
+  // RECEIPT-DISCOUNT-ROW-ABSENT-01: a reprint is the same customer document
+  // as the original, so it must reconcile the same way. `detail.subtotal` is
+  // the pre-discount sum, so without this row a reprint of a discounted sale
+  // printed SUBTOTAL above a smaller TOTAL with the difference unexplained.
+  const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
+  const method = detail.paymentMethod?.trim().toLowerCase() ?? '';
+  const tendersUnprovable = method === '' || REPRINT_UNPROVABLE_METHODS.has(method);
+  return {
+    date: detail.createdAt,
+    // Phase 4: print the frozen hierarchy code, never the sale UUID.
+    // `display_code` is NULL for legacy sales, so fall back to the id.
+    receiptNumber: detail.displayCode ?? detail.id,
+    items: detail.lines.map((l): LineItemDto => {
+      const currency = l.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
+      const item: LineItemDto = {
+        name: l.name || l.sku,
+        quantity: l.qty,
+        unitPrice: { minorUnits: l.unit_price?.minor_units ?? 0, currency },
+        totalPrice: { minorUnits: l.total_minor ?? (l as { line_total?: { minor_units: number } }).line_total?.minor_units ?? 0, currency },
+      };
+      if (l.tax_amount) {
+        item.taxAmount = { minorUnits: l.tax_amount.minor_units, currency: l.tax_amount.currency ?? currency };
+      }
+      return item;
+    }),
+    subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
+    ...((detail.taxTotal?.minor_units ?? 0) > 0
+      ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
+      : {}),
+    ...(reprintDiscountMinor > 0
+      ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
+      : {}),
+    // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
+    ...((detail.tipMinor ?? 0) > 0
+      ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
+      : {}),
+    ...((detail.serviceChargeMinor ?? 0) > 0
+      ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
+      : {}),
+    total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
+    payments: tendersUnprovable
+      ? []
+      : [
+          {
+            method: detail.paymentMethod!,
+            amount: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
+            change: detail.tenderedMinor !== null
+              ? { minorUnits: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency }
+              : null,
+          },
+        ],
+    reprintStamp: labels.reprintStamp,
+    ...(tendersUnprovable ? { tendersUnavailableNote: labels.tendersUnavailableNote } : {}),
+    fakturPajak: detail.fakturPajak?.formatted ?? null,
+    statutoryNumber: detail.statutoryNumber ?? null,
+    isInvoice: Boolean(detail.statutoryNumber),
+  };
+}

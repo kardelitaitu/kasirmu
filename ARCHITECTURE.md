@@ -22,7 +22,7 @@ codebase from a flat monolith to the modular architecture described below.
 - **Offline First** — POS works without internet. Cloud is optional, sync is eventual.
 - **Modular** — Every feature is a self-contained module with its own backend + frontend.
 - **Rust First** — Core business logic, database, and API are all Rust.
-- **Multi-Platform** — Windows, Linux, Android Tablet, iPad.
+- **Multi-Platform** — Pilot-promised: Windows, macOS, Android tablet (signed; ADR-79 G7.2/G7.3). Linux is built/published for developers/operators with no pilot promise. iOS/iPad is out for beta (ADR-79 G7.1): no build, TestFlight track or support promise. Canonical matrix: ADR-79 D-PLATFORM.
 - **Feature Toggle System** — Modules are enabled/disabled at runtime.
 - **Multi-Store Ready** — Architecture supports single store, multi-store, and franchise.
 - **Sync Ready** — Offline-first with eventual consistency.
@@ -116,9 +116,9 @@ kasir.mu/
 │
 ├─ apps/              Deployable applications
 │   ├─ cloud-server/    Cloud HTTP API (axum, for hosted tenants)
-│   ├─ desktop-tauri/   Windows + Linux (keyboard/mouse, Tauri v2)
-│   ├─ license-server/  License activation & validation (Go)
-│   ├─ mobile-tauri/    Android + iPad (touch, Tauri v2)
+│   ├─ desktop-tauri/   Windows + macOS + Linux (keyboard/mouse, Tauri v2; Linux not pilot-promised)
+│   ├─ license-server/  License, web-session account, admin & payment webhooks (Go)
+│   ├─ mobile-tauri/    Android tablet (touch, Tauri v2; iOS out for beta, ADR-79)
 │   └─ unified/         Containerized all-in-one deployment (Caddy + supervisord)
 │
 ├─ platform/          System infrastructure
@@ -393,8 +393,8 @@ kasir.mu/
 │   │       ├─ lib.rs     (uses platform_startup::init_module_system)
 │   │       ├─ main.rs
 │   │       └─ state.rs
-│   ├─ license-server/  License activation & validation (Go)
-│   ├─ mobile-tauri/   Android + iPad (touch-optimized shell)
+│   ├─ license-server/  License, web-session account, admin & payment webhooks (Go)
+│   ├─ mobile-tauri/   Android tablet (touch-optimized shell; iOS/iPad out for beta, ADR-79)
 │   │   └─ src/
 │   │       ├─ commands/  (shared with desktop-tauri)
 │   │       └─ same structure
@@ -427,11 +427,12 @@ kasir.mu/
 │   ├─ kasirmu-core/        Database migrations, domain types, Store, sync_client, events
 │   ├─ kasirmu-api/         HTTP API server (axum) — now injects config via AppState
 │   ├─ kasirmu-bridge/      Headless command middleware (BridgeCtx, BridgeError) shared by the desktop and tablet IPC shims
-│   ├─ kasirmu-cli/         CLI tool for data import/export and maintenance
+│   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4 + D-CLI: not published, internal workflow artifact only) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (legacy-psk-v1 + noise-psk-v1)
 │   ├─ kasirmu-local-api/   Loopback REST API server for the register (embeds the kasirmu-api router on 127.0.0.1)
+│   ├─ kasirmu-license/     Licence verification/CRL/server-origin (extracted from core 2026-12-25; core re-exports, `license_cache` SQLite half stays in core)
 │   ├─ kasirmu-logging/     Structured logging setup
 │   ├─ kasirmu-lua/         Lua scripting integration
 │   ├─ kasirmu-media/       Media/image handling
@@ -441,7 +442,7 @@ kasir.mu/
 │   ├─ qris-core/           QRIS (EMVCo MPM) payload parse/build/decode/render for Indonesia
 │   ├─ kasirmu-reporting/   Report generation (CSV export, menu engineering, margins)
 │   ├─ kasirmu-security/    Auth, hashing, encryption
-│   └─ kasirmu-test-support/ Shared test fixtures/helpers (the 18th crate — the `name` field, `crates/kasirmu-test-support/Cargo.toml:2`; absent from this tree until the 2026-12-08 pass, which is why this list read 17 while the package count below read 18)
+│   └─ kasirmu-test-support/ Shared test fixtures/helpers
 │
 ├─ foundation/src/    Reusable zero-business-logic code
 │   ├─ contracts.rs    Core traits (Module, Service, EventHandler, DomainEvent)
@@ -462,6 +463,8 @@ kasir.mu/
 │   ├─ sku.rs          SKU value object
 │   ├─ tax.rs          Tax value objects
 │   ├─ terminal.rs     Terminal value objects
+│   ├─ topology.rs     Topology graph semantic validation + vendored topologySemantics.json (moved from core 2026-12-25)
+│   ├─ workspace_type.rs Workspace type keys
 │   └─ validation.rs   Validation utilities
 │
 ├─ ui/                Frontend (React/TypeScript)
@@ -486,7 +489,7 @@ kasir.mu/
 │
 ├─ ARCHITECTURE.md    This file
 ├─ AGENTS.md           AI agent configuration
-└─ Cargo.toml          Workspace definition — 41 packages resolve from the glob members (18 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, and 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`) — the counts move whenever a crate lands, which is why the command, not the number, is the contract
+└─ Cargo.toml          Workspace definition — 43 packages resolve from the glob members (20 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`), and 42/19 until `kasirmu-export` was extracted 2026-12-25 — the counts move whenever a crate lands, which is why the command, not the number, is the contract
 ```
 
 ---
@@ -579,7 +582,7 @@ All 6 restructuring phases have been completed.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
   `apps/desktop-tauri/src/state.rs:296` (`migrations::run`), `apps/mobile-tauri/src/state.rs:239` (`migrations::run`),
-  `pool_size`/`max_attempts` at `apps/cloud-server/src/db.rs:128` and `apply_schema` at `:137` (file and in-memory), `Result` at `crates/kasirmu-api/src/lib.rs:478`
+  `pool_size`/`max_attempts` at `apps/cloud-server/src/db.rs:128` and `apply_schema` at `:137` (file and in-memory), `Result` at `crates/kasirmu-api/src/lib.rs:490`
   (`serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
   `git grep -n 'migrations::run' -- apps crates`.
@@ -665,8 +668,9 @@ Each app crate has an identical command surface, wired through `platform-startup
 > Win32 mutex is FFI by definition. It is now in both places, and every component's
 > own README is reachable from
 > [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md). The
-> module list (14) and the workspace count (41 packages: 18 crates, 14 modules,
-> 5 platform dirs, `foundation`, 3 apps) were re-derived this pass and are correct.
+> module list (14) and the workspace count (43 packages: 20 crates, 14 modules,
+> 5 platform dirs, `foundation`, 3 apps) were re-derived 2026-12-25 after the
+> `kasirmu-export` extraction and are correct.
 
 ### modules/ (Business Modules)
 14 modules wired via the event bus in `platform-startup`:
@@ -678,7 +682,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 - **Stack**: React 18 + TypeScript + Vite 6 + `@fluent/react` (i18n) + Vitest (testing).
 - **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
 - **i18n rule**: All user-visible strings use `@fluent/react`. No hardcoded English in JSX.
-- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money).
+- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money). Pilot IPC DTOs are the exception: since 2026-12-25 (`8adefc812`) currency (+exchange-rates)/categories/audit/customers/products commands (42 desktop / 41 tablet) dispatch through each shell's `ipc_specta.rs` tauri-specta Builder ahead of the legacy `generate_handler!` list, with DTOs generated into `ui/src/api/generated/{desktop,tablet}.ts`, routed through `loggedInvoke`, re-exported by the domain wrappers in `ui/src/api/{currency,audit,customers,products}.ts`, and drift-gated by `verify-ipc-bindings.py`. The rest of `ui/src/api/*` remains hand-written.
 
 ---
 
@@ -712,7 +716,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
    > but still runs `beforeDevCommand`, so it fails the same way. Proof of the ENOENT and the
    > only working form: [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
 
-5. **Run on Android/iPad** — Use Tauri's mobile targets (requires Android SDK / Xcode).
+5. **Run on Android** — Use Tauri's Android mobile target (requires Android SDK). iOS/iPad is out for beta (ADR-79); see the revival guides under docs/guides/platform/.
 
 ---
 

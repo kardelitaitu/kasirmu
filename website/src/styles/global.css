@@ -33,12 +33,18 @@
   --color-primary: #1170EC;
   --color-primary-hover: #0E63D9; /* darkens on hover: white text gains contrast */
   --color-on-primary: #FFFFFF;
-  --color-success: #53D769;
-  --color-danger: #FC3D39;
-  --color-warning: #FD9426;
-  --color-info: #5FC9F8;
-  --color-alert: #FC3158;
-  --color-accent: #FECB2E; /* Yellow — decorative only, never for actions */
+  /* Semantic shades are the AA-bearing variants of the brand hues above
+     (same split as --color-primary vs --color-blue): these tokens render
+     as small text — form errors, status badges on 15% tints, callout
+     labels — so each clears 4.5:1 on every light surface and on its own
+     tint. The bright brand values stay in --color-green/red/orange/sky/
+     pink for decorative use. Pinned by design-tokens.test.ts. */
+  --color-success: #146C43;
+  --color-danger: #B42318;
+  --color-warning: #92400E;
+  --color-info: #075985;
+  --color-alert: #A4133C;
+  --color-accent: #1170EC; /* Official accent = primary blue. Yellow #FECB2E is a decorative palette colour (--color-yellow), not the accent. */
   /* Surfaces — light */
   --color-bg: #F4F5F7;
   --color-surface: #FFFFFF;
@@ -54,10 +60,10 @@
   --color-muted: #4A4D54;
   --color-link: #0D5FD6;
   /* Callout variants */
-  --callout-info: #5FC9F8;
-  --callout-warning: #FD9426;
-  --callout-tip: #53D769;
-  --callout-danger: #FC3D39;
+  --callout-info: #075985;
+  --callout-warning: #92400E;
+  --callout-tip: #146C43;
+  --callout-danger: #B42318;
 }
 
 :root {
@@ -91,7 +97,7 @@
   --tooltip-bg: #1A1D23;
   /* Tailwind utility aliases — map old names to design language tokens
      so existing bg-accent, text-muted, border-ink/* classes keep working */
-  --color-accent: #1170EC; /* Alias: accent tokens map to primary for backwards compat */
+  --color-accent: #1170EC; /* Official accent: primary blue (same value as @theme) */
   --color-link: #0D5FD6;
 }
 
@@ -102,10 +108,10 @@
   --color-primary-hover: #0E63D9;
   --color-on-primary: #FFFFFF;
   --color-success: #6FE884;
-  --color-danger: #FF6B68;
+  --color-danger: #FF8580; /* brightened: AA on its 15% badge tint over ghost */
   --color-warning: #FFA94D;
   --color-info: #7DD6FB;
-  --color-alert: #FC3158;
+  --color-alert: #FF7D9C; /* brightened: AA on dark surfaces and its tint */
   /* Surfaces — dark (inverted ladder: lighter surfaces on dark page) */
   --color-bg: #12141A;
   --color-surface: #1C1F27;
@@ -123,9 +129,9 @@
   --callout-info: #7DD6FB;
   --callout-warning: #FFA94D;
   --callout-tip: #6FE884;
-  --callout-danger: #FF6B68;
+  --callout-danger: #FF8580;
   /* Tailwind utility aliases — dark mode overrides */
-  --color-accent: #1170EC;
+  --color-accent: #1170EC; /* Official accent: primary blue in both themes */
   --color-link: #2088FF;
 }
 
@@ -192,9 +198,23 @@ body {
   margin: auto;
   transition: opacity 200ms ease, transform 300ms ease;
 }
+/* Desktop nav links are text-sm (20px line). They were inline, so the
+   padding never became layout height and the target stayed ~20px,
+   below WCAG 2.5.8's 24px. Inline-flex + min-height makes a real 44px
+   target matching the theme toggle; the header row is already 44px,
+   so header height does not grow. */
+.nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-block: 0.65rem;
+}
+/* Footer links are text-xs (16px line): 0.875rem block padding gives a
+   full 44px target (was ~37px at 0.65rem). With the column gap-2 the
+   row pitch goes 44.8px -> 52px, so a six-link column grows ~43px;
+   accepted for a real 44px target at the page foot. */
+.footer-link { padding-block: 0.875rem; }
 /* Light is default: sun visible, moon hidden */
-.nav-link { padding-block: 0.65rem; }
-.footer-link { padding-block: 0.35rem; }
 .theme-toggle .icon-sun {
   opacity: 1;
   transform: rotate(0deg) scale(1);
@@ -208,25 +228,49 @@ body {
   opacity: 1;
   transform: rotate(0deg) scale(1);
 }
-:root[data-theme="dark"] .nav-link { padding-block: 0.65rem; }
-.footer-link { padding-block: 0.35rem; }
-.theme-toggle .icon-sun {
+:root[data-theme="dark"] .theme-toggle .icon-sun {
   opacity: 0;
   transform: rotate(90deg) scale(0.5);
 }
 
+/* Reduced motion: no pulsing/shaking, no hover lift/scale, and
+   transitions collapse to instant (the hero carousel also stops
+   auto-advancing in JS). Transform neutralization is scoped to the
+   hover/active utility shapes so layout transforms stay untouched. */
 @media (prefers-reduced-motion: reduce) {
   .theme-toggle svg {
     transition: none;
   }
+  .animate-pulse,
+  .animate-shake {
+    animation: none !important;
+  }
+  [class*="hover:scale"],
+  [class*="hover:-translate"],
+  [class*="group-hover:scale"],
+  [class*="active:scale"] {
+    transform: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    /* transition: none, not a near-zero duration: a 0.01ms duration
+       still transitions every property (initial transition-property
+       is `all`), including inherited `visibility` — the Solutions
+       panel links computed visibility:hidden for ~100ms after opening
+       and a fast Tab skipped them to Pricing (keyboard walk
+       2026-12-25). Reduced motion means instant, so say instant. */
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Prose styles for the docs pages. The accent token (--color-accent) is the
-   lime brand color in dark mode and green-600 in light mode; every rule here
-   consumes it via var(), so links/callouts adapt to both themes automatically.
+   primary blue in both themes; every rule here consumes it via var(), so
+   links/callouts adapt to both themes automatically.
 
    Markdown authors can use:
-     - links:          [text](https://…)  → lime underlined
+     - links:          [text](https://…)  → accent underlined
      - callouts:       > **Note:** …      → accent-left-border box;
                        the leading **Label:** renders as the accent label
                        (GitBook-style). Any leading bold word works.
@@ -234,6 +278,30 @@ body {
 */
 .docs-content {
   scroll-margin-top: 6rem;
+}
+
+/* Guide TOC geometry is decided by CSS, not by the deferred
+   docs-features script: at >=1024px the TOC renders expanded from the
+   first paint even while <details> is still closed in the HTML, so
+   applyGuideToc() flipping `open` after load moves nothing. Without
+   this, the externalised (CSP) script opened the TOC post-paint and
+   pushed .docs-content down — CLS 0.0544 on every guide at 1280px
+   (e2e/cls.spec.ts, CI run 51755677615). Below 1024px the details
+   stays collapsed until the reader opens it, as before. The
+   ::details-content override covers Chromium's content-visibility
+   hiding; the nav display rule covers engines that hide closed
+   details children with a UA display:none instead. */
+@media (min-width: 1024px) {
+  /* :not([data-toc-user-closed]): the reader can still collapse it —
+     docs-features marks a deliberate summary click at this width,
+     otherwise the forced-visible content would ignore the toggle
+     while aria-expanded flipped. */
+  [data-guide-toc]:not([data-toc-user-closed])::details-content {
+    content-visibility: visible;
+  }
+  [data-guide-toc]:not([data-toc-user-closed]) > nav {
+    display: block;
+  }
 }
 .docs-content :is(h1, h2, h3, h4) {
   font-weight: 600;
@@ -266,6 +334,13 @@ body {
 }
 .docs-content a:hover {
   text-decoration-color: var(--color-link);
+}
+/* Button-styled links inside docs prose (next-step CTA): the prose link
+   colour above outranks the text-on-primary utility and measured 1.25:1
+   on the accent ground (axe, 2026-12-25). */
+.docs-content a.bg-accent {
+  color: var(--color-on-primary);
+  text-decoration: none;
 }
 .docs-content ul {
   margin-top: 0.875rem;
@@ -302,6 +377,41 @@ body {
 .docs-content pre code {
   background: transparent;
   padding: 0;
+}
+/* Copy button injected by DocsLayout around every docs <pre>: the wrapper
+   owns the block margin so the button can sit inside the code box's
+   top-right corner without pushing the code down. */
+.docs-content .code-block-wrapper {
+  position: relative;
+  margin-top: 0.875rem;
+}
+.docs-content .code-block-wrapper pre {
+  margin-top: 0;
+}
+.copy-code-btn {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid color-mix(in srgb, var(--color-ink) 14%, transparent);
+  border-radius: 0.375rem;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: color 150ms, border-color 150ms;
+}
+.copy-code-btn:hover {
+  color: var(--color-ink);
+  border-color: color-mix(in srgb, var(--color-ink) 28%, transparent);
+}
+/* DocsLayout toggles this utility class for the copied state; the
+   unlayered rule above would otherwise outrank the layered utility. */
+.copy-code-btn.text-green-500 {
+  color: var(--color-success);
 }
 /* GitBook-style callout: accent left border + tinted box. A leading bold
    label (e.g. "> **Note:** …”) renders as the accent-colored label; the
@@ -359,6 +469,16 @@ body {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
+}
+/* Narrow screens: a wide table scrolls inside its own box instead of
+   pushing the page sideways. Scoped to small viewports so desktop
+   tables keep the full-width layout above. */
+@media (max-width: 767px) {
+  .docs-content table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
 }
 .docs-content :is(th, td) {
   border: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);

@@ -21,7 +21,7 @@ Validate every non-location semantic wire at both boundaries:
   - hardware connections remain hardware → hardware.
 - The Rust Apply boundary mirrors those rules for direct IPC callers.
   > *Where this is enforced (2026-10-11, docs-auditor):* in
-  > `crates/kasirmu-core/src/topology.rs`, reached through the
+  > `foundation/src/topology.rs`, reached through the
   > `kasirmu-bridge` `topology/semantics.rs` adapter — see the note in the
   > Phase 2 record. The earlier stamps' naming of `semantics.rs` as the
   > validator is the adapter, not the engine.

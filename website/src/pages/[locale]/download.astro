@@ -5,23 +5,33 @@ export function getStaticPaths() {
 import Base from '../../layouts/Base.astro';
 import PlatformIcon from '../../components/PlatformIcon.astro';
 import { t, dict } from '../../i18n';
+import pkg from '../../../package.json';
 
 const locale = Astro.currentLocale ?? 'en';
 // The dictionary value already names the brand ("Unduh kasir.mu" / "Download
 // kasir.mu"), so it is the whole title — prefixing it produced
 // "kasir.mu — Unduh kasir.mu" on the same search result.
 const pageTitle = t(locale, 'download.title');
+// Single source for the displayed version: website/package.json, whose
+// version is locked in step with the app manifests. The dictionaries carry
+// a {version} placeholder so the literal lives in exactly one place.
+const appVersion = pkg.version;
+const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
+// Version-anchored tag/checksum URLs 404 until the release publishes
+// (v0.0.43 unpublished at 2026-12-25; check:links caught it), so links go
+// to the releases list, which always resolves. Re-anchor to
+// releases/tag/v{appVersion} + releases/download/v{appVersion}/SHA256SUMS.txt
+// (RELEASE-06/08 manifest) once publishing is part of the version bump.
 const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
-// Only Windows ships today; the other four are on the roadmap and render a
+// Only Windows ships today; the other three are on the roadmap and render a
 // "coming soon" badge instead of a download link. Flip `ready` to true when
 // a platform's installers start publishing (website-plan.md §8).
-type Platform = 'windows' | 'macos' | 'linux' | 'android' | 'ios';
+type Platform = 'windows' | 'macos' | 'linux' | 'android';
 const platforms: { name: string; label: string; platform: Platform; ready: boolean }[] = [
   { name: 'Windows', label: 'Windows 10/11', platform: 'windows', ready: true },
   { name: 'macOS', label: 'macOS 12+', platform: 'macos', ready: false },
   { name: 'Linux', label: 'Linux (glibc 2.31+)', platform: 'linux', ready: false },
   { name: 'Android', label: t(locale, 'download.platformAndroid'), platform: 'android', ready: false },
-  { name: 'iOS', label: t(locale, 'download.platformIos'), platform: 'ios', ready: false },
 ];
 const reqList = (dict(locale).download as { requirements: string[] }).requirements;
 // The three-step stepper was the last block on this page carrying inline
@@ -37,13 +47,15 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
 
 <Base title={pageTitle} description={t(locale, 'pageDesc.download')}>
   <section class="mx-auto max-w-6xl px-4 py-16">
-    <div data-reveal class="text-center">
-      <h1 class="text-4xl font-bold">{t(locale, 'download.title')}</h1>
-      <p class="mt-3 text-muted">{t(locale, 'download.subtitle')}</p>
+    <div class="text-center">
+      <h1 class="text-4xl font-bold tracking-tight sm:text-5xl">{t(locale, 'download.title')}</h1>
+      <p class="mt-3 text-muted">{subtitle}</p>
       <!-- Segmented-trial callout (C2.1): hidden until the client-side
            script sees a vertical landing-page param (?v=...). The localized
-           copy rides in data-* attributes so the inline script needs no
-           Astro expression interpolation. -->
+           copy rides in data-* attributes so the bundled script needs no
+           Astro expression interpolation. Bundled (not is:inline) for the
+           CSP report-only promotion path; it runs deferred, before
+           DOMContentLoaded. -->
       <p
         id="trial-callout"
         data-pro={trialProText}
@@ -51,7 +63,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         class="mx-auto mt-6 hidden max-w-2xl rounded-xl border border-accent/40 bg-surface/60 p-4 text-sm"
         role="status"
       ></p>
-      <script is:inline>
+      <script>
         (() => {
           const el = document.getElementById('trial-callout');
           if (!el) return;
@@ -66,19 +78,22 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
       </script>
     </div>
 
-    <h2 data-reveal class="mt-14 text-lg font-semibold">{t(locale, 'download.platformsTitle')}</h2>
-    <div class="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+    <h2 class="mt-14 text-lg font-semibold">{t(locale, 'download.platformsTitle')}</h2>
+    <div id="platform-grid" class="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
       {
         platforms.map((p, i) => (
           <div
-            data-reveal
+            data-platform={p.platform}
             style={`transition-delay: ${i * 80}ms`}
-            class="platform-card group flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-6 text-center transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)] hover:border-ink/20 hover:shadow-md hover:-translate-y-0.5"
+            class:list={[
+              'platform-card group flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-6 text-center transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]',
+              p.ready ? 'hover:border-ink/20 hover:shadow-md hover:-translate-y-0.5' : '',
+            ]}
           >
-            <div class="transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)] group-hover:scale-110">
+            <div class:list={['transition-transform duration-200 ease-[cubic-bezier(0.2,0,0,1)]', p.ready ? 'group-hover:scale-110' : '']}>
               <PlatformIcon platform={p.platform} class="mx-auto h-10 w-10" />
             </div>
-            <h3 class="mt-3 font-semibold transition-colors duration-200 group-hover:text-link">{p.label}</h3>
+            <h3 class:list={['mt-3 font-semibold transition-colors duration-200', p.ready ? 'group-hover:text-link' : '']}>{p.label}</h3>
             <div class="mt-auto pt-5">
               {p.ready ? (
                 <a
@@ -103,22 +118,52 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
       }
     </div>
 
+    <!-- Platform detection (progressive enhancement): SSR order stays
+         Windows/macOS/Linux/Android for SEO and no-JS. When the visitor's
+         platform is known, its card moves first (grid order) and gains an
+         accent ring — class changes only, no scroll, no copy. Coming-soon
+         platforms keep their notify CTA, now emphasised. Platforms with
+         no card (ADR-79 G7.1) are never detected into one. -->
+    <script>
+      (() => {
+        const ua = navigator.userAgent ?? '';
+        const hinted =
+          (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+            ?.platform ?? '';
+        const legacy = navigator.platform ?? '';
+        const hay = `${hinted} ${legacy} ${ua}`;
+        let detected = '';
+        if (/android/i.test(hay)) detected = 'android';
+        else if (/win/i.test(hay)) detected = 'windows';
+        else if (/mac/i.test(hay)) detected = 'macos';
+        else if (/linux|x11/i.test(hay)) detected = 'linux';
+        if (!detected) return;
+        const card = document.querySelector(`#platform-grid [data-platform="${detected}"]`);
+        if (!card) return;
+        // Move in DOM, not just visually (order-first): screen-reader and
+        // tab order must match the emphasised-first presentation.
+        card.parentElement?.prepend(card);
+        card.classList.add('ring-2', 'ring-accent', 'border-accent/60');
+        card.setAttribute('data-detected-platform', 'true');
+      })();
+    </script>
+
     <div class="mt-14 grid gap-8 md:grid-cols-2">
-      <section data-reveal aria-label={t(locale, 'download.version')}>
+      <section aria-label={t(locale, 'download.version')}>
         <h2 class="text-lg font-semibold">{t(locale, 'download.version')}</h2>
-        <p class="mt-3 text-2xl font-semibold">{t(locale, 'download.versionValue')}</p>
+        <p class="mt-3 text-2xl font-semibold">{appVersion}</p>
         <p class="mt-4 text-sm text-muted">{t(locale, 'download.note')}</p>
         <a
           href={releaseUrl}
           target="_blank"
           rel="noopener noreferrer"
-          class="footer-link relative mt-2 inline-block text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
+          class="footer-link relative mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
         >
           {t(locale, 'download.releaseLink')} →
           <span class="footer-underline absolute -bottom-0.5 left-0 h-px w-0 bg-primary transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
         </a>
       </section>
-      <section data-reveal aria-label={t(locale, 'download.requirementsTitle')}>
+      <section aria-label={t(locale, 'download.requirementsTitle')}>
         <h2 class="text-lg font-semibold">{t(locale, 'download.requirementsTitle')}</h2>
         <ul class="mt-3 list-inside list-disc space-y-1 text-sm text-muted" data-i18n-key={t(locale, 'download.requirements')}>
           {reqList.map((r) => <li>{r}</li>)}
@@ -127,7 +172,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
     </div>
 
     <!-- Visual 3-Step Setup Stepper -->
-    <div data-reveal class="mt-16 rounded-2xl border border-ink/10 bg-surface/50 p-8 shadow-sm">
+    <div class="mt-16 rounded-2xl border border-ink/10 bg-surface/50 p-8 shadow-sm">
       <h2 class="text-center text-xl font-bold">{t(locale, 'download.stepsTitle')}</h2>
       <div class="mt-8 grid gap-6 sm:grid-cols-3">
         {

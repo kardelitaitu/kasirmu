@@ -7,6 +7,7 @@
 use foundation::{Currency, Money};
 use kasirmu_payment::PaymentProcessor;
 use kasirmu_payment::drivers::stripe::StripePaymentProcessor;
+use kasirmu_payment::error::PaymentError;
 use kasirmu_payment::types::{PaymentMethod, PaymentRequest};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -398,6 +399,20 @@ async fn refund_sends_correct_form_body() {
 async fn refund_partial_amount() {
     let mock_server = MockServer::start().await;
 
+    // A stated amount first fetches the original intent to verify the
+    // refund currency matches the charge currency.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_partial"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_partial",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -535,4 +550,166 @@ async fn authorize_does_not_send_a_blank_idempotency_key() {
             "blank key {blank:?} must be treated as absent"
         );
     }
+}
+
+// ── Response cross-checks ────────────────────────────────────────────
+// A gateway response that does not echo the request (amount, currency,
+// id) or is not settled must never report success: booking it would
+// record money that did not move as requested.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authorize_amount_mismatch_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payment_intents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_wrong_amount",
+            "amount": 9999,
+            "amount_received": 0,
+            "currency": "usd",
+            "status": "requires_capture"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc.authorize(&request(15)).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authorize_currency_mismatch_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payment_intents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_wrong_currency",
+            "amount": 1500,
+            "amount_received": 0,
+            "currency": "eur",
+            "status": "requires_capture"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc.authorize(&request(15)).await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_other_intent_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payment_intents/pi_mine/capture"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_someone_else",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc.capture("pi_mine").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_other_intent_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_mine"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_someone_else",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc.receipt("pi_mine").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn receipt_unsettled_intent_is_invalid_response() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_held"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_held",
+            "amount": 1500,
+            "amount_received": 0,
+            "currency": "usd",
+            "status": "requires_capture"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc.receipt("pi_held").await.unwrap_err();
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refund_exceeding_original_is_refused_locally() {
+    // The original intent is already fetched to check refund currency;
+    // a stated refund above the captured amount must refuse locally
+    // (InvalidAmount, terminal) instead of relying on the gateway.
+    let mock_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_small"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_small",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "re_too_big",
+            "amount": 2000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+    let proc = stripe_processor(&mock_server.uri(), false);
+    let err = proc
+        .refund(
+            "pi_small",
+            Some(Money {
+                minor_units: 2000,
+                currency: usd(),
+            }),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let received = mock_server.received_requests().await.unwrap();
+    assert!(
+        received.iter().all(|r| r.url.path() != "/refunds"),
+        "refund must be refused before submitting"
+    );
 }

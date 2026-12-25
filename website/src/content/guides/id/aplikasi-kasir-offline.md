@@ -105,4 +105,9 @@ warung dan toko kecil](/id/kasir-gratis/), dan mode offline-nya aktif tanpa
 pengaturan tambahan. Kalau hasilnya tidak meyakinkan, Anda tahu itu dalam lima
 menit, bukan setelah setahun berlangganan.
 
+Dua pertanyaan terkait layak dibaca bersama panduan ini: mengapa
+[aplikasi kasir tanpa internet penting untuk warung](/id/panduan/aplikasi-kasir-tanpa-internet/),
+dan bagaimana [sinkronisasi data kasir bertahan saat listrik padam](/id/panduan/kasir-offline-sinkronisasi-data/)
+ketika perangkat kehilangan daya di tengah transaksi.
+
 > last audited 11-10-26 by docs-auditor

@@ -75,7 +75,7 @@ Previously (under ADR-22 and ADR-46), topology was authored exclusively on a sin
   2. **Audit Logging:** Every published revision records an immutable audit trail entry (`audit_log` table) capturing `actor_id`, `tenant_id`, `branch_id`, `from_revision`, `to_revision`, and `client_ip`.
 
 ### D6 — Branch ↔ Location Equivalence
-* **Verified:** `semantic_branch_profile_id` binds `branch_id` directly to `store_profile_id` (location) across `crates/kasirmu-core/src/topology.rs:138` (the definition), `crates/kasirmu-core/src/topology_tests.rs:439` (the unit case), and `crates/kasirmu-bridge/src/topology/persistence.rs:705` — the call, whose rejection message at `:723` is what refuses an unknown `store_profile_id`. *(Corrected 2026-12-08: the original cited a bare `persistence.rs:708`, which names two files, one of them 338 lines long.)* 1 Branch == 1 Store Location holds repo-wide.
+* **Verified:** `semantic_branch_profile_id` binds `branch_id` directly to `store_profile_id` (location) across `foundation/src/topology.rs:138` (the definition), `crates/kasirmu-core/src/topology_tests.rs:439` (the unit case), and `crates/kasirmu-bridge/src/topology/persistence.rs:705` — the call, whose rejection message at `:723` is what refuses an unknown `store_profile_id`. *(Corrected 2026-12-08: the original cited a bare `persistence.rs:708`, which names two files, one of them 338 lines long.)* 1 Branch == 1 Store Location holds repo-wide.
 
 ---
 
@@ -190,7 +190,7 @@ past the binding it describes.
      `crates/kasirmu-core/src/subscription/tier.rs:20-39` really does document Free 1 / Plus 1 /
      Pro 2 / Premium 5 / Enterprise unlimited, matching the ADR exactly; `QuotaDimension::TopologyNodes`;
      `ui/src/features/locations/TopologyScreen.tsx`; `20260915_topology_revisions.sql` and the
-     `tenant_id` column at `:75`; `semantic_branch_profile_id` at `crates/kasirmu-core/src/topology.rs:138`
+     `tenant_id` column at `:75`; `semantic_branch_profile_id` at `foundation/src/topology.rs:138`
      and its unit case at `crates/kasirmu-core/src/topology_tests.rs:439`.
      NOT MEASURED: runtime behaviour of the replication path, and the plan's §8 acceptance commands.
      The plan's own claim of "COMPLETED & ACCEPTED" was read, not re-run. -->

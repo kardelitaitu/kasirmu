@@ -1,3 +1,10 @@
+---
+num: 54
+area: security
+title: "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking"
+status: Proposed (2026-09-19) — PARTLY LANDED. Amended 2026-10-07: §2.5 (desktop loopback + PKCE) is implemented — `crates/kasirmu-core/src/desktop_link.rs` (523 lines, `generate_pkce`/`pkce_challenge`), the Go side `apps/license-server/.../desktop_link_google.go` with `/start`, `/callback` and `/consume`, and the Tauri `link_device_google` command. §2.4 (the web server-side redirect) is NOT implemented: the website Worker has no Google path. So "nothing implemented" is false for desktop and true for web. Amended 2026-12-14: the served loopback page no longer navigates to an unregistered URL scheme — the return route is declared per shell (`BrowserHandoff`), which is what made Safari report "the address is invalid" on macOS after a link that had succeeded; see §2.5.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-19-adr54-google-sign-in-audit-stamps.md -->
 
 # ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking
@@ -527,7 +534,7 @@ pair all landed on a service with no such routes — a 404 for the whole wizard 
 every test because tests never traverse caddy.
 
 `apps/unified/Caddyfile` now carves `/api/v1/desktop/*` out to the licence process, and
-`scripts/check-unified-routes.mjs` (gate `unified-routes`) enumerates the licence server's route
+`scripts/checks/check-unified-routes.mjs` (gate `unified-routes`) enumerates the licence server's route
 literals and requires the **first matching** handle for each to reach `:8080` — so the next route
 added under a new prefix cannot repeat this. The gate was falsified before it was trusted: its
 first version reported OK for the unrouted prefix, because it ignored order and the file's generic
@@ -863,8 +870,8 @@ cd ui; npm run test -- SetupWizard stepAccountCopy                # wizard step 
 cd ../website; npm run precheck; npm run check                    # login banner, signup entry
 
 # the deployment-shaped gates this feature added or leans on
-python .agents/skills/docs-auditor/scripts/check-env-docs.py; node scripts/check-unified-routes.mjs
-node scripts/check-server-origins.mjs; python scripts/verify-ipc-parity.py
+python .agents/skills/docs-auditor/scripts/check-env-docs.py; node scripts/checks/check-unified-routes.mjs
+node scripts/checks/check-server-origins.mjs; python scripts/verify/verify-ipc-parity.py
 ```
 
 Post-deploy, the runbook's Google sign-in block is the check: one real sign-in in a browser, and the
@@ -907,3 +914,5 @@ Post-deploy, the runbook's Google sign-in block is the check: one real sign-in i
   use Google Authorization APIs* (retrieved 2026-09-19).
 
 > last audited 11-10-26 by docs-auditor
+
+> **Correction (2026-12-25, G5.1 + licence fail-closed):** the unsealing rule is no longer "decrypt or fall back to plaintext". Since `c6b01e8f2` the sealed form is envelope v2 (`kasirmu.v2.<key-id>.…`, v1 still readable, unknown versions refused), and since `a1e5d71a6` `unseal_api_key` passes through only values with **no ciphertext shape**; a ciphertext-shaped `license.api_key` that fails decryption errors and must be re-activated, never sent as plaintext.

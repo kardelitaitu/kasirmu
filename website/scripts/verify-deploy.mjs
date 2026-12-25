@@ -14,12 +14,23 @@
  * WHAT IT DOES — derives one origin per route in wrangler.toml (`host/*` ->
  * `https://host/`), fetches each, and fails when a route answers 5xx or does not
  * answer at all. Any extra origins on the command line are checked too, which is
- * how a route can be tested before it is added to the config.
+ * how a route can be tested before it is added to the config. A 200 HTML answer
+ * must also carry the security headers public/_headers declares for /* —
+ * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy,
+ * plus the CSP report-only trial pair (Content-Security-Policy-Report-Only +
+ * Reporting-Endpoints, with the build-generated sha256 hash sources
+ * scripts/csp-hashes.mjs injects at postbuild) so a stripped/renamed
+ * trial header — or a deploy that skipped postbuild — is noticed —
+ * because the 2026-12-25 audit found those lines at path-level indentation in
+ * _headers with no gate able to tell whether the live response carried them
+ * (it did; this assertion is what keeps that true observably). Cache-Control
+ * is deliberately not asserted: /admin/* legitimately answers no-store where
+ * /* says must-revalidate, so one rule cannot grade every HTML origin.
  *
- * WHAT IT DELIBERATELY DOES NOT DO — it asserts reachability, not content: a
- * 200 from an origin that is serving the wrong build is not this guard's job
- * (the asset-hash comparison used in the audits covers that), and a 3xx is a
- * pass because dashboard.kasir.mu answers 302 by design.
+ * WHAT IT DELIBERATELY DOES NOT DO — it asserts reachability and those three
+ * headers, not content: a 200 from an origin that is serving the wrong build
+ * is not this guard's job (the asset-hash comparison used in the audits covers
+ * that), and a 3xx is a pass because dashboard.kasir.mu answers 302 by design.
  *
  * Exit codes: 0 all origins reachable · 1 at least one unreachable · 2 self-test failed.
  *
@@ -32,6 +43,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
+import { headerProblems } from './verify-deploy-headers.mjs';
+
+export { headerProblems };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WRANGLER_TOML = path.join(HERE, '..', 'wrangler.toml');
@@ -144,17 +158,21 @@ export function planOrigins(declared, extra = []) {
   return { declared, extras, origins: [...declared, ...extras], errors };
 }
 
-async function statusOf(origin) {
+async function probeOf(origin) {
   try {
     const res = await fetch(origin, {
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return res.status;
+    return { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
   } catch (error) {
     return error instanceof Error ? `error: ${error.name}` : 'error';
   }
 }
+
+// headerProblems lives in ./verify-deploy-headers.mjs (split out for the
+// file-size ratchet, see that file's header); imported and re-exported
+// above so this module's surface and verdict() are unchanged.
 
 /** Reachable means "answers without a 5xx"; a 3xx is a pass (see the header). */
 export function reachable(status) {
@@ -168,15 +186,22 @@ export function reachable(status) {
  */
 export function verdict(attemptStatuses) {
   const attempts = attemptStatuses.length;
-  const status = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
-  return { ok: reachable(status), attempts, status };
+  const last = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
+  // An attempt is a probe object { status, headers }, or — from the older
+  // fakes in the self-test — a bare status / error string, which carries no
+  // header evidence and so raises no header problems.
+  const status = last !== null && typeof last === 'object' ? last.status : last;
+  const problems = last !== null && typeof last === 'object' ? headerProblems(status, last.headers) : [];
+  return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 
-async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = statusOf } = {}) {
+async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf } = {}) {
   const tried = [];
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     tried.push(await fetchStatus(origin));
-    if (reachable(tried[attempt - 1])) return verdict(tried);
+    // A reachable answer missing its security headers retries like a 5xx: a
+    // deploy still propagating can serve the previous build's headers briefly.
+    if (verdict(tried).ok) return verdict(tried);
     // A fresh deploy can still be propagating; retry before calling it dead.
     if (attempt < retries) await new Promise((r) => setTimeout(r, delayMs));
   }
@@ -206,7 +231,8 @@ export function report(results, { declared = [] } = {}) {
     }
     failed += 1;
     const extra = declared.includes(r.origin) ? '' : ' (extra origin)';
-    lines.push({ stream: 'stderr', text: `  FAIL ${label}${extra}${missing}` });
+    const headers = r.headerProblems?.length ? ` (security headers: ${r.headerProblems.join('; ')})` : '';
+    lines.push({ stream: 'stderr', text: `  FAIL ${label}${extra}${missing}${headers}` });
   }
 
   if (results.length === 0) {
@@ -224,17 +250,20 @@ export function report(results, { declared = [] } = {}) {
     };
   }
   if (failed > 0) {
+    const anyUnreachable = results.some((r) => !r.ok && !reachable(r.status));
+    const guidance = anyUnreachable
+      ? 'A 5xx here after a deploy usually means the route is missing: `wrangler deploy`\n' +
+        "replaces the zone route set with wrangler.toml's `routes` array, so a route\n" +
+        'that lives only in the Cloudflare dashboard is deleted by the next deploy.'
+      : 'Every origin answered; the failures above are security headers the /* rule\n' +
+        'in website/public/_headers declares but the live HTML response did not carry.';
     return {
       exit: 1,
       lines: [
         ...lines,
         {
           stream: 'stderr',
-          text:
-            `\nverify-deploy: ${failed} of ${results.length} origin(s) unreachable.\n` +
-            'A 5xx here after a deploy usually means the route is missing: `wrangler deploy`\n' +
-            "replaces the zone route set with wrangler.toml's `routes` array, so a route\n" +
-            'that lives only in the Cloudflare dashboard is deleted by the next deploy.',
+          text: `\nverify-deploy: ${failed} of ${results.length} origin(s) failed verification.\n${guidance}`,
         },
       ],
     };
@@ -261,7 +290,7 @@ export function planFromConfig(routesText, extra = []) {
 async function main(extra = process.argv.slice(2), deps = {}) {
   const io = {
     readToml: () => fs.readFileSync(WRANGLER_TOML, 'utf8'),
-    fetchStatus: statusOf,
+    fetchStatus: probeOf,
     retries: RETRIES,
     delayMs: DELAY_MS,
     ...deps,
@@ -323,7 +352,7 @@ function fakeFetch(byOrigin) {
     // A list drains all but its last entry, so the final value repeats when retried.
     const next = Array.isArray(q) ? (q.length > 1 ? q.shift() : q[0]) : q;
     if (typeof next === 'number') return next;
-    // statusOf() answers `error: <name>` when fetch throws, so the fake returns that
+    // probeOf() answers `error: <name>` when fetch throws, so the fake returns that
     // string rather than throwing: the cases grade the retry, not the catch block.
     return next;
   };
@@ -533,7 +562,7 @@ const CASES = [
       const outcome = report(results, { declared: origins });
       assert(outcome.exit === 1, `exit ${outcome.exit}`);
       const text = outcome.lines.map((l) => l.text).join('\n');
-      assert(/1 of 4 origin\(s\) unreachable/.test(text), text);
+      assert(/1 of 4 origin\(s\) failed verification/.test(text), text);
       assert(!/origin\(s\) reachable/.test(text), `clean sentence printed: ${text}`);
     },
   },
@@ -547,7 +576,7 @@ const CASES = [
       ];
       const outcome = report(results, { declared: origins });
       assert(outcome.exit === 1, `exit ${outcome.exit} for a skipped origin`);
-      assert(/1 of 2 origin\(s\) unreachable/.test(outcome.lines.map((l) => l.text).join('\n')), 'no failing count');
+      assert(/1 of 2 origin\(s\) failed verification/.test(outcome.lines.map((l) => l.text).join('\n')), 'no failing count');
     },
   },
   {
@@ -641,7 +670,7 @@ const CASES = [
         fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 4 origin\(s\) unreachable/.test(r.stderr), r.stderr);
+      assert(/verify-deploy: 1 of 4 origin\(s\) failed verification/.test(r.stderr), r.stderr);
       assert(!/origin\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },
@@ -650,7 +679,7 @@ const CASES = [
     run: async () => {
       const r = await runMain({
         toml: TOML_REAL,
-        // The seam returns what statusOf() returns on a throw: an 'error: <name>' string.
+        // The seam returns what probeOf() returns on a throw: an 'error: <name>' string.
         fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
@@ -706,6 +735,98 @@ const CASES = [
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/already comes from the config/.test(r.stderr), r.stderr);
       assert(fetched === 0, `fetched ${fetched} times`);
+    },
+  },
+  // ── security headers on HTML answers ───────────────────────────────
+  // The _headers audit (2026-12-25): CSP/nosniff/referrer-policy sat at
+  // path-level indentation and no gate asserted the live response carried
+  // them. A 200 HTML answer must carry all three; a 3xx (dashboard by
+  // design) and non-HTML answers are not held to it.
+  {
+    name: 'WIRING: a 200 HTML answer missing CSP fails and names the header',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'strict-origin-when-cross-origin',
+          },
+        }),
+      });
+      assert(r.exit === 1, `exit ${r.exit} for HTML without CSP`);
+      assert(/content-security-policy/.test(r.stderr), r.stderr);
+    },
+  },
+  {
+    name: 'WIRING: a 200 HTML answer with CSP, nosniff and referrer-policy passes',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'content-security-policy': "default-src 'self'",
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'strict-origin-when-cross-origin',
+            'content-security-policy-report-only': "default-src 'self'; script-src 'self' 'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='; report-to csp-endpoint",
+            'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
+          },
+        }),
+      });
+      assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
+    },
+  },
+  {
+    name: 'WIRING: a 200 HTML answer missing the CSP report-only trial headers fails and names them',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({
+          status: 200,
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "default-src 'self'",
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'strict-origin-when-cross-origin',
+          },
+        }),
+      });
+      assert(r.exit === 1, `exit ${r.exit} for HTML without report-only headers`);
+      assert(/content-security-policy-report-only/.test(r.stderr), r.stderr);
+      assert(/reporting-endpoints/.test(r.stderr), r.stderr);
+    },
+  },
+  {
+    name: 'WIRING: a 302 without security headers still passes (dashboard by design)',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({ status: 302, headers: { 'content-type': 'text/html' } }),
+      });
+      assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
+    },
+  },
+  {
+    name: 'WIRING: nosniff with the wrong value fails and names the header',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({
+          status: 200,
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "default-src 'self'",
+            'x-content-type-options': 'sniff',
+            'referrer-policy': 'strict-origin-when-cross-origin',
+          },
+        }),
+      });
+      assert(r.exit === 1, `exit ${r.exit} for a wrong nosniff value`);
+      assert(/x-content-type-options/.test(r.stderr), r.stderr);
     },
   },
   {

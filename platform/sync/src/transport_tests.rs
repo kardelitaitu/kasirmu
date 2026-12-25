@@ -737,6 +737,80 @@ async fn push_items_sends_bearer_token_when_api_key_configured() {
         "the configured bearer token must reach the server (RUST-05)"
     );
 }
+/// G3.5: every sync request stamps the client app version and the sync
+/// envelope version, so the server can see which builds still talk to
+/// `(app-version, sync-version)` as the push handler last read them.
+type SeenVersions = std::sync::Arc<std::sync::Mutex<Option<(Option<String>, Option<String>)>>>;
+
+/// it. (Floor enforcement — a 426 that blocks sync, never selling — is
+/// deferred; this pins only that the stamp is sent, and that the sync
+/// version header cannot drift from `SYNC_ENVELOPE_VERSION`.)
+#[tokio::test]
+async fn push_items_stamps_app_and_sync_versions() {
+    use axum::{Router, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    let seen: SeenVersions = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        axum::extract::State(seen): axum::extract::State<SeenVersions>,
+        request: axum::extract::Request,
+    ) -> (axum::http::StatusCode, axum::Json<PushResponse>) {
+        let app_version = request
+            .headers()
+            .get("x-kasirmu-app-version")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        let sync_version = request
+            .headers()
+            .get("x-kasirmu-sync-version")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        *seen.lock().unwrap() = Some((app_version, sync_version));
+        let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let item_count = serde_json::from_slice::<Vec<serde_json::Value>>(&body)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(PushResponse {
+                results: vec![PushOutcome::Accepted; item_count],
+            }),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/push", post(handle_push))
+        .with_state(seen_clone);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), None);
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":1}"#);
+    transport.push_items(&[item]).await.unwrap();
+
+    let (app_version, sync_version) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        app_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "the app version stamp must reach the server"
+    );
+    assert_eq!(
+        sync_version.as_deref(),
+        Some(
+            kasirmu_core::offline::SYNC_ENVELOPE_VERSION
+                .to_string()
+                .as_str()
+        ),
+        "the sync version stamp must match the envelope version constant"
+    );
+}
 #[tokio::test]
 async fn push_items_maps_bare_401_to_auth_expired() {
     use axum::{Router, http::StatusCode, routing::post};
@@ -1012,4 +1086,388 @@ fn classify_auth_401_matrix() {
         super::classify_auth_401(""),
         crate::SyncError::AuthExpired
     ));
+}
+
+/// Structured error codes decide 401/403 classification; prose in a
+/// `message` field must not override the code the server actually
+/// sent. Substring matching classified `invalid_admin_key` as
+/// expired (refresh overwriting a wrong credential), let a message
+/// mentioning token_expired flip an invalid_token verdict, and let
+/// prose plan_required make an unrelated 403 terminal.
+#[test]
+fn structured_error_code_decides_auth_and_plan_classification() {
+    // A structured code that is not token_expired is a credential
+    // problem, not stale auth: no refresh may overwrite it.
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"invalid_admin_key"}"#),
+        crate::SyncError::AuthInvalid
+    ));
+    // The code wins over prose mentioning another code.
+    assert!(matches!(
+        super::classify_auth_401(
+            r#"{"error":"invalid_token","message":"token_expired: please re-login"}"#
+        ),
+        crate::SyncError::AuthInvalid
+    ));
+    assert!(matches!(
+        super::classify_auth_401(r#"{"error":"token_expired","message":"invalid_token rejected"}"#),
+        crate::SyncError::AuthExpired
+    ));
+    // 403: only the structured plan_required code is terminal.
+    assert!(super::is_plan_required(r#"{"error":"plan_required"}"#));
+    assert!(!super::is_plan_required(
+        r#"{"error":"forbidden","message":"plan_required for this feature"}"#
+    ));
+    // Legacy non-JSON bodies keep the substring reading (older
+    // servers / proxies), so existing recovery behaviour stands.
+    assert!(matches!(
+        super::classify_auth_401("token_expired"),
+        crate::SyncError::AuthExpired
+    ));
+    assert!(super::is_plan_required("plan_required"));
+}
+
+/// RUST-05 fail-closed: a CONFIGURED api key that cannot become a
+/// bearer header must refuse construction, never silently build an
+/// unauthenticated client. The old `if let Ok(val)` dropped a key
+/// carrying a control character (pasted with a newline, corrupted
+/// store) and every push then rode without auth into a 401 loop
+/// that reads as a server problem. An empty configured key is the
+/// same shape: `Bearer ` is not a credential. `None` stays the
+/// deliberate unauthenticated local-server configuration.
+#[test]
+fn try_new_refuses_a_configured_api_key_it_cannot_send() {
+    for key in ["", "   ", "sk-test\n", "sk\ttest"] {
+        let err = SyncTransport::try_new("http://localhost:3099", Some(key))
+            .err()
+            .unwrap_or_else(|| panic!("configured key {key:?} must refuse, not drop auth"));
+        assert!(
+            matches!(err, crate::SyncError::Config(_)),
+            "key {key:?}: expected Config refusal, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("sk"),
+            "the refusal must never echo the credential"
+        );
+    }
+    assert!(SyncTransport::try_new("http://localhost:3099", None).is_ok());
+    assert!(SyncTransport::try_new("http://localhost:3099", Some("sk-test")).is_ok());
+}
+
+/// ADR #11: the redirect target is PERSISTED as `sync_server_url`
+/// and the bearer key is sent to whatever it holds, so a target
+/// that is not an absolute http(s) base URL must not parse as a
+/// migration. Blank was already refused; garbage, relative,
+/// non-http, hostless, credential-bearing, and query/fragment
+/// targets were accepted verbatim and overwrote a working server
+/// with an address every later request fails against.
+#[test]
+fn parse_server_migrated_rejects_a_target_that_is_not_a_base_url() {
+    for target in [
+        "garbage",
+        "/api/sync",
+        "ftp://new.example.com",
+        "https://",
+        "https://user:pass@new.example.com",
+        "https://new.example.com?x=1",
+        "https://new.example.com#frag",
+        "https://new example.com",
+    ] {
+        let body = serde_json::json!({"error": "server_migrated", "new_url": target}).to_string();
+        assert_eq!(
+            super::parse_server_migrated(&body),
+            None,
+            "target {target:?} must not overwrite the configured server"
+        );
+    }
+    // A real base URL still migrates, canonicalised the way
+    // try_new will read it back.
+    let body = r#"{"error":"server_migrated","new_url":"  https://new.example.com/  "}"#;
+    assert_eq!(
+        super::parse_server_migrated(body),
+        Some("https://new.example.com".into())
+    );
+    let body = r#"{"error":"server_migrated","new_url":"http://localhost:3099"}"#;
+    assert_eq!(
+        super::parse_server_migrated(body),
+        Some("http://localhost:3099".into())
+    );
+}
+
+/// The configured server URL gets the same base-URL gate as a
+/// migration target: `try_new` used to accept any string, so a
+/// garbage stored URL constructed happily and every request then
+/// failed to parse — a transport-error loop that reads as the
+/// server being down while Settings calls it configured.
+/// Construction refuses as Config instead, without echoing a
+/// credential-bearing URL into the error.
+#[test]
+fn try_new_refuses_a_server_url_that_is_not_a_base_url() {
+    for url in [
+        "",
+        "   ",
+        "garbage",
+        "localhost:3099",
+        "ftp://sync.example.com",
+        "https://user:pass@sync.example.com",
+        "https://sync.example.com?x=1",
+    ] {
+        let err = SyncTransport::try_new(url, None)
+            .err()
+            .unwrap_or_else(|| panic!("server_url {url:?} must refuse construction"));
+        assert!(
+            matches!(err, crate::SyncError::Config(_)),
+            "url {url:?}: expected Config refusal, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("pass"),
+            "the refusal must never echo URL credentials"
+        );
+    }
+    let transport = SyncTransport::try_new("  https://sync.example.com/  ", None).unwrap();
+    assert_eq!(transport.base_url, "https://sync.example.com");
+}
+
+/// Spawn a push endpoint that records the request bodies it received,
+/// so stamping tests can assert what actually went on the wire.
+async fn spawn_push_server_capturing_bodies() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) {
+    use axum::{Router, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        axum::extract::State(seen): axum::extract::State<
+            std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        >,
+        request: axum::extract::Request,
+    ) -> (axum::http::StatusCode, axum::Json<PushResponse>) {
+        let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap_or_default();
+        let item_count = items.len();
+        seen.lock().unwrap().extend(items);
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(PushResponse {
+                results: vec![PushOutcome::Accepted; item_count],
+            }),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/push", post(handle_push))
+        .with_state(seen_clone);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://localhost:{port}"), seen)
+}
+
+fn stamped_counters(items: &[serde_json::Value], terminal: &str) -> Vec<u64> {
+    items
+        .iter()
+        .map(|item| {
+            let payload: serde_json::Value =
+                serde_json::from_str(item["payload"].as_str().unwrap()).unwrap();
+            payload["_vector"][terminal].as_u64().unwrap()
+        })
+        .collect()
+}
+
+/// Counter stamping must saturate at u64::MAX, never wrap. The wire
+/// payload already saturated, but the atomic itself wrapped MAX -> 0,
+/// so `last_stamped_counter()` reported 0 and the daemon persisted
+/// that rewind — after restart every push reads stale forever. A
+/// restored/corrupt clock row can seed MAX (`parse_counter` accepts
+/// it), so the ceiling is reachable without 2^64 pushes. Saturation
+/// matches LamportClock::tick and VersionVector::increment.
+#[tokio::test]
+async fn push_stamping_saturates_at_u64_max_without_wrapping() {
+    let (server_url, seen) = spawn_push_server_capturing_bodies().await;
+    let transport =
+        SyncTransport::new(&server_url, None).with_vector_stamping("term-max", u64::MAX - 1);
+    let items = [
+        OfflineQueueItem::new("complete_sale", r#"{"id":1}"#),
+        OfflineQueueItem::new("complete_sale", r#"{"id":2}"#),
+    ];
+    transport.push_items(&items).await.unwrap();
+
+    assert_eq!(
+        stamped_counters(&seen.lock().unwrap(), "term-max"),
+        vec![u64::MAX, u64::MAX],
+        "both items stamp the ceiling, never a wrapped small value"
+    );
+    assert_eq!(
+        transport.last_stamped_counter(),
+        Some(u64::MAX),
+        "the persisted counter must saturate, not rewind to 0"
+    );
+
+    // Normal path guard: an ordinary seed still advances per item.
+    let (server_url, seen) = spawn_push_server_capturing_bodies().await;
+    let transport = SyncTransport::new(&server_url, None).with_vector_stamping("term-1", 40);
+    transport.push_items(&items).await.unwrap();
+    assert_eq!(
+        stamped_counters(&seen.lock().unwrap(), "term-1"),
+        vec![41, 42]
+    );
+    assert_eq!(transport.last_stamped_counter(), Some(42));
+}
+
+#[tokio::test]
+async fn push_items_maps_426_upgrade_required() {
+    use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn reject_push() -> impl IntoResponse {
+        (
+            StatusCode::UPGRADE_REQUIRED,
+            Json(serde_json::json!({"error": "upgrade_required", "min_app_version": "0.1.0"})),
+        )
+    }
+
+    let app = Router::new().route("/api/sync/push", post(reject_push));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":6}"#);
+    let err = transport.push_items(&[item]).await.unwrap_err();
+
+    assert!(
+        matches!(&err, SyncError::UpgradeRequired { min_app_version: Some(v) } if v == "0.1.0"),
+        "a 426 must surface as UpgradeRequired with the floor, got: {err:?}"
+    );
+    assert!(
+        err.to_string().contains("sync paused"),
+        "clear paused state: {err}"
+    );
+}
+
+/// Scripted-transport exhaustion must fail loudly, never answer as
+/// an empty success: an unscripted push returning `Ok([])` would
+/// read as a drained batch, an unscripted pull as a clean page,
+/// and an unscripted snapshot as an empty import. The calls are
+/// still recorded, so the scenario can see what the daemon asked.
+#[tokio::test]
+async fn scripted_transport_exhaustion_fails_loudly_and_records_calls() {
+    let (transport, script) = SyncTransport::scripted(vec![], vec![]);
+
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":7}"#);
+    let item_id = item.id.clone();
+    let err = transport.push_items(&[item]).await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no push result scripted")),
+        "unscripted push must refuse, got: {err:?}"
+    );
+    assert_eq!(script.pushed_ids(), vec![item_id]);
+
+    let err = transport
+        .pull_updates(Some("2026-01-01T00:00:00Z"), Some("cursor-1"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no pull page scripted")),
+        "unscripted pull must refuse, got: {err:?}"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(
+            Some("2026-01-01T00:00:00Z".to_owned()),
+            Some("cursor-1".to_owned())
+        )]
+    );
+
+    let err = transport.fetch_snapshot().await.unwrap_err();
+    assert!(
+        matches!(&err, SyncError::Transport(msg) if msg.contains("no snapshot scripted")),
+        "unscripted snapshot must refuse, got: {err:?}"
+    );
+    assert_eq!(script.snapshot_calls(), 1);
+}
+
+/// Degraded server answers fail closed on every transport verb: a
+/// generic 500 and a 200 with a non-JSON body must both surface as
+/// Transport errors naming the verb — never as an empty push
+/// outcome set, an empty pull page, or an empty snapshot import,
+/// each of which a caller could mistake for a clean cycle.
+#[tokio::test]
+async fn transport_degraded_answers_fail_closed_on_every_verb() {
+    use axum::{Router, extract::State, routing::any};
+
+    for mode in ["server-error", "garbled-success"] {
+        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        async fn handle(State(mode): State<&'static str>) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            match mode {
+                "server-error" => {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                }
+                _ => (axum::http::StatusCode::OK, "not json").into_response(),
+            }
+        }
+        let app = Router::new().fallback(any(handle)).with_state(mode);
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let transport = SyncTransport::new(&format!("http://localhost:{port}"), Some("tok"));
+        let item = OfflineQueueItem::new("complete_sale", r#"{"id":8}"#);
+
+        let err = transport.push_items(&[item]).await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("push")),
+            "{mode}: push must fail closed naming the verb, got: {err:?}"
+        );
+        let err = transport.pull_updates(None, None).await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("pull")),
+            "{mode}: pull must fail closed naming the verb, got: {err:?}"
+        );
+        let err = transport.fetch_snapshot().await.unwrap_err();
+        assert!(
+            matches!(&err, SyncError::Transport(msg) if msg.contains("snapshot")),
+            "{mode}: snapshot must fail closed naming the verb, got: {err:?}"
+        );
+    }
+}
+
+/// A structured body whose `error` value is not a string is still
+/// a structured answer — a garbled one. It must fail closed
+/// (AuthInvalid, never plan-terminal) instead of falling back to
+/// the legacy substring reading, where prose in `message` could
+/// invite a credential refresh or make an unrelated 403 terminal:
+/// the exact misclassification the structured-code rule removed.
+#[test]
+fn structured_non_string_error_code_fails_closed() {
+    for body in [
+        r#"{"error":123,"message":"token_expired"}"#,
+        r#"{"error":null,"message":"token_expired"}"#,
+        r#"{"error":{"code":"token_expired"}}"#,
+    ] {
+        assert!(
+            matches!(super::classify_auth_401(body), SyncError::AuthInvalid),
+            "body {body}: unreadable structured code must not invite refresh"
+        );
+    }
+    for body in [
+        r#"{"error":123,"message":"plan_required"}"#,
+        r#"{"error":null,"message":"plan_required"}"#,
+    ] {
+        assert!(
+            !super::is_plan_required(body),
+            "body {body}: unreadable structured code must not be plan-terminal"
+        );
+    }
 }

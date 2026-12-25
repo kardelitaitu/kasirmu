@@ -1,6 +1,6 @@
 ---
 title: Welcome to kasir.mu
-description: What kasir.mu is and how this documentation is organized.
+description: What kasir.mu is, what makes it different, and how this documentation is organized — hardware, plans, and where each reader should start.
 category: gettingStarted
 order: 1
 updated: "2026-10-01"
@@ -32,7 +32,7 @@ retail. Every feature keeps working with no internet connection — sales,
 shifts, stock, and settings all write to the local database first, then sync
 to the cloud the moment the connection returns.
 
-It ships for Windows today, with macOS, Linux, Android, and iOS on the way,
+It ships for Windows today, with macOS, Linux, and Android on the way,
 and speaks both English and Bahasa Indonesia out of the box.
 
 ## What makes it different
@@ -145,15 +145,20 @@ management. Every key rotation also emails you a notice, at most once per
   a workspace to work in.
 - **Guides** — day-to-day workflows: payments, shifts, inventory,
   locations, terminals, and how offline mode and cloud sync keep you running.
-- **Reference** — licensing, plans, and settings.
+- **Reference** — licensing, plans, settings, and the [Glossary](../glossary/) of POS terms.
 
 ## Getting help
 
 Stuck? The [support page](../../support/) reaches the team, and the rest of
 these docs cover activation, payments, sync, and more.
 
+Once the counter is running, [Settings & Data](../settings/) is the map of
+every configuration screen in one place.
+
 ---
 
 Keep reading · **Next:** [Quickstart](../quickstart/) — the 15-minute path to a working counter.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

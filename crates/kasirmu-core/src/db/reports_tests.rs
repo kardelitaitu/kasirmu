@@ -1522,6 +1522,88 @@ fn payment_method_breakdown_groups_by_method() {
     assert_eq!(rows[0].payment_method, "card");
 }
 
+/// ADR-73 D2: the header of a split sale is the `split` MARKER, not a tender,
+/// so the payment-mix breakdown must decompose that bucket per rail from the
+/// `payments` legs instead of reporting one opaque `split` segment. The rows
+/// still sum to revenue and a split sale counts once in EACH rail it used.
+#[test]
+fn payment_method_breakdown_decomposes_the_split_bucket_per_rail() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at) VALUES
+            ('sp1', 1000, 'USD', 1, 'completed', 'split', '2026-07-10T09:00:00Z'),
+            ('sp2', 500,  'USD', 1, 'completed', 'cash',  '2026-07-11T09:00:00Z'),
+            ('sp3', 300,  'USD', 1, 'completed', 'card',  '2026-07-12T09:00:00Z');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES
+            ('sp1-cash', 'sp1', 'cash', 600, 'USD', '2026-07-10T09:00:00Z'),
+            ('sp1-card', 'sp1', 'card', 400, 'USD', '2026-07-10T09:00:00Z'),
+            ('sp2-cash', 'sp2', 'cash', 500, 'USD', '2026-07-11T09:00:00Z');",
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .payment_method_breakdown("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert!(
+        rows.iter().all(|r| r.payment_method != "split"),
+        "the marker is not a payment-mix segment: {rows:?}"
+    );
+    let cash = rows.iter().find(|r| r.payment_method == "cash").unwrap();
+    assert_eq!(cash.total_minor, 1100, "600 split leg + 500 cash sale");
+    assert_eq!(cash.sale_count, 2);
+    let card = rows.iter().find(|r| r.payment_method == "card").unwrap();
+    assert_eq!(card.total_minor, 700, "400 split leg + 300 card sale");
+    assert_eq!(card.sale_count, 2);
+    assert_eq!(
+        rows.iter().map(|r| r.total_minor).sum::<i64>(),
+        1800,
+        "decomposed rows still sum to completed revenue"
+    );
+}
+
+/// Cash change is not revenue: a split whose cash leg over-tenders the bill
+/// (the one overage `validate_payment_splits_cover_total` allows) must report
+/// the cash share NET of the change handed back, or the payment mix sums to
+/// more than the revenue it claims to split. A legacy tablet split (raw rail
+/// on the header, several legs in `payments`) decomposes the same way, and a
+/// `split` header with no legs keeps its bucket so its revenue never vanishes.
+#[test]
+fn payment_method_breakdown_nets_cash_change_and_keeps_undecomposable_split() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at) VALUES
+            ('chg', 1000, 'USD', 1, 'completed', 'split', '2026-07-10T09:00:00Z'),
+            ('leg', 1000, 'USD', 1, 'completed', 'cash',  '2026-07-11T09:00:00Z'),
+            ('orphan', 700, 'USD', 1, 'completed', 'split', '2026-07-12T09:00:00Z');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES
+            ('chg-cash', 'chg', 'cash', 700, 'USD', '2026-07-10T09:00:00Z'),
+            ('chg-card', 'chg', 'card', 400, 'USD', '2026-07-10T09:00:00Z'),
+            ('leg-cash', 'leg', 'cash', 400, 'USD', '2026-07-11T09:00:00Z'),
+            ('leg-qris', 'leg', 'qris', 600, 'USD', '2026-07-11T09:00:00Z');",
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .payment_method_breakdown("2026-07-01", "2026-07-31")
+        .unwrap();
+    let by = |m: &str| rows.iter().find(|r| r.payment_method == m).unwrap();
+    assert_eq!(
+        by("cash").total_minor,
+        1000,
+        "600 net of change + 400 legacy leg"
+    );
+    assert_eq!(by("card").total_minor, 400);
+    assert_eq!(
+        by("qris").total_minor,
+        600,
+        "legacy multi-leg sale decomposes too"
+    );
+    assert_eq!(
+        by("split").total_minor,
+        700,
+        "no legs: bucket kept, revenue kept"
+    );
+    assert_eq!(rows.iter().map(|r| r.total_minor).sum::<i64>(), 2700);
+}
+
 #[test]
 fn payment_method_breakdown_empty() {
     let conn = fresh();

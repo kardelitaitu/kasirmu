@@ -106,3 +106,143 @@ fn the_registry_is_shared_by_clone_not_copied() {
     r.record("a", DaemonState::Panicked);
     assert_eq!(clone.state("a"), DaemonState::Panicked);
 }
+
+#[test]
+fn register_is_the_daemon_kind_not_a_one_shot() {
+    // The convenience wrapper must register DaemonKind::Daemon: kind is
+    // what makes a normal return a failure, so a wrapper that quietly
+    // registered a one-shot would make an exited daemon look healthy.
+    let r = DaemonRegistry::new();
+    r.register("a".into());
+    let snapshot = r.snapshot();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].name, "a");
+    assert_eq!(snapshot[0].kind, DaemonKind::Daemon);
+    assert_eq!(snapshot[0].state, DaemonState::Running);
+    r.record("a", DaemonState::ExitedUnexpectedly);
+    assert_eq!(r.dead(), vec!["a".to_string()]);
+}
+
+#[test]
+fn has_dead_daemon_is_false_until_something_actually_dies() {
+    let r = DaemonRegistry::default();
+    assert!(!r.has_dead_daemon(), "an empty registry has no dead daemon");
+    assert!(r.dead().is_empty());
+    assert!(r.snapshot().is_empty());
+    r.register("a".into());
+    assert!(!r.has_dead_daemon(), "a running daemon is not dead");
+    r.register_named("boot", DaemonKind::OneShot);
+    r.record("boot", DaemonState::Completed);
+    assert!(
+        !r.has_dead_daemon(),
+        "a completed one-shot is not a dead daemon"
+    );
+    r.record("a", DaemonState::Panicked);
+    assert!(r.has_dead_daemon());
+}
+
+#[test]
+fn a_one_shot_that_exited_unexpectedly_is_not_dead() {
+    // Only Panicked condemns a one-shot; ExitedUnexpectedly condemns a
+    // daemon, because a daemon is defined by not returning. A one-shot
+    // returning — however the watchdog labelled it — is not in the
+    // dead set, though its recorded state is still readable.
+    let r = DaemonRegistry::new();
+    r.register_named("boot", DaemonKind::OneShot);
+    r.record("boot", DaemonState::ExitedUnexpectedly);
+    assert_eq!(r.state("boot"), DaemonState::ExitedUnexpectedly);
+    assert!(r.dead().is_empty());
+    assert!(!r.has_dead_daemon());
+}
+
+#[test]
+fn re_registering_with_a_different_kind_replaces_kind_and_state() {
+    // Re-registration is a restart: the new kind governs from then on,
+    // and the old terminal state must not leak into the new entry.
+    let r = DaemonRegistry::new();
+    r.register_named("task", DaemonKind::OneShot);
+    r.record("task", DaemonState::Completed);
+    r.register_named("task", DaemonKind::Daemon);
+    let snapshot = r.snapshot();
+    assert_eq!(snapshot.len(), 1, "re-register replaces, never duplicates");
+    assert_eq!(snapshot[0].kind, DaemonKind::Daemon);
+    assert_eq!(snapshot[0].state, DaemonState::Running);
+    r.record("task", DaemonState::ExitedUnexpectedly);
+    assert_eq!(
+        r.dead(),
+        vec!["task".to_string()],
+        "as a daemon, returning is now a failure"
+    );
+
+    r.register_named("task", DaemonKind::OneShot);
+    assert_eq!(r.state("task"), DaemonState::Running);
+    assert!(!r.has_dead_daemon(), "the restart cleared the death");
+    r.record("task", DaemonState::Completed);
+    assert!(r.dead().is_empty());
+}
+
+#[test]
+fn recording_an_exit_for_an_unregistered_task_defaults_it_to_a_daemon() {
+    // The unregistered-record path invents the entry; its kind decides
+    // whether an exit counts as death. Defaulting to Daemon means an
+    // undeclared task that returns is surfaced, not excused as a
+    // one-shot that finished.
+    let r = DaemonRegistry::new();
+    r.record("ghost", DaemonState::ExitedUnexpectedly);
+    let snapshot = r.snapshot();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].kind, DaemonKind::Daemon);
+    assert_eq!(r.dead(), vec!["ghost".to_string()]);
+    assert!(r.has_dead_daemon());
+}
+
+/// Poison the entries lock the way a panic while holding it would.
+fn poison_entries(r: &DaemonRegistry) {
+    let entries = r.entries.clone();
+    let joined = std::thread::spawn(move || {
+        let _guard = entries.lock().expect("lock before poisoning");
+        panic!("deliberate poison for the registry tests");
+    })
+    .join();
+    assert!(joined.is_err(), "the poisoning thread must have panicked");
+    assert!(r.entries.lock().is_err(), "the lock must now be poisoned");
+}
+
+#[test]
+fn a_poisoned_registry_reads_unknown_and_empty() {
+    // KNOWN FAIL-OPEN, pinned pending an owner decision: on a poisoned
+    // lock, state() reads Unknown and dead()/snapshot() read empty, so
+    // has_dead_daemon() reports false even though a daemon had died
+    // before the poison — the exact silence this module exists to
+    // remove. The lock is only ever held for map operations with no
+    // panic path, so poison should be unreachable in practice; whether
+    // dead() should fail closed instead is a design call, not something
+    // to change on speculation. If that call is made, this test is the
+    // one to flip.
+    let r = DaemonRegistry::new();
+    r.register("a".into());
+    r.record("a", DaemonState::Panicked);
+    assert_eq!(r.dead(), vec!["a".to_string()], "dead before the poison");
+
+    poison_entries(&r);
+
+    assert_eq!(r.state("a"), DaemonState::Unknown);
+    assert!(r.dead().is_empty());
+    assert!(r.snapshot().is_empty());
+    assert!(!r.has_dead_daemon());
+}
+
+#[test]
+fn writes_to_a_poisoned_registry_are_noops_not_panics() {
+    // Whatever the fail-open question above, a poisoned registry must
+    // never take the watchdog down with it: every write path swallows
+    // the poison and returns.
+    let r = DaemonRegistry::new();
+    poison_entries(&r);
+    r.register_named("a", DaemonKind::Daemon);
+    r.register("b".into());
+    r.record("a", DaemonState::Panicked);
+    assert_eq!(r.state("a"), DaemonState::Unknown);
+    assert_eq!(r.state("b"), DaemonState::Unknown);
+    assert!(r.snapshot().is_empty());
+}

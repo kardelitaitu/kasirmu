@@ -109,7 +109,7 @@ block itself, named in the entry (`audit-open-findings.md:349-356`).
    (never delete — the original text survives, `audit-open-findings.md:1`). A fix that
    landed inside a foreign commit is labelled as such.
 2. **The journal** — append to the latest part; the split map is the "The parts" table in
-   `docs/records/journal/JOURNAL.md`, which lists part 9 as the current part (opened
+   `docs/records/journal/JOURNAL.md`, which lists the current part (opened
    2026-12-10, when part 8 passed the 2,000-line cap).
    Shape: `## YYYY-MM-DD — Title` with bold
    **Problem:** / **Solution:** / **Commits:** / **Test counts:** / **Remaining risks /
@@ -125,7 +125,7 @@ the gate scripts).
 
 | Script | What it hunts |
 |---|---|
-| `scripts/scan-unwrap-panic.py` | workspace-wide panic surface in production code |
+| `scripts/dev/scan-unwrap-panic.py` | workspace-wide panic surface in production code |
 | `scripts/check-state-closure-after-await.py` | state setters fed by a stale closure |
 | `scripts/check-reentry-guards.py` | write handlers whose only busy-guard is state |
 | `scripts/check-dead-controls.py` | buttons with no handler of their own |
@@ -284,7 +284,7 @@ re-deriving them.
 | # | Area | Paths | First evidence source |
 |---|---|---|---|
 | 1 | Sync + offline queue | `platform/sync/`, `apps/cloud-server/src/sync_store/`, `apps/mobile-tauri/src/commands/offline.rs`, `crates/kasirmu-bridge/src/offline.rs` | the area-1 charter below — ARCH-01 (`audit-open-findings.md:43`) |
-| 2 | Cloud & backend write path | `apps/cloud-server/`, `apps/unified/`, `crates/kasirmu-api/`, `crates/kasirmu-local-api/` | `audit-open-findings.md:190` — `sale_lines.tenant_id` unpopulated by the REST insert; `scripts/rls-cutover.sql` grants |
+| 2 | Cloud & backend write path | `apps/cloud-server/`, `apps/unified/`, `crates/kasirmu-api/`, `crates/kasirmu-local-api/` | `audit-open-findings.md:190` — `sale_lines.tenant_id` unpopulated by the REST insert; `scripts/db/rls-cutover.sql` grants |
 | 3 | Bridge command surface | `crates/kasirmu-bridge/`, `apps/desktop-tauri/src/commands/`, `apps/mobile-tauri/src/commands/` | the BR-* entries (`audit-open-findings.md:212`); the unregistered-command defect (`JOURNAL-part-8.md:1342`) |
 | 4 | UI front-end | `ui/src/` | the LOY-05 silent-empty class (`audit-open-findings.md:29`); the i18n census (`audit-open-findings.md:200`) |
 | 5 | Money & reporting SQL | `crates/kasirmu-core/`, `crates/kasirmu-reporting/`, `crates/kasirmu-payment/`, `modules/sales/`, `modules/terminal/`, `modules/currency/` | the round-2 money invariants (below) |
@@ -331,7 +331,7 @@ operator-facing screen is a live route (`offline-queue`, `audit-open-findings.md
   (post-freeze) work. The finding stays open.
 - `audit-open-findings.md:190` — flagged follow-ups: `sale_lines` carries `tenant_id`
   but the REST insert does not populate it (RLS stays off there — write-path work), and
-  `scripts/rls-cutover.sql` role grants may lag the curated RLS list.
+  `scripts/db/rls-cutover.sql` role grants may lag the curated RLS list.
 - `audit-open-findings.md:135` — the queue-ordering invariant: `offline_queue` orders
   `created_at ASC, id ASC` and is safe **only because both ids are UUID v7**. Probe the
   invariant (a non-v7 queue id re-opens recency risk), not a defect.
@@ -712,7 +712,7 @@ The test drives the real handler over one `test_state` with a `CREATE TRIGGER` t
 
 **Verified:** `python3.12 scripts/sabotage-selftests.py --self-test` → EXIT=0, "SELF-TEST OK (140 cases, one alliance self-test runs: verify-selftests-wired)". Post-fix full sweep (8.5 min, unpiped, quiet tree) → **118 checkers, 3 SURVIVED, 112 killed, 1 RELOCATION-SENSITIVE (`scripts/verify-migration-column-types.py`), 0 NO MUTATABLE FUNCTION, 2 PATH ALREADY RED (`classify-finding-reachability.py`, `retire-legacy-commands.py`)** — down from 50 false survivors. The same ten-checker slice that pre-fix had 6 SURVIVED is now 10 KILLED. A first sweep attempt reported a FALSE "STAGED WRITE-THROUGH" for two register paths — another lane made them dirty DURING the sweep and committed them mid-run — so the re-run on a quiet tree is the trustworthy table.
 
-**The three genuine survivors, now visible instead of hidden:** `scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. Probing every candidate of `check-testid.mjs` (20 of them) exits 0 under all 20 guttings, so its fixture-based self-test genuinely notices nothing. That weakness was real before this round; it is what the 48 false rows were covering. Repairing those three self-tests is not part of this fix and stays open.
+**The three genuine survivors, now visible instead of hidden:** `scripts/checks/check-testid.mjs`, `scripts/checks/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. Probing every candidate of `check-testid.mjs` (20 of them) exits 0 under all 20 guttings, so its fixture-based self-test genuinely notices nothing. That weakness was real before this round; it is what the 48 false rows were covering. Repairing those three self-tests is not part of this fix and stays open.
 
 **Commits (branch 0.0.42, one-line pathspec form, `bash scripts/wtree-guard.sh check` → "nothing claimed" before each, `git show --stat` after):** `6fcd035ac` fix(tooling): gut every candidate in turn so a false SURVIVED row cannot name a fixture builder (scripts/sabotage-selftests.py +100/-17); `55f3e806f` fix(tooling): print the measured exit pair on a genuine SURVIVED row (the same file +17/-4). The harness `--self-test` had also been red before this round for an unrelated reason — another lane's `d9612aecd` added `scripts/test-typecheck-gate.sh` to the floor and the census list had not caught up — fixed by adding that one name to CENSUS_NAMED.
 
@@ -722,9 +722,9 @@ The test drives the real handler over one `test_state` with a `CREATE TRIGGER` t
 
 **Charter (one sentence, as §3 requires):** *the round-12 follow-on was "repair the three self-tests that notice nothing" — this round proved those three self-tests had never run at all.*
 
-**Harvest.** Round 12 left three genuine SURVIVED rows: `scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. The first probe re-gutted every candidate of `check-testid.mjs` by hand and measured the opposite of the sweep's verdict — gutting `parseSource`, `scanText`, `analyze`, `isExcluded`, `dedupeRecords` or `runCheck` each made the self-test exit 1. So the harness was mutating a file whose detector was fine while the run it graded exited 0: the sweep stages its copies in a `tempfile.TemporaryDirectory()`, which on macOS sits under `/var` → `/private/var`.
+**Harvest.** Round 12 left three genuine SURVIVED rows: `scripts/checks/check-testid.mjs`, `scripts/checks/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`. The first probe re-gutted every candidate of `check-testid.mjs` by hand and measured the opposite of the sweep's verdict — gutting `parseSource`, `scanText`, `analyze`, `isExcluded`, `dedupeRecords` or `runCheck` each made the self-test exit 1. So the harness was mutating a file whose detector was fine while the run it graded exited 0: the sweep stages its copies in a `tempfile.TemporaryDirectory()`, which on macOS sits under `/var` → `/private/var`.
 
-**The defect earned (RED first, then GREEN): TOOLING-SYMLINKGUARD-01.** Six scripts decided "am I the entry point?" with `resolve(process.argv[1]) === fileURLToPath(import.meta.url)` — a typed path against a realpath. `const invoked` (pre-fix line 579 of `scripts/check-testid.mjs`; it now sits at :610 after the repair) read false for `/tmp/symstage/check-testid.mjs`, so the module evaluated, the guard suppressed `main()`, and the process answered exit **0 with 0 bytes of output**. Measured for all three carriers: real path 5212 / 36 rows / 32 cases of output, symlinked path 0 / 0 / 0. Three further carriers with no `--self-test` (outside the sweep) sat on the same trap: `scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs`, `scripts/run-e2e.mjs`.
+**The defect earned (RED first, then GREEN): TOOLING-SYMLINKGUARD-01.** Six scripts decided "am I the entry point?" with `resolve(process.argv[1]) === fileURLToPath(import.meta.url)` — a typed path against a realpath. `const invoked` (pre-fix line 579 of `scripts/checks/check-testid.mjs`; it now sits at :610 after the repair) read false for `/tmp/symstage/check-testid.mjs`, so the module evaluated, the guard suppressed `main()`, and the process answered exit **0 with 0 bytes of output**. Measured for all three carriers: real path 5212 / 36 rows / 32 cases of output, symlinked path 0 / 0 / 0. Three further carriers with no `--self-test` (outside the sweep) sat on the same trap: `scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs`, `scripts/run-e2e.mjs`.
 
 **RED, verbatim** (instrumented mutant, `console.error("DBG invoked=", invoked)`): `DBG invoked= false` — and the survey row it produced, `check-testid.mjs - SURVIVED exit 0 -> 0`.
 
@@ -826,7 +826,7 @@ follow-ups, not unhunted ground.
 **Charter:** *the repair that closed TOOLING-SYMLINKGUARD-01 left the same compare in six hand-maintained copies; this round consolidated them into one shared module and re-proved every guard.*
 
 **The defect (P2, latent — duplication, not behaviour).** After `9d953008d` each of
-`scripts/check-testid.mjs`, `scripts/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`,
+`scripts/checks/check-testid.mjs`, `scripts/checks/check-font-bundle.mjs`, `website/scripts/verify-deploy.mjs`,
 `scripts/validate-env.mjs`, `scripts/generate-ownership-map.mjs` and `scripts/run-e2e.mjs` carried
 its own copy of the realpath compare — and they had already drifted into two spellings
 (`realpathSync(resolve(...))` vs `pathToFileURL(realpathSync(...)).href`). Six copies of a
@@ -846,8 +846,8 @@ behaviour, so a guard nobody deletes because it can crash a module top.
 
 | script | direct | through a symlink |
 |---|---|---|
-| `scripts/check-testid.mjs --self-test` | exit 0, 5398 bytes | exit 0, 5398 bytes |
-| `scripts/check-font-bundle.mjs --self-test` | exit 0, 5711 bytes | exit 0, 5711 bytes |
+| `scripts/checks/check-testid.mjs --self-test` | exit 0, 5398 bytes | exit 0, 5398 bytes |
+| `scripts/checks/check-font-bundle.mjs --self-test` | exit 0, 5711 bytes | exit 0, 5711 bytes |
 | `website/scripts/verify-deploy.mjs --self-test` | exit 0, 2612 bytes | exit 0, 2612 bytes |
 | `scripts/validate-env.mjs` | exit 0 | — |
 | `scripts/generate-ownership-map.mjs --check` | exit 0 | — |
@@ -939,7 +939,7 @@ Placement is decided by the documented ordering rule, not by preference: that ru
 
 — the same ones `scripts/check.sh:1306` has declared since round 17 — and gains a `ci` block (`dev-ci.yml`/`static-gates`) while its status moves `advisory` -> `required`. The `_note` now records the promotion with its date and reason in place of the ADVISORY sentence, so the next reader learns which direction the C25 rule cuts: it forbids a `required` gate with no coverage, not a covered gate left `advisory`.
 
-Verification, every exit code read from an unpiped run. `python3.12 scripts/verify-workflow-syntax.py` exit 0 (5 workflows parse and declare jobs); `python3.12 scripts/verify-gate-completeness.py` exit 0 (121 ci blocks, every `check.sh` step named or classified); `python3.12 scripts/check-gate-runners.py` exit 0 — the load-bearing one for a CI wiring, because since the 2026-11-08 containment fix it matches declared CI steps against the declared JOB, so green means these two sit inside `static-gates` specifically and not elsewhere in 2,135 lines; `python3.12 scripts/verify-selftests-wired.py` exit 0 (109 of 111, unchanged); `python3.12 scripts/verify-ci-docs-drift.py` exit 0 with 0 drift items — the checker that fails when a `required` gate names a job carrying `continue-on-error: true`, hence the direct proof the promotion is satisfiable. The gates themselves: `node scripts/check-entry-point-guard.mjs` exit 0 (60 `.mjs` files, 0 findings) and `--self-test` exit 0 (17/17 rows).
+Verification, every exit code read from an unpiped run. `python3.12 scripts/verify-workflow-syntax.py` exit 0 (5 workflows parse and declare jobs); `python3.12 scripts/verify-gate-completeness.py` exit 0 (121 ci blocks, every `check.sh` step named or classified); `python3.12 scripts/check-gate-runners.py` exit 0 — the load-bearing one for a CI wiring, because since the 2026-11-08 containment fix it matches declared CI steps against the declared JOB, so green means these two sit inside `static-gates` specifically and not elsewhere in 2,135 lines; `python3.12 scripts/verify-selftests-wired.py` exit 0 (109 of 111, unchanged); `python3.12 scripts/verify/verify-ci-docs-drift.py` exit 0 with 0 drift items — the checker that fails when a `required` gate names a job carrying `continue-on-error: true`, hence the direct proof the promotion is satisfiable. The gates themselves: `node scripts/check-entry-point-guard.mjs` exit 0 (60 `.mjs` files, 0 findings) and `--self-test` exit 0 (17/17 rows).
 
 No parity work was owed and none was invented: `docs/operations/ci-pipeline.md` enumerates jobs, not steps (grep for `Mojibake scan`, `Doc uniqueness` and `Unguarded ambient IPC call sites`, all long-standing static-gates steps, returns nothing), and `docs/operations/agent-gates.md` names no per-step label at all, the same parity position `data-testid-compliance` and `font-claims` occupy. The known limitation stands unchanged from round 17 and is recorded in the checker's header: a compare routed through a helper call is invisible to a line-local census, which is why the answer to a finding is the shared module rather than a smarter regex.
 
@@ -1287,9 +1287,9 @@ past-EOF citations repaired
   fact: `apps/mobile-tauri/src/commands/features.rs:61` → the desktop fn at
   `apps/desktop-tauri/src/commands/features.rs:95`; `apps/desktop-tauri/tests/gate_audit.rs:118` →
   `crates/kasirmu-bridge/src/data/restore.rs:191` (the SETTINGS_EDIT line; `data.rs:1044` only
-  re-exports it); `scripts/generate-pg-migration.py:471` →
+  re-exports it); `scripts/db/generate-pg-migration.py:471` →
   `crates/kasirmu-api/src/pg/memos.rs:238` (the memo_recipients INSERT; `pg.rs` is a module file
-  now); `scripts/verify-ipc-parity.py:4285` → `crates/kasirmu-bridge/src/pos/cart.rs:426` (the
+  now); `scripts/verify/verify-ipc-parity.py:4285` → `crates/kasirmu-bridge/src/pos/cart.rs:426` (the
   SALES_PROCESS gate; the fn is at `:420`, `pos.rs:150` only re-exports it);
   `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:2755` →
   `crates/kasirmu-bridge/src/topology/commands.rs:586` (its `:573` anchor still holds); and
@@ -1302,7 +1302,7 @@ past-EOF citations repaired
 - Follow-up (named, NOT done): a gate-ready census must grade the whole RANGE rather than the
   first line, and read HEAD rather than the working tree. Committing today's probe would put a
   new red gate on a healthy tree, which is the C25 trap again.
-- Verification: `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+- Verification: `python3.12 scripts/verify/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
   guards); `cargo check -p kasirmu-app --tests` exit 0; `cargo check -p kasirmu-mobile --lib`
   exit 0. Commit `a130e79d9` docs(citations) — 6 files, +6/-6 — through the
   wtree-guard own → verify → check → commit → release loop.
@@ -1354,7 +1354,7 @@ past-EOF citations repaired
   the HIST form `:63 and :83 AS OF 7fc74552c^`, verified true against
   `git show 7fc74552c^:ui/src/features/sales/useBarcodeScanner.ts`, not a decorative stamp.
 - Verification: `cd ui && npx vitest run` on all six edited test files → 223 passed / 1 skipped
-  (6 files); `python3.12 scripts/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
+  (6 files); `python3.12 scripts/verify/verify-ipc-parity.py --self-test` exit 0 (29 cases + 72 extra
   guards, 199 assertions); census re-run EOF 0, PUNCT 121 → 107. Both citation commits went
   through the wtree-guard own → verify → check → commit → release loop, `git show --stat`
   verified, `git status --porcelain --` EMPTY on all 18 paths afterwards.
@@ -1376,7 +1376,7 @@ the branch tests `HIST` on the citing line and its predecessor first, and the pa
 gained the arrow form. **Three rows were then proved records, not drift** — `kdsDensity.ts:9`
 and `KdsSettingsConversions.test.ts:26` both record the `settings.density <= 2 ? ' kds--compact' : ''`
 ternary extracted into `compactClass(density)` (`git grep -n 'd <= 2' HEAD` returns one hit,
-the test's own record line), and `scripts/verify-ipc-parity.py:199` was already stamped
+the test's own record line), and `scripts/verify/verify-ipc-parity.py:199` was already stamped
 `AS OF 7fc74552c^` and was still misread.
 
 **Repairs.** `ui/src/features/kds/kdsDensity.ts:9` gained `(extracted verbatim)`, the one
@@ -1570,8 +1570,8 @@ target line read from `git show HEAD:<path>` before the edit. Thirty rows closed
 | `platform/core/src/database/starter_catalog.rs:111` | `commands/products.rs:169` | `commands/products.rs:172` | stock_qty: pwd.stock_qty |
 | `platform/sync/src/daemon_tests.rs:1850` | `daemon.rs:149` | `daemon.rs:374` | request_token_client_credentials |
 | `scripts/check.sh:565` | `sync_store_tests.rs:1256` | `sync_store_tests.rs:1499` | async fn pg_integration_conflict_detection_end_to_end |
-| `scripts/verify-ipc-parity.py:438`, :4447 | `ui/src/api/products.ts:175` | `ui/src/api/products.ts:178` | export const adjustStock |
-| `scripts/verify-ipc-parity.py:1463` | `verify-scoped-reads.py:266` | `verify-scoped-reads.py:218` | with io.open(path, encoding="utf-8") as fh |
+| `scripts/verify/verify-ipc-parity.py:438`, :4447 | `ui/src/api/products.ts:175` | `ui/src/api/products.ts:178` | export const adjustStock |
+| `scripts/verify/verify-ipc-parity.py:1463` | `verify-scoped-reads.py:266` | `verify-scoped-reads.py:218` | with io.open(path, encoding="utf-8") as fh |
 | `ui/e2e/restaurant-modifier-groups-persist.spec.ts:8` | `menuEditorLogic.ts:257` | `features/restaurant/screens/menuEditorLogic.ts:260` | serializeDraftModifierGroups |
 | `ui/e2e/restaurant-tables-empty-section.spec.ts:12` | `dev-mock/handlers/floorplan.ts:66` | `ui/src/dev-mock/handlers/floorplan.ts:92` | const mockSections: string[] = Array.from(...) |
 | `ui/e2e/restaurant-tables-print-bill.spec.ts:121` | `api/sales.ts:985` | `ui/src/api/sales.ts:1019` | print_sales_receipt_scoped wrapper |
@@ -1600,7 +1600,7 @@ Three lessons the round paid for:
    flags it because punctuation-only proves nothing, not because the number is wrong.
 
 Verification at the committed state: `npx eslint` over the twelve changed UI files exit 0;
-`cargo check` over the seven touched crates exit 0; `python3.12 scripts/verify-ipc-parity.py
+`cargo check` over the seven touched crates exit 0; `python3.12 scripts/verify/verify-ipc-parity.py
 --self-test` exit 0; `python3.12 scripts/verify-ftl-orphans.py --self-test` exit 0; the census
 reports `EOF 0 / HIST 13 / PUNCT 10 / symbol-anchored 15 / text-and-range OK 2131`.
 
@@ -1903,7 +1903,7 @@ than a verdict. Every command below exits 0 at HEAD `88c78bc9c`, unpiped:
 | coverage-floors | `OZ_TEST_PG_URL=... cargo llvm-cov nextest --workspace --all-features --exclude kasirmu-app --exclude kasirmu-mobile --exclude kasirmu-bridge --json` | exit 0 — 9,285 run / 9,285 passed / 5 skipped, 99.3 s |
 | coverage-floors | `python3 scripts/verify-coverage-floors.py --json /tmp/k-r40-coverage-probe.json` | exit 0 — foundation 98.4 (97.0), core 83.5 (81.0), inventory 87.2 (76.0), platform-sync 76.0 (66.0) |
 | ui-test | `python3 scripts/check-tz-invariance.py` and its `--self-test` | exit 0 — 430 passed under 5 host zones; 13 cases + 5 rungs |
-| ui-test | `node scripts/check-font-claims.mjs` | exit 0 — 16 of 16 covered rows agreed |
+| ui-test | `node scripts/checks/check-font-claims.mjs` | exit 0 — 16 of 16 covered rows agreed |
 | release-readiness | `node scripts/check-release-version.mjs --self-test` | exit 0 |
 | release-readiness | `node scripts/verify-updater-signature.mjs --self-test` | exit 0 (incl. tamper rejection) |
 | release-readiness | `node scripts/generate-latest-json.mjs --self-test` | exit 0 (minisign + pubkey round trip) |

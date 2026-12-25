@@ -27,6 +27,18 @@ pub enum PlatformError {
     /// An internal error (serialization, crypto, I/O, etc.).
     #[error("internal error: {0}")]
     Internal(String),
+
+    /// Input validation failure at a platform door (e.g. a garbage
+    /// typed settings value at the tracked funnel). Distinct from
+    /// `Internal`: the caller posted something invalid, the platform
+    /// did not break, and consumers map it to their validation kind.
+    #[error("validation error on {field}: {message}")]
+    Validation {
+        /// The field that failed validation.
+        field: &'static str,
+        /// Human-readable description of the failure.
+        message: String,
+    },
 }
 /// Errors that can originate in the currency/exchange-rate domain.
 ///

@@ -970,3 +970,67 @@ fn try_new_refuses_a_non_positive_qty_without_panicking() {
     assert_eq!(line.qty, 2);
     assert_eq!(line.total().expect("price set").minor_units, 2000);
 }
+
+// ── Coverage-floor repair (2026-12-25): modifiers / note setters ──
+
+#[test]
+fn set_modifiers_stores_verbatim_and_clears_on_blank_or_none() {
+    let mut line = CartLine::new(
+        Sku::new("COFFEE"),
+        1,
+        Money {
+            minor_units: 350,
+            currency: usd(),
+        },
+    );
+    assert_eq!(line.modifiers_json, None);
+
+    line.set_modifiers(Some(r#"[{"name":"extra shot"}]"#.to_owned()));
+    assert_eq!(
+        line.modifiers_json.as_deref(),
+        Some(r#"[{"name":"extra shot"}]"#)
+    );
+
+    // Stored verbatim, not trimmed: the JSON payload is the caller's, and
+    // surrounding whitespace is legal JSON the parser downstream accepts.
+    line.set_modifiers(Some("  []  ".to_owned()));
+    assert_eq!(line.modifiers_json.as_deref(), Some("  []  "));
+
+    // Blank and absent both mean "no modifiers" — an empty string must
+    // not survive as a payload a consumer would try to parse.
+    line.set_modifiers(Some("   ".to_owned()));
+    assert_eq!(line.modifiers_json, None);
+    line.set_modifiers(Some("[]".to_owned()));
+    line.set_modifiers(None);
+    assert_eq!(line.modifiers_json, None);
+    line.set_modifiers(Some(String::new()));
+    assert_eq!(line.modifiers_json, None);
+}
+
+#[test]
+fn set_note_stores_verbatim_and_clears_on_blank_or_none() {
+    let mut line = CartLine::new(
+        Sku::new("COFFEE"),
+        1,
+        Money {
+            minor_units: 350,
+            currency: usd(),
+        },
+    );
+    assert_eq!(line.note, None);
+
+    line.set_note(Some("less ice".to_owned()));
+    assert_eq!(line.note.as_deref(), Some("less ice"));
+
+    // Verbatim: the kitchen reads exactly what the customer typed.
+    line.set_note(Some("  allergies: peanuts  ".to_owned()));
+    assert_eq!(line.note.as_deref(), Some("  allergies: peanuts  "));
+
+    line.set_note(Some(" \t ".to_owned()));
+    assert_eq!(line.note, None);
+    line.set_note(Some("no sugar".to_owned()));
+    line.set_note(None);
+    assert_eq!(line.note, None);
+    line.set_note(Some(String::new()));
+    assert_eq!(line.note, None);
+}

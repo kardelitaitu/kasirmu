@@ -23,7 +23,7 @@ use kasirmu_core::events::SettingsUpdated;
 use kasirmu_core::offline::OfflineQueueItem;
 use kasirmu_core::settings::Settings;
 
-use crate::daemon::{HasRunningFlag, RunningFlagGuard, SettingsChangedSink};
+use crate::daemon::{HasRunningFlag, RunningFlagGuard, SettingsChangedSink, SyncIdleReason};
 use crate::pg_transport::PgTransport;
 use crate::queue::SyncQueue;
 use crate::{SyncError, SyncResult, import_snapshot};
@@ -67,6 +67,10 @@ pub struct PgDaemonStatus {
     pub last_pulled: usize,
     /// Error message from the last cycle, if any.
     pub last_error: Option<String>,
+    /// Why the last cycle attempted no transport, when it idled by
+    /// configuration rather than draining or failing. `None` on a
+    /// cycle that ran (clean or failed); see [`SyncIdleReason`].
+    pub idle_reason: Option<SyncIdleReason>,
     /// Number of items currently pending in the offline queue, or
     /// [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
     ///
@@ -198,6 +202,7 @@ impl PgSyncDaemon {
             let mut s = daemon_status.write().await;
             s.running = true;
             s.last_error = None;
+            s.idle_reason = None;
         }
 
         let worker = tokio::spawn(async move {
@@ -266,12 +271,19 @@ impl PgSyncDaemon {
     ) {
         // Phase 1: Read PG settings + pending items from local DB (blocking)
         let db_clone = db.clone();
-        let (pg_config, pending, pull_since, pull_cursor, read_error) =
+        let (pg_config, pending, pull_since, pull_cursor, idle_reason, read_error) =
             match tokio::task::spawn_blocking(move || {
                 let conn = db_clone.blocking_lock();
                 let store = Store::new(&conn);
 
-                let enabled = Settings::is_pg_sync_enabled(&conn).unwrap_or(false);
+                // An unreadable enabled flag is NOT a deliberate OFF:
+                // `.unwrap_or(false)` reported the explicit PgSyncDisabled
+                // idle state for a settings-table failure, clean and
+                // error-free while the backlog grew. Propagate like every
+                // other settings read below (and like the HTTP lane's
+                // sync_enabled read).
+                let enabled = Settings::is_pg_sync_enabled(&conn)
+                    .map_err(|e| format!("could not read pg_sync.enabled: {e}"))?;
                 // A queue read that failed must NOT collapse into an empty push
                 // list: `pending.is_empty()` gates the whole push phase below, so
                 // a failed read would skip the push and report a clean cycle while
@@ -317,19 +329,45 @@ impl PgSyncDaemon {
                     // `read_error` channel.
                     let host = Settings::get_pg_sync_host(&conn)
                         .map_err(|e| format!("could not read pg_sync.host: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     // The port keeps its literal default, which is what an absent
-                    // setting already means; only a READ failure is fatal.
-                    let port: String = Settings::get_pg_sync_port(&conn)
-                        .map_err(|e| format!("could not read pg_sync.port: {e}"))?
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| "5432".into());
+                    // or cleared setting already means. A PRESENT value that is
+                    // not a usable port is a different fact: it used to reach
+                    // the transport construction as `parse().unwrap_or(5432)`,
+                    // silently connecting to 5432 -- possibly a different
+                    // PostgreSQL than the operator configured -- and reporting
+                    // whatever that target answered as this sync's outcome.
+                    // The bridge producer validates 1-65535 (trimmed) and
+                    // stores trimmed, so an unusable stored value is
+                    // legacy/corrupt/direct-written; refuse it naming the
+                    // setting, like the missing-target refusal below. Trimming
+                    // here mirrors the producer's validator, so a padded
+                    // legacy value still means the port it names.
+                    let port_raw = Settings::get_pg_sync_port(&conn)
+                        .map_err(|e| format!("could not read pg_sync.port: {e}"))?;
+                    let port: u16 = match port_raw.as_deref().map(str::trim) {
+                        None | Some("") => 5432,
+                        Some(raw) => match raw.parse::<u16>() {
+                            Ok(parsed) if parsed > 0 => parsed,
+                            _ => {
+                                return Err(format!(
+                                    "pg_sync.port {raw:?} is not a usable port (1-65535); refusing to connect to a guessed target"
+                                ));
+                            }
+                        },
+                    };
                     let dbname = Settings::get_pg_sync_dbname(&conn)
                         .map_err(|e| format!("could not read pg_sync.dbname: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     let user = Settings::get_pg_sync_user(&conn)
                         .map_err(|e| format!("could not read pg_sync.user: {e}"))?
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
                     // A decrypt failure is NOT "no password set". The typed
                     // getter fails closed on a value with ciphertext shape that
                     // decrypts under no derivation; `.unwrap_or_default()`
@@ -369,10 +407,22 @@ impl PgSyncDaemon {
                     // to the local queue's tenant and then to `"default"`. On a
                     // shared multi-tenant remote that is a cross-tenant read, which
                     // is exactly what the scoping passed to the transport prevents.
+                    // Trimmed, not just non-empty (HTTP-lane parity): a
+                    // whitespace-only licence tenant would scope the
+                    // transport and the pull guard to a blank tenant, so
+                    // real rows mismatch into quarantine while the anchor
+                    // advances. It falls through like the empty value; a
+                    // padded value means the tenant it names.
                     let tenant_id: String = Settings::get(&conn, "license.tenant_id")
                         .map_err(|e| format!("could not read license.tenant_id: {e}"))?
+                        .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
-                        .or_else(|| pending.first().map(|i| i.tenant_id.clone()))
+                        .or_else(|| {
+                            pending
+                                .first()
+                                .map(|i| i.tenant_id.trim().to_owned())
+                                .filter(|s| !s.is_empty())
+                        })
                         .unwrap_or_else(|| "default".into());
                     // C3 S5: this install's own identity, read here in the
                     // existing blocking config phase (alongside the tenant
@@ -393,6 +443,13 @@ impl PgSyncDaemon {
                         .flatten()
                         .filter(|s| !s.is_empty());
 
+                    // The three target fields are trimmed above, as the
+                    // bridge producer trims before storing: a whitespace-only
+                    // stored value is therefore the empty/missing field it
+                    // names, not a blank connection target whose connect
+                    // failure names no setting, and a padded legacy value
+                    // still means the target it names.
+                    //
                     // An ENABLED install with an incomplete target must not
                     // collapse into "disabled": `None` below makes the tick a
                     // clean idle cycle (last_error None, nothing attempted), so
@@ -428,22 +485,32 @@ impl PgSyncDaemon {
                     None
                 };
 
-                Ok::<_, String>((pg_config, pending, pull_since, pull_cursor))
+                // Disabled is the one deliberate idle state; enabled
+                // with an incomplete target already returned `Err`
+                // above, so it can never reach here as an idle cycle.
+                let idle_reason = if enabled {
+                    None
+                } else {
+                    Some(SyncIdleReason::PgSyncDisabled)
+                };
+                Ok::<_, String>((pg_config, pending, pull_since, pull_cursor, idle_reason))
             })
             .await
             {
-                Ok(Ok((cfg, pending, since, cursor))) => (cfg, pending, since, cursor, None),
+                Ok(Ok((cfg, pending, since, cursor, idle))) => {
+                    (cfg, pending, since, cursor, idle, None)
+                }
                 // The queue read failed inside the blocking closure. Report it as
                 // the cycle's read error so `last_error` shows a failed read rather
                 // than a clean, idle-looking tick.
                 Ok(Err(msg)) => {
                     tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, Some(msg))
+                    (None, Vec::new(), None, None, None, Some(msg))
                 }
                 Err(join_err) => {
                     let msg = format!("pg sync config read panicked: {join_err}");
                     tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, Some(msg))
+                    (None, Vec::new(), None, None, None, Some(msg))
                 }
             };
 
@@ -470,7 +537,9 @@ impl PgSyncDaemon {
                 require_tls,
                 sync_terminal_id,
             )) => {
-                let port_u16: u16 = port.parse().unwrap_or(5432);
+                // Already validated in the read phase: no parse, no guessed
+                // 5432 fallback at construction time.
+                let port_u16: u16 = *port;
                 pull_tenant = Some(tenant_id.clone());
                 match PgTransport::new_with_tls(
                     host,
@@ -491,7 +560,16 @@ impl PgSyncDaemon {
             }
         };
 
-        let transport: Option<&PgTransport> = transport_override.or(pg_transport.as_ref());
+        // The override is gated on a built config, mirroring the HTTP
+        // lane: disabled or enabled-but-incomplete means NO transport
+        // is attempted, harness included — an override that ran
+        // anyway would push/pull in exactly the states whose contract
+        // is "attempt nothing", and the pin for that could not exist.
+        let transport: Option<&PgTransport> = if pg_config.is_some() {
+            transport_override.or(pg_transport.as_ref())
+        } else {
+            None
+        };
 
         if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
@@ -504,12 +582,23 @@ impl PgSyncDaemon {
                             let conn = db_clone.blocking_lock();
                             let store = Store::new(&conn);
                             let queue = SyncQueue::new();
-                            apply_push_outcomes(&queue, &store, &pending, &results);
+                            apply_push_outcomes(&queue, &store, &pending, &results)
                         })
                         .await;
 
-                        if let Err(e) = outcome {
-                            sync_error = Some(format!("apply push phase: {e}"));
+                        match outcome {
+                            // An apply write failure is the cycle's
+                            // error, not a log line behind a clean
+                            // status (HTTP-lane parity).
+                            Ok(Some(msg)) => {
+                                if sync_error.is_none() {
+                                    sync_error = Some(msg);
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(e) => {
+                                sync_error = Some(format!("apply push phase: {e}"));
+                            }
                         }
                     }
                     Err(e) => {
@@ -571,6 +660,19 @@ impl PgSyncDaemon {
                         pulled += pull_resp.items.len();
                         let next_cursor = pull_resp.next_cursor;
                         if pull_resp.items.is_empty() {
+                            // HTTP-lane parity: an empty page carrying a
+                            // next_cursor can never advance the anchor
+                            // (the producer only emits a cursor when a
+                            // full page overflowed), so breaking clean
+                            // re-pulls the same empty page every cycle —
+                            // a silent pull livelock. Surface it; the
+                            // anchor is retained either way.
+                            if next_cursor.is_some() && sync_error.is_none() {
+                                sync_error = Some(
+                                    "empty pull page carried a next_cursor; refusing to report a clean cycle while the pull anchor cannot advance"
+                                        .into(),
+                                );
+                            }
                             break;
                         }
                         let db_clone = db.clone();
@@ -638,6 +740,7 @@ impl PgSyncDaemon {
                                 prev_since.as_deref(),
                                 prev_cursor.as_deref(),
                             );
+                            let mut anchor_error = None;
                             if rewound {
                                 tracing::warn!(
                                     "pg sync daemon: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
@@ -653,14 +756,37 @@ impl PgSyncDaemon {
                                     error = %e,
                                     "pg sync daemon: failed to persist pull anchor"
                                 );
+                                // HTTP-lane parity (its anchor_error): a
+                                // failed anchor persist is the cycle's
+                                // error, not a log line behind a clean
+                                // status. The page already applied and
+                                // the ledger absorbs the re-pull, but the
+                                // durable anchor still points at the old
+                                // watermark, so a clean report would hide
+                                // a pull that can never make progress.
+                                anchor_error =
+                                    Some(format!("persist pg pull anchor: {e}"));
                             }
-                            Some((new_since, page_carried_movements, rewound))
+                            Some((
+                                new_since,
+                                page_carried_movements,
+                                rewound,
+                                anchor_error,
+                            ))
                         })
                         .await;
                         match outcome {
-                            Ok(Some((new_since, page_carried_movements, page_rewound))) => {
+                            Ok(Some((
+                                new_since,
+                                page_carried_movements,
+                                page_rewound,
+                                page_anchor_error,
+                            ))) => {
                                 tick_carried_movements |= page_carried_movements;
                                 rewound_mid_pull |= page_rewound;
+                                if sync_error.is_none() {
+                                    sync_error = page_anchor_error;
+                                }
                                 pull_since = Some(new_since);
                                 pull_cursor = next_cursor;
                                 if pull_cursor.is_none() {
@@ -877,6 +1003,13 @@ impl PgSyncDaemon {
         s.last_pulled = pulled;
         // If the read phase panicked, surface that error in the status.
         s.last_error = sync_error.clone().or_else(|| read_error.clone());
+        // Idle and error are mutually exclusive states: a cycle that
+        // failed (or was refused) never also claims it idled by choice.
+        s.idle_reason = if s.last_error.is_some() {
+            None
+        } else {
+            idle_reason
+        };
 
         if sync_error.is_some() {
             tracing::error!(error = ?sync_error, "pg sync cycle failed");
@@ -1141,12 +1274,22 @@ fn recover_pg_snapshot(
 /// runs inside `spawn_blocking` in the push phase, where one unwritable row
 /// must not abort the remaining items in the batch. Mirrors
 /// `daemon::apply_push_results` exactly.
+/// Apply push outcomes locally. Returns the first apply failure, if
+/// any: a mark/conflict write that fails leaves the local row
+/// pending behind a server-accepted push, and the caller surfaces it
+/// as the cycle error rather than reporting a clean tick.
 fn apply_push_outcomes(
     queue: &SyncQueue,
     store: &Store<'_>,
     pending: &[OfflineQueueItem],
     results: &[crate::transport::PushOutcome],
-) {
+) -> Option<String> {
+    let mut first_error: Option<String> = None;
+    let mut note_error = |msg: String| {
+        if first_error.is_none() {
+            first_error = Some(msg);
+        }
+    };
     for (item, outcome) in pending.iter().zip(results.iter()) {
         match outcome {
             crate::transport::PushOutcome::Accepted => {
@@ -1156,6 +1299,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark item synced"
                     );
+                    note_error(format!(
+                        "failed to mark pushed item {} synced: {e}",
+                        item.id
+                    ));
                 }
             }
             crate::transport::PushOutcome::Rejected { reason }
@@ -1173,6 +1320,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark duplicate-replay item synced"
                     );
+                    note_error(format!(
+                        "failed to mark pushed item {} synced: {e}",
+                        item.id
+                    ));
                 }
             }
             crate::transport::PushOutcome::Rejected { reason } => {
@@ -1182,6 +1333,7 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: failed to mark item failed"
                     );
+                    note_error(format!("failed to mark push outcome for {}: {e}", item.id));
                 }
             }
             crate::transport::PushOutcome::Conflict(server_item) => {
@@ -1196,6 +1348,10 @@ fn apply_push_outcomes(
                         error = %e,
                         "pg sync daemon: conflict resolution failed"
                     );
+                    note_error(format!(
+                        "failed to apply conflict resolution for {}: {e}",
+                        item.id
+                    ));
                 }
             }
         }
@@ -1211,7 +1367,14 @@ fn apply_push_outcomes(
             items = pending.len(),
             "pg sync daemon: outcome count mismatch — trailing items stay queued"
         );
+        note_error(format!(
+            "push returned {} outcome(s) for {} item(s): {} item(s) left unacknowledged",
+            results.len(),
+            pending.len(),
+            pending.len().saturating_sub(results.len()),
+        ));
     }
+    first_error
 }
 
 /// # Returns

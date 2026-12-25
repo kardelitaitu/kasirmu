@@ -30,7 +30,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:585`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:604`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
@@ -48,6 +48,8 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 [ Step 1: Device Link ] ──→ [ Step 2: Store Profile ] ──→ [ Step 3: Tax Preset ] ──→ [ Step 4: Hardware Check ] ──→ [ Step 5: First Sale ]
 ```
 
+**Install (ADR-79 D-PLATFORM, canonical):** Pilot-promised platforms are Windows 10/11 desktop (production-ready), macOS desktop (signed+notarized; signing is a pilot-entry gate, G7.2) and Android tablet (signed APK via sideload or closed track, G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
+
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).
 - **Tablet (Android 10+ recommended; the APK's own floor is `minSdk = 26`, Android 8.0, at `apps/mobile-tauri/gen/android/app/build.gradle.kts:35`):** an **8-character Crockford device pairing code** — `normalizePairingCode` (`apps/license-server/pairing.go:269-270`) rejects any other length, and the alphabet is `crockfordAlphabet` (`:36`) — or a **6-digit sign-in code emailed to the account**, `request_email_login_code` (`apps/desktop-tauri/src/commands/desktop_link.rs:93`). Two different codes, two different lengths.
@@ -60,13 +62,16 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 
 ### Step 3: Indonesian Tax & Service Charge Presets
 Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
-- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo.rs:476`). Price-inclusive vs exclusive is a per-rate flag.
+- **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo/retail.rs:51-53`). Price-inclusive vs exclusive is a per-rate flag.
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.
 
-**PB1 / Pajak Restoran is NOT a provisionable preset.** There is no seeded `tax_rates` row and no preset for it, although the statutory **rate** is encoded: `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` — PB1's 10 % reduced tier — at `crates/kasirmu-core/src/regional.rs:659-660`. What is missing is a provisionable row, not the number. `"PB1"` itself exists only as a *receipt descriptor* string on the `tax_regime` field (`crates/kasirmu-core/src/regional.rs:694`, `db/receipt_formats.rs:452`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
+**PB1 / Pajak Restoran is NOT a provisionable preset.** There is no seeded `tax_rates` row and no preset for it, although the statutory **rate** is encoded: `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` — PB1's 10 % reduced tier — at `crates/kasirmu-core/src/regional.rs:659-660`. What is missing is a provisionable row, not the number. `"PB1"` itself exists only as a *receipt descriptor* string on the `tax_regime` field (`crates/kasirmu-core/src/regional.rs:694`, `db/receipt_formats.rs:450`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
 
 ### Step 4: Hardware Pairing & Thermal Printer Test Chit
+
+#### Bluetooth printer pairing
+
 1. Connect 58mm or 80mm ESC/POS thermal printer via USB, Bluetooth, or LAN.
 2. Navigate to **Settings $\to$ Hardware $\to$ Printers**.
 3. Tap **Print Test Receipt**.

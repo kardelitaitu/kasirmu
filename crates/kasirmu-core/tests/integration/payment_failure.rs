@@ -65,7 +65,7 @@ fn setup() -> Connection {
 /// precisely what made the OLD code accidentally pass: with a workspace by that name
 /// present, `resolve_primary_location(.., "default", ..)` succeeds, so a legacy-branch test
 /// built on `setup()` cannot tell the fix from the bug. `provision_device`
-/// (provisioning.rs:762) creates workspaces with `new_id()` — fresh UUIDs — so no bare
+/// (provisioning.rs:394) creates workspaces with `new_id()` — fresh UUIDs — so no bare
 /// `default` ever exists in a real install.
 fn setup_legacy() -> Connection {
     let conn = migrations::fresh_db();

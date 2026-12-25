@@ -67,7 +67,7 @@ use tower::limit::ConcurrencyLimitLayer;
 use tracing::info;
 
 use crate::rate_limit::{RateLimiterState, start_rate_limit_cleanup};
-use crate::sync_api::{SyncState, sync_router_with_plan_enforcement_with_cache};
+use crate::sync_api::SyncState;
 
 /// Short-TTL cache for the health endpoint's `sync_queue_depth` field.
 ///
@@ -956,6 +956,10 @@ pub fn build_router_with_plan_cache(
         // in dev it is the intended no-JWT-signing mode.
         api_secret: config.api_secret.clone().unwrap_or_default(),
         allow_terminal_credentials: true,
+        // ADR-75: the cloud mount is multi-tenant, so a legacy token
+        // (no `permissions` claim, e.g. minted by a local door) is
+        // read-only here; writes need a scoped token.
+        multi_tenant: true,
         db_path: config.db_path.clone(),
         port: config.port,
         cors_origins: cors_origins.clone(),
@@ -977,8 +981,12 @@ pub fn build_router_with_plan_cache(
     // P8-1: Share the same RateLimiterState with the cleanup task.
     let mut sync_state = SyncState::from_with_rate_limiter(state.clone(), rate_limiter);
     sync_state.pg = pg;
-    let sync_router =
-        sync_router_with_plan_enforcement_with_cache(sync_state, config.enforce_plans, plan_cache);
+    let sync_router = crate::sync_api::sync_router_with_floor(
+        sync_state,
+        config.enforce_plans,
+        plan_cache,
+        config.sync_min_app_version.clone(),
+    );
 
     // Build the webhook router (unauthenticated — HMAC signature verification).
     let webhook_router = webhooks::webhooks_router(state.clone());

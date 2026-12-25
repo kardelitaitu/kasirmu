@@ -89,7 +89,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             restaurant_pos_id,
             devices: Vec::new(),
             version: env!("CARGO_PKG_VERSION").to_string(),
-            transports: vec!["noise-psk-v1".into(), "legacy-psk-v1".into()],
+            transports: vec!["noise-psk-v1".into()],
             active_queue: None,
             table_states: None,
             active_leases: None,
@@ -274,7 +274,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         };
                     }
 
-                    let _ = uplink_app_handle.emit("kds:orders-changed", serde_json::Value::Null);
+                    crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
                 }
             } else if trimmed.starts_with(crate::lan_server::CRDT_EVENT_TAG_PREFIX) {
                 if let Ok(event) = serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed)

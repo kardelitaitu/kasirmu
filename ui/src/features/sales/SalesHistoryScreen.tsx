@@ -17,14 +17,13 @@ import {
   type SaleListItem,
   type SaleDetail,
   type RefundDto,
-  type LineItemDto,
 } from '@/api/sales';
 import { listStaffScoped, type StaffMemberDto } from '@/api/staff';
 import { getSaleLineMarginsScoped, type SaleLineMarginDto } from '@/api/reports';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatMoney } from '@/types/domain';
 import { buildCsv } from '@/features/reports/csv';
-import { readBackDiscountMinor } from './payment/completedSale';
+import { buildReprintReceipt } from './payment/completedSale';
 import { storeDayOf } from './eodReportRows';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
@@ -705,58 +704,15 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const handleReprint = useCallback(async () => {
     if (!detail) return;
     setPrinting(true);
-    // RECEIPT-DISCOUNT-ROW-ABSENT-01: a reprint is the same customer document as the
-    // original, so it must reconcile the same way. `detail.subtotal` is the pre-discount
-    // sum, so without this row a reprint of a discounted sale printed SUBTOTAL above a
-    // smaller TOTAL with the difference unexplained.
-    const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
+    // ADR-74 D2 interim: stamped copy, tender rows omitted with the
+    // unavailable line when the detail cannot prove the breakdown — see
+    // buildReprintReceipt. The labels are resolved here because the print
+    // path has no locale of its own.
     try {
-      await printSalesReceipt(sessionToken!, {
-        date: detail.createdAt,
-        // Phase 4: print the frozen hierarchy code, never the sale UUID.
-        // `display_code` is NULL for legacy sales, so fall back to the id.
-        receiptNumber: detail.displayCode ?? detail.id,
-        items: detail.lines.map((l): LineItemDto => {
-          const currency = l.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
-          const item: LineItemDto = {
-            name: l.name || l.sku,
-            quantity: l.qty,
-            unitPrice: { minorUnits: l.unit_price?.minor_units ?? 0, currency },
-            totalPrice: { minorUnits: l.total_minor ?? (l as { line_total?: { minor_units: number } }).line_total?.minor_units ?? 0, currency },
-          };
-          if (l.tax_amount) {
-            item.taxAmount = { minorUnits: l.tax_amount.minor_units, currency: l.tax_amount.currency ?? currency };
-          }
-          return item;
-        }),
-        subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
-        ...((detail.taxTotal?.minor_units ?? 0) > 0
-          ? { tax: { minorUnits: detail.taxTotal!.minor_units, currency: detail.total.currency } }
-          : {}),
-        ...(reprintDiscountMinor > 0
-          ? { discount: { minorUnits: reprintDiscountMinor, currency: detail.total.currency } }
-          : {}),
-        // RECEIPT-TIP-SERVICE-ROW-ABSENT-01: read-back fields, printed as stored.
-        ...((detail.tipMinor ?? 0) > 0
-          ? { tip: { minorUnits: detail.tipMinor!, currency: detail.total.currency } }
-          : {}),
-        ...((detail.serviceChargeMinor ?? 0) > 0
-          ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
-          : {}),
-        total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-        payments: [
-          {
-            method: detail.paymentMethod ?? l10n.getString('sales-history-export-payment'),
-            amount: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-            change: detail.tenderedMinor !== null
-              ? { minorUnits: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency }
-              : null,
-          },
-        ],
-        fakturPajak: detail.fakturPajak?.formatted ?? null,
-        statutoryNumber: detail.statutoryNumber ?? null,
-        isInvoice: Boolean(detail.statutoryNumber),
-      });
+      await printSalesReceipt(sessionToken!, buildReprintReceipt(detail, {
+        reprintStamp: requiredLocalized(l10n, 'sales-history-reprint-stamp'),
+        tendersUnavailableNote: requiredLocalized(l10n, 'sales-history-reprint-tenders-unavailable'),
+      }));
       addToast({
         message: requiredLocalized(l10n, 'sales-history-reprint-success'),
         type: 'success',

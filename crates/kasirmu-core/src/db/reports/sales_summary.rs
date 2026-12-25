@@ -27,6 +27,9 @@ use crate::db::Store;
 use crate::error::CoreError;
 
 use super::check_date_bound;
+/// Report row types live in `kasirmu-export` since the 2026-12-25
+/// policy-E extraction; re-exported so `db::reports::…` paths are unchanged.
+pub use kasirmu_export::rows::HourlyHeatmapRow;
 
 /// The table-activity source shared by both turnover rollups: completed sales
 /// that carry a table number, counted per SALE.
@@ -80,14 +83,69 @@ pub const HOURLY_HEATMAP_SQL: &str = "SELECT CAST(strftime('%w', created_at, ?3)
 
 /// `Store::payment_method_breakdown`: tender split per currency.
 ///
+/// ADR-73 D2: a split sale's header is the `split` MARKER, not a tender, so
+/// this decomposes it per rail from the `payments` legs — grouping on the
+/// header alone reported one opaque `split` segment in the payment mix (and,
+/// before the tablet stamped the marker, filed the whole sale under its
+/// first rail). A sale decomposes when its header is the marker OR it
+/// carries several legs (the legacy tablet shape); a single-tender sale
+/// keeps its header bucket at the sale total. Three invariants keep the
+/// rows summing to completed revenue, which the payment-mix card reads as
+/// its total: cash change (the one overage checkout allows) is netted off
+/// the cash leg, a leg shortfall lands in a remainder row under the header,
+/// and a marker with no legs keeps its `split` bucket rather than vanishing.
+/// `sale_count` counts a split sale once in EACH rail it used.
+///
 /// `#[rustfmt::skip]` for the same reason as [`HOURLY_HEATMAP_SQL`].
 #[rustfmt::skip]
-pub const PAYMENT_METHOD_BREAKDOWN_SQL: &str = "SELECT COALESCE(payment_method, 'other') AS payment_method,
+pub const PAYMENT_METHOD_BREAKDOWN_SQL: &str = "WITH leg AS (
+               SELECT s.id AS sale_id,
+                      s.currency AS currency,
+                      s.total_minor AS total_minor,
+                      lower(trim(COALESCE(s.payment_method, 'other'))) AS header,
+                      lower(trim(p.method)) AS leg_method,
+                      SUM(p.amount_minor) AS leg_amount,
+                      COUNT(p.id) AS leg_rows
+               FROM sales s
+               LEFT JOIN payments p ON p.sale_id = s.id
+               WHERE s.status = 'completed' AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
+               GROUP BY s.id, s.currency, s.total_minor, header, leg_method
+             ),
+             sale_leg AS (
+               SELECT sale_id, currency, total_minor, header, leg_method, leg_amount,
+                      SUM(leg_rows) OVER (PARTITION BY sale_id) AS leg_count,
+                      COALESCE(SUM(leg_amount) OVER (PARTITION BY sale_id), 0) AS leg_total
+               FROM leg
+             ),
+             tender AS (
+               SELECT sale_id, currency,
+                      CASE WHEN leg_count > 0 AND (header = 'split' OR leg_count > 1)
+                           THEN leg_method
+                           WHEN header = '' THEN 'other'
+                           ELSE header END AS payment_method,
+                      CASE WHEN leg_count > 0 AND (header = 'split' OR leg_count > 1)
+                           THEN leg_amount - CASE
+                                  WHEN leg_method = 'cash' AND leg_total > total_minor
+                                  THEN MIN(leg_amount, leg_total - total_minor)
+                                  ELSE 0 END
+                           ELSE total_minor END AS total_minor
+               FROM sale_leg
+               UNION ALL
+               SELECT sale_id, currency,
+                      CASE WHEN header = 'split' THEN 'split'
+                           WHEN header = '' THEN 'other'
+                           ELSE header END,
+                      total_minor - leg_total
+               FROM sale_leg
+               WHERE leg_count > 0 AND (header = 'split' OR leg_count > 1)
+                 AND leg_total < total_minor
+               GROUP BY sale_id, currency, header, total_minor, leg_total
+             )
+             SELECT payment_method,
                     currency,
                     SUM(total_minor) AS total_minor,
-                    COUNT(*) AS sale_count
-             FROM sales
-             WHERE status = 'completed' AND DATE(created_at, ?3) BETWEEN ?1 AND ?2
+                    COUNT(DISTINCT sale_id) AS sale_count
+             FROM tender
              GROUP BY payment_method, currency
              ORDER BY currency, total_minor DESC";
 
@@ -146,31 +204,18 @@ pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(sl.product_name, p.name, sl.
              ORDER BY qty DESC
              LIMIT ?3";
 
-/// Hourly sales heatmap entry.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct HourlyHeatmapRow {
-    /// ISO-4217 currency code (REP-06: one row per cell AND currency).
-    pub currency: String,
-    /// Day of week (0=Sunday, 1=Monday, ...).
-    pub day_of_week: i64,
-    /// Hour of day (0–23).
-    pub hour: i64,
-    /// Total revenue in minor units.
-    pub total_minor: i64,
-    /// Number of completed sales in this time slot.
-    pub sale_count: i64,
-}
-
 /// Sales revenue split by payment method for a date range.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PaymentMethodRow {
     /// ISO-4217 currency code (REP-06: one row per method AND currency).
     pub currency: String,
     /// Payment method key (`cash`, `card`, `qris`, `ewallet`, … or `other`).
+    /// A split sale contributes one row per rail it used (ADR-73 D2), so
+    /// `split` appears only for a marker sale whose legs are missing.
     pub payment_method: String,
-    /// Total revenue in minor units.
+    /// Total revenue in minor units attributed to this rail.
     pub total_minor: i64,
-    /// Number of completed sales paid this way.
+    /// Number of completed sales paid (in whole or part) this way.
     pub sale_count: i64,
 }
 
@@ -294,7 +339,9 @@ impl Store<'_> {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    /// Revenue split by payment method for a date range.
+    /// Revenue split by payment method for a date range. Split sales are
+    /// decomposed per rail from their `payments` legs (ADR-73 D2); see
+    /// [`PAYMENT_METHOD_BREAKDOWN_SQL`] for the revenue-sum invariants.
     pub fn payment_method_breakdown(
         &self,
         start_date: &str,

@@ -1,3 +1,10 @@
+---
+num: 46
+area: topology
+title: ADR #46: Topology Revision History, Change Notes, and Draft Restore
+status: Accepted — phased; Phase 1 complete (racing-publishes gate met per 9b9a1d8a; change-note 8ce2c805, immutable revision 313157be, deflate 93e519cd), **Phase 2 COMPLETE 2026-09-08** (see "Phase 2 completion" below; graph differ `topologyRevisionDiff.ts`, browser `TopologyRevisionBrowser.tsx`, restore-to-draft via `NodeTopologyEditor.tsx`'s `restoreSeed`). Amended 2026-10-07: this line read "Phase 2 in progress (graph differ 51ad987f)" while the body already recorded the completion the next day.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-07-adr46-topology-revision-history-and-restore-audit-stamps.md -->
 
 # ADR #46: Topology Revision History, Change Notes, and Draft Restore
@@ -396,7 +403,7 @@ direction is what makes history unreadable.
 | Trade-off | Mitigation |
 |---|---|
 | History is device-local; a reinstall loses it | Stated in §8, not hidden. Sync is a separate decision. |
-| A new table means a new migration | The Postgres schema is *generated* from the SQLite registry by `scripts/generate-pg-migration.py`; one `.sql` file plus a generator run, and `--check` already runs in CI and the pre-commit hook. |
+| A new table means a new migration | The Postgres schema is *generated* from the SQLite registry by `scripts/db/generate-pg-migration.py`; one `.sql` file plus a generator run, and `--check` already runs in CI and the pre-commit hook. |
 | `diagram = NULL` rows are a state the reader must handle | Every read path that restores must check for NULL and say "record only — snapshot pruned." One test per surface. |
 | Revision count grows with a `UNIQUE (branch_id, revision)` | Matches `memo_revisions`. Pruning is by branch, so growth is bounded by §4. |
 | Change note adds a field to Apply | Optional, empty by default, no migration of existing rows needed. |

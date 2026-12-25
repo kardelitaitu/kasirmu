@@ -28,8 +28,8 @@ use crate::state::AppState;
 // sites below now populate them. Command bodies stay tablet-native.
 pub use kasirmu_bridge::products::{
     AdjustStockArgs, CreateProductArgs, CreateProductResult, CreateProductScopedArgs,
-    DeleteProductArgs, MoneyDto, ProductDto, RecipeIngredientInputDto, RecipeItemDto,
-    SerialTrackRow, SetRecipeScopedArgs, UpdateProductArgs, UpdateProductResult,
+    DeleteProductArgs, DeleteProductScopedArgs, MoneyDto, ProductDto, RecipeIngredientInputDto,
+    RecipeItemDto, SerialTrackRow, SetRecipeScopedArgs, UpdateProductArgs, UpdateProductResult,
     UpdateProductScopedArgs,
 };
 
@@ -348,6 +348,7 @@ fn apply_stock_adjustment(
 
 /// Session-scoped variant of `adjust_stock`.
 #[command]
+#[specta::specta]
 pub async fn adjust_stock_scoped(
     session_token: String,
     args: AdjustStockArgs,
@@ -454,6 +455,7 @@ pub async fn adjust_stock_scoped(
 /// Premium and this deferral is honest there; on Enterprise the read is
 /// genuinely unbounded and the sibling method above is the fix that matters.
 #[command]
+#[specta::specta]
 pub async fn list_products_scoped(
     session_token: String,
     limit: Option<u64>,
@@ -473,6 +475,7 @@ pub async fn list_products_scoped(
 
 /// Fetch warehouse-tracked products only (excludes services) resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn list_warehouse_products_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -486,6 +489,7 @@ pub async fn list_warehouse_products_scoped(
 
 /// Look up a single product by barcode resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn lookup_by_barcode_scoped(
     session_token: String,
     barcode: String,
@@ -501,6 +505,7 @@ pub async fn lookup_by_barcode_scoped(
 
 /// Look up a single product by SKU resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn lookup_product_by_sku_scoped(
     session_token: String,
     sku: String,
@@ -516,6 +521,7 @@ pub async fn lookup_product_by_sku_scoped(
 
 /// Create product resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn create_product_scoped(
     session_token: String,
     args: CreateProductScopedArgs,
@@ -622,6 +628,7 @@ pub async fn create_product_scoped(
 
 /// Update product resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn update_product_scoped(
     session_token: String,
     args: UpdateProductScopedArgs,
@@ -674,6 +681,7 @@ pub async fn update_product_scoped(
 
 /// Check whether a product tracks serial numbers resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_product_track_serial_scoped(
     session_token: String,
     sku: String,
@@ -692,6 +700,7 @@ pub async fn get_product_track_serial_scoped(
 
 /// Check serial-tracking flags for many SKUs in one round trip resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_product_track_serial_batch_scoped(
     session_token: String,
     skus: Vec<String>,
@@ -710,6 +719,7 @@ pub async fn get_product_track_serial_batch_scoped(
 
 /// Record an acted-upon product search for the popularity index resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn record_product_search_scoped(
     session_token: String,
     sku: String,
@@ -730,9 +740,10 @@ pub async fn record_product_search_scoped(
 
 /// Delete product resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn delete_product_scoped(
     session_token: String,
-    args: DeleteProductArgs,
+    args: DeleteProductScopedArgs,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     // R10 gate-KIND + gate-ORDER, 2026-09-25: adopt the scope-aware form the bridge twin
@@ -752,6 +763,7 @@ pub async fn delete_product_scoped(
 
 /// Look up recipe ingredients for a composite product, store-scoped.
 #[command]
+#[specta::specta]
 pub async fn get_recipe_scoped(
     session_token: String,
     parent_product_id: String,
@@ -785,6 +797,7 @@ pub async fn get_recipe_scoped(
 
 /// Set or update the recipe for a composite product, store-scoped.
 #[command]
+#[specta::specta]
 pub async fn set_recipe_scoped(
     session_token: String,
     args: SetRecipeScopedArgs,
@@ -829,6 +842,7 @@ pub async fn set_recipe_scoped(
 
 /// Delete the recipe for a composite product, store-scoped.
 #[command]
+#[specta::specta]
 pub async fn delete_recipe_scoped(
     session_token: String,
     parent_product_id: String,

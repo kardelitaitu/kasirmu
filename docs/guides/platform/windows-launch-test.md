@@ -40,12 +40,12 @@ cargo run -p kasirmu-cli -- init-db
 > There is no `seeder` binary in the workspace (the 11 `[[bin]]` targets are `kasir`
 > — the CLI — `kasirmu-cloud`, `kasirmu-app`, `kasirmu-mobile`, and seven fuzz bins), and
 > `--seed-staff` / `--seed-products` / `--seed-workspace` appear nowhere. `kasir seed-demo` is the
-> real thing: the `SeedDemo` variant at `crates/kasirmu-cli/src/cli.rs:107`, dispatched at
-> `crates/kasirmu-cli/src/commands/mod.rs:570` into `run_seed_demo` (was `:183` before
+> real thing: the `SeedDemo` variant at `crates/kasirmu-cli/src/cli.rs:173`, dispatched at
+> `crates/kasirmu-cli/src/commands/mod.rs:712` into `run_seed_demo` (was `:183` before
 > `5eb880ef3` extracted `open_for_command`)
 > (`crates/kasirmu-cli/src/seed_demo.rs:64`), with flags `--retail`, `--restaurant`, `--all` and <!-- dead-ref: ok: verified 2026-10-19; cites run_seed_demo's definition at :64 exactly; the flag branch is :81 -->
 > `--days <n>` (default 90) at `cli.rs:121-134`. The Option-B verb is **`init-db`**, the
-> `InitDb` variant declared at `crates/kasirmu-cli/src/cli.rs:52` — this note and the command
+> `InitDb` variant declared at `crates/kasirmu-cli/src/cli.rs:102` — this note and the command
 > above both said `seed` until 2026-10-19, and no `seed` subcommand has ever existed.
 >
 > **Re-pointed 2026-12-10:** `cli.rs` grew 8 lines above the enum in `68ba905d8` (the SC-2

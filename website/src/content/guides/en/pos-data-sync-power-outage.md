@@ -71,4 +71,7 @@ If your business experiences a sudden power blackout during operational hours, f
 
 Lost transaction records mean lost revenue and compromised inventory control. Choosing an architecture built with [offline POS features](/en/features/) ensures your business records stay complete, accurate, and completely operational through blackouts, storm outages, and severe telecommunications downtime.
 
+The same local-first design is what lets a shop keep trading with no signal
+at all — see [why warungs need a POS without internet](/en/guides/pos-app-without-internet/).
+
 > last audited 08-12-26 by docs-auditor

@@ -82,10 +82,28 @@ fn row_to_customer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Customer> {
 impl Store<'_> {
     /// List all customers, ordered by name.
     pub fn list_customers(&self) -> Result<Vec<Customer>, CoreError> {
+        self.list_customers_page(-1, 0)
+    }
+
+    /// List one page of customers, ordered by name.
+    ///
+    /// `limit` is a SQL `LIMIT` (a negative value means "no limit") and
+    /// `offset` skips that many rows. Bounds are validated at the CLI
+    /// boundary.
+    pub fn list_customers_bounded(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Customer>, CoreError> {
+        self.list_customers_page(limit, offset)
+    }
+
+    /// Shared customer page query; `limit < 0` means every row.
+    fn list_customers_page(&self, limit: i64, offset: i64) -> Result<Vec<Customer>, CoreError> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {CUSTOMER_COLUMNS} FROM customers ORDER BY name"
+            "SELECT {CUSTOMER_COLUMNS} FROM customers ORDER BY name LIMIT ?1 OFFSET ?2"
         ))?;
-        let rows = stmt.query_map([], row_to_customer)?;
+        let rows = stmt.query_map(params![limit, offset], row_to_customer)?;
         rows.map(|r| Ok(r?)).collect()
     }
 

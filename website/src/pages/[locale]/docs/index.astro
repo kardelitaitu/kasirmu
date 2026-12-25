@@ -2,15 +2,17 @@
 import fs from 'node:fs';
 import { getCollection } from 'astro:content';
 import Base from '../../../layouts/Base.astro';
+import ServiceWorkerRegister from '../../../components/ServiceWorkerRegister.astro';
 import { toSearchDocs } from '../../../lib/search-index';
 import { t, dict } from '../../../i18n';
+import { breadcrumbListSchema } from '../../../lib/seo';
 
 export async function getStaticPaths() {
   return [{ params: { locale: 'en' } }, { params: { locale: 'id' } }];
 }
 
 // The dev portal (docs-portal/) is generated at build time from docs/book/
-// (scripts/import-portal.sh) and is absent when that source isn't built — e.g.
+// (scripts/import-portal.mjs) and is absent when that source isn't built — e.g.
 // a CI checkout without the portal step. Only render its cards when the files
 // actually exist so the hub never links to 404s (the build degrades to just
 // the Get Started card instead).
@@ -36,7 +38,7 @@ const guideTarget = first
   : `/${locale}/`;
 
 // The dev portal (mdBook) is English-only and served from public/ verbatim —
-// the same targets apply for both locales. See scripts/import-portal.sh.
+// the same targets apply for both locales. See scripts/import-portal.mjs.
 const portalExists = fs.existsSync(
   new URL('../../../public/docs-portal/intro.html', import.meta.url),
 );
@@ -54,7 +56,22 @@ const subtitle = t(locale, 'docs.hub.subtitle');
 ---
 
 <Base title={`kasir.mu — ${t(locale, 'docs.title')}`} description={subtitle} searchDocs={searchDocs}>
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbListSchema([
+    { name: t(locale, 'nav.home'), item: new URL(`/${locale}/`, Astro.site).toString() },
+    { name: t(locale, 'docs.title') },
+  ]))} />
   <section class="mx-auto max-w-5xl px-4 py-16">
+    <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-6 text-sm">
+      <ol class="flex flex-wrap items-center gap-x-1">
+        <li>
+          <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+            {t(locale, 'nav.home')}
+          </a>
+        </li>
+        <li aria-hidden="true" class="text-muted">/</li>
+        <li aria-current="page" class="font-medium text-ink">{t(locale, 'docs.title')}</li>
+      </ol>
+    </nav>
     <div class="text-center">
       <h1 class="text-4xl font-bold">{t(locale, 'docs.title')}</h1>
       <p class="mt-3 text-muted">{subtitle}</p>
@@ -86,5 +103,5 @@ const subtitle = t(locale, 'docs.hub.subtitle');
         ))
       }
     </div>
-  </section>
+  </section>  <ServiceWorkerRegister locale={locale} />
 </Base>

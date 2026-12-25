@@ -53,20 +53,33 @@ pub(super) fn enqueue_origin(conn: &rusqlite::Connection) -> Result<Option<Strin
     crate::settings::Settings::get_sync_terminal_id(conn)
 }
 
-/// Decode a currency's raw bytes for a sync payload.
+/// Canonicalise a currency's raw bytes for a sync payload.
 ///
-/// The outbox payload is JSON the pull side parses, so a non-UTF-8 currency
-/// must be a hard error here (the same rejection `create_refund` performs
-/// before it writes the row) rather than a payload the applier dead-letters
-/// after the refund has already committed locally.
-pub(super) fn currency_str<'a>(
-    currency: &'a crate::money::Currency,
+/// `Currency`'s bytes are pub, so a caller can mint `Currency(*b"usd")`
+/// bypassing `FromStr` normalisation; the outbox payload must carry
+/// the canonical code rather than the caller's spelling verbatim.
+/// Every currency-bearing producer routes through here — refund
+/// (`7a18d19a6`), sale, and payment — so no payload leaves with a
+/// spelling another terminal would read as a different currency.
+/// Garbage bytes have no canonical code: they are a hard error here,
+/// inside the producer's transaction, rather than a payload the
+/// applier dead-letters after the mutation has already committed
+/// locally.
+pub(super) fn currency_str(
+    currency: crate::money::Currency,
     field: &'static str,
-) -> Result<&'a str, CoreError> {
-    std::str::from_utf8(&currency.0).map_err(|e| CoreError::Validation {
-        field,
-        message: format!("invalid UTF-8 in currency bytes: {e}"),
-    })
+) -> Result<String, CoreError> {
+    std::str::from_utf8(&currency.0)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<crate::money::Currency>().ok())
+        .map(|canonical| canonical.to_string())
+        .ok_or_else(|| CoreError::Validation {
+            field,
+            message: format!(
+                "currency bytes {:?} are not an ISO-4217 code",
+                String::from_utf8_lossy(&currency.0)
+            ),
+        })
 }
 
 /// Run a single-row observability query whose "no rows" answer is normal.
@@ -157,12 +170,12 @@ pub mod remote;
 // Purely textual: each method prepares exactly the string it did before.
 
 /// `Store::list_pending_offline`: the whole pending queue, oldest first.
-pub const LIST_PENDING_OFFLINE_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY created_at ASC";
 
 /// `Store::list_pending_offline_for_push_bounded`: the pending queue in the
 /// push order of ADR #59 / O-M03, bounded by `?1`.
-pub const LIST_PENDING_OFFLINE_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY priority ASC, created_at ASC, id ASC LIMIT ?1";
 
 /// `Store::get_last_synced_at`: the newest `synced_at`, computed by SQL MAX
@@ -172,12 +185,12 @@ pub const OFFLINE_LAST_SYNCED_AT_SQL: &str =
 
 /// `Store::list_pending_offline_for_tenant`: the pending queue of one
 /// tenant (`?1`), oldest first.
-pub const LIST_PENDING_OFFLINE_FOR_TENANT_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_TENANT_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY created_at ASC";
 
 /// `Store::list_pending_offline_for_tenant_for_push_bounded`: one tenant's
 /// (`?1`) pending queue in push order, bounded by `?2`.
-pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY priority ASC, created_at ASC, id ASC LIMIT ?2";
 
 // The two idempotency probes live with their writers in `offline::enqueue`;
@@ -185,6 +198,7 @@ pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT i
 // one path - the queue listers above and the outbox probes below.
 pub use enqueue::{
     OFFLINE_ENQUEUE_DEDUP_PROBE_SQL, OFFLINE_OUTBOX_LEGACY_FALLBACK_SQL, OFFLINE_OUTBOX_PROBE_SQL,
+    validate_offline_enqueue, validate_offline_tenant_id,
 };
 
 impl Store<'_> {
@@ -209,7 +223,7 @@ impl Store<'_> {
         limit: usize,
     ) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], Self::row_to_offline_queue_item)?;
@@ -245,7 +259,7 @@ impl Store<'_> {
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_all_offline(&self) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], Self::row_to_offline_queue_item)?;
@@ -290,7 +304,7 @@ impl Store<'_> {
         limit: usize,
     ) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY created_at ASC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
@@ -841,6 +855,10 @@ impl Store<'_> {
             // NULL stays NULL: "unknown origin", never a default.
             origin_terminal_id: row.get("origin_terminal_id")?,
             sale_id: row.get("sale_id")?,
+            // Stored as INTEGER; a value outside u32 is not a version
+            // this build can name, so it reads as the newest possible
+            // and the receiver gate refuses it rather than wrapping.
+            v: u32::try_from(row.get::<_, i64>("v")?).unwrap_or(u32::MAX),
         })
     }
 }

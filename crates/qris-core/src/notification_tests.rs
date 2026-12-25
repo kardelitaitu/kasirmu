@@ -283,3 +283,326 @@ fn test_qris_match_engine() {
     let res_expired = engine.matches(20_000, &notif_old, 600_000, base_time + 700_000);
     assert_eq!(res_expired, MatchResult::Expired);
 }
+
+#[test]
+fn test_rejects_package_prefix_spoof_and_unknown_app() {
+    // Prefix spoof: attacker-controlled package that merely starts with a
+    // known bank package must not inherit its trust.
+    assert!(
+        parse_notification(
+            "com.bca.evil",
+            Some("BCA mobile"),
+            "QRIS Masuk: Rp 50.000 dari PENIPU",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "id.dana.fake",
+            Some("DANA"),
+            "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+            1726400000000
+        )
+        .is_none()
+    );
+    // Unknown app + payment keyword is not evidence of payment: any app can
+    // post that text. Fail-safe default: refuse (owner ruling can revisit).
+    assert!(
+        parse_notification(
+            "com.otherbank.mobile",
+            Some("OtherBank"),
+            "Transfer Masuk Rp 100.000 berhasil",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "com.whatsapp",
+            Some("Budi"),
+            "QRIS masuk Rp 50.000 berhasil diterima",
+            1726400000000
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_exact_real_package_variants_still_parse() {
+    // Package variants evidenced by the Android listener fixtures.
+    let mybca = parse_notification(
+        "id.co.bca.mybca",
+        Some("myBCA"),
+        "Transaksi QRIS sebesar Rp 75.000 berhasil",
+        1726400000000,
+    )
+    .expect("myBCA package must parse");
+    assert_eq!(mybca.provider, "BCA");
+    assert_eq!(mybca.amount_minor, 75_000);
+
+    let jatim = parse_notification(
+        "id.co.bankjatim.mobile",
+        Some("Bank Jatim"),
+        "QRIS Merchant: Transaksi Rp 45.000 berhasil",
+        1726400000000,
+    )
+    .expect("Bank Jatim mobile package must parse");
+    assert_eq!(jatim.provider, "Bank Jatim");
+    assert_eq!(jatim.amount_minor, 45_000);
+}
+
+#[test]
+fn test_known_app_without_payment_keyword_refused() {
+    // Promo / balance-info pushes from a real bank app are not payments.
+    assert!(
+        parse_notification(
+            "com.bca",
+            Some("BCA mobile"),
+            "Cashback hingga Rp 50.000 untuk transaksi pertamamu!",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "id.dana",
+            Some("DANA"),
+            "Saldo DANA kamu sekarang Rp 50.000",
+            1726400000000
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_provider_resolved_from_package_not_text() {
+    // Text mentioning another provider (or a word containing "bri") must not
+    // relabel the payment: the package is the identity, text is untrusted.
+    let notif = parse_notification(
+        "id.dana",
+        Some("DANA Bisnis"),
+        "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari BRIAN pribadi",
+        1726400000000,
+    )
+    .expect("DANA payment must parse");
+    assert_eq!(notif.provider, "DANA");
+}
+
+#[test]
+fn test_amount_ignores_balance_and_fee_figures() {
+    // Balance figure first must not be taken as the paid amount.
+    assert_eq!(
+        extract_amount("Saldo Anda Rp 1.000.000. QRIS masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    // Fee and resulting balance after the payment figure.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000, biaya admin Rp 1.000, saldo akhir Rp 1.049.000"),
+        Some(50_000)
+    );
+    // Balance label after the figure.
+    assert_eq!(
+        extract_amount("Rp 1.000.000 saldo akhir. Pembayaran QRIS Rp 50.000 diterima"),
+        Some(50_000)
+    );
+
+    // Trailing balance clause must not taint the payment figure before it.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000 diterima. Saldo akhir Rp 1.050.000"),
+        Some(50_000)
+    );
+    assert_eq!(
+        extract_amount("Saldo masuk Rp 50.000 dari BUDI"),
+        Some(50_000)
+    );
+    // Same through the full parser.
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA mobile"),
+        "Saldo Rp 2.500.000. QRIS Masuk: Rp 50.000 dari BUDI",
+        1726400000000,
+    )
+    .expect("payment with balance figure must parse");
+    assert_eq!(notif.amount_minor, 50_000);
+}
+
+#[test]
+fn test_amount_ambiguous_multiple_figures_refused() {
+    // Two distinct unlabelled figures: guessing either could confirm the
+    // wrong sale, so refuse.
+    assert_eq!(
+        extract_amount("Pembayaran Rp 50.000 total Rp 50.500 diterima"),
+        None
+    );
+    assert_eq!(
+        extract_amount("Diterima Rp 49.500 dari pembayaran Rp 50.000"),
+        None
+    );
+    // The same figure repeated is unambiguous.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000. Nominal Rp 50.000 diterima"),
+        Some(50_000)
+    );
+    // Only balance/fee figures: nothing was paid.
+    assert_eq!(extract_amount("Saldo Anda Rp 1.000.000"), None);
+    assert_eq!(extract_amount("Biaya admin Rp 1.000"), None);
+}
+
+#[test]
+fn test_amount_fractional_rupiah_never_inflates() {
+    // Indonesian decimal comma: Rp 50,50 is fifty rupiah fifty sen, not 5050.
+    // Whole-rupiah minor units cannot represent it, so refuse.
+    assert_eq!(extract_amount("Pembayaran Rp 50,50 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 50.000,50 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 50.50 diterima"), None);
+    // Zero fraction is the documented wire form and stays exact.
+    assert_eq!(
+        extract_amount("Pembayaran Rp 50.000,00 diterima"),
+        Some(50_000)
+    );
+    assert_eq!(
+        extract_amount("Pembayaran IDR 1,500,000.00 diterima"),
+        Some(1_500_000)
+    );
+    // Malformed grouping must not truncate to a plausible figure.
+    assert_eq!(extract_amount("Pembayaran Rp 50.00.000 diterima"), None);
+    assert_eq!(extract_amount("Pembayaran Rp 5.0000 diterima"), None);
+}
+
+#[test]
+fn test_match_engine_future_timestamp_not_yet_valid() {
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let base_time = 1726400000000u64;
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time + 3_600_000, // one hour in the future
+    )
+    .unwrap();
+    // A future-dated notification must not confirm a sale now, and must
+    // not be recorded as processed either.
+    assert_eq!(
+        engine.matches(50_000, &notif, 600_000, base_time),
+        MatchResult::NotYetValid
+    );
+    assert!(!engine.is_duplicate(&notif));
+    // Small clock skew is tolerated.
+    let skewed = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time + 30_000,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &skewed, 600_000, base_time),
+        MatchResult::Exact
+    );
+}
+
+#[test]
+fn test_match_engine_dedupe_distinguishes_distinct_payments() {
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let base_time = 1726400000000u64;
+    // Two distinct payments: same package, amount and millisecond, but
+    // different sender/text. The second must not read as a duplicate.
+    let first = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time,
+    )
+    .unwrap();
+    let second = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari SITI",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &first, 600_000, base_time + 1_000),
+        MatchResult::Exact
+    );
+    assert_eq!(
+        engine.matches(50_000, &second, 600_000, base_time + 2_000),
+        MatchResult::Exact
+    );
+    // The identical notification re-delivered is still a duplicate.
+    assert_eq!(
+        engine.matches(50_000, &first, 600_000, base_time + 3_000),
+        MatchResult::Duplicate
+    );
+}
+
+#[test]
+fn test_match_engine_zero_history_and_zero_target() {
+    let base_time = 1726400000000u64;
+    let notif = parse_notification(
+        "com.bca",
+        Some("BCA"),
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time,
+    )
+    .unwrap();
+    // Zero history stores nothing (and must not grow unboundedly).
+    let mut engine = QrisMatchEngine::new(0, Some(99));
+    engine.record(&notif);
+    assert!(!engine.is_duplicate(&notif));
+    // A zero/negative sale total never matches.
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    assert_eq!(
+        engine.matches(0, &notif, 600_000, base_time + 1_000),
+        MatchResult::Mismatch
+    );
+}
+
+#[test]
+fn test_negative_signed_figure_never_parses_as_payment() {
+    // A signed figure is money leaving, not arriving: the amount regex
+    // used to skip the minus and read "-Rp 50.000" as a 50.000 payment.
+    for text in [
+        "QRIS masuk -Rp 50.000",
+        "QRIS masuk \u{2212}Rp 50.000",
+        "QRIS masuk -50.000 Rp",
+        "QRIS masuk Rp -50.000",
+    ] {
+        assert_eq!(extract_amount(text), None, "{text}");
+        assert!(
+            parse_notification("com.bca", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // A labelled negative balance beside a real payment stays set aside,
+    // and a spaced dash is punctuation, not a sign.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000, saldo -Rp 1.000"),
+        Some(50_000)
+    );
+    assert_eq!(extract_amount("QRIS masuk - Rp 50.000"), Some(50_000));
+}
+
+#[test]
+fn test_sender_name_never_captures_amount_or_keyword_text() {
+    // "dari" followed by an amount or payment phrasing is not a sender:
+    // recording "Rp 50.000" as the payer name pollutes dedupe/receipts.
+    for text in [
+        "Pembayaran diterima dari Rp 50.000 telah masuk",
+        "Dana masuk dari QRIS sebesar Rp 50.000",
+        "Transfer masuk dari pembayaran QRIS Rp 50.000",
+        "Dana masuk dari pelanggan QRIS Rp 50.000",
+    ] {
+        assert_eq!(extract_sender_name(text), None, "{text}");
+    }
+    // Real names and phone numbers still extract.
+    assert_eq!(
+        extract_sender_name("QRIS Masuk: Rp 150.000 dari SITI NURHALIZA 15/09 11:20:05").as_deref(),
+        Some("SITI NURHALIZA")
+    );
+    assert_eq!(
+        extract_sender_name("Terima dana QRIS Rp25.500 dari 081234567890.").as_deref(),
+        Some("081234567890")
+    );
+}

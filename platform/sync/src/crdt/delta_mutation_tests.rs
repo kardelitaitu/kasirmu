@@ -162,3 +162,98 @@ fn unknown_extra_fields_are_ignored() {
     let d = DeltaMutation::try_from_json(&payload).expect("unknown fields must not break parsing");
     assert_eq!(d.quantity, 3);
 }
+
+/// The total is the exact sum, clamped once at the end — not a
+/// saturating fold, whose result depends on where saturation
+/// happened: MAX + MAX − MAX folded saturatingly reads 0, while
+/// the movements actually sum to MAX. Aggregation must not invent
+/// or lose quantity at the extremes.
+#[test]
+fn total_quantity_is_exact_before_clamping() {
+    let outcome = merge_deltas(
+        &[
+            delta("m1", "SKU-A", i64::MAX, 1, "t1"),
+            delta("m2", "SKU-A", i64::MAX, 2, "t1"),
+        ],
+        &[delta("m3", "SKU-A", -i64::MAX, 3, "t1")],
+    );
+    assert_eq!(outcome.total_quantity, i64::MAX);
+
+    let outcome = merge_deltas(
+        &[
+            delta("m1", "SKU-A", i64::MIN, 1, "t1"),
+            delta("m2", "SKU-A", -1, 2, "t1"),
+        ],
+        &[delta("m3", "SKU-A", i64::MAX, 3, "t1")],
+    );
+    assert_eq!(outcome.total_quantity, -2);
+}
+
+/// Mistyped fields fail closed, in full: a string, float, null, or
+/// out-of-i64 quantity, a negative or string lamport counter, and a
+/// numeric movement id are all rejected rather than coerced — a
+/// coerced delta applies a wrong quantity to the wrong product.
+#[test]
+fn malformed_quantity_and_clock_fields_fail_closed() {
+    for payload in [
+        json!({"movement_id":"m","sku":"A","quantity":"5","terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"A","quantity":1.5,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"A","quantity":null,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":7,"sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":-1,"terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":"1","terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":null,"terminal_id":"t"}}),
+    ] {
+        assert!(
+            DeltaMutation::try_from_json(&payload).is_err(),
+            "{payload} must be rejected"
+        );
+    }
+    // Out-of-i64 quantity, spelled in raw JSON (json! would widen it).
+    let payload: serde_json::Value = serde_json::from_str(
+        r#"{"movement_id":"m","sku":"A","quantity":9223372036854775808,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}"#,
+    )
+    .unwrap();
+    assert!(DeltaMutation::try_from_json(&payload).is_err());
+}
+
+/// An empty movement id names no movement. Parsing one fails
+/// closed (the producer always mints an id), and merging deltas
+/// constructed with empty ids must not collapse distinct movements
+/// into one another — the same empty-identity trap the queue
+/// appliers refuse. Empty sku likewise fails closed.
+#[test]
+fn empty_movement_id_is_not_an_identity() {
+    for payload in [
+        json!({"movement_id":"","sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":"  ","sku":"A","quantity":5,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+        json!({"movement_id":"m","sku":"","quantity":5,"terminal_id":"t","clock":{"counter":1,"terminal_id":"t"}}),
+    ] {
+        assert!(
+            DeltaMutation::try_from_json(&payload).is_err(),
+            "{payload} must be rejected"
+        );
+    }
+
+    let outcome = merge_deltas(
+        &[delta("", "SKU-A", 5, 1, "t1")],
+        &[delta("", "SKU-A", 7, 2, "t1")],
+    );
+    assert_eq!(outcome.applied.len(), 2, "distinct movements, both apply");
+    assert!(outcome.duplicates.is_empty());
+    assert_eq!(outcome.total_quantity, 12);
+}
+
+/// Thousands of deltas merged with themselves: each applies once,
+/// each replay is reported once, and the total is exact.
+#[test]
+fn huge_merge_with_itself_applies_each_delta_once() {
+    let many: Vec<_> = (0..5_000u64)
+        .map(|i| delta(&format!("m{i}"), "SKU-A", 1, i, "t1"))
+        .collect();
+    let outcome = merge_deltas(&many, &many);
+    assert_eq!(outcome.applied.len(), 5_000);
+    assert_eq!(outcome.duplicates.len(), 5_000);
+    assert_eq!(outcome.total_quantity, 5_000);
+    assert!(outcome.had_replays());
+}

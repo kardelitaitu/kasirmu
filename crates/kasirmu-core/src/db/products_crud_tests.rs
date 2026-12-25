@@ -431,3 +431,39 @@ fn a_negative_product_cost_is_refused_on_both_doors() {
         "the refused update changed nothing"
     );
 }
+
+#[test]
+fn list_products_bounded_pages_without_gaps() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at, price_updated_at) VALUES
+            ('prod-2', 'DRINK-002', 'Banana', 100, 'USD', '2025-01-01', '2025-01-01', '2025-01-01'),
+            ('prod-3', 'DRINK-003', 'Cherry', 100, 'USD', '2025-01-01', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let s = Store::new(&conn);
+
+    let full = s.list_products().unwrap();
+    assert_eq!(full.len(), 3);
+
+    let mut paged: Vec<String> = s
+        .list_products_bounded(2, 0)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.product.name)
+        .collect();
+    paged.extend(
+        s.list_products_bounded(2, 2)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.product.name),
+    );
+    assert_eq!(
+        paged,
+        full.iter()
+            .map(|p| p.product.name.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(paged, ["Banana", "Cherry", "Espresso"]);
+}

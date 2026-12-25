@@ -37,12 +37,14 @@ use crate::state::AppState;
 pub use kasirmu_bridge::currency::{CurrencyInfo, SetDefaultCurrencyArgs};
 
 #[tauri::command]
+#[specta::specta]
 /// Currency info.
 pub async fn currency_info(code: String) -> Result<CurrencyInfo, AppError> {
     kasirmu_bridge::currency::currency_info(&code).map_err(Into::into)
 }
 
 #[tauri::command]
+#[specta::specta]
 /// List currencies resolved from a session token. ADR #7.
 pub async fn list_currencies_scoped(
     session_token: String,
@@ -55,6 +57,7 @@ pub async fn list_currencies_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get default currency.
 pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<String>, AppError> {
     let ctx = state.bridge_ctx();
@@ -77,6 +80,7 @@ pub async fn get_default_currency(state: State<'_, AppState>) -> Result<Option<S
 /// CUR-03: resolves the store from the session and enforces
 /// `SETTINGS_READ` on the backend.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_default_currency_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -93,6 +97,7 @@ pub async fn get_default_currency_scoped(
 /// `SETTINGS_EDIT` on the backend. Validates the code is a well-formed
 /// ISO-4217 code before persisting (mirror of the exchange-rate path).
 #[tauri::command]
+#[specta::specta]
 pub async fn set_default_currency_scoped(
     session_token: String,
     args: SetDefaultCurrencyArgs,
@@ -106,6 +111,7 @@ pub async fn set_default_currency_scoped(
 
 /// Session-scoped variant of [`currency_info`].
 #[tauri::command]
+#[specta::specta]
 pub async fn currency_info_scoped(
     session_token: String,
     code: String,

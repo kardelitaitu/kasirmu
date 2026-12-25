@@ -895,3 +895,512 @@ fn audit_handler_writes_when_no_door_row_exists() {
     // documented on both ends (see the wired doors).
     assert_eq!(entries[0].user_id, "");
 }
+
+// ── ProductDeleted, refusal paths, classification, outbox guard ──
+//
+// Refusals are driven on a fresh migrated DB by abort triggers on the
+// target table (the write fails, reads/probes still work) or, for the
+// probe arms, by renaming the probed column. Each asserts the error
+// names the operation and that no partial row landed.
+
+fn abort_inserts(db: &Arc<Mutex<Connection>>, table: &str) {
+    let conn = db.lock().unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER eh_abort_{table} BEFORE INSERT ON {table} \
+         BEGIN SELECT RAISE(ABORT, 'eh injected failure'); END;"
+    ))
+    .unwrap();
+}
+
+fn row_count(db: &Arc<Mutex<Connection>>, table: &str) -> i64 {
+    let conn = db.lock().unwrap();
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn sale_event(sale_id: &str, store_id: Option<&str>, customer_id: Option<&str>) -> SaleCompleted {
+    SaleCompleted {
+        sale_id: sale_id.into(),
+        store_id: store_id.map(str::to_owned),
+        line_items: vec![],
+        total_minor: 1000,
+        currency: "USD".into(),
+        customer_id: customer_id.map(str::to_owned),
+    }
+}
+
+fn product_created_event() -> ProductCreated {
+    ProductCreated {
+        sku: "REFUSE-PROD".into(),
+        name: "Refusal Widget".into(),
+        price_minor: 499,
+        currency: "USD".into(),
+        category_id: None,
+        barcode: None,
+        initial_stock: 3,
+    }
+}
+
+fn stock_adjusted_event() -> StockAdjusted {
+    StockAdjusted {
+        sku: "REFUSE-PROD".into(),
+        delta: -1,
+        new_qty: 2,
+        reason: "damage".into(),
+    }
+}
+
+fn assert_err_names(result: ModuleResult, needle: &str) {
+    let err = result.expect_err("handler must refuse, not swallow the failure");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains(needle),
+        "error must name the operation ({needle:?}), got: {msg}"
+    );
+}
+
+fn seed_customer_and_sale(db: &Arc<Mutex<Connection>>, customer_id: &str, sale_id: &str) {
+    let conn = db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES (?1, 'Refusal Customer', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        [customer_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at, updated_at, subtotal_minor, tax_total_minor)
+         VALUES (?1, 1000, 'USD', 0, 'completed', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0)",
+        rusqlite::params![sale_id, customer_id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn inv_sync_product_deleted_enqueues_sku_only_payload() {
+    let db = fresh_db();
+    let handler = InventorySyncEnqueuer::new(db.clone());
+
+    handler
+        .handle(&ProductDeleted {
+            sku: "GONE-1".into(),
+        })
+        .unwrap();
+
+    let conn = db.lock().unwrap();
+    let store = Store::new(&conn);
+    let pending = store.list_pending_offline().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].action, "product.deleted");
+    assert_eq!(pending[0].status, OfflineQueueStatus::Pending);
+    // The SKU is the whole payload: the receiver resolves its own id.
+    let payload: serde_json::Value = serde_json::from_str(&pending[0].payload).unwrap();
+    assert_eq!(payload, serde_json::json!({ "sku": "GONE-1" }));
+}
+
+#[test]
+fn inv_sync_product_deleted_enqueue_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "offline_queue");
+    let handler = InventorySyncEnqueuer::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&ProductDeleted {
+            sku: "GONE-2".into(),
+        }),
+        "inv sync enqueuer: enqueue_offline failed",
+    );
+    assert_eq!(row_count(&db, "offline_queue"), 0);
+}
+
+#[test]
+fn sync_enqueuer_enqueue_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "offline_queue");
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event("sale-refused", None, None)),
+        "sync enqueuer: enqueue_offline_scoped failed",
+    );
+    assert_eq!(row_count(&db, "offline_queue"), 0);
+}
+
+#[test]
+fn sync_enqueuer_outbox_probe_failure_errs_without_enqueueing() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("ALTER TABLE offline_queue RENAME COLUMN sale_id TO sale_id_x")
+            .unwrap();
+    }
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event("sale-probe-refused", None, None)),
+        "sync enqueuer: outbox probe failed",
+    );
+    assert_eq!(row_count(&db, "offline_queue"), 0);
+}
+
+#[test]
+fn inv_sync_product_created_enqueue_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "offline_queue");
+    let handler = InventorySyncEnqueuer::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&product_created_event()),
+        "inv sync enqueuer: enqueue_offline failed",
+    );
+    assert_eq!(row_count(&db, "offline_queue"), 0);
+}
+
+#[test]
+fn inv_sync_stock_adjusted_enqueue_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "offline_queue");
+    let handler = InventorySyncEnqueuer::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&stock_adjusted_event()),
+        "inv sync enqueuer: enqueue_offline failed",
+    );
+    assert_eq!(row_count(&db, "offline_queue"), 0);
+}
+
+#[test]
+fn audit_sale_log_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "audit_log");
+    let handler = AuditLogHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event("sale-audit-refused", None, None)),
+        "audit handler: log_audit failed",
+    );
+    assert_eq!(row_count(&db, "audit_log"), 0);
+}
+
+#[test]
+fn audit_stock_log_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "audit_log");
+    let handler = AuditLogHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&stock_adjusted_event()),
+        "audit handler: log_audit failed",
+    );
+    assert_eq!(row_count(&db, "audit_log"), 0);
+}
+
+#[test]
+fn audit_product_log_failure_errs_without_partial_row() {
+    let db = fresh_db();
+    abort_inserts(&db, "audit_log");
+    let handler = AuditLogHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&product_created_event()),
+        "audit handler: log_audit failed",
+    );
+    assert_eq!(row_count(&db, "audit_log"), 0);
+}
+
+#[test]
+fn audit_sale_probe_failure_errs_without_writing() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("ALTER TABLE audit_log RENAME COLUMN action TO action_x")
+            .unwrap();
+    }
+    let handler = AuditLogHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event("sale-audit-probe-refused", None, None)),
+        "audit handler: audit probe failed",
+    );
+    assert_eq!(row_count(&db, "audit_log"), 0);
+}
+
+#[test]
+fn loyalty_get_or_create_failure_errs_without_earning() {
+    let db = fresh_db();
+    seed_customer_and_sale(&db, "cust-refused", "sale-loyal-refused");
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("ALTER TABLE loyalty_accounts RENAME TO loyalty_accounts_x")
+            .unwrap();
+    }
+    let handler = LoyaltyEarnHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event(
+            "sale-loyal-refused",
+            None,
+            Some("cust-refused"),
+        )),
+        "loyalty earn handler: failed to get/create account for cust-refused",
+    );
+    assert_eq!(row_count(&db, "loyalty_transactions"), 0);
+}
+
+#[test]
+fn loyalty_earn_points_failure_errs_without_transaction_or_points() {
+    let db = fresh_db();
+    seed_customer_and_sale(&db, "cust-earn-refused", "sale-earn-refused");
+    abort_inserts(&db, "loyalty_transactions");
+    let handler = LoyaltyEarnHandler::new(db.clone());
+
+    assert_err_names(
+        handler.handle(&sale_event(
+            "sale-earn-refused",
+            None,
+            Some("cust-earn-refused"),
+        )),
+        "loyalty earn handler: earn_points failed for customer cust-earn-refused",
+    );
+    assert_eq!(row_count(&db, "loyalty_transactions"), 0);
+    // The get-or-create step already committed its (empty) account; the
+    // refused earn must not have credited it.
+    let conn = db.lock().unwrap();
+    let points: i64 = conn
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-earn-refused'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0);
+}
+
+/// Classification pinned as-is for all nine impls. Eight are
+/// ProjectionSubscriber; LoyaltyEarnHandler alone is CommandContributor
+/// even though it runs post-commit on the bus and cannot reject the
+/// originating sale — that mismatch is a classification question for
+/// the coordinator, not something this test silently "fixes".
+#[test]
+fn handler_type_classification_table() {
+    let db = fresh_db();
+    let sale_sync = SaleSyncEnqueuer::new(db.clone());
+    let inventory = InventorySyncEnqueuer::new(db.clone());
+    let audit = AuditLogHandler::new(db.clone());
+    let loyalty = LoyaltyEarnHandler::new(db.clone());
+    let settings = SettingsUpdatedHandler::new();
+
+    let projection = HandlerType::ProjectionSubscriber;
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&sale_sync),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<ProductCreated>::handler_type(&inventory),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<ProductDeleted>::handler_type(&inventory),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<StockAdjusted>::handler_type(&inventory),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&audit),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<StockAdjusted>::handler_type(&audit),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<ProductCreated>::handler_type(&audit),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<SettingsUpdated>::handler_type(&settings),
+        projection
+    );
+    assert_eq!(
+        EventHandler::<SaleCompleted>::handler_type(&loyalty),
+        HandlerType::CommandContributor
+    );
+}
+
+/// A poisoned DB mutex refuses every DB-backed handler with its own
+/// named lock error instead of panicking or swallowing.
+#[test]
+fn poisoned_db_lock_refuses_every_db_handler() {
+    let db = fresh_db();
+    let poisoner = db.clone();
+    let joined = std::thread::spawn(move || {
+        let _guard = poisoner.lock().unwrap();
+        panic!("poison the handler DB mutex");
+    })
+    .join();
+    assert!(joined.is_err(), "poisoning thread must have panicked");
+
+    assert_err_names(
+        SaleSyncEnqueuer::new(db.clone()).handle(&sale_event("sale-poison", None, None)),
+        "sync enqueuer: db lock failed",
+    );
+    assert_err_names(
+        InventorySyncEnqueuer::new(db.clone()).handle(&product_created_event()),
+        "inv sync enqueuer: db lock failed",
+    );
+    assert_err_names(
+        InventorySyncEnqueuer::new(db.clone()).handle(&ProductDeleted {
+            sku: "POISON-1".into(),
+        }),
+        "inv sync enqueuer: db lock failed",
+    );
+    assert_err_names(
+        InventorySyncEnqueuer::new(db.clone()).handle(&stock_adjusted_event()),
+        "inv sync enqueuer: db lock failed",
+    );
+    assert_err_names(
+        AuditLogHandler::new(db.clone()).handle(&sale_event("sale-poison", None, None)),
+        "audit handler: db lock failed",
+    );
+    assert_err_names(
+        AuditLogHandler::new(db.clone()).handle(&stock_adjusted_event()),
+        "audit handler: db lock failed",
+    );
+    assert_err_names(
+        AuditLogHandler::new(db.clone()).handle(&product_created_event()),
+        "audit handler: db lock failed",
+    );
+    assert_err_names(
+        LoyaltyEarnHandler::new(db.clone()).handle(&sale_event(
+            "sale-poison",
+            None,
+            Some("cust-poison"),
+        )),
+        "loyalty earn handler: db lock failed",
+    );
+}
+
+/// Outbox guard: a pending complete_sale row committed with the sale
+/// (the in-transaction doors) makes the handler skip — count and the
+/// original payload survive — while a different sale still enqueues.
+#[test]
+fn sync_enqueuer_skips_when_pending_outbox_row_exists() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        let store = Store::new(&conn);
+        store
+            .enqueue_offline(
+                "complete_sale",
+                r#"{"sale_id":"sale-guarded","origin":"in-transaction"}"#,
+            )
+            .unwrap();
+    }
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    handler
+        .handle(&sale_event("sale-guarded", None, None))
+        .unwrap();
+    assert_eq!(row_count(&db, "offline_queue"), 1);
+    {
+        let conn = db.lock().unwrap();
+        let payload: String = conn
+            .query_row(
+                "SELECT payload FROM offline_queue WHERE action = 'complete_sale'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            payload.contains("in-transaction"),
+            "the door row survives untouched, got: {payload}"
+        );
+    }
+
+    handler
+        .handle(&sale_event("sale-unguarded", None, None))
+        .unwrap();
+    assert_eq!(
+        row_count(&db, "offline_queue"),
+        2,
+        "the guard keys on the sale, it does not block other sales"
+    );
+}
+
+fn seed_location(db: &Arc<Mutex<Connection>>, id: &str, is_primary: i64) {
+    let conn = db.lock().unwrap();
+    if is_primary == 1 {
+        conn.execute("UPDATE locations SET is_primary = 0", [])
+            .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO locations (id, name, tenant_id, currency, timezone, locale, is_primary, created_at, updated_at)
+         VALUES (?1, 'Market Site', 'default', 'USD', 'UTC', 'en-US', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        rusqlite::params![id, is_primary],
+    )
+    .unwrap();
+}
+
+fn queued_payload(db: &Arc<Mutex<Connection>>) -> serde_json::Value {
+    let conn = db.lock().unwrap();
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM offline_queue WHERE action = 'complete_sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+#[test]
+fn sync_enqueuer_embeds_market_profile_for_known_store() {
+    let db = fresh_db();
+    seed_location(&db, "loc-market", 0);
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    handler
+        .handle(&sale_event("sale-market", Some("loc-market"), None))
+        .unwrap();
+
+    let payload = queued_payload(&db);
+    assert_eq!(payload["sale_id"], "sale-market");
+    assert_eq!(
+        payload["market_profile"]["location_id"], "loc-market",
+        "a resolvable store embeds its market profile, got: {payload}"
+    );
+}
+
+#[test]
+fn sync_enqueuer_omits_market_profile_for_unknown_store() {
+    let db = fresh_db();
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    handler
+        .handle(&sale_event("sale-no-market", Some("loc-absent"), None))
+        .unwrap();
+
+    let payload = queued_payload(&db);
+    assert_eq!(payload["sale_id"], "sale-no-market");
+    assert!(
+        payload.get("market_profile").is_none(),
+        "an unresolvable store omits the profile rather than failing, got: {payload}"
+    );
+}
+
+#[test]
+fn sync_enqueuer_falls_back_to_primary_location_for_market_profile() {
+    let db = fresh_db();
+    seed_location(&db, "loc-primary-market", 1);
+    let handler = SaleSyncEnqueuer::new(db.clone());
+
+    handler
+        .handle(&sale_event("sale-primary-market", None, None))
+        .unwrap();
+
+    let payload = queued_payload(&db);
+    assert_eq!(
+        payload["market_profile"]["location_id"], "loc-primary-market",
+        "no store on the event falls back to the primary location, got: {payload}"
+    );
+}

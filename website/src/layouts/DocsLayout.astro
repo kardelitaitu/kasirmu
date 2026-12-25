@@ -3,9 +3,12 @@ import Header from '../components/Header.astro';
 import Footer from '../components/Footer.astro';
 import DocSidebar, { type CategoryGroup } from '../components/DocSidebar.astro';
 import SiteHead from '../components/SiteHead.astro';
+import DocsFeatures from '../components/DocsFeatures.astro';
+import ServiceWorkerRegister from '../components/ServiceWorkerRegister.astro';
 import { getRelativeLocaleUrl } from 'astro:i18n';
 import { t } from '../i18n';
 import type { SearchDoc } from '../lib/search-index';
+import { breadcrumbListSchema } from '../lib/seo';
 import '../styles/global.css';
 
 interface Heading {
@@ -28,24 +31,15 @@ interface Props {
    * docs-ness rule stays with the routes, so this layout owns no data fetch.
    */
   searchDocs?: SearchDoc[];
+  /** Per-article social card path, forwarded to SiteHead (docs route). */
+  ogImage?: string;
 }
 
-const { locale, title, description, updated, entries, currentSlug, headings, searchDocs } = Astro.props;
+const { locale, title, description, updated, entries, currentSlug, headings, searchDocs, ogImage } = Astro.props;
 const toc = (headings ?? []).filter((h) => h.depth >= 2 && h.depth <= 3);
 const docDesc = description ?? t(locale, 'docs.title');
-// The copy button is built by the inline script below, and an `is:inline`
-// script is never bundled — it cannot import the dictionaries, so its three
-// strings arrive as vars (the same route index.astro uses for the language
-// key). Spelled here rather than in English inside the script: the button is
-// visible text on every /id/docs/* page.
-const copyCode = t(locale, 'docs.copyCode');
-const copiedCode = t(locale, 'docs.copiedCode');
-const copyCodeLabel = t(locale, 'docs.copyCodeLabel');
-// The feedback acknowledgement is written into the DOM on click, so it was two
-// inline `isId ? … : 'Thanks…'` ternaries — the last copy on this page still
-// spelled out in the script instead of the dictionaries.
-const feedbackThanksYes = t(locale, 'docs.feedback.thanksYes');
-const feedbackThanksNo = t(locale, 'docs.feedback.thanksNo');
+// Copy-code/feedback strings live in DocsFeatures.astro as data
+// attributes for the external docs-features script.
 // Where a reader goes after reading a doc. The docs are the site's most
 // search-aligned content — people arrive from "how do I …" queries — but until
 // this block every article ended with the feedback widget and no route into the
@@ -60,16 +54,12 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 <!doctype html>
 <html lang={locale}>
   <head>
-    <SiteHead title={title} titleTag={`${title} — ${t(locale, 'docs.title')}`} description={docDesc} locale={locale} runtimeConfig={false} ogType="article" articleUpdatedAt={updated}>
-      <script type="application/ld+json" is:inline set:html={JSON.stringify({
-        "@context": "https://schema.org",
-        "@type": "BreadcrumbList",
-        "itemListElement": [
-          { "@type": "ListItem", "position": 1, "name": "kasir.mu", "item": "https://kasir.mu/" },
-          { "@type": "ListItem", "position": 2, "name": t(locale, 'docs.title'), "item": new URL(`/${locale}/docs/`, Astro.site).toString() },
-          { "@type": "ListItem", "position": 3, "name": title }
-        ]
-      })} />
+    <SiteHead title={title} titleTag={`${title} — ${t(locale, 'docs.title')}`} description={docDesc} locale={locale} runtimeConfig={false} ogType="article" articleUpdatedAt={updated} ogImage={ogImage}>
+      <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbListSchema([
+        { name: t(locale, 'nav.home'), item: new URL(`/${locale}/`, Astro.site).toString() },
+        { name: t(locale, 'docs.title'), item: new URL(`/${locale}/docs/`, Astro.site).toString() },
+        { name: title },
+      ]))} />
       <script type="application/ld+json" is:inline set:html={JSON.stringify({
         "@context": "https://schema.org",
         "@type": "Article",
@@ -79,7 +69,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
         // image, publisher and mainEntityOfPage are part of Google's Article
         // guidance; without them the Article block was incomplete and the
         // docs pages could not qualify for an article rich result.
-        "image": new URL('/og-image.png', Astro.site).toString(),
+        "image": new URL(ogImage ?? '/og-image.png', Astro.site).toString(),
         "mainEntityOfPage": new URL(Astro.url.pathname, Astro.site).toString(),
         ...(updated ? { "dateModified": updated } : {}),
         "author": { "@type": "Organization", "name": "kasir.mu", "url": "https://kasir.mu" },
@@ -96,7 +86,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
          tab stops before the article, so this matters most here. -->
     <a
       href="#main"
-      class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-on-primary"
+      class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[60] focus:inline-flex focus:min-h-11 focus:items-center focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-on-primary"
     >
       {t(locale, 'nav.skipToContent')}
     </a>
@@ -112,7 +102,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 
     <div class="mx-auto flex w-full max-w-7xl flex-1">
       <!-- Desktop sidebar -->
-      <aside class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-60 shrink-0 overflow-y-auto border-r border-ink/5 px-4 py-8 md:block">
+      <aside aria-label={t(locale, 'docs.title')} class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-60 shrink-0 overflow-y-auto border-r border-ink/5 px-4 py-8 md:block">
         <p class="px-2 text-xs font-semibold uppercase tracking-wide text-muted">
           {t(locale, 'docs.title')}
         </p>
@@ -121,6 +111,29 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 
       <main id="main" class="min-w-0 flex-1 px-4 py-10 sm:px-8">
         <article class="docs-content mx-auto max-w-3xl">
+          {/* Visible breadcrumb matching the BreadcrumbList schema in the
+              head (nav.home > docs.title > title), same pattern as guide
+              articles: Home label, locale URLs, current page truncated. */}
+          <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-4 text-sm">
+            <ol class="flex items-center gap-x-1">
+              <li class="shrink-0">
+                <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+                  {t(locale, 'nav.home')}
+                </a>
+              </li>
+              <li aria-hidden="true" class="shrink-0 text-muted">/</li>
+              <li class="shrink-0">
+                <a
+                  href={`/${locale}/docs/`}
+                  class="inline-flex min-h-11 items-center text-link hover:underline"
+                >
+                  {t(locale, 'docs.title')}
+                </a>
+              </li>
+              <li aria-hidden="true" class="shrink-0 text-muted">/</li>
+              <li aria-current="page" class="min-w-0 truncate font-medium text-ink">{title}</li>
+            </ol>
+          </nav>
           <h1 class="text-3xl font-bold">{title}</h1>
           {description && <p class="mt-3 text-muted">{description}</p>}
           {updated && (
@@ -142,13 +155,13 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
             <div class="mt-4 flex flex-wrap items-center gap-3">
               <a
                 href={downloadHref}
-                class="rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-primary transition hover:opacity-90"
+                class="inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2 text-sm font-semibold text-on-primary transition hover:opacity-90"
               >
                 {t(locale, 'docs.nextStep.download')}
               </a>
               <a
                 href={pricingHref}
-                class="rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink transition hover:bg-ink/5"
               >
                 {t(locale, 'docs.nextStep.pricing')}
               </a>
@@ -165,14 +178,14 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
               <button
                 type="button"
                 data-doc-feedback-yes
-                class="rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
               >
                 👍 {t(locale, 'docs.feedback.yes')}
               </button>
               <button
                 type="button"
                 data-doc-feedback-no
-                class="rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
+                class="inline-flex min-h-11 items-center rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition hover:bg-ink/5"
               >
                 👎 {t(locale, 'docs.feedback.no')}
               </button>
@@ -184,7 +197,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
       <!-- On-this-page TOC -->
       {
         toc.length > 0 && (
-          <aside class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-56 shrink-0 overflow-y-auto px-4 py-8 xl:block">
+          <aside aria-label={t(locale, 'docs.onThisPage')} class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-56 shrink-0 overflow-y-auto px-4 py-8 xl:block">
             <p class="text-xs font-semibold uppercase tracking-wide text-muted">
               {t(locale, 'docs.onThisPage')}
             </p>
@@ -195,7 +208,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
                     <a
                       href={`#${h.slug}`}
                       data-toc-link
-                      class="text-muted transition-colors duration-150 hover:text-ink block py-0.5"
+                      class="text-muted transition-colors duration-150 hover:text-ink flex min-h-11 items-center"
                     >
                       {h.text}
                     </a>
@@ -209,98 +222,6 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
     </div>
 
     <Footer locale={locale} />
-
-    <script
-      is:inline
-      define:vars={{ copyCode, copiedCode, copyCodeLabel, feedbackThanksYes, feedbackThanksNo }}
-    >
-      (() => {
-        const setupDocsFeatures = () => {
-          // 1. Copy code buttons on pre blocks
-          document.querySelectorAll('.docs-content pre').forEach((pre) => {
-            if (pre.parentElement && pre.parentElement.classList.contains('code-block-wrapper')) return;
-            const wrapper = document.createElement('div');
-            wrapper.className = 'code-block-wrapper';
-            pre.parentNode.insertBefore(wrapper, pre);
-            wrapper.appendChild(pre);
-
-            const btn = document.createElement('button');
-            btn.className = 'copy-code-btn';
-            btn.type = 'button';
-            btn.textContent = copyCode;
-            btn.setAttribute('aria-label', copyCodeLabel);
-            btn.addEventListener('click', async () => {
-              const code = pre.querySelector('code')?.innerText || pre.innerText;
-              try {
-                await navigator.clipboard.writeText(code);
-                btn.textContent = copiedCode;
-                btn.classList.add('text-green-500');
-                setTimeout(() => {
-                  btn.textContent = copyCode;
-                  btn.classList.remove('text-green-500');
-                }, 2000);
-              } catch {}
-            });
-            wrapper.appendChild(btn);
-          });
-
-          // 2. Active TOC scroll spy
-          const headings = Array.from(document.querySelectorAll('.docs-content h2, .docs-content h3'));
-          const tocLinks = Array.from(document.querySelectorAll('[data-toc-link]'));
-          if (headings.length && tocLinks.length) {
-            const onScroll = () => {
-              const scrollPos = window.scrollY + 120;
-              let currentId = '';
-              for (const h of headings) {
-                if (h.offsetTop <= scrollPos) {
-                  currentId = h.id;
-                }
-              }
-              tocLinks.forEach((link) => {
-                const isActive = link.getAttribute('href') === `#${currentId}`;
-                link.classList.toggle('text-link', isActive);
-                link.classList.toggle('font-medium', isActive);
-                link.classList.toggle('text-muted', !isActive);
-              });
-            };
-            window.addEventListener('scroll', onScroll, { passive: true });
-            onScroll();
-          }
-
-          // 3. Feedback buttons
-          const fbWrap = document.querySelector('[data-doc-feedback-wrap]');
-          const btnYes = document.querySelector('[data-doc-feedback-yes]');
-          const btnNo = document.querySelector('[data-doc-feedback-no]');
-          if (fbWrap && btnYes && btnNo) {
-            // Answering replaces the two buttons, which removes the element the
-            // press landed on — an element that no longer exists cannot hold
-            // focus, so it fell to <body> and a keyboard user was restarted at
-            // the top of the page (measured in a browser 2026-09-23 at 390px
-            // and 1440px, en and id: activeElement BODY with no focus
-            // indicator). The acknowledgement takes focus instead: it IS the
-            // outcome, it is read once when focused, and it is deliberately
-            // NOT also a live region — focus plus a live region would announce
-            // the same sentence twice.
-            const acknowledge = (text, tone) => {
-              const ack = document.createElement('span');
-              ack.className = 'text-xs font-semibold ' + tone;
-              ack.textContent = text;
-              ack.tabIndex = -1;
-              fbWrap.replaceChildren(ack);
-              ack.focus();
-            };
-            btnYes.addEventListener('click', () => {
-              acknowledge('✓ ' + feedbackThanksYes, 'text-green-500');
-            });
-            btnNo.addEventListener('click', () => {
-              acknowledge(feedbackThanksNo, 'text-muted');
-            });
-          }
-        };
-
-        setupDocsFeatures();
-        document.addEventListener('astro:page-load', setupDocsFeatures);
-      })();
-    </script>
+    <DocsFeatures locale={locale} />    <ServiceWorkerRegister locale={locale} />
   </body>
 </html>

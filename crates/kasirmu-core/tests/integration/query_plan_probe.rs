@@ -409,8 +409,8 @@ fn probes() -> Vec<Probe> {
             origin: "crates/kasirmu-core/src/db/reports/sales_summary.rs (PAYMENT_METHOD_BREAKDOWN_SQL, CONSTANT)",
             sql: PAYMENT_METHOD_BREAKDOWN_SQL,
             binds: &["2026-01-01", "2026-12-31", "-0 hours"],
-            aliases: &[],
-            ctes: &[],
+            aliases: &[("s", "sales"), ("p", "payments")],
+            ctes: &["leg", "sale_leg", "tender"],
             assembled_sql: None,
         },
         Probe {

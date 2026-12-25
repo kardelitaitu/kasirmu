@@ -1,3 +1,10 @@
+---
+num: 53
+area: architecture
+title: ADR #53: The UI Vocabulary Boundary — what the application layer may say about a renderer
+status: Adopted (2026-09-15) — Option A implemented as rule `ui-framework-vocabulary` at `0ca2c0f27`, landing at zero findings with no baseline; the Option A premise was corrected ~22:55, see Correction
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-15-adr53-ui-vocabulary-boundary-audit-stamps.md -->
 
 # ADR #53: The UI Vocabulary Boundary
@@ -23,20 +30,20 @@ Two pieces of that separation are already enforced:
   `gtk`, `webkit2gtk`), with events crossing the seam through `pub trait EventSink`
   (`crates/kasirmu-bridge/src/ctx.rs:45,84`).
 - **`5e4183fa5`** added rule `bridge-toolkit-purity` to
-  `scripts/verify-architecture-boundaries.py`, so a toolkit dependency or reference in
+  `scripts/verify/verify-architecture-boundaries.py`, so a toolkit dependency or reference in
   `crates/kasirmu-bridge` now fails the gate. It was previously asserted only in prose.
 - **`93c1738fd`** removed 23 UI-framework references from comments in 17 files across `crates/`
   and `modules/` (the `.tsx` caller citations and the "which React component to render" wording).
 
 The open question this ADR exists to answer: **should a rule also forbid UI vocabulary in the
 natural-language layer (comments and doc comments) of `crates/`, `modules/`, `platform/` and
-`foundation/`?** That was item 1C of `docs/plans/_active/todo-review-type.md`, deferred to last because a `--strict`
+`foundation/`?** That was item 1C of `docs/records/superseded/todo-review-type.md`, deferred to last because a `--strict`
 gate in `dev-ci.yml#static-gates` is shared blast radius.
 
 ## Measurements (all re-taken on this tree, 902 `.rs` files)
 
 Every count below is taken **through `mask_comments_and_strings`**, the helper at
-`scripts/verify-architecture-boundaries.py`, because that is what a code-scanning rule sees.
+`scripts/verify/verify-architecture-boundaries.py`, because that is what a code-scanning rule sees.
 
 | Pattern | Raw | Survives the mask | What the survivors are |
 |---|---|---|---|
@@ -62,7 +69,7 @@ above. Nothing else in this record is withdrawn, and no option is re-scored here
 
 The table's last row (`:51`) reads **0** for `\bReact\b` + `.tsx` + `.css` + "component to render"
 *through `mask_comments_and_strings`*. That helper **strips comments**
-(`scripts/verify-architecture-boundaries.py:301-306`) while preserving code. Option A's subject **is**
+(`scripts/verify/verify-architecture-boundaries.py:301-306`) while preserving code. Option A's subject **is**
 the comments. So the row measures the layer the mask keeps, and Option A scans the layer the mask
 deletes: the instrument is the inverse of the claim, and a zero through the mask says nothing
 whatever about prose. Two further notes on that row, both visible without running anything: it is the
@@ -150,7 +157,7 @@ for p in $(grep -rhoE 'ui/[A-Za-z0-9_./-]+\.(tsx|css|ts)' crates modules platfor
 ## Resolution — Option A landed, at zero findings, with no baseline (2026-09-15 ~23:55)
 
 **Option A is implemented.** Rule `ui-framework-vocabulary` now lives in
-`scripts/verify-architecture-boundaries.py`, registered in the `RULES` dict beside
+`scripts/verify/verify-architecture-boundaries.py`, registered in the `RULES` dict beside
 `bridge-toolkit-purity`, and it runs inside the existing `architecture-boundaries` gate — so it
 inherits that gate's CI wiring with no `gates.json` change and no new pre-commit step.
 
@@ -254,7 +261,7 @@ strengthened; the "no baseline, no expiry debt" half of this paragraph does not.
 ## Verification commands
 
 ```bash
-python scripts/verify-architecture-boundaries.py --strict     # gate, expect exit 0
+python scripts/verify/verify-architecture-boundaries.py --strict     # gate, expect exit 0
 node --test scripts/__tests__/verify-architecture-boundaries.test.mjs   # 25 tests, expect 0 fail
 grep -rn "\bReact\b\|\.tsx\b" --include="*.rs" crates modules platform foundation | grep -v "reactivate"
 grep -rnE '\bReact\b|\.tsx|\.css|component to render' --include='*.rs' crates modules platform foundation | wc -l

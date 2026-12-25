@@ -191,6 +191,40 @@ fn recovery_newer_than_build_candidate_is_refused_with_the_newer_reason() {
 }
 
 #[test]
+fn recovery_same_date_unknown_migration_candidate_is_newer_than_this_build() {
+    // G6.2 twin of the runner guard: a candidate migrated by a same-day
+    // newer build carries an unknown id dated the same as this build's
+    // newest. Restoring it would hand the boot path a schema it refuses,
+    // so validation must refuse it here with the newer verdict.
+    let scratch = Scratch::new("same_date_newer");
+    let candidate = scratch.join("same-day.db");
+    live_db(&candidate, "future");
+    let build = build_schema().expect("registry has date-shaped ids");
+    let same_date = format!("{}_same_day_from_a_newer_build.sql", &build[..8]);
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (id) VALUES (?1)",
+            [&same_date],
+        )
+        .unwrap();
+    }
+
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::NewerThanThisBuild,
+        "{}",
+        report.reason
+    );
+    assert!(
+        report.reason.contains(&same_date),
+        "reason must name the unknown migration: {}",
+        report.reason
+    );
+}
+
+#[test]
 fn recovery_older_candidate_is_acceptable() {
     let scratch = Scratch::new("older");
     let candidate = scratch.join("older.db");

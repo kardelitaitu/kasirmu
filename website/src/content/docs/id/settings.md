@@ -1,6 +1,6 @@
 ---
 title: Pengaturan & Data
-description: Branding, struk, mata uang, dan data lokal.
+description: "Atur pengaturan dan data kasir.mu: branding toko dan struk, mata uang, preferensi perangkat, keamanan staf, dan pengelolaan data lokal."
 category: reference
 order: 2
 updated: "2026-12-08"
@@ -57,7 +57,8 @@ dikonfigurasi di sini dan tersinkron ke setiap register. **Tarif Pajak** dan
 **Nilai Tukar** menambahkan tarif yang dipakai kasir dan laporan. Pengaturan
 nota mengontrol lebar kertas, tampilan mata uang dan pajak, pembulatan,
 footer, serta printer — per ruang kerja, sehingga setiap layar mencetak
-dengan caranya sendiri.
+dengan caranya sendiri. Lihat [Pengaturan Printer](../printer-setup/)
+untuk koneksi dan ukuran kertas.
 
 ## Preferensi perangkat
 
@@ -98,4 +99,9 @@ dan [Mode Offline-First](../offline-mode/). **Lisensi** menampilkan paket,
 kedaluwarsa, masa tenggang, dan batas Anda — lihat
 [Lisensi & Paket](../licensing/).
 
+Layar **Local API** adalah tempat akses baca terbatas dikelola; bentuk token
+yang dibuatnya didokumentasikan di [Tingkatan Baca API](../api-read-tiers/).
+
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

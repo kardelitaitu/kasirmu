@@ -93,7 +93,7 @@ pub struct ActiveMarketProfile {
     /// Pre-resolved tax regime descriptor
     pub tax_regime: String,
     /// Pre-compiled statutory rounding mode
-    pub statutory_rounding: RoundingMode,
+    // statutory_rounding removed 2026-12-25 (Phase 0 7B): no receipt total is rounded by a statutory mode
     /// Whitelist of active local tender codes (e.g. ["cash", "qris_static", "qris", "card"])
     pub enabled_payment_rails: Vec<String>,
 }
@@ -144,7 +144,7 @@ During a sale lifecycle:
    - Currency formatting uses the compiled `ActiveMarketProfile.currency` from memory. No database queries.
 2. **Tax Engine Calculation:**
    - Tax rates are resolved using `TaxRateScope::Location` or `TaxRateScope::LegalEntity` matching `ActiveMarketProfile.legal_entity_id`.
-   - Tax rounding strictly applies `ActiveMarketProfile.statutory_rounding`.
+   - Tax rounding does not apply a statutory mode (field removed 2026-12-25, Phase 0 7B).
 3. **Receipt Formatting:**
    - Receipt header/footer, legal tax registration numbers (e.g. NPWP, GSTIN), and date/time formatting use `ActiveMarketProfile.timezone` and `ActiveMarketProfile.default_locale`.
    - Zero calls to remote endpoints; zero parsing of device operating system locale.

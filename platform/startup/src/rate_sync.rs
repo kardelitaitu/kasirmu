@@ -106,6 +106,13 @@ struct FrankfurterResponse {
     rates: HashMap<String, f64>,
 }
 
+/// Production base URL of the Frankfurter API.
+///
+/// `run_tick` takes this as a parameter so tests can point the enabled
+/// tick at a loopback stub instead of the real service; production
+/// callers always pass this constant, so behaviour is unchanged.
+const FRANKFURTER_API_BASE_URL: &str = "https://api.frankfurter.app";
+
 /// Default interval between sync cycles (6 hours).
 const DEFAULT_SYNC_INTERVAL_MINUTES: u64 = 360;
 
@@ -216,7 +223,7 @@ impl RateSyncDaemon {
             // interval, unreadable → the constructor's interval. Enabling,
             // disabling and retuning therefore all take effect without a restart.
             loop {
-                Self::run_tick(&db, &daemon_status, &http_client).await;
+                Self::run_tick(&db, &daemon_status, &http_client, FRANKFURTER_API_BASE_URL).await;
 
                 let delay = Self::next_cycle_delay(&db, fallback_interval).await;
                 tokio::select! {
@@ -272,10 +279,13 @@ impl RateSyncDaemon {
         }
     }
 
+    /// One sync cycle. `api_base_url` is [`FRANKFURTER_API_BASE_URL`] in
+    /// production; tests pass a loopback stub (see the constant).
     async fn run_tick(
         db: &DbConnection,
         daemon_status: &Arc<RwLock<RateSyncStatus>>,
         client: &reqwest::Client,
+        api_base_url: &str,
     ) {
         let db_clone = db.clone();
         let (enabled, base_currency) = match tokio::task::spawn_blocking(move || {
@@ -314,8 +324,8 @@ impl RateSyncDaemon {
             return;
         }
 
-        // Fetch rates from the Frankfurter API
-        let url = format!("https://api.frankfurter.app/latest?from={base_currency}");
+        // Fetch rates from the API (Frankfurter in production).
+        let url = format!("{api_base_url}/latest?from={base_currency}");
         let resp = match client.get(&url).send().await {
             Ok(r) => r,
             Err(e) => {

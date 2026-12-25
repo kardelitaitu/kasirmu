@@ -27,6 +27,11 @@ use crate::db::Store;
 use crate::error::CoreError;
 
 use super::check_date_bound;
+/// Report row types live in `kasirmu-export` since the 2026-12-25
+/// policy-E extraction; re-exported so `db::reports::…` paths are unchanged.
+pub use kasirmu_export::rows::{
+    CategoryBreakdownRow, LowStockAlert, StockAlertEvent, TopProductRow,
+};
 
 // ── Hoisted SQL ───────────────────────────────────────────────────────
 //
@@ -136,101 +141,6 @@ pub const INVENTORY_TREND_SQL: &str = "SELECT DATE(s.created_at, ?3) AS date,
              WHERE s.status = 'completed' AND DATE(s.created_at, ?3) BETWEEN ?1 AND ?2
              GROUP BY DATE(s.created_at, ?3)
              ORDER BY date ASC";
-
-/// Top product ranking.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct TopProductRow {
-    /// ISO-4217 currency code (REP-06: rows are per product AND currency —
-    /// minor units must never be summed across currencies).
-    pub currency: String,
-    /// Product unique identifier.
-    pub product_id: String,
-    /// Product SKU.
-    pub sku: String,
-    /// Product display name.
-    pub name: String,
-    /// Total quantity sold.
-    pub total_qty: i64,
-    /// Total revenue in minor units.
-    pub total_minor: i64,
-    /// Cost of goods sold in minor units (snapshotted sale-line cost,
-    /// falling back to the product's current cost).
-    pub cogs_minor: i64,
-    /// Gross profit in minor units: revenue − COGS.
-    pub gross_profit_minor: i64,
-    /// Gross margin as a percentage of revenue; 0.0 when revenue is 0.
-    pub gross_margin_percent: f64,
-}
-
-/// Low-stock alert.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct LowStockAlert {
-    /// Product unique identifier.
-    pub product_id: String,
-    /// Product SKU.
-    pub sku: String,
-    /// Product display name.
-    pub name: String,
-    /// Current inventory quantity.
-    pub current_qty: i64,
-    /// Low-stock threshold that triggered the alert.
-    pub threshold: i64,
-    /// Product currency code.
-    pub currency: String,
-    /// Product selling price per unit in minor units.
-    pub price_minor: i64,
-    /// Product cost (HPP) per unit in minor units.
-    pub cost_minor: i64,
-}
-
-/// A row from the `stock_alert_events` table (ADR-18 §9e).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct StockAlertEvent {
-    /// Unique event ID.
-    pub id: String,
-    /// FK to `stock_thresholds.id`.
-    pub threshold_id: String,
-    /// The affected product ID.
-    pub product_id: String,
-    /// The affected location ID.
-    pub location_id: String,
-    /// Current stock at time of event.
-    pub current_qty: i64,
-    /// Threshold that was breached.
-    pub threshold: i64,
-    /// One of 'active', 'acknowledged', 'resolved'.
-    pub status: String,
-    /// ISO-8601 timestamp when the alert was triggered.
-    pub triggered_at: String,
-    /// ISO-8601 timestamp when the alert was acknowledged (nullable).
-    pub acknowledged_at: Option<String>,
-    /// ISO-8601 timestamp when the alert was resolved (nullable).
-    pub resolved_at: Option<String>,
-    /// User ID who acknowledged the alert (nullable).
-    pub acknowledged_by: Option<String>,
-    /// Product SKU (empty string if product deleted).
-    pub product_sku: String,
-    /// Product display name (empty string if product deleted).
-    pub product_name: String,
-}
-
-/// Category sales breakdown.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct CategoryBreakdownRow {
-    /// ISO-4217 currency code (REP-06: one row per category AND currency;
-    /// `percentage` normalizes within the currency).
-    pub currency: String,
-    /// Category id (None for uncategorised products).
-    pub category_id: Option<String>,
-    /// Category display name.
-    pub category_name: String,
-    /// Total revenue in minor units.
-    pub total_minor: i64,
-    /// Number of distinct sales that included this category.
-    pub sale_count: i64,
-    /// Percentage of grand total revenue (0.0–100.0).
-    pub percentage: f64,
-}
 
 /// Stock-turnover snapshot for a date range at one location.
 #[derive(Debug, Clone, serde::Serialize)]

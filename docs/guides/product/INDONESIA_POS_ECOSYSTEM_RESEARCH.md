@@ -12,7 +12,7 @@
      lists are the server's own price map — `TierPriceUSD`
      (`apps/license-server/admin_stats.go:38-45`) reads free 0, plus 4.99, pro 9.99, premium 39.99
      (and enterprise 99.99, which the page does not name); "Local SQLite with ACID WAL mode" holds
-     where the database is opened — `journal_mode` (`crates/kasirmu-api/src/lib.rs:476`) and
+     where the database is opened — `journal_mode` (`crates/kasirmu-api/src/lib.rs:496`) and
      `journal_mode` (`crates/kasirmu-cli/src/commands/mod.rs:254`). NOT re-measured and not
      falsifiable from this tree: the 30–50 MB RAM and <15 MB installer figures (release artifacts,
      absent from the checkout), the "under 1% of gross revenue" claim (a business measurement), and

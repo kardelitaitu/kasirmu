@@ -11,10 +11,15 @@
 use crate::app_setup;
 use crate::commands;
 use crate::error::AppError;
+use crate::ipc_specta;
 use crate::state::AppState;
 use tauri::{Emitter, Manager};
 
 pub(crate) fn build_app() -> Result<(), AppError> {
+    // Specta pilot commands dispatch through the Specta builder; every
+    // other command keeps the legacy generate_handler! list below.
+    let specta_builder = ipc_specta::builder();
+    let specta_handler = specta_builder.invoke_handler();
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
@@ -50,8 +55,29 @@ pub(crate) fn build_app() -> Result<(), AppError> {
                 _ => {}
             }
         })
-        .setup(app_setup::configure)
-        .invoke_handler(tauri::generate_handler![
+        .setup(move |app| {
+            // Mount Specta events (KDS domain) before configure spawns
+            // the LAN/setup phases that emit them typed.
+            specta_builder.mount_events(app);
+            app_setup::configure(app)
+        })
+        .invoke_handler(move |invoke| {
+            if ipc_specta::PILOT_COMMANDS.contains(&invoke.message.command()) {
+                specta_handler(invoke)
+            } else {
+                legacy_invoke_handler(invoke)
+            }
+        })
+        .run(tauri::generate_context!())
+        .map_err(AppError::from)
+}
+
+/// Legacy dispatch for every non-pilot command (generate_handler! list
+/// unchanged; pilot commands also remain listed for the parity gates,
+/// but `build_app` routes their names to the Specta handler first).
+#[rustfmt::skip]
+fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
+    let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             commands::audit::list_audit_log_scoped,
             commands::audit::get_audit_review_status_scoped,
             commands::audit::mark_audit_reviewed_scoped,
@@ -554,7 +580,6 @@ pub(crate) fn build_app() -> Result<(), AppError> {
             commands::updater::check_app_update,
             commands::updater::start_apk_download,
             commands::updater::prepare_and_launch_update,
-        ])
-        .run(tauri::generate_context!())
-        .map_err(AppError::from)
+    ];
+    handler(invoke)
 }

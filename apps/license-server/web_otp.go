@@ -314,6 +314,8 @@ func windowSweepLoop() {
 		webResetVerifyLimiter.sweep()
 		exchangeConsumeLimiter.sweep()
 		oauthStartLimiter.sweep()
+		webResumeLimiter.sweep()
+		webPauseLimiter.sweep()
 	}
 }
 
@@ -1043,6 +1045,15 @@ func licenseSummary(app core.App, tenantID string) any {
 	}
 }
 
+// nullableDateField is formatDateField for fields whose contract is
+// JSON null (not "") when unset.
+func nullableDateField(rec *core.Record, field string) any {
+	if v := formatDateField(rec, field); v != "" {
+		return v
+	}
+	return nil
+}
+
 // subscriptionSummary returns the tenant's latest subscription record
 // regardless of status (active, grace_period, expired, revoked) so the
 // account page can show a canceled customer's state instead of falling
@@ -1060,12 +1071,27 @@ func subscriptionSummary(app core.App, tenantID string) any {
 		return nil
 	}
 	s := subs[0]
+	// The pause window is exposed only while actually paused: a stale
+	// paused_until on a non-paused record must not render as a pending
+	// auto-resume. Null (not "") when not paused, so the portal can
+	// branch on presence. Dual-emitted camelCase (this block's
+	// convention) + snake_case (the pause/resume endpoints' names),
+	// same value under both.
+	var pausedAt, pausedUntil any
+	if s.GetString("status") == "paused" {
+		pausedAt = nullableDateField(s, "paused_at")
+		pausedUntil = nullableDateField(s, "paused_until")
+	}
 	return map[string]any{
-		"tierKey":    s.GetString("tier_key"),
-		"status":     s.GetString("status"),
-		"startsAt":   formatDateField(s, "starts_at"),
-		"expiresAt":  formatDateField(s, "expires_at"),
-		"graceUntil": formatDateField(s, "grace_until"),
+		"tierKey":      s.GetString("tier_key"),
+		"status":       s.GetString("status"),
+		"startsAt":     formatDateField(s, "starts_at"),
+		"expiresAt":    formatDateField(s, "expires_at"),
+		"graceUntil":   formatDateField(s, "grace_until"),
+		"pausedAt":     pausedAt,
+		"pausedUntil":  pausedUntil,
+		"paused_at":    pausedAt,
+		"paused_until": pausedUntil,
 		// Vertical-bundle id (C3.2) the subscription was purchased with — the
 		// account dashboard uses it to hide the bundle upgrade card once the
 		// subscriber already owns the bundle (restaurant_starter).

@@ -90,6 +90,7 @@ const STARTUP_WIRING_OWNER: &str = "startup";
 pub const STARTUP_WIRING_CAPABILITIES: &[&str] = &[
     "subscribe:sale.completed",
     "subscribe:product.created",
+    "subscribe:product.deleted",
     "subscribe:stock.adjusted",
     "subscribe:settings.updated",
 ];
@@ -210,6 +211,17 @@ pub fn init_module_system(
             STARTUP_WIRING_OWNER,
             "product.created",
             "subscribe:product.created",
+            Box::new(crate::event_handlers::InventorySyncEnqueuer::new(
+                handler_conn.clone(),
+            )),
+        )?;
+        // The bridge publishes ProductDeleted on every product delete;
+        // without this subscription the sync enqueuer never saw it, so a
+        // product deleted on one terminal stayed sellable on every other.
+        k.subscribe_gated::<kasirmu_core::events::ProductDeleted>(
+            STARTUP_WIRING_OWNER,
+            "product.deleted",
+            "subscribe:product.deleted",
             Box::new(crate::event_handlers::InventorySyncEnqueuer::new(
                 handler_conn.clone(),
             )),

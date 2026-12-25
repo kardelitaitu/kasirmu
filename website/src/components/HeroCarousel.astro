@@ -13,21 +13,23 @@
  * localized server-side in `Hero.astro`.
  */
 import { AUTO_MS, SLIDE_IDS, pillClass, type SlideId } from '../lib/hero-carousel';
+import KitchenMockup from './mockups/KitchenMockup.astro';
 import RestaurantMockup from './mockups/RestaurantMockup.astro';
+import RetailMockup from './mockups/RetailMockup.astro';
+import TopologyMockup from './mockups/TopologyMockup.astro';
+import WarehouseMockup from './mockups/WarehouseMockup.astro';
 import SlideWindow from './mockups/SlideWindow.astro';
 
 interface Props {
   /** Localized display labels for each slide, keyed by slide id. */
   labels: Record<SlideId, string>;
-  /** Localized short descriptions under each slide. */
+  /** Localized short descriptions, announced as each slide's label. */
   descriptions: Record<SlideId, string>;
-  /** Localized "screenshot coming soon" caption on placeholder slides. */
-  comingSoon: string;
   /** Localized name for the whole carousel, announced with its `group` role. */
   carouselLabel: string;
 }
 
-const { labels, descriptions, comingSoon, carouselLabel } = Astro.props;
+const { labels, descriptions, carouselLabel } = Astro.props;
 ---
 
 <div class="flex flex-wrap items-center justify-center gap-12" data-carousel>
@@ -41,7 +43,7 @@ const { labels, descriptions, comingSoon, carouselLabel } = Astro.props;
     role="group"
     aria-roledescription="carousel"
     aria-label={carouselLabel}
-    class="relative w-full max-w-[1280px] overflow-hidden rounded-2xl shadow-2xl shadow-black/30"
+    class="hero-stage relative w-full max-w-[1280px] overflow-hidden rounded-2xl shadow-2xl shadow-black/30"
     style="aspect-ratio: 1280 / 720;"
   >
     <!-- Continuous horizontal track: all slides sit side-by-side and glide horizontally -->
@@ -51,18 +53,19 @@ const { labels, descriptions, comingSoon, carouselLabel } = Astro.props;
       style={`transform: translateX(-0%); transition: transform ${AUTO_MS}ms cubic-bezier(0.2, 0, 0, 1);`}
     >
       {SLIDE_IDS.map((id, i) => (
-        <div data-slide-id={id} data-slide-ready={id === 'restaurant' ? 'true' : 'false'} class="h-full w-full shrink-0" aria-hidden={i === 0 ? 'false' : 'true'}>
+        <div data-slide-id={id} data-slide-ready="true" class="h-full w-full shrink-0" role="group" aria-roledescription="slide" aria-hidden={i === 0 ? 'false' : 'true'} aria-label={`${i + 1} / ${SLIDE_IDS.length} — ${descriptions[id]}`}>
+          {/* Mockup is decorative for SR: its fake menu/order text flooded the
+              accessibility tree while the slide description (aria-label on a
+              generic div) was ignored. Description now names the slide group. */}
+          <div aria-hidden="true" class="hero-mockup-scale h-full w-full">
           <SlideWindow title={`kasir.mu — ${labels[id]}`}>
-            {id === 'restaurant' ? (
-              <RestaurantMockup />
-            ) : (
-              <div class="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <p class="text-lg font-semibold text-ink/70">{labels[id]}</p>
-                <p class="max-w-sm px-6 text-sm text-muted">{descriptions[id]}</p>
-                <p class="mt-2 text-[11px] uppercase tracking-widest text-muted/60">{comingSoon}</p>
-              </div>
-            )}
+            {id === 'restaurant' && <RestaurantMockup />}
+            {id === 'retail' && <RetailMockup />}
+            {id === 'kitchen' && <KitchenMockup />}
+            {id === 'warehouse' && <WarehouseMockup />}
+            {id === 'topology' && <TopologyMockup />}
           </SlideWindow>
+          </div>
         </div>
       ))}
     </div>
@@ -89,3 +92,22 @@ const { labels, descriptions, comingSoon, carouselLabel } = Astro.props;
 
   initHeroCarousels();
 </script>
+
+<style>
+  /* The mockups are fixed-px app UIs designed at 768x432. Below that
+     stage width they used to render at desktop density and the window
+     clipped the right third of every slide (measured at 390px: order
+     panel and prices cut off). Scale the whole mockup to fit, like a
+     screenshot thumbnail; at/above 768px nothing changes. */
+  .hero-stage {
+    container-type: inline-size;
+  }
+  @container (max-width: 767px) {
+    .hero-mockup-scale {
+      width: 768px;
+      height: 432px;
+      transform-origin: top left;
+      transform: scale(tan(atan2(100cqw, 768px)));
+    }
+  }
+</style>

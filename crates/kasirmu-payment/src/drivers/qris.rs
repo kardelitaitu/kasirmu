@@ -58,6 +58,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Base URL for the Midtrans API (production).
@@ -336,19 +337,122 @@ impl QrisPaymentProcessor {
     /// freshly generated order ID (the documented [`PaymentRequest`]
     /// contract) when no usable key is present.
     fn order_id_for(request: &PaymentRequest) -> String {
-        let key = request
-            .idempotency_key
-            .as_deref()
-            .unwrap_or_default()
+        let raw = request.idempotency_key.as_deref().unwrap_or_default();
+        let sanitised: String = raw
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(44) // "QRIS-" + 44 = 49 <= Midtrans's 50-char cap
-            .collect::<String>();
-        if key.is_empty() {
-            Self::generate_order_id()
-        } else {
-            format!("QRIS-{key}")
+            .collect();
+        if sanitised.is_empty() {
+            return Self::generate_order_id();
         }
+        // "QRIS-" + 44 = 49 <= Midtrans's 50-char cap. A clean key that
+        // fits keeps the historical verbatim form, so fixtures and
+        // in-flight retries keep deriving the same order_id.
+        let clean = sanitised == raw && raw.len() <= 44;
+        if clean && !Self::is_hashed_order_id_body(raw) {
+            return format!("QRIS-{raw}");
+        }
+        // Sanitisation/truncation is lossy: distinct keys differing only
+        // in stripped characters (bridge split keys carry ':') or past
+        // char 44 would collide onto one Midtrans transaction. Append a
+        // deterministic hash of the FULL raw key so distinct keys derive
+        // distinct ids while the same key always derives the same id
+        // (retry + duplicate resolution). The hashed form
+        // `<prefix<=27>-<16 hex>` is a reserved namespace: clean keys
+        // spelling that shape are routed here too, so a verbatim key can
+        // never collide with a hashed one.
+        let prefix: String = sanitised.chars().take(27).collect();
+        let digest = Self::sha256_hex(format!("kasirmu-qris-order-id:v1:{raw}").as_bytes());
+        format!("QRIS-{prefix}-{}", &digest[..16])
+    }
+
+    /// Whether a key body spells the reserved hashed form
+    /// `<1..=27 chars>-<16 lowercase hex>`.
+    fn is_hashed_order_id_body(body: &str) -> bool {
+        let Some((prefix, suffix)) = body.rsplit_once('-') else {
+            return false;
+        };
+        !prefix.is_empty()
+            && prefix.len() <= 27
+            && suffix.len() == 16
+            && suffix
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    }
+
+    /// SHA-256 hex digest. Implemented locally: the crate has no hash
+    /// dependency and adding one would churn the shared Cargo.lock;
+    /// only the first 16 hex chars (64 bits) are used, as a
+    /// disambiguator for lossy order-id derivation, not as a MAC.
+    fn sha256_hex(data: &[u8]) -> String {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        let bit_len = (data.len() as u64).wrapping_mul(8);
+        let mut msg = data.to_vec();
+        msg.push(0x80);
+        while msg.len() % 64 != 56 {
+            msg.push(0);
+        }
+        msg.extend_from_slice(&bit_len.to_be_bytes());
+        for chunk in msg.as_chunks::<64>().0 {
+            let mut w = [0u32; 64];
+            for i in 0..16 {
+                w[i] = u32::from_be_bytes([
+                    chunk[i * 4],
+                    chunk[i * 4 + 1],
+                    chunk[i * 4 + 2],
+                    chunk[i * 4 + 3],
+                ]);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1);
+            }
+            let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+                (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ (!e & g);
+                let t1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[i])
+                    .wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }
+            for (slot, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+                *slot = slot.wrapping_add(v);
+            }
+        }
+        h.iter().map(|v| format!("{v:08x}")).collect()
     }
 
     /// Convert a `Money` value to Midtrans' amount format (IDR, no decimals).
@@ -482,6 +586,7 @@ impl QrisPaymentProcessor {
         // value in rupiah (USD 50.00 -> a 5,000-rupiah QR, ~160x undercharge) and
         // reported back as IDR. `refund` already refuses this; the charge path did
         // not (asymmetric guard). Refuse before any request is built.
+        require_positive_amount(&request.amount, "charge")?;
         if request.amount.currency != Currency(*b"IDR") {
             return Err(PaymentError::Unsupported(format!(
                 "QRIS charges support IDR only, got {}",
@@ -519,11 +624,156 @@ impl QrisPaymentProcessor {
             return Err(Self::parse_error(status, &text));
         }
 
-        serde_json::from_str(&text).map_err(|e| {
+        let charge: QrisChargeResponse = serde_json::from_str(&text).map_err(|e| {
             PaymentError::InvalidResponse(format!(
                 "failed to parse QRIS charge response: {e} — body: {text}"
             ))
-        })
+        })?;
+        Self::verify_charge_response(request, order_id, &charge)?;
+        Ok(charge)
+    }
+
+    /// Cross-check a fresh charge response against the request that
+    /// produced it before any QR is issued as success.
+    ///
+    /// The response used to be trusted on `status_code` alone: a body
+    /// naming a different order or amount, or a denied transaction,
+    /// still issued a QR the caller booked against this sale. Midtrans
+    /// echoes the order id and gross amount it created, and a fresh
+    /// QRIS charge is `pending` until scanned — anything else is not
+    /// this sale's live QR. A duplicate (406) never reaches here: it
+    /// arrives as an HTTP error and resolves via the status query.
+    fn verify_charge_response(
+        request: &PaymentRequest,
+        order_id: &str,
+        charge: &QrisChargeResponse,
+    ) -> Result<(), PaymentError> {
+        let code = charge.status_code.trim();
+        if code != "200" && code != "201" {
+            return Err(Self::classify_midtrans_status(code, &charge.status_message));
+        }
+        if charge.order_id != order_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "charge response is for order {:?}, not {order_id}",
+                charge.order_id
+            )));
+        }
+        let amount_minor = Self::parse_amount(&charge.gross_amount)?;
+        if amount_minor != request.amount.minor_units {
+            return Err(PaymentError::InvalidResponse(format!(
+                "charge amount {amount_minor} differs from requested {} for {order_id}",
+                request.amount.minor_units
+            )));
+        }
+        match charge.transaction_status.as_str() {
+            "pending" => Ok(()),
+            "deny" | "cancel" | "failure" => Err(PaymentError::Declined(
+                if charge.status_message.is_empty() {
+                    format!("QRIS payment {}", charge.transaction_status)
+                } else {
+                    charge.status_message.clone()
+                },
+            )),
+            "expire" => Err(PaymentError::Expired(format!(
+                "QRIS transaction {order_id} expired"
+            ))),
+            other => Err(PaymentError::InvalidResponse(format!(
+                "charge for {order_id} is in unexpected state {other:?}, not pending"
+            ))),
+        }
+    }
+
+    /// One status query, with the body's own verdict honoured.
+    async fn fetch_status(
+        &self,
+        order_id: &str,
+    ) -> Result<TransactionStatusResponse, PaymentError> {
+        let (status, text) = self.get_json(&format!("/{order_id}/status")).await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::parse_error(status, &text));
+        }
+        let tx: TransactionStatusResponse = serde_json::from_str(&text).map_err(|e| {
+            PaymentError::InvalidResponse(format!(
+                "failed to parse transaction status: {e} — body: {text}"
+            ))
+        })?;
+        if let Some(err) = Self::body_status_error(&tx) {
+            return Err(err);
+        }
+        Ok(tx)
+    }
+
+    /// Resolve a `sale` that Midtrans refused as a duplicate order id.
+    ///
+    /// `sale_is_keyed` invites `ResilientProcessor` to retry this sale, and
+    /// the retry of a charge that landed (reply lost) is exactly the 406
+    /// duplicate `authorize` already resolves. `sale` did not: it reported
+    /// a terminal failure, so the caller recorded nothing while a live —
+    /// possibly already paid — QR existed at the gateway and its settlement
+    /// webhook would arrive unattributable.
+    ///
+    /// One status query (not `capture`'s 60 s poll: `sale`'s contract is to
+    /// return as soon as the QR exists). Pending resolves to the same
+    /// `Issued`/`SCAN_QR|<order_id>` shape a fresh charge returns, minus
+    /// the QR string the duplicate response does not carry; settled
+    /// resolves `Confirmed`. Anything that does not prove this landed
+    /// transaction IS this sale — different order id, amount or currency,
+    /// an unrecognised status, a failed status query — keeps the original
+    /// duplicate as the honest answer.
+    async fn resolve_duplicate_sale(
+        &self,
+        request: &PaymentRequest,
+        order_id: &str,
+        duplicate: PaymentError,
+    ) -> Result<PaymentResult, PaymentError> {
+        let tx = match self.fetch_status(order_id).await {
+            Ok(tx) => tx,
+            Err(_) => return Err(duplicate),
+        };
+        if (!tx.order_id.is_empty() && tx.order_id != order_id)
+            || (!tx.currency.is_empty() && tx.currency != "IDR")
+        {
+            return Err(duplicate);
+        }
+        let amount_minor = match Self::parse_amount(&tx.gross_amount) {
+            Ok(a) if a == request.amount.minor_units => a,
+            _ => return Err(duplicate),
+        };
+        let amount = Money {
+            minor_units: amount_minor,
+            currency: Currency(*b"IDR"),
+        };
+        match tx.transaction_status.as_str() {
+            "pending" => Ok(PaymentResult {
+                success: true,
+                phase: PaymentPhase::Issued,
+                transaction_id: Some(order_id.to_string()),
+                auth_code: None,
+                amount_charged: amount,
+                message: Some(format!("SCAN_QR|{order_id}")),
+            }),
+            "settlement" | "capture" => Ok(PaymentResult {
+                success: true,
+                phase: PaymentPhase::Confirmed,
+                transaction_id: Some(order_id.to_string()),
+                auth_code: None,
+                amount_charged: amount,
+                message: Some(tx.transaction_status.clone()),
+            }),
+            "deny" | "cancel" | "failure" => {
+                Err(PaymentError::Declined(if tx.status_message.is_empty() {
+                    format!("QRIS payment {}", tx.transaction_status)
+                } else {
+                    tx.status_message.clone()
+                }))
+            }
+            "expire" => Err(PaymentError::Expired(if tx.status_message.is_empty() {
+                format!("QRIS transaction {order_id} expired")
+            } else {
+                tx.status_message.clone()
+            })),
+            _ => Err(duplicate),
+        }
     }
 
     /// Poll the transaction status until settlement or failure.
@@ -677,15 +927,18 @@ impl PaymentProcessor for QrisPaymentProcessor {
 
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
-        let charge = self.charge_qris(request, &order_id).await?;
+        let charge = match self.charge_qris(request, &order_id).await {
+            Ok(charge) => charge,
+            Err(duplicate @ PaymentError::Duplicate(_)) => {
+                return self
+                    .resolve_duplicate_sale(request, &order_id, duplicate)
+                    .await;
+            }
+            Err(other) => return Err(other),
+        };
 
-        if charge.status_code != "201" && charge.status_code != "200" {
-            return Err(Self::parse_error(
-                400,
-                &format!("charge failed: {}", charge.status_message),
-            ));
-        }
-
+        // `charge_qris` already cross-checked the response (body verdict,
+        // order id, amount, pending state) against this request.
         // Return the QR info immediately so the UI can display it.
         // The UI should then call capture() with the order_id to poll.
         let amount = Money {
@@ -717,16 +970,25 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// Rupiah, mirroring `to_amount_string`'s inverse). Non-IDR amounts
     /// are rejected before any network call (PAY-3: the amount parameter
     /// used to be ignored entirely, turning every partial refund into a
-    /// full refund).
+    /// full refund). The original transaction is fetched first: a
+    /// stated refund above the original gross amount, in another
+    /// currency than the original, or against a transaction that
+    /// never settled is refused locally instead of submitted for
+    /// Midtrans to reject — mirroring the Stripe/Square ceilings.
+    /// The ceiling is the original gross amount; cumulative partial
+    /// refunds already taken are not visible in the status body, so
+    /// the gateway remains the guard for the remaining balance.
     async fn refund(
         &self,
         transaction_id: &str,
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        let expected_amount = amount.as_ref().map(|m| m.minor_units);
         let refund_amount = match amount {
             None => serde_json::json!(null),
             Some(m) => {
+                require_positive_amount(&m, "refund")?;
                 if m.currency != Currency(*b"IDR") {
                     return Err(PaymentError::Unsupported(format!(
                         "QRIS refunds support IDR only, got {}",
@@ -736,6 +998,58 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 serde_json::json!(m.minor_units)
             }
         };
+        // Fetch the original before submitting: QRIS was the only
+        // driver whose refund ceiling was purely gateway-guarded.
+        let original = self.fetch_status(transaction_id).await?;
+        if !original.order_id.is_empty()
+            && original.order_id != transaction_id
+            && original.transaction_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund lookup returned order {:?} for {transaction_id}",
+                original.order_id
+            )));
+        }
+        if !original.currency.is_empty() && original.currency != "IDR" {
+            return Err(PaymentError::InvalidAmount(format!(
+                "refund currency IDR differs from the original charge currency {}",
+                original.currency
+            )));
+        }
+        match original.transaction_status.as_str() {
+            // `partial_refund`: a further partial refund against the
+            // remaining balance is legitimate.
+            "settlement" | "capture" | "partial_refund" => {}
+            "pending" => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "QRIS transaction {transaction_id} is not yet settled; refund refused"
+                )));
+            }
+            "expire" => {
+                return Err(PaymentError::Expired(format!(
+                    "QRIS transaction {transaction_id} expired"
+                )));
+            }
+            "deny" | "cancel" | "failure" | "refund" => {
+                return Err(PaymentError::Declined(format!(
+                    "QRIS transaction {transaction_id} is {}; refund refused",
+                    original.transaction_status
+                )));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "QRIS transaction {transaction_id} is in unexpected state {other:?}; refund refused"
+                )));
+            }
+        }
+        if let Some(expected) = expected_amount {
+            let original_minor = Self::parse_amount(&original.gross_amount)?;
+            if expected > original_minor {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund amount {expected} exceeds the original charge amount {original_minor}"
+                )));
+            }
+        }
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Midtrans refund instead of refunding
         // twice. When absent, fall back to a transaction-prefixed fresh key
@@ -764,7 +1078,11 @@ impl PaymentProcessor for QrisPaymentProcessor {
             #[serde(default)]
             transaction_id: String,
             #[serde(default)]
+            order_id: String,
+            #[serde(default)]
             refund_amount: String,
+            #[serde(default)]
+            currency: String,
             #[serde(default)]
             status_code: String,
             #[serde(default)]
@@ -775,13 +1093,61 @@ impl PaymentProcessor for QrisPaymentProcessor {
             PaymentError::InvalidResponse(format!("failed to parse refund: {e} — body: {text}"))
         })?;
 
+        // Cross-check the response against the refund requested: it
+        // used to be trusted on `status_code == "200"` alone, so a
+        // body refunding a different amount, naming another order,
+        // or in another currency still reported success and booked
+        // the echoed amount — and a non-200 body verdict (the
+        // gateway refusing) surfaced as a silent Ok(success: false).
+        let code = refund.status_code.trim();
+        if code != "200" {
+            return Err(Self::classify_midtrans_status(code, &refund.status_message));
+        }
+        if refund.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no transaction id".into(),
+            ));
+        }
+        // The caller may name the transaction by order id or by
+        // Midtrans transaction id; linkage is proven when either
+        // echoed id matches. When the response names an order that
+        // is neither, it is another transaction's refund.
+        if !refund.order_id.is_empty()
+            && refund.order_id != transaction_id
+            && refund.transaction_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for order {:?}, not {transaction_id}",
+                refund.order_id
+            )));
+        }
+        if !refund.currency.is_empty() && refund.currency != "IDR" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund currency {} is not IDR for {transaction_id}",
+                refund.currency
+            )));
+        }
+        let refunded_minor = Self::parse_amount(&refund.refund_amount)?;
+        if refunded_minor <= 0 {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} for {transaction_id} is not positive"
+            )));
+        }
+        if let Some(expected) = expected_amount
+            && refunded_minor != expected
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
+            )));
+        }
+
         Ok(PaymentResult {
-            success: refund.status_code == "200",
+            success: true,
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(refund.transaction_id),
             auth_code: None,
             amount_charged: Money {
-                minor_units: Self::parse_amount(&refund.refund_amount)?,
+                minor_units: refunded_minor,
                 currency: Currency(*b"IDR"),
             },
             message: Some(refund.status_message),
@@ -823,18 +1189,44 @@ impl PaymentProcessor for QrisPaymentProcessor {
     }
 
     /// Return a receipt for a completed QRIS transaction.
+    ///
+    /// Only a settled/captured transaction has a receipt: this used to
+    /// return the amount for a transaction in any state, so a pending
+    /// (unpaid) QR produced a receipt indistinguishable from a paid one.
     async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
-        let (status, text) = self.get_json(&format!("/{transaction_id}/status")).await?;
-
-        if !(200..300).contains(&status) {
-            return Err(Self::parse_error(status, &text));
+        let tx = self.fetch_status(transaction_id).await?;
+        if tx.order_id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "status response is for order {:?}, not {transaction_id}",
+                tx.order_id
+            )));
         }
-
-        let tx: TransactionStatusResponse = serde_json::from_str(&text).map_err(|e| {
-            PaymentError::InvalidResponse(format!(
-                "failed to parse transaction status: {e} — body: {text}"
-            ))
-        })?;
+        if !tx.currency.is_empty() && tx.currency != "IDR" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "receipt currency {} is not IDR for {transaction_id}",
+                tx.currency
+            )));
+        }
+        match tx.transaction_status.as_str() {
+            "settlement" | "capture" => {}
+            "expire" => {
+                return Err(PaymentError::Expired(format!(
+                    "QRIS transaction {transaction_id} expired"
+                )));
+            }
+            "deny" | "cancel" | "failure" => {
+                return Err(PaymentError::Declined(if tx.status_message.is_empty() {
+                    format!("QRIS payment {}", tx.transaction_status)
+                } else {
+                    tx.status_message.clone()
+                }));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "no receipt for {transaction_id}: transaction is {other:?}, not settled"
+                )));
+            }
+        }
 
         let amount = Money {
             minor_units: Self::parse_amount(&tx.gross_amount)?,

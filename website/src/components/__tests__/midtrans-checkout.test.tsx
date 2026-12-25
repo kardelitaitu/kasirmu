@@ -61,7 +61,7 @@ async function clickButton(container: HTMLElement) {
 describe('openMidtransCheckout', () => {
   it('requests a snap token with the session and calls snap.pay', async () => {
     sessionStorage.setItem('oz_session', 'sess-1');
-    const pay = vi.fn();
+    const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
     (window as unknown as { snap: unknown }).snap = { pay };
 
     const { openMidtransCheckout } = await import('../midtrans');
@@ -95,10 +95,12 @@ describe('openMidtransCheckout', () => {
     };
 
     const { openMidtransCheckout } = await import('../midtrans');
-    await openMidtransCheckout('pro', 'monthly', onClosed);
+    const pending = openMidtransCheckout('pro', 'monthly', onClosed);
+    await vi.waitFor(() => expect(closeCb).toBeDefined());
     successCb?.();
     closeCb?.();
-    expect(onClosed).toHaveBeenCalledWith(true);
+    await pending;
+    expect(onClosed).toHaveBeenCalledWith(true, 'success');
     delete (window as unknown as { snap?: unknown }).snap;
   });
 
@@ -121,7 +123,7 @@ describe('openMidtransCheckout', () => {
     const { openMidtransCheckout } = await import('../midtrans');
     window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.late' };
     sessionStorage.setItem('oz_session', 'sess-1');
-    const pay = vi.fn();
+    const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
     (window as unknown as { snap: unknown }).snap = { pay };
 
     try {
@@ -165,7 +167,7 @@ describe('openMidtransCheckout', () => {
         return json({ token: 'snap-token-123', redirect_url: '' });
       }),
     );
-    const pay = vi.fn();
+    const pay = vi.fn((_t: string, opts?: { onClose?: () => void }) => opts?.onClose?.());
     (window as unknown as { snap: unknown }).snap = { pay };
 
     const { openMidtransCheckout } = await import('../midtrans');
@@ -185,7 +187,7 @@ describe('openMidtransCheckout', () => {
 describe('CheckoutButton market routing', () => {
   it('opens Midtrans Snap for the id locale and never Paddle', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
     sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
@@ -200,13 +202,13 @@ describe('CheckoutButton market routing', () => {
     await clickButton(container);
 
     // The bundle arg (C3.2) rides positionally after the onClosed callback.
-    expect(openMidtransCheckout).toHaveBeenCalledWith('plus', 'yearly', undefined, undefined);
+    expect(openMidtransCheckout).toHaveBeenCalledWith('plus', 'yearly', expect.any(Function), undefined);
     await act(async () => root.unmount());
   });
 
   it('carries the selected bundle into the Midtrans snap request', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
     sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
@@ -220,13 +222,13 @@ describe('CheckoutButton market routing', () => {
     });
     await clickButton(container);
 
-    expect(openMidtransCheckout).toHaveBeenCalledWith('plus', 'yearly', undefined, 'restaurant_starter');
+    expect(openMidtransCheckout).toHaveBeenCalledWith('plus', 'yearly', expect.any(Function), 'restaurant_starter');
     await act(async () => root.unmount());
   });
 
   it('opens Paddle for the en locale', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn() }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     vi.doMock('../paddle', () => ({
       hasSession: () => Promise.resolve(true),
       isPaddleConfigured: () => true,
@@ -234,6 +236,8 @@ describe('CheckoutButton market routing', () => {
       openPaddleCheckout: vi.fn().mockResolvedValue(undefined),
       getSessionEmail: () => Promise.resolve('a@b.com'),
     }));
+    vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
+    vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
     sessionStorage.setItem('oz_session', 'sess-1');
 
@@ -252,7 +256,7 @@ describe('CheckoutButton market routing', () => {
 
   it('carries the selected bundle into the Paddle checkout custom data', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn() }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     vi.doMock('../paddle', () => ({
       hasSession: () => Promise.resolve(true),
       isPaddleConfigured: () => true,
@@ -260,6 +264,8 @@ describe('CheckoutButton market routing', () => {
       openPaddleCheckout: vi.fn().mockResolvedValue(undefined),
       getSessionEmail: () => Promise.resolve('a@b.com'),
     }));
+    vi.doMock('../../lib/checkout-config', () => ({ isPaddleConfigured: () => true, isPlaceholderPriceId: () => false }));
+    vi.doMock('../../lib/session', () => ({ hasSession: () => Promise.resolve(true), getSessionEmail: () => Promise.resolve('a@b.com') }));
     const { openPaddleCheckout } = await import('../paddle');
     sessionStorage.setItem('oz_session', 'sess-1');
 
@@ -275,5 +281,87 @@ describe('CheckoutButton market routing', () => {
 
     expect(openPaddleCheckout).toHaveBeenCalledWith('pri_01real', 'a@b.com', undefined, 'restaurant_starter');
     await act(async () => root.unmount());
+  });
+});
+
+describe('Snap outcome landings (H1 lane A)', () => {
+  async function snapCallbacks() {
+    vi.doUnmock('../midtrans');
+    vi.doUnmock('../../lib/session');
+    vi.doUnmock('../../lib/checkout-config');
+    vi.resetModules();
+    sessionStorage.setItem('oz_session', 'sess-1');
+    const onClosed = vi.fn();
+    let opts: Record<string, (() => void) | undefined> = {};
+    (window as unknown as { snap: unknown }).snap = {
+      pay: (_t: string, o?: Record<string, () => void>) => { opts = o ?? {}; },
+    };
+    const { openMidtransCheckout } = await import('../midtrans');
+    const pending = openMidtransCheckout('plus', 'yearly', onClosed);
+    await vi.waitFor(() => expect(opts.onClose).toBeDefined());
+    return { onClosed, opts, pending };
+  }
+  const cleanup = () => delete (window as unknown as { snap?: unknown }).snap;
+
+  it('pending (unpaid VA) reports pending, not failure', async () => {
+    const { onClosed, opts } = await snapCallbacks();
+    opts.onPending?.(); opts.onClose?.();
+    expect(onClosed).toHaveBeenCalledWith(false, 'pending');
+    cleanup();
+  });
+  it('error reports error; plain close reports closed (not cancelled)', async () => {
+    const a = await snapCallbacks(); a.opts.onError?.(); a.opts.onClose?.();
+    expect(a.onClosed).toHaveBeenCalledWith(false, 'error'); cleanup();
+    vi.resetModules();
+    const b = await snapCallbacks(); b.opts.onClose?.();
+    expect(b.onClosed).toHaveBeenCalledWith(false, 'closed'); cleanup();
+  });
+  it('duplicate finish/close callbacks fire onClosed once; success wins over pending and later error', async () => {
+    const { onClosed, opts } = await snapCallbacks();
+    opts.onPending?.(); opts.onSuccess?.(); opts.onSuccess?.(); opts.onError?.();
+    opts.onClose?.(); opts.onClose?.();
+    expect(onClosed).toHaveBeenCalledTimes(1);
+    expect(onClosed).toHaveBeenCalledWith(true, 'success');
+    cleanup();
+  });
+
+  async function buttonWithOutcome(outcome: string, completed: boolean) {
+    vi.doMock('../midtrans', () => ({
+      openMidtransCheckout: vi.fn(async (_t: string, _p: string, onClosed?: (c: boolean, o: string) => void) => {
+        onClosed?.(completed, outcome);
+      }),
+    }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
+    sessionStorage.setItem('oz_session', 'sess-1');
+    sessionStorage.setItem('oz_region', 'id');
+    const r = await renderButton('id', { tierKey: 'plus', name: 'Plus', cta: 'Mulai', period: 'yearly' });
+    await clickButton(r.container);
+    return r;
+  }
+
+  it('success lands with account link, not silence', async () => {
+    const { container, root } = await buttonWithOutcome('success', true);
+    const link = container.querySelector('a[href="/id/account"]');
+    expect(link).not.toBeNull();
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+  it('pending lands with status + account link, never the error alert', async () => {
+    const { container, root } = await buttonWithOutcome('pending', false);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
+    expect(container.querySelector('a[href="/id/account"]')).not.toBeNull();
+    await act(async () => root.unmount());
+  });
+  it('error shows alert; closed shows neither alert nor status and button retries', async () => {
+    const e = await buttonWithOutcome('error', false);
+    expect(e.container.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => e.root.unmount());
+    vi.resetModules();
+    const c = await buttonWithOutcome('closed', false);
+    expect(c.container.querySelector('[role="alert"]')).toBeNull();
+    expect(c.container.querySelector('[role="status"]')).toBeNull();
+    expect(c.container.querySelector('button')?.disabled).toBe(false);
+    await act(async () => c.root.unmount());
   });
 });

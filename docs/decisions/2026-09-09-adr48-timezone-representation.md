@@ -1,8 +1,15 @@
+---
+num: 48
+area: regional
+title: ADR #48: Location Timezone Representation & as_of Semantics
+status: Implemented (accepted 2026-09-09; re-derived 2026-12-25)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md -->
 
 # ADR #48: Location Timezone Representation & as_of Semantics
 
-**Status:** Accepted (2026-09-09)
+**Status:** Implemented (accepted 2026-09-09; preset list, write-boundary enforcement and business_date_in_zone verified in tree 2026-12-25; some boundaries also accept UTC)
 **Date:** 2026-09-09
 **Author:** finisher-E (coder-6) on behalf of the Architecture Team
 **Tags:** regional, timezone, iana, as_of, tax, business-date

@@ -1,5 +1,7 @@
 use super::*;
 use crate::testing::{TestBridge, temp_conn};
+use kasirmu_core::Money;
+use kasirmu_core::money::Currency;
 use kasirmu_core::session::SessionContext;
 
 fn idr(minor: i64) -> Money {

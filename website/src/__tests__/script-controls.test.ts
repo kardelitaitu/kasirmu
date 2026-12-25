@@ -42,7 +42,7 @@
  *      markup from, and only those shapes — a new expression in a declared file
  *      fails like any other undeclared one. 22 sites across 4 files.
  *   5. The walk does not reach vendored tree `website/public/docs-portal/**`,
- *      which `scripts/import-portal.sh` stages from mdBook/rustdoc/TypeDoc. It
+ *      which `scripts/import-portal.mjs` stages from mdBook/rustdoc/TypeDoc. It
  *      is the same tree checks 12 and 13 exempt by page class, and the same
  *      reason: nobody edits generated vendor HTML to satisfy this rule.
  *   6. A declared `builder` shape is PROBED, not merely named. `OPAQUE_MARKUP`
@@ -131,7 +131,7 @@ describe('controls a script builds, judged at the source', () => {
   }, SLOW);
 
   it('walks past the vendored portal, the same tree checks 12 and 13 exempt', () => {
-    // A developer who runs scripts/import-portal.sh must not be blocked by a
+    // A developer who runs scripts/import-portal.mjs must not be blocked by a
     // finding in generated mdBook/rustdoc/TypeDoc output. The exemption is
     // declared in the walk (one owner) and asserted here, because a stale skip
     // entry is otherwise indistinguishable from a working one.

@@ -39,6 +39,7 @@ NOT the key that any settings or PII ciphertext is derived from.
 | `linux` | `LibSecretKeyring` — Linux Secret Service (libsecret/DBus) |
 | `macos` | `MacOsKeychain` — macOS Keychain (Security framework) |
 | `windows` | `WindowsCredentialManager` — Windows Credential Manager |
+| `test_helpers` | Test-only helpers (not part of the production surface) |
 
 The `Keyring` trait, `default_keyring()` and `RotationInfo` live in the crate root
 (`src/lib.rs`); the three platform modules are compile-gated per target OS, and

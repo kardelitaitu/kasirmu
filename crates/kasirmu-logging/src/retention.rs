@@ -27,9 +27,15 @@
 //!   lone NUL can never be real output is recorded on the constant itself.
 //!
 //! - **Sweep** -- [`Retainer::run_due`], which walks the directory once,
-//!   removes `<prefix>*` files whose modification time is older than
-//!   `retention_days`, and **reports** what it could not remove. O-M60: the
-//!   pre-fix code discarded `remove_file`'s error with `let _ =`.
+//!   removes regular files named exactly `<prefix>.YYYY-MM-DD-HH` (the
+//!   hourly appender's naming, no suffix configured) whose modification
+//!   time is older than `retention_days`, and **reports** what it could
+//!   not remove. O-M60: the pre-fix code discarded `remove_file`'s error
+//!   with `let _ =`. The exact-shape rule matters: the sweep used to
+//!   match by bare prefix, so prefix `kasirmu` also deleted
+//!   `kasirmu-backup.db`, and an empty prefix matched everything in the
+//!   directory. Prefixes are validated at init ([`validate_file_prefix`])
+//!   and the shape check here is the second line of defence.
 //!
 //! # Cost
 //!
@@ -63,7 +69,7 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -115,10 +121,14 @@ const HEARTBEAT: &[u8] = b"\x00";
 pub struct SweepReport {
     /// Files removed by this sweep.
     pub removed: usize,
-    /// Files matching the prefix that were past the cutoff but could not be
-    /// removed, with the reason. O-M60: the pre-fix code discarded this
-    /// error, so a permissions problem was indistinguishable from an empty
-    /// backlog.
+    /// What the sweep could not do, with the reason, kind-prefixed
+    /// (`read_dir:`, `entry:`, `metadata:`, `remove:`). A file past the
+    /// cutoff that could not be removed lands here (O-M60: the pre-fix
+    /// code discarded that error), and so do a directory that cannot be
+    /// read and entries whose metadata cannot be read -- a broken log
+    /// directory must be distinguishable from an empty backlog. The one
+    /// quiet case is a directory that no longer exists: there is nothing
+    /// to prune and the next sweep looks again.
     pub failed: Vec<(PathBuf, String)>,
 }
 
@@ -143,7 +153,23 @@ pub(crate) struct Retainer {
     due: AtomicIsize,
     arm: Mutex<()>,
     epoch: Instant,
+    /// Rate-limit state for continuous-sweep failure reporting:
+    /// `(last report instant, reports suppressed since)`.
+    continuous_report: Mutex<(Option<Instant>, usize)>,
+    /// Set by `stop()` at shutdown so the heartbeat thread exits
+    /// instead of writing into a dead writer (which would be counted
+    /// as a dropped log line).
+    stopped: AtomicBool,
 }
+
+/// Minimum spacing between continuous-sweep failure reports on stderr.
+///
+/// Sweeps already run at most once per [`RETENTION_SWEEP_INTERVAL`], so
+/// this only bites when the interval is shortened; it exists so the
+/// continuous path can never turn a persistent failure into one stderr
+/// line per log write. Suppressed reports are counted and named in the
+/// next line that does get through.
+const CONTINUOUS_REPORT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// A duration as an `isize` count of nanoseconds, saturating at `isize::MAX`.
 ///
@@ -204,6 +230,8 @@ impl Retainer {
             due: AtomicIsize::new(0),
             arm: Mutex::new(()),
             epoch,
+            continuous_report: Mutex::new((None, 0)),
+            stopped: AtomicBool::new(false),
         });
         // The first sweep is due at once: this preserves the init-time sweep
         // the pre-O-M60 code performed, so a process that starts and exits
@@ -245,6 +273,54 @@ impl Retainer {
         report
     }
 
+    /// The stderr line for a continuous (writer-triggered) sweep's
+    /// failures, or `None` when there is nothing to report or the last
+    /// report is still inside [`CONTINUOUS_REPORT_INTERVAL`].
+    ///
+    /// The continuous path used to discard the whole report with
+    /// `let _ =`, so a log directory that broke after init failed
+    /// silently for the life of the process. Reporting goes to stderr,
+    /// never through `tracing`: this runs on the non-blocking worker
+    /// thread, and routing it through the subscriber would feed the
+    /// very writer it is reporting about. The decision is split from
+    /// the printing so the rate limit is testable without capturing
+    /// stderr.
+    pub(crate) fn continuous_report_line(
+        &self,
+        report: &SweepReport,
+        now: Instant,
+    ) -> Option<String> {
+        if report.failed.is_empty() {
+            return None;
+        }
+        let mut state = self
+            .continuous_report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (last, suppressed) = &mut *state;
+        if let Some(last) = *last
+            && now.saturating_duration_since(last) < CONTINUOUS_REPORT_INTERVAL
+        {
+            *suppressed += 1;
+            return None;
+        }
+        let (path, reason) = &report.failed[0];
+        let mut line = format!(
+            "[kasirmu-logging] retention sweep in {} failed {} time(s); first: {} ({reason})",
+            self.dir.display(),
+            report.failed.len(),
+            path.display(),
+        );
+        if *suppressed > 0 {
+            line.push_str(&format!(
+                "; {suppressed} earlier failure report(s) suppressed"
+            ));
+        }
+        *last = Some(now);
+        *suppressed = 0;
+        Some(line)
+    }
+
     /// Monotonic `now` as nanoseconds after `epoch`, saturating.
     fn offset(&self, now: Instant) -> isize {
         nanos_to_isize(now.saturating_duration_since(self.epoch))
@@ -279,7 +355,8 @@ impl Retainer {
         self.due.store(nanos_to_isize(next), Ordering::Relaxed);
     }
 
-    /// One directory walk: remove `<prefix>*` files older than the cutoff.
+    /// One directory walk: remove `<prefix>.YYYY-MM-DD-HH` regular files
+    /// older than the cutoff, and nothing else.
     fn sweep(&self) -> SweepReport {
         let mut report = SweepReport::default();
         let Some(cutoff) = (self.now)().checked_sub(self.retention) else {
@@ -292,31 +369,78 @@ impl Retainer {
             ));
             return report;
         };
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            // A directory that has gone away is not worth an error per file;
-            // the next sweep looks again.
-            return report;
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A directory that has gone away is not a failure: there
+                // is nothing to prune and the next sweep looks again.
+                return report;
+            }
+            Err(error) => {
+                // Unreadable (permissions, remounted read-only, ...) is a
+                // failure, not an empty backlog.
+                report
+                    .failed
+                    .push((self.dir.clone(), format!("read_dir: {error}")));
+                return report;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report
+                        .failed
+                        .push((self.dir.clone(), format!("entry: {error}")));
+                    continue;
+                }
+            };
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !name.starts_with(self.file_prefix.as_str()) {
+            if !is_log_file_name(name, &self.file_prefix) {
                 continue;
             }
-            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    report.failed.push((path, format!("metadata: {error}")));
+                    continue;
+                }
+            };
+            if !metadata.is_file() {
+                // A directory (or device, fifo, ...) wearing a log-shaped
+                // name is not ours to remove.
                 continue;
+            }
+            let modified = match metadata.modified() {
+                Ok(modified) => modified,
+                Err(error) => {
+                    report.failed.push((path, format!("metadata: {error}")));
+                    continue;
+                }
             };
             if modified >= cutoff {
                 continue;
             }
             match std::fs::remove_file(&path) {
                 Ok(()) => report.removed += 1,
-                Err(error) => report.failed.push((path, error.to_string())),
+                Err(error) => report.failed.push((path, format!("remove: {error}"))),
             }
         }
         report
+    }
+
+    /// Stop the heartbeat thread at the next wake. Called by
+    /// `shutdown_file_logging` before the writer guard drops.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Retainer::stop`] has been called.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
     }
 
     /// The configured retention in whole days (`>= 1`).
@@ -330,6 +454,56 @@ impl Retainer {
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
+}
+
+/// Check that `file_prefix` can only ever name files inside the log
+/// directory.
+///
+/// The prefix is a filename component for the rolling appender and the
+/// sweep's match key, so it must be non-empty and contain no path
+/// separator (`/` or `\`, either platform's), no `..`, and no NUL. An
+/// empty prefix once made the sweep match every file in the directory;
+/// `../evil` made the appender write outside it, where no sweep could
+/// prune the result.
+pub(crate) fn validate_file_prefix(file_prefix: &str) -> Result<(), String> {
+    if file_prefix.trim().is_empty() {
+        return Err("prefix must not be empty".to_owned());
+    }
+    if file_prefix == "." || file_prefix.contains("..") {
+        return Err(format!("prefix {file_prefix:?} must not contain `..`"));
+    }
+    if file_prefix.contains(['/', '\\', '\0']) {
+        return Err(format!(
+            "prefix {file_prefix:?} must not contain a path separator"
+        ));
+    }
+    Ok(())
+}
+
+/// `true` when `name` is exactly `<prefix>.YYYY-MM-DD-HH` -- the hourly
+/// rolling appender's naming (tracing-appender `Rotation::HOURLY`, no
+/// filename suffix configured in this crate) -- with plausible field
+/// ranges. Anything else in the directory is not a log file this crate
+/// wrote, however similar its name.
+fn is_log_file_name(name: &str, file_prefix: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix(file_prefix)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let bytes = stamp.as_bytes();
+    // YYYY-MM-DD-HH is 13 bytes: digits with '-' at 4, 7, 10.
+    if bytes.len() != 13 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'-' {
+        return false;
+    }
+    let field = |range: std::ops::Range<usize>| -> Option<u32> { stamp.get(range)?.parse().ok() };
+    let (Some(_year), Some(month), Some(day), Some(hour)) =
+        (field(0..4), field(5..7), field(8..10), field(11..13))
+    else {
+        return false;
+    };
+    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23
 }
 
 /// A writer that runs the retention sweep whenever the deadline is due.
@@ -359,22 +533,36 @@ impl<W> RetainerWriter<W> {
     }
 }
 
+impl<W> RetainerWriter<W> {
+    /// Run a due sweep and report its failures on stderr, rate-limited
+    /// by [`Retainer::continuous_report_line`]. Never discards a report.
+    fn sweep_if_due(&self) {
+        if let Some(report) = self.retainer.run_due(Instant::now())
+            && let Some(line) = self
+                .retainer
+                .continuous_report_line(&report, Instant::now())
+        {
+            eprintln!("{line}");
+        }
+    }
+}
+
 impl<W: std::io::Write> std::io::Write for RetainerWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf == HEARTBEAT {
             // Heartbeat byte: run the deadline check, but never reach the log
             // file, so nothing is appended and no rotation is triggered.
-            let _ = self.retainer.run_due(Instant::now());
+            self.sweep_if_due();
             return Ok(buf.len());
         }
         let written = self.inner.write(buf)?;
-        let _ = self.retainer.run_due(Instant::now());
+        self.sweep_if_due();
         Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         let flushed = self.inner.flush();
-        let _ = self.retainer.run_due(Instant::now());
+        self.sweep_if_due();
         flushed
     }
 }
@@ -405,18 +593,28 @@ pub(crate) fn spawn_heartbeat(
     writer: tracing_appender::non_blocking::NonBlocking,
     retainer: Arc<Retainer>,
 ) {
-    // The retainer is not used on this thread: the check happens on the
-    // writer's worker thread. It is kept as a parameter so a caller cannot
-    // start a heartbeat for a retainer it is not also wiring in, which keeps
-    // the two obviously paired at every call site.
-    let _ = &retainer;
     std::thread::Builder::new()
         .name("kasirmu-logging-retention".to_owned())
         .spawn(move || {
             loop {
                 std::thread::sleep(RETENTION_HEARTBEAT);
+                if retainer.is_stopped() {
+                    // Orderly shutdown: exit without writing into the
+                    // dead writer, where the heartbeat would be counted
+                    // as a dropped log line.
+                    return;
+                }
                 let mut writer = writer.clone();
-                let _ = std::io::Write::write_all(&mut writer, HEARTBEAT);
+                if let Err(error) = std::io::Write::write_all(&mut writer, HEARTBEAT) {
+                    // The worker is gone without a shutdown; the
+                    // heartbeat can never sweep again. Say so once
+                    // (this thread then exits) instead of discarding
+                    // the error every half hour.
+                    eprintln!(
+                        "[kasirmu-logging] retention heartbeat cannot reach the log writer ({error}); continuous retention stopped"
+                    );
+                    return;
+                }
             }
         })
         // A failed spawn costs the heartbeat, not the process: the writer layer

@@ -1,8 +1,102 @@
-    const API = (window.__OZ_CONFIG__ && window.__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
+// Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
+// loads first and installs these helpers as window globals; the bare `var`
+// declarations below only tell the checker their shapes — a no-initializer
+// var never overwrites the installed global at runtime. Signatures mirror
+// the JSDoc on the definitions in admin-utils.js; keep them in sync.
+/**
+ * @typedef {Record<string, any>} ChartRow
+ * @typedef {Object} ChartOpts
+ * @property {boolean} [wide]
+ * @property {boolean} [phone]
+ * @property {boolean} [area]
+ * @property {string} [sourceKey]
+ * @property {string} [valueKey]
+ * @property {string} [color]
+ * @property {function(number): string} [fmt]
+ * @property {Array<{key: string, color?: string, label?: string}>} [stack]
+ * @typedef {Object} AdminStats
+ * @property {ChartRow[]} revenueTrend
+ * @property {ChartRow[]} subscriberGrowth
+ * @property {ChartRow[]} tierDistribution
+ * @property {ChartRow[]} providerSplit
+ * @property {ChartRow[]} signupsPerMonth
+ * @property {ChartRow[]} churnPerMonth
+ * @property {ChartRow[]} topSubscribers
+ * @property {ChartRow[]} recentSignups
+ * @property {ChartRow[]} expiringSoon
+ * @property {ChartRow[]} needsAttention
+ * @property {ChartRow[]} recentRevenueEvents
+ * @property {ChartRow[]} trialFunnel
+ * @property {Record<string, any>} kpis
+ */
+/** @type {<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: unknown) => HTMLElementTagNameMap[K]} */
+var el = (/** @type {any} */ (globalThis)).el;
+/** @type {(key: string) => string} */
+var t;
+/** @type {(val: number) => string} */
+var fmtIdr;
+/** @type {(val: number) => string} */
+var fmtUsd;
+/** @type {() => {next: () => number, isCurrent: (id: number) => boolean}} */
+var createSeqGuard = (/** @type {any} */ (globalThis)).createSeqGuard;
+/** @type {(id: string, data: ChartRow[], series: string[], opts?: ChartOpts) => string} */
+var svgChart;
+/** @type {(id: string, data: ChartRow[], labelKey: string, valueKey: string, colors?: string[]) => {svg: string, legend: string}} */
+var svgDonut;
+/** @type {(label: string, value: unknown, sub?: unknown, variant?: string) => HTMLDivElement} */
+var statC;
+/** @type {(heading: string, headers: string[], rows: unknown[][]) => HTMLDivElement} */
+var tableCard;
+/** @type {(tenant: Record<string, any>, onDetails: (id: any) => void) => HTMLTableRowElement} */
+var tenantRow;
+/** @type {(data: Record<string, any>) => any[][]} */
+var tenantDetailRows;
+/** @type {(email: string, onConfirm: () => void, opts?: {title?: string, hint?: string, confirmLabel?: string, extraWarn?: string}) => {box: HTMLDivElement, cancelBtn: HTMLButtonElement}} */
+var revokeConfirmModal;
+/** @type {(id: string, data: ChartRow[], opts?: ChartOpts) => string} */
+var svgBarChart;
+/** @type {(id: string, data: ChartRow[], opts?: ChartOpts) => string} */
+var svgStackedBars;
+/** @type {(svgEl: Element | null, rows: ChartRow[], series: Array<{key: string, label: string}>, fmt?: (v: number) => string, kind?: string) => void} */
+var bindChartTooltip;
+/** @type {(raw: unknown) => AdminStats} */
+var normalizeStats;
+/** @type {(btn: HTMLButtonElement | null | undefined, fn: () => unknown) => () => unknown} */
+var busyWrap;
+/** @type {(fetchImpl?: typeof fetch, timeoutMs?: number) => Promise<{rate: number | null, updatedAt: string, live: boolean}>} */
+var fetchFxRate;
+/** @type {(iso: unknown) => string} */
+var fxTimeLabel;
+/** @type {(lines: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
+var logView;
+/** @type {(deploys: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
+var cfDeployRows;
+/** @type {(iso: unknown, nowMs?: number) => string} */
+var relTime;
+/** @type {(buckets: Array<Record<string, any>>, opts?: ChartOpts) => string} */
+var sparkline;
+/** @type {(s: Record<string, any> | null | undefined) => HTMLDivElement} */
+var nfStatusCard;
+/** @type {(checks: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
+var uptimeRows;
+/** @type {(modalRoot: HTMLElement, box: HTMLElement) => () => void} */
+var mountModal;
+/** @type {(container: HTMLElement, msg: string, ttlMs?: number) => HTMLDivElement} */
+var flashMessage;
+/** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
+var fetchWithTimeout;
+/** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
+var setNavActive;
+/** @type {(status: number) => boolean} */
+var isAuthDenied;
+/** @type {(path: string) => Error} */
+var authDeniedError;
+
+    const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
     let currentTab = 'dashboard';
     // Health-tab auto-refresh interval handles; cleared when the health
     // tab is left so tab switches never leave orphan timers firing.
-    let healthTimers = [];
+    let healthTimers = /** @type {Array<ReturnType<typeof setInterval>>} */ ([]);
 
     // ── FX rate (live from open.er-api.com, fallback to 16000) ───
     let fxRate = 16000;
@@ -17,6 +111,7 @@
     // defined in admin-utils.js (loaded first) so they're unit-testable.
     // admin-utils.js sets these as globals for backward compatibility.
 
+    /** @param {string} path @param {string} [body] @param {string} [method] @returns {Promise<any>} */
     async function api(path, body, method) {
       // B12 fix: both fetches go through admin-utils.fetchWithTimeout —
       // the old un-timed awaits left the whole render pending forever on
@@ -26,7 +121,7 @@
       // existing call sites.
       const sess = await fetchWithTimeout(undefined, '/__oz/session');
       const token = (await sess.json()).token;
-      const opts = { headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } };
+      const opts = /** @type {RequestInit} */ ({ headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
       if (body) { opts.method = method || 'POST'; opts.body = body; }
       const res = await fetchWithTimeout(undefined, API + path, opts);
       if (isAuthDenied(res.status)) {
@@ -46,7 +141,7 @@
         p.appendChild(link);
         p.appendChild(document.createTextNode(t('auth.signInAgainAfter')));
         card.appendChild(p);
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '';
         content.appendChild(card);
         // Throw so callers don't overwrite the access-denied screen with a
@@ -65,6 +160,7 @@
     // response landing after the user switched tabs overwrote the tenants/
     // health view. Same last-click-wins pattern as renderTenants (B15).
     const dashboardGuard = createSeqGuard();
+    /** @param {boolean} [background] @param {boolean} [forceRefresh] */
     async function renderDashboard(background, forceRefresh) {
       // Build into a detached fragment and swap only when fully rendered —
       // a background refresh never flashes a skeleton over the live view.
@@ -83,7 +179,7 @@
         // don't overwrite it with a generic error. Only show the retry UI
         // for network / server errors. A BACKGROUND refresh keeps the
         // last good view mounted instead of replacing it with an error.
-        if (loadError && loadError.authDenied) { return; }
+        if (loadError && (/** @type {any} */ (loadError)).authDenied) { return; }
         if (background) { return; }
         c.innerHTML =
           '<div class="card" style="text-align:center;padding:2rem">' +
@@ -106,7 +202,7 @@
       else {
         const fx = await fetchFxRate();
         if (!dashboardGuard.isCurrent(seq)) { return; } // superseded mid-fx-fetch
-        if (fx.live) { fxRate = fx.rate; fxLive = true; fxUpdatedAt = fx.updatedAt; }
+        if (fx.live) { fxRate = /** @type {number} */ (fx.rate); fxLive = true; fxUpdatedAt = fx.updatedAt; }
         else { fxLive = false; }
       }
       // Convert all revenue data to IDR — but keep the server's
@@ -218,7 +314,7 @@
       // Subtitle: how many months have provider-verified data vs estimate.
       const verifiedCount = m.revenueTrend.filter(function (d) { return d.source !== 'estimate'; }).length;
       if (verifiedCount > 0) revCard.appendChild(el('p', 'chart-sub', verifiedCount + ' of ' + m.revenueTrend.length + ' ' + t('chart.monthsVerified')));
-      revCard.innerHTML += svgChart('rev', m.revenueTrend, ['idr'], Object.assign({ area: true, sourceKey: 'source', fmt: v => 'Rp' + (v/1000000).toFixed(1) + 'jt' }, fullCv));
+      revCard.innerHTML += svgChart('rev', m.revenueTrend, ['idr'], Object.assign(/** @type {ChartOpts} */ ({ area: true, sourceKey: 'source', fmt: v => 'Rp' + (v/1000000).toFixed(1) + 'jt' }), fullCv));
       chartGrid.appendChild(revCard);
       // Hover tooltip: month + exact gross (IDR) value under the cursor.
       bindChartTooltip(revCard.querySelector('.chart-svg'), m.revenueTrend, [{ key: 'idr', label: t('kpi.monthlyGrossIdr') }], v => fmtIdr(Math.round(v)), 'line');
@@ -234,13 +330,13 @@
       mixHead.appendChild(el('h3', null, t('chart.revenueByProvider')));
       mixHead.appendChild(el('span', 'chart-legend', '<span class="sw sw--paddle"></span>Paddle <span class="sw sw--midtrans"></span>Midtrans'));
       mixCard.appendChild(mixHead);
-      mixCard.innerHTML += svgStackedBars('mix', m.revenueTrend, Object.assign({
+      mixCard.innerHTML += svgStackedBars('mix', m.revenueTrend, Object.assign(/** @type {ChartOpts} */ ({
         stack: [
           { key: 'paddleIdr', color: 'var(--primary)' },
           { key: 'midtransIdr', color: 'var(--success)' },
         ],
         fmt: v => 'Rp' + (v/1000000).toFixed(1) + 'jt',
-      }, fullCv));
+      }), fullCv));
       chartGrid.appendChild(mixCard);
       bindChartTooltip(mixCard.querySelector('.chart-svg'), m.revenueTrend, [
         { key: 'paddleIdr', label: 'Paddle' },
@@ -309,13 +405,13 @@
         if (totalTrials > 0) {
           const funnelCard = el('div', 'chart-card chart-card--wide');
           funnelCard.appendChild(el('h3', null, t('chart.trialFunnel')));
-          funnelCard.innerHTML += svgStackedBars('funnel', funnelData, Object.assign({
+          funnelCard.innerHTML += svgStackedBars('funnel', funnelData, Object.assign(/** @type {ChartOpts} */ ({
             stack: [
               { key: 'paid', color: 'var(--success)' },
               { key: 'notConverted', color: 'var(--tint-warning-bg)' },
             ],
             fmt: function (v) { return String(v); },
-          }, fullCv));
+          }), fullCv));
           chartGrid2.appendChild(funnelCard);
           bindChartTooltip(funnelCard.querySelector('.chart-svg'), m.trialFunnel, [
             { key: 'trials', label: 'Trials' },
@@ -334,9 +430,10 @@
       // Recent revenue events (#5): the last webhook-verified charges, most
       // recent first — the operator sees money arriving near-real-time.
       if (m.recentRevenueEvents && m.recentRevenueEvents.length > 0) {
+        /** @param {unknown} iso */
         const fmtTime = (iso) => {
-          const d = new Date(iso);
-          if (isNaN(d.getTime())) return iso || '';
+          const d = new Date(/** @type {string} */ (iso));
+          if (isNaN(d.getTime())) return /** @type {string} */ (iso) || '';
           return d.toLocaleString('en', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
         };
         c.appendChild(tableCard(t('table.recentRevenueEvents'),
@@ -408,15 +505,17 @@
     // and every card refreshes its own data BEHIND the cached view
     // (stale-while-revalidate) — content swaps only when fresh data has
     // fully arrived, so there is never a skeleton flash.
-    const tabCache = { dashboard: null, tenants: null, health: null };
+    const tabCache = /** @type {Record<string, HTMLElement|null>} */ ({ dashboard: null, tenants: null, health: null });
+    /** @param {string} name @param {HTMLElement} node */
     function setTabContent(name, node) {
       tabCache[name] = node;
       if (currentTab === name) {
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '';
         content.appendChild(node);
       }
     }
+    /** @param {string} name */
     function refreshTab(name) {
       // Never yank state from under an open dialog.
       if (document.querySelector('.modal-back')) return;
@@ -424,33 +523,34 @@
       if (name === 'tenants') renderTenants(true);
       if (name === 'health') { startHealthAuto(); if (healthLoader) healthLoader.refreshAll(); }
     }
+    /** @param {string} name */
     function showTab(name) {
       if (currentTab === 'health' && name !== 'health') stopHealthAuto();
       currentTab = name;
       if (!tabCache[name]) {
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '<div class="skeleton" style="height:8rem"></div>';
         if (name === 'dashboard') renderDashboard(false);
         if (name === 'tenants') renderTenants(false);
         if (name === 'health') buildHealthTab();
         return;
       }
-      const content = document.getElementById('content');
+      const content = /** @type {HTMLElement} */ (document.getElementById('content'));
       content.innerHTML = '';
-      content.appendChild(tabCache[name]);
+      content.appendChild(/** @type {HTMLElement} */ (tabCache[name]));
       refreshTab(name);
     }
     // B38: use setNavActive so aria-current moves with .nav-active — the
     // screen reader must know which admin section is open.
     document.querySelectorAll('.nav-btn').forEach(tab => {
       tab.addEventListener('click', () => {
-        setNavActive(document.querySelectorAll('.nav-btn'), tab);
-        showTab(tab.dataset.tab);
+        setNavActive(/** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.nav-btn')), /** @type {HTMLElement} */ (tab));
+        showTab(/** @type {string} */ (/** @type {HTMLElement} */ (tab).dataset.tab));
       });
     });
 
     // ── Tenants list (from ADR #42 Phase 3) — search + pagination ─────
-    let tenants = [];
+    let tenants = /** @type {Array<Record<string, any>>} */ ([]);
     let tenantsPage = 1;
     let tenantsPerPage = 25;
     let tenantsTotal = 0;
@@ -460,6 +560,7 @@
     // last-arrival-wins).
     const tenantsGuard = createSeqGuard();
 
+    /** @param {boolean} [background] */
     async function renderTenants(background) {
       // Detached build + single swap: a background refresh (cache hit,
       // pagination, search) never flashes a skeleton over the live view.
@@ -471,7 +572,7 @@
         const qs = '?page=' + tenantsPage + '&perPage=' + tenantsPerPage +
           (tenantsSearch ? '&search=' + encodeURIComponent(tenantsSearch) : '');
         data = await api('/api/v1/admin/tenants' + qs);
-      } catch (err) { if (!tenantsGuard.isCurrent(seq)) { return; } if (err && err.authDenied) { return; } if (background) { return; } c.appendChild(el('p', 'empty', t('common.failedToLoadTenants'))); setTabContent('tenants', c); return; }
+      } catch (err) { if (!tenantsGuard.isCurrent(seq)) { return; } if (err && (/** @type {any} */ (err)).authDenied) { return; } if (background) { return; } c.appendChild(el('p', 'empty', t('common.failedToLoadTenants'))); setTabContent('tenants', c); return; }
       if (!tenantsGuard.isCurrent(seq)) { return; } // a newer request superseded this one
       tenants = data.tenants || [];
       tenantsTotal = data.total || 0;
@@ -538,8 +639,9 @@
     }
 
     // ── Tenant detail (from ADR #42 Phase 3) ────────────────────────
+    /** @param {string|number} id */
     async function showTenantDetail(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       modal.innerHTML = '<div class="modal-back"><div class="modal"><h3>' + t('common.loading') + '</h3></div></div>';
       // Phase 4: re-probe on every detail open — the boot-time probe goes
       // stale across a server redeploy, and a panel that stayed open
@@ -559,6 +661,7 @@
         box.appendChild(el('h3', null, t('tenant.title') + (tenant.email || '')));
         const kv = el('div'); kv.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:.5rem;font-size:.82rem';
         // Build the key-value grid safely — never innerHTML with API data.
+        /** @param {string} label @param {unknown} val */
         function addRow(label, val) {
           kv.appendChild(el('span', 'muted', label));
           const vs = el('span', null, val === undefined || val === null ? '—' : String(val));
@@ -575,7 +678,7 @@
           const devHead = el('p', 'muted', t('tenant.devices') + ' (' + data.devices.length + ')');
           devHead.style.cssText = 'margin:.9rem 0 .2rem;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em';
           box.appendChild(devHead);
-          data.devices.forEach(d => {
+          (/** @type {Array<Record<string, any>>} */ (data.devices)).forEach(d => {
             const row = el('div'); row.style.cssText = 'display:flex;align-items:center;gap:.5rem;font-size:.8rem;padding:.3rem 0;border-top:1px solid var(--border)';
             const mid = el('span', null, d.machine_id || d.id);
             mid.style.cssText = 'font-family:var(--font-mono);font-size:.72rem;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
@@ -670,14 +773,14 @@
           del.addEventListener('click', () => {
             closeModal();
             const rc = revokeConfirmModal(tenant.email, async () => {
-              const modalRoot = document.getElementById('modal-root');
+              const modalRoot = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
               try {
                 await api('/api/v1/admin/tenants/' + id, JSON.stringify({ confirm_email: tenant.email }), 'DELETE');
                 modalRoot.innerHTML = '';
                 flash(t('tenant.deleted') + ' ' + t('common.successfully'));
                 renderTenants();
               } catch (err) {
-                if (err && err.authDenied) { modalRoot.innerHTML = ''; return; }
+                if (err && (/** @type {any} */ (err)).authDenied) { modalRoot.innerHTML = ''; return; }
                 flash(t('tenant.delete') + ' ' + t('common.failed'));
               }
             }, { title: t('tenant.deleteTitle'), hint: t('tenant.deleteHint'), confirmLabel: t('tenant.deleteConfirm'), extraWarn: t('tenant.deleteWarn') });
@@ -687,13 +790,14 @@
           box.appendChild(del);
         }
       } catch (err) {
-        if (err && err.authDenied) { modal.innerHTML = ''; return; }
+        if (err && (/** @type {any} */ (err)).authDenied) { modal.innerHTML = ''; return; }
         modal.innerHTML = '<div class="modal-back"><div class="modal"><p class="empty">' + t('common.failedToLoadTenantDetail') + '</p></div></div>';
       }
     }
 
+    /** @param {string|number} id @param {string} action @param {string} label @param {string} [body] @param {(function(): void)|null} [close] */
     async function doAction(id, action, label, body, close) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       try { await api('/api/v1/admin/tenants/' + id + '/' + action, body); if (close) { close(); } else { modal.innerHTML = ''; } flash(label + t('common.successfully')); renderTenants(); } catch { flash(label + t('common.failed')); }
     }
 
@@ -701,8 +805,9 @@
     // mountModal appends, so a stale dialog underneath would fight over
     // ESC/backdrop — the established close-then-mount pattern) ────────
 
+    /** @param {string|number} id @param {Record<string, any>} data */
     function editContactPrompt(id, data) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.editTitle')));
       const tenant = data.tenant || {};
@@ -718,7 +823,7 @@
       const save = el('button', 'btn', t('tenant.save'));
       save.addEventListener('click', busyWrap(save, async () => {
         errLine.style.display = 'none';
-        const payload = {};
+        const payload = /** @type {Record<string, string>} */ ({});
         const newEmail = email.value.trim().toLowerCase();
         if (newEmail && newEmail !== String(tenant.email || '').toLowerCase()) { payload.email = newEmail; }
         const newPhone = phone.value.trim();
@@ -730,10 +835,10 @@
           flash(t('tenant.contactUpdated') + ' ' + t('common.successfully'));
           renderTenants();
         } catch (err) {
-          if (err && err.authDenied) { closeModal(); return; }
+          if (err && (/** @type {any} */ (err)).authDenied) { closeModal(); return; }
           // api() throws Error('<path> (<status>)') — surface the collision
           // case inline instead of a generic toast.
-          errLine.textContent = /409/.test(String(err && err.message)) ? t('tenant.emailTaken') : t('common.failed');
+          errLine.textContent = /409/.test(String(err && (/** @type {any} */ (err)).message)) ? t('tenant.emailTaken') : t('common.failed');
           errLine.style.display = 'block';
         }
       }));
@@ -741,8 +846,9 @@
       box.appendChild(act);
     }
 
+    /** @param {string|number} id */
     function grantPrompt(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.grantTitle')));
       const hint = el('p', 'small', t('tenant.grantHint')); hint.style.marginBottom = '.6rem';
@@ -764,7 +870,7 @@
         errLine.style.display = 'none';
         if (!reason.value.trim()) { errLine.style.display = 'block'; return; }
         if (dateIn.value && Number(months.value) > 0) { errLine.textContent = t('common.failed'); errLine.style.display = 'block'; return; }
-        const payload = { tier_key: select.value, reason: reason.value.trim() };
+        const payload = /** @type {{tier_key: string, reason: string, expires_at?: string, months?: number}} */ ({ tier_key: select.value, reason: reason.value.trim() });
         if (dateIn.value) { payload.expires_at = dateIn.value; }
         else if (Number(months.value) > 0) { payload.months = Number(months.value); }
         else { errLine.textContent = t('common.failed'); errLine.style.display = 'block'; return; }
@@ -774,8 +880,9 @@
       box.appendChild(act);
     }
 
+    /** @param {string|number} id */
     function renewPrompt(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.renewTitle')));
       const quick = el('button', 'btn btn-ok', t('tenant.renew365')); quick.style.cssText = 'width:100%';
@@ -799,8 +906,9 @@
       box.appendChild(act);
     }
 
+    /** @param {string|number} id @param {Record<string, any>} data */
     function upgradePrompt(id, data) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal');
       box.setAttribute('role', 'dialog');
       box.setAttribute('aria-modal', 'true');
@@ -843,8 +951,8 @@
     // auto-refresh only runs while the health tab is visible.
     let healthAutoOn = true;
     let healthLastRefresh = 0;
-    let healthUpdatedAgo = null;
-    let healthLoader = null; // set by buildHealthTab: { refreshAll, refreshAuto }
+    let healthUpdatedAgo = /** @type {HTMLElement|null} */ (null);
+    let healthLoader = /** @type {{refreshAll: function(): void, refreshAuto: function(): void}|null} */ (null); // set by buildHealthTab
     function stopHealthAuto() { healthTimers.forEach(clearInterval); healthTimers = []; }
     function startHealthAuto() {
       stopHealthAuto();
@@ -879,6 +987,7 @@
       // loadHealthKv — the grid is never rebuilt, so a background
       // refresh cannot flash the row.
       const kv = el('div'); kv.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:.5rem;font-size:.82rem';
+      /** @param {string} label */
       const kvValue = (label) => { kv.appendChild(el('span', 'muted', label)); const v = el('span', null, '—'); v.style.textAlign = 'right'; kv.appendChild(v); return v; };
       const kvStatus = kvValue(t('health.status'));
       const kvDb = kvValue(t('health.database'));
@@ -1055,7 +1164,7 @@
             return;
           }
           wlMeta.textContent = t('health.logsCaption');
-          const rows = (body.events || []).map(e => ({
+          const rows = (/** @type {Array<Record<string, any>>} */ (body.events || [])).map(e => ({
             ts: e.ts,
             log: (e.outcome && e.outcome !== 'ok' ? '[' + e.outcome + '] ' : '') + (e.message || ('HTTP ' + e.status)),
           }));
@@ -1095,7 +1204,7 @@
             trWrap.appendChild(el('p', 'empty', t('health.trafficFailed') + detail));
             return;
           }
-          const buckets = body.buckets || [];
+          const buckets = /** @type {Array<Record<string, any>>} */ (body.buckets || []);
           const total = buckets.reduce((a, b) => a + (b.req || 0), 0);
           const errs = buckets.reduce((a, b) => a + (b.err || 0), 0);
           trMeta.textContent = total + ' requests · ' + errs + ' errors / 24h';
@@ -1136,10 +1245,11 @@
         // against a nonexistent origin), so they are probed from the
         // browser instead — no-cors fetch, opaque but honest reachability
         // from the user's real vantage.
+        /** @param {string} name @param {string} url @param {boolean} [sameOrigin] */
         async function probeBrowser(name, url, sameOrigin) {
           const t0 = performance.now();
           try {
-            const opts = sameOrigin ? { cache: 'no-store' } : { mode: 'no-cors', cache: 'no-store' };
+            const opts = /** @type {RequestInit} */ (sameOrigin ? { cache: 'no-store' } : { mode: 'no-cors', cache: 'no-store' });
             await fetchWithTimeout(undefined, url, opts, 6000);
             return { name, up: true, ms: Math.round(performance.now() - t0), error: '', vantage: 'browser' };
           } catch (e) {
@@ -1203,19 +1313,20 @@
     }
 
     // ── Flash ───────────────────────────────────────────────────────
+    /** @param {string} msg */
     function flash(msg) { flashMessage(document.body, msg); } // B34: announced via role=alert (admin-utils)
 
     // ── Boot ────────────────────────────────────────────────────────
-    document.getElementById('logout-btn').addEventListener('click', () => {
+    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => {
       window.location.href = '/__oz/logout';
     });
 
     // Theme toggle (light/dark) — theme.js sets data-theme on <html> and
-    // exposes window.__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.
+    // exposes (/** @type {any} */ (window)).__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.
     const themeToggle = document.getElementById('theme-toggle');
     if (themeToggle) {
       themeToggle.addEventListener('click', () => {
-        if (window.__ozAdminTheme) { window.__ozAdminTheme.toggle(); }
+        if ((/** @type {any} */ (window)).__ozAdminTheme) { (/** @type {any} */ (window)).__ozAdminTheme.toggle(); }
       });
     }
 

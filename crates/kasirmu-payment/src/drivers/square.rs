@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Default base URL for the Square API.
@@ -125,6 +126,10 @@ struct RefundData {
     id: String,
     status: String,
     amount_money: MoneyAmountResponse,
+    /// The payment this refund belongs to, when Square echoes it;
+    /// cross-checked only when present.
+    #[serde(default)]
+    payment_id: Option<String>,
 }
 
 #[derive(serde::Deserialize, Debug, Clone)]
@@ -144,6 +149,15 @@ struct SquareErrorDetail {
     #[allow(dead_code)]
     code: Option<String>,
     detail: Option<String>,
+}
+
+/// Which operation a payment response answers — decides what counts as
+/// success in [`SquarePaymentProcessor::payment_result`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaymentOp {
+    Authorize,
+    Capture,
+    Void,
 }
 
 impl SquarePaymentProcessor {
@@ -343,6 +357,54 @@ impl SquarePaymentProcessor {
         })
     }
 
+    /// Cross-check a refund response against the refund requested.
+    ///
+    /// The response used to be trusted on status alone: a body
+    /// refunding a different amount or currency, naming another
+    /// payment, or carrying an unrecognised status still booked as
+    /// success. The requested amount is always known here — a full
+    /// refund resolves the original charge amount first — so the
+    /// echo must match it exactly.
+    fn verify_refund(
+        refund: &RefundData,
+        transaction_id: &str,
+        expected_amount: &Money,
+    ) -> Result<(), PaymentError> {
+        if refund.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "refund response carries no refund id".into(),
+            ));
+        }
+        if let Some(payment_id) = refund.payment_id.as_deref()
+            && payment_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for payment {payment_id}, not {transaction_id}"
+            )));
+        }
+        match refund.status.as_str() {
+            "PENDING" | "COMPLETED" | "APPROVED" | "FAILED" | "REJECTED" => {}
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund for {transaction_id} is in unexpected state {other:?}"
+                )));
+            }
+        }
+        let currency = Self::to_currency(&refund.amount_money.currency)?;
+        if refund.amount_money.amount != expected_amount.minor_units
+            || currency != expected_amount.currency
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} {} differs from requested {} {}",
+                refund.amount_money.amount,
+                currency,
+                expected_amount.minor_units,
+                expected_amount.currency
+            )));
+        }
+        Ok(())
+    }
+
     /// Parse a successful Square response body into a [`RefundData`].
     fn parse_refund(body: &str) -> Result<RefundData, PaymentError> {
         let resp: RefundResponse = serde_json::from_str(body).map_err(|e| {
@@ -375,9 +437,51 @@ impl SquarePaymentProcessor {
         }
     }
 
+    /// Cross-check a payment response against the request it answers.
+    ///
+    /// Mirrors the QRIS charge cross-check: a response for another
+    /// payment, or echoing a different amount/currency than requested,
+    /// must not report success.
+    fn verify_payment(
+        payment: &PaymentData,
+        expected_id: Option<&str>,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if let Some(id) = expected_id
+            && payment.id != id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "response is for payment {}, not {id}",
+                payment.id
+            )));
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&payment.amount_money.currency)?;
+            if payment.amount_money.amount != expected.minor_units || currency != expected.currency
+            {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "payment amount {} {} differs from requested {} {}",
+                    payment.amount_money.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Extract success status and amount from payment data.
-    fn payment_result(data: &PaymentData) -> Result<(bool, Money), PaymentError> {
-        let success = data.status == "COMPLETED" || data.status == "APPROVED";
+    ///
+    /// Success is operation-specific: one shared predicate
+    /// (`COMPLETED | APPROVED`) made a successful cancel (`CANCELED`)
+    /// report `success: false` and a capture still `APPROVED` report
+    /// `success: true` — booked as captured while only authorized.
+    /// Authorize succeeds on the hold (`APPROVED`, or already
+    /// `COMPLETED`); capture only on `COMPLETED`; void only on `CANCELED`.
+    fn payment_result(data: &PaymentData, op: PaymentOp) -> Result<(bool, Money), PaymentError> {
+        let success = match op {
+            PaymentOp::Authorize => data.status == "COMPLETED" || data.status == "APPROVED",
+            PaymentOp::Capture => data.status == "COMPLETED",
+            PaymentOp::Void => data.status == "CANCELED",
+        };
         let amount = Self::to_money(data.amount_money.amount, &data.amount_money.currency)?;
         Ok((success, amount))
     }
@@ -386,6 +490,7 @@ impl SquarePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for SquarePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        require_positive_amount(&request.amount, "charge")?;
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let body = CreatePaymentRequest {
             idempotency_key: Self::idempotency_key_for(request),
@@ -407,7 +512,8 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        Self::verify_payment(&payment, None, Some(&request.amount))?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Authorize)?;
 
         Ok(PaymentResult {
             success,
@@ -427,7 +533,8 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentResult {
             success,
@@ -445,20 +552,47 @@ impl PaymentProcessor for SquarePaymentProcessor {
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        if let Some(ref a) = amount {
+            require_positive_amount(a, "refund")?;
+        }
         // PAY-3: Square's Refund API requires an amount_money, so a full
         // refund (None) must resolve the original charge amount from the
-        // payment record instead of sending a zero-amount refund.
+        // payment record instead of sending a zero-amount refund. The
+        // original is now fetched for partial refunds too: the refund
+        // amount is bare minor units, so a currency differing from the
+        // charge would refund the wrong value — refuse the mismatch
+        // before submitting.
+        let (status, body_text) = self.get(&format!("/payments/{transaction_id}")).await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::parse_error(status, &body_text));
+        }
+        let payment = Self::parse_payment(&body_text)?;
+        if payment.id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund lookup returned payment {} for {transaction_id}",
+                payment.id
+            )));
+        }
+        let original = Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?;
         let charged_amount = match amount {
-            Some(a) => a,
-            None => {
-                let (status, body_text) = self.get(&format!("/payments/{transaction_id}")).await?;
-                if !(200..300).contains(&status) {
-                    return Err(Self::parse_error(status, &body_text));
+            Some(a) => {
+                if a.currency != original.currency {
+                    return Err(PaymentError::InvalidAmount(format!(
+                        "refund currency {} differs from the original charge currency {}",
+                        a.currency, original.currency
+                    )));
                 }
-                let payment = Self::parse_payment(&body_text)?;
-                Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?
+                if a.minor_units > original.minor_units {
+                    return Err(PaymentError::InvalidAmount(format!(
+                        "refund amount {} exceeds the original charge amount {}",
+                        a.minor_units, original.minor_units
+                    )));
+                }
+                a
             }
+            None => original,
         };
+        require_positive_amount(&charged_amount, "refund")?;
         let currency_str = String::from_utf8_lossy(&charged_amount.currency.0).into_owned();
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Square refund instead of refunding
@@ -482,6 +616,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body_text)?;
+        Self::verify_refund(&refund, transaction_id, &charged_amount)?;
         Self::refund_result(&refund)
     }
 
@@ -493,7 +628,8 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (success, amount) = Self::payment_result(&payment)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
+        let (success, amount) = Self::payment_result(&payment, PaymentOp::Void)?;
 
         Ok(PaymentResult {
             success,
@@ -513,7 +649,16 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
-        let (_, amount) = Self::payment_result(&payment)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
+        // A receipt proves settled money; an APPROVED hold has moved
+        // nothing, so returning its amount would fabricate one.
+        if payment.status != "COMPLETED" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "receipt for {transaction_id} is in state {:?}, not COMPLETED",
+                payment.status
+            )));
+        }
+        let (_, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentReceipt {
             transaction_id: payment.id,

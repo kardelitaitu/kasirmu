@@ -7,7 +7,8 @@ next: none | perf: N/A
 //! Structured logging facade for kasir.mu.
 //!
 //! `kasirmu-logging` wraps the `tracing` ecosystem with context-tagged
-//! record format, file + stdout writers, and log rotation.
+//! record format, a rolling file writer (stdout as fallback), and
+//! log rotation.
 //!
 //! # Initialisers
 //!
@@ -41,6 +42,22 @@ next: none | perf: N/A
 //! ordering — logging is initialised once, early, and a directory that cannot be
 //! prepared falls back to stdout (LOG-2) instead of going silent.
 //!
+//! # Shutdown and dropped lines
+//!
+//! The file writer is non-blocking and **lossy** by design: at queue
+//! capacity it drops lines rather than blocking a till thread on disk
+//! I/O. Drops are counted, not silent -- [`dropped_log_lines`] exposes
+//! the running total. Buffered lines are flushed by dropping the
+//! writer guard, which the process-global registry deliberately never
+//! does on its own (that is what keeps file logging alive after init
+//! returns), so a shell that wants an orderly exit must call
+//! [`shutdown_file_logging`] after its last log line, e.g. from its
+//! exit/run-event handler. **Neither Tauri shell calls it yet** -- that
+//! wiring belongs to the shell lanes; until it lands, lines buffered
+//! in the final moments before exit can still be lost, and
+//! `dropped_log_lines` is how a future exit handler reports the lossy
+//! count. Logging after shutdown is dropped and counted.
+//!
 //! # No platform-specific sinks
 //!
 //! The `syslog` (Linux) and `eventlog` (Windows) modules were **deleted
@@ -58,32 +75,136 @@ mod retention;
 pub mod visitor;
 
 pub use error::LoggingError;
+
+/// Largest accepted `retention_days` (ten years of hourly files).
+/// `0` means retention off; anything above this is refused with
+/// [`LoggingError::InvalidRetentionDays`] before anything is created.
+pub const MAX_RETENTION_DAYS: u32 = 3650;
 use retention::Retainer;
 pub use retention::{RETENTION_HEARTBEAT, RETENTION_SWEEP_INTERVAL, SweepReport};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
+
+/// One retained file writer: its guard plus the retainer (if any) whose
+/// heartbeat must stop when the writer shuts down.
+struct RetainedFileLog {
+    /// Held only so dropping the registry entry flushes the writer.
+    _guard: WorkerGuard,
+    retainer: Option<std::sync::Arc<Retainer>>,
+}
 
 /// Process-global registry of file-writer guards (L-1 fix).
 ///
 /// The non-blocking file writer shuts down when its guard drops; binding
 /// the guard to a local dropped the writer immediately after init returned,
 /// leaving file logging dead for the rest of the process. Guards are
-/// retained here for the process lifetime — the registry is never dropped,
-/// and the OS reclaims it at exit, which is exactly the desired flush
-/// window.
-static FILE_LOG_GUARDS: std::sync::OnceLock<std::sync::Mutex<Vec<WorkerGuard>>> =
+/// retained here until [`shutdown_file_logging`] drains them; a process
+/// that never calls it keeps the old behaviour (the OS reclaims the
+/// registry at exit, and lines still buffered then are lost).
+static FILE_LOG_GUARDS: std::sync::OnceLock<std::sync::Mutex<Vec<RetainedFileLog>>> =
     std::sync::OnceLock::new();
 
-/// Retain a `WorkerGuard` for the process lifetime (L-1 fix).
+/// Dropped-line counters for every retained file writer, kept apart
+/// from the guards so the count survives [`shutdown_file_logging`] --
+/// reporting the total is the point of shutting down orderly.
+static FILE_LOG_COUNTERS: std::sync::OnceLock<
+    std::sync::Mutex<Vec<tracing_appender::non_blocking::ErrorCounter>>,
+> = std::sync::OnceLock::new();
+
+/// Retain a `WorkerGuard` until [`shutdown_file_logging`] (L-1 fix).
 ///
-/// See [`FILE_LOG_GUARDS`]. If the registry mutex is poisoned (only
+/// See [`FILE_LOG_GUARDS`]. If a registry mutex is poisoned (only
 /// possible if a panic unwinds while the lock is held, which no code path
 /// here does), the guard is dropped rather than blocking startup — the
 /// pre-fix behaviour.
-fn retain_file_log_guard(guard: WorkerGuard) {
+fn retain_file_log_guard(
+    guard: WorkerGuard,
+    counter: tracing_appender::non_blocking::ErrorCounter,
+    retainer: Option<std::sync::Arc<Retainer>>,
+) {
+    let counters = FILE_LOG_COUNTERS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut counters) = counters.lock() {
+        counters.push(counter);
+    }
     let registry = FILE_LOG_GUARDS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
     if let Ok(mut guards) = registry.lock() {
-        guards.push(guard);
+        guards.push(RetainedFileLog {
+            _guard: guard,
+            retainer,
+        });
+    }
+}
+
+/// Build the non-blocking file writer both file initialisers install.
+///
+/// Lossy on purpose: at queue capacity lines are dropped (and counted,
+/// see [`dropped_log_lines`]) rather than exerting backpressure on
+/// whichever thread is logging -- on a till that thread is serving a
+/// customer. That was `tracing_appender::non_blocking`'s default; it
+/// is spelled out here so the choice is reviewed, not inherited.
+fn build_file_writer<W>(inner: W) -> (tracing_appender::non_blocking::NonBlocking, WorkerGuard)
+where
+    W: std::io::Write + Send + 'static,
+{
+    tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .lossy(true)
+        .finish(inner)
+}
+
+/// Total log lines the file writer(s) have dropped: queue-full drops
+/// while running, plus anything logged after [`shutdown_file_logging`].
+/// `0` when no file writer was ever installed.
+pub fn dropped_log_lines() -> usize {
+    FILE_LOG_COUNTERS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .map(|counters| counters.iter().map(|c| c.dropped_lines()).sum())
+        .unwrap_or(0)
+}
+
+/// What [`shutdown_file_logging`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileLogShutdown {
+    /// Writer guards drained and dropped (each drop flushes its queue).
+    pub guards_dropped: usize,
+    /// Lines dropped over the process lifetime, as [`dropped_log_lines`].
+    pub dropped_lines: usize,
+}
+
+/// Flush and shut down the file writer(s), reporting dropped lines.
+///
+/// Call once, after the last log line, from the shell's exit path.
+/// Dropping each guard makes its worker write out everything still
+/// queued before it exits, so an orderly shutdown loses nothing that
+/// was accepted. Retention heartbeats are stopped first, so a
+/// heartbeat cannot be counted as a dropped line. A non-zero drop
+/// total is also printed to stderr: by exit time the subscriber may
+/// be the thing that is gone, and stderr is what an operator can see.
+/// Idempotent -- a second call drains nothing. Logging after shutdown
+/// is dropped and counted in [`dropped_log_lines`].
+pub fn shutdown_file_logging() -> FileLogShutdown {
+    let drained: Vec<RetainedFileLog> = FILE_LOG_GUARDS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .map(|mut guards| std::mem::take(&mut *guards))
+        .unwrap_or_default();
+    let guards_dropped = drained.len();
+    for retained in &drained {
+        if let Some(retainer) = &retained.retainer {
+            retainer.stop();
+        }
+    }
+    // Drop outside the registry lock: each drop waits for its worker
+    // to flush, and no other caller should queue behind that.
+    drop(drained);
+    let dropped_lines = dropped_log_lines();
+    if dropped_lines > 0 {
+        eprintln!("[kasirmu-logging] {dropped_lines} log line(s) were dropped (lossy file writer)");
+    }
+    FileLogShutdown {
+        guards_dropped,
+        dropped_lines,
     }
 }
 
@@ -107,6 +228,27 @@ pub fn retained_file_log_guards() -> usize {
 /// value they never wrote is a misreport, not a diagnostic. The fallback level
 /// is the same either way, so this returns the message instead of printing it,
 /// and the four init paths share one implementation.
+/// [`filter_for`] for the raw environment value: a set-but-non-UTF8
+/// `RUST_LOG` warns and falls back, exactly like an unparseable one.
+/// (`env::var(..).ok()` collapsed `NotUnicode` into "unset", so the
+/// one misconfiguration an operator could not see in their shell was
+/// also the one applied silently.)
+fn filter_for_os(raw: Option<std::ffi::OsString>) -> (EnvFilter, Option<String>) {
+    match raw {
+        None => filter_for(None),
+        Some(raw) => match raw.into_string() {
+            Ok(raw) => filter_for(Some(&raw)),
+            Err(raw) => (
+                EnvFilter::new("info"),
+                Some(format!(
+                    "[kasirmu-logging] RUST_LOG={:?} is not valid UTF-8; falling back to info",
+                    raw.to_string_lossy()
+                )),
+            ),
+        },
+    }
+}
+
 fn filter_for(raw: Option<&str>) -> (EnvFilter, Option<String>) {
     let Some(raw) = raw.filter(|value| !value.trim().is_empty()) else {
         // Unset, or set to whitespace: the documented default, silently applied.
@@ -128,7 +270,7 @@ fn filter_for(raw: Option<&str>) -> (EnvFilter, Option<String>) {
 /// Returns `Err` (instead of panicking) if the global subscriber has
 /// already been set. All other behaviour is identical to [`init`].
 pub fn try_init() -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
@@ -166,8 +308,9 @@ pub fn try_init_with_file_or_stdout(
     retention_days: u32,
 ) -> Result<(), LoggingError> {
     if let Some(dir) = log_dir {
-        let dir_str = dir.to_string_lossy();
-        match try_init_with_file(&dir_str, file_prefix, retention_days) {
+        // The Path goes through verbatim: `to_string_lossy` would mangle
+        // a non-UTF8 directory into a different (replacement-char) one.
+        match try_init_file_path(dir, file_prefix, retention_days, false) {
             Ok(()) => return Ok(()),
             Err(LoggingError::LogDirUnusable(e)) => {
                 eprintln!(
@@ -186,13 +329,14 @@ pub fn try_init_with_file_or_stdout(
 /// Returns `Err` (instead of panicking) if the global subscriber has
 /// already been set. All other behaviour is identical to [`init_json`].
 pub fn try_init_json() -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
 
     tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_ansi(false)
         .json()
         .with_target(false)
         .flatten_event(false)
@@ -239,18 +383,55 @@ pub fn init_json() {
 /// used (LOG-2).
 ///
 /// Creates the directory when missing (matching what
-/// `tracing_appender::rolling` would do) and then opens and removes a probe
-/// file, so a directory that exists but is not writable — a read-only mount,
+/// `tracing_appender::rolling` would do) and then creates and removes a
+/// uniquely named probe file, so a directory that exists but is not writable — a read-only mount,
 /// a permissions mistake — is reported to the caller instead of being
 /// discovered as silently missing log lines.
-fn ensure_log_dir_writable(dir: &str) -> Result<(), LoggingError> {
+fn ensure_log_dir_writable(dir: &std::path::Path) -> Result<(), LoggingError> {
+    if dir.as_os_str().is_empty() {
+        // An empty path resolves to the process CWD for both
+        // `create_dir_all` and the rolling appender: logs would land
+        // wherever the process happened to start. Refuse it as unusable
+        // so `try_init_with_file_or_stdout` falls back to stdout.
+        return Err(LoggingError::LogDirUnusable(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "log directory path is empty",
+        )));
+    }
     std::fs::create_dir_all(dir)?;
-    let probe = std::path::Path::new(dir).join(".kasirmu-logging-write-probe");
-    std::fs::write(&probe, b"")?;
-    // Best-effort removal; a failure here does not mean the directory is
-    // unusable, only that we left a zero-byte probe behind.
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    // Unique create-new probe: a fixed name truncated and deleted
+    // whatever already sat there (file or symlink target), and
+    // concurrent inits raced on it. `create_new` fails rather than
+    // touching an existing file; on the vanishingly unlikely name
+    // collision, retry with the next counter value.
+    static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..16 {
+        let seq = PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = dir.join(format!(
+            ".kasirmu-logging-write-probe-{}-{seq}",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                // Best-effort removal of the probe WE created; a failure
+                // here does not mean the directory is unusable, only
+                // that we left a zero-byte probe behind.
+                let _ = std::fs::remove_file(&probe);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(LoggingError::LogDirUnusable(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique write-probe file in the log directory",
+    )))
 }
 
 /// Build the retainer a file initialiser installs, or `None` when
@@ -293,7 +474,7 @@ fn retention_retainer_for_test(
 fn install_retention(
     non_blocking: &tracing_appender::non_blocking::NonBlocking,
     retainer: Option<&std::sync::Arc<Retainer>>,
-    log_dir: &str,
+    log_dir: &std::path::Path,
 ) {
     let Some(retainer) = retainer else {
         return;
@@ -317,17 +498,53 @@ fn install_retention(
 /// the report through `tracing` would feed the very writer it is reporting about
 /// -- a re-entrant loop through the log pipeline. Nothing in this crate or in
 /// `retention.rs` emits through the subscriber, by design.
-fn report_sweep_failures(log_dir: &str, report: &SweepReport) {
+fn report_sweep_failures(log_dir: &std::path::Path, report: &SweepReport) {
     for (path, reason) in &report.failed {
         eprintln!(
-            "[kasirmu-logging] could not remove log file {} ({reason}); log dir {log_dir}",
-            path.display()
+            "[kasirmu-logging] retention sweep failed for {} ({reason}); log dir {}",
+            path.display(),
+            log_dir.display()
         );
     }
 }
 
-/// Initialise human-readable log output to both stdout and a rolling
-/// file writer.
+/// The text subscriber the file initialiser installs, split out so a
+/// test can drive it into a buffer instead of the global subscriber.
+fn text_file_subscriber<W>(filter: EnvFilter, writer: W) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        // A file is not a terminal: ANSI colour codes in every line
+        // make the log an operator opens after an incident unreadable.
+        .with_ansi(false)
+        .with_target(false)
+        .with_writer(writer)
+        .finish()
+}
+
+/// The JSON subscriber the file initialiser installs; see
+/// [`text_file_subscriber`].
+fn json_file_subscriber<W>(filter: EnvFilter, writer: W) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .json()
+        .with_target(false)
+        .flatten_event(false)
+        .with_current_span(false)
+        .with_span_list(false)
+        .with_writer(writer)
+        .finish()
+}
+
+/// Initialise human-readable log output to a rolling file writer
+/// (file only -- stdout is [`try_init`], and
+/// [`try_init_with_file_or_stdout`] picks between the two).
 ///
 /// The file appender rotates hourly (default) and uses the given
 /// directory and file prefix for the log files. Logs older than
@@ -351,26 +568,56 @@ pub fn init_with_file(log_dir: &str, file_prefix: &str, retention_days: u32) {
 /// Non-panicking variant of [`init_with_file`].
 ///
 /// Returns `Err` (instead of panicking) if the global subscriber has
-/// already been set. All other behaviour is identical to
-/// [`init_with_file`]. The retention-cleanup thread is spawned as
-/// best-effort (detached) — if the process exits before cleanup
-/// completes, old log files persist until the next run.
+/// already been set; a failed init has no side effects (no retention
+/// sweep, no heartbeat thread). All other behaviour is identical to
+/// [`init_with_file`].
 pub fn try_init_with_file(
     log_dir: &str,
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
+    try_init_file_path(
+        std::path::Path::new(log_dir),
+        file_prefix,
+        retention_days,
+        false,
+    )
+}
+
+/// Shared file-initialiser body, taking the directory as a [`Path`]
+/// so a non-UTF8 directory reaches the appender verbatim instead of
+/// being lossy-mangled into a different directory. `json` selects the
+/// subscriber format; everything else -- prefix validation, the
+/// writable-dir pre-flight, retention ordering -- is identical, which
+/// is why it lives once.
+///
+/// [`Path`]: std::path::Path
+fn try_init_file_path(
+    log_dir: &std::path::Path,
+    file_prefix: &str,
+    retention_days: u32,
+    json: bool,
+) -> Result<(), LoggingError> {
+    if retention_days > MAX_RETENTION_DAYS {
+        return Err(LoggingError::InvalidRetentionDays(retention_days));
+    }
+    // The prefix names files inside `log_dir` and keys the retention
+    // sweep; refuse one that could match or write outside it before
+    // anything is created.
+    retention::validate_file_prefix(file_prefix).map_err(LoggingError::InvalidFilePrefix)?;
+
+    let (filter, filter_warning) = filter_for_os(std::env::var_os("RUST_LOG"));
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
     }
 
     // LOG-2: prove the directory is writable BEFORE the subscriber is set.
-    // `try_init` below returns Err only when the global subscriber was already
-    // set, so an unwritable path used to yield a non-blocking writer whose
-    // writes are silently dropped and an `Ok(())` to the caller — the process
-    // believed file logging was on. This pre-flight is the only place the
-    // failure is observable, so it is also the only thing that constructs
+    // `set_global_default` below returns Err only when the global
+    // subscriber was already set, so an unwritable path used to yield a
+    // non-blocking writer whose writes are silently dropped and an
+    // `Ok(())` to the caller -- the process believed file logging was
+    // on. This pre-flight is the only place the failure is observable,
+    // so it is also the only thing that constructs
     // `LoggingError::LogDirUnusable`.
     ensure_log_dir_writable(log_dir)?;
 
@@ -381,7 +628,7 @@ pub fn try_init_with_file(
     // did before O-M60.
     let file_appender = tracing_appender::rolling::hourly(log_dir, file_prefix);
     let retainer = retention_retainer_for_test(
-        std::path::Path::new(log_dir),
+        log_dir,
         file_prefix,
         retention_days,
         Box::new(std::time::SystemTime::now),
@@ -390,31 +637,39 @@ pub fn try_init_with_file(
     // L-1 fix: the guard is retained process-wide (see FILE_LOG_GUARDS);
     // dropping it locally shut the file writer down immediately.
     let (non_blocking, guard) = match &retainer {
-        Some(retainer) => tracing_appender::non_blocking(retention::RetainerWriter::new(
+        Some(retainer) => build_file_writer(retention::RetainerWriter::new(
             file_appender,
             std::sync::Arc::clone(retainer),
         )),
-        None => tracing_appender::non_blocking(file_appender),
+        None => build_file_writer(file_appender),
     };
+    let error_counter = non_blocking.error_counter();
 
-    // Retention starts BEFORE the subscriber takes the writer, so the
-    // init-time sweep happens even if `try_init` then fails on a duplicate
-    // subscriber -- which is exactly the short-lived-process case that must
-    // still prune.
-    install_retention(&non_blocking, retainer.as_ref(), log_dir);
-
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(non_blocking)
-        .try_init()
-        .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
-    retain_file_log_guard(guard);
+    // Retention starts only AFTER the subscriber is installed: a failed
+    // (duplicate) init must have no side effects -- no sweep deleting
+    // files for a writer that never went live, and no heartbeat thread
+    // leaked writing into a dead channel. On failure the retainer is
+    // stopped and the guard drops, shutting the unused writer down.
+    let heartbeat_writer = non_blocking.clone();
+    let installed = if json {
+        tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
+    } else {
+        tracing::subscriber::set_global_default(text_file_subscriber(filter, non_blocking))
+    };
+    if let Err(e) = installed {
+        if let Some(retainer) = &retainer {
+            retainer.stop();
+        }
+        drop(guard);
+        return Err(LoggingError::InitFailed(format!("{e}")));
+    }
+    install_retention(&heartbeat_writer, retainer.as_ref(), log_dir);
+    retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())
 }
 
-/// Initialise JSON log output to both stdout and a rolling file writer.
+/// Initialise JSON log output to a rolling file writer (file only).
 ///
 /// Same as [`init_with_file`] but uses JSON formatting.
 ///
@@ -430,63 +685,20 @@ pub fn init_json_with_file(log_dir: &str, file_prefix: &str, retention_days: u32
 /// Non-panicking variant of [`init_json_with_file`].
 ///
 /// Returns `Err` (instead of panicking) if the global subscriber has
-/// already been set. All other behaviour is identical to
-/// [`init_json_with_file`]. The retention-cleanup thread is spawned as
-/// best-effort (detached) — if the process exits before cleanup
-/// completes, old log files persist until the next run.
+/// already been set; a failed init has no side effects (no retention
+/// sweep, no heartbeat thread). All other behaviour is identical to
+/// [`init_json_with_file`].
 pub fn try_init_json_with_file(
     log_dir: &str,
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
-    if let Some(warning) = filter_warning {
-        eprintln!("{warning}");
-    }
-
-    // LOG-2 (O-M59): prove the directory is writable BEFORE the subscriber is set.
-    ensure_log_dir_writable(log_dir)?;
-
-    // Writer chain: NonBlocking -> (optional RetainerWriter) -> rolling appender.
-    // The retainer sits on the worker thread, the only thread that already owns
-    // the file, and it is the single owner of the appender. When retention is
-    // off (`retention_days == 0`) the appender goes in untouched, exactly as it
-    // did before O-M60.
-    let file_appender = tracing_appender::rolling::hourly(log_dir, file_prefix);
-    let retainer = retention_retainer_for_test(
+    try_init_file_path(
         std::path::Path::new(log_dir),
         file_prefix,
         retention_days,
-        Box::new(std::time::SystemTime::now),
-        std::time::Instant::now(),
-    );
-    // L-1 fix: the guard is retained process-wide (see FILE_LOG_GUARDS);
-    // dropping it locally shut the file writer down immediately.
-    let (non_blocking, guard) = match &retainer {
-        Some(retainer) => tracing_appender::non_blocking(retention::RetainerWriter::new(
-            file_appender,
-            std::sync::Arc::clone(retainer),
-        )),
-        None => tracing_appender::non_blocking(file_appender),
-    };
-
-    // Retention starts BEFORE the subscriber takes the writer; see the text
-    // initialiser for why.
-    install_retention(&non_blocking, retainer.as_ref(), log_dir);
-
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .json()
-        .with_target(false)
-        .flatten_event(false)
-        .with_current_span(false)
-        .with_span_list(false)
-        .with_writer(non_blocking)
-        .try_init()
-        .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
-    retain_file_log_guard(guard);
-
-    Ok(())
+        true,
+    )
 }
 
 #[cfg(test)]

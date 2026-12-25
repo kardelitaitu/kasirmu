@@ -1,3 +1,10 @@
+---
+num: 22
+area: topology
+title: ADR #22: Visual Node-Based Store & Workspace Topology Builder
+status: Implemented (2026-07-22) — Amended (2026-07-23)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-20-node-based-store-topology-builder-audit-stamps.md -->
 
 # ADR #22: Visual Node-Based Store & Workspace Topology Builder

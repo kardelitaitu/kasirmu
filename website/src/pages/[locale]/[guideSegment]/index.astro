@@ -9,8 +9,10 @@
  */
 import { getCollection } from 'astro:content';
 import Base from '../../../layouts/Base.astro';
+import ServiceWorkerRegister from '../../../components/ServiceWorkerRegister.astro';
 import { locales, t } from '../../../i18n';
 import { guideSegment as segmentFor } from '../../../lib/guides';
+import { breadcrumbListSchema } from '../../../lib/seo';
 
 export async function getStaticPaths() {
   const guides = await getCollection('guides');
@@ -49,14 +51,29 @@ const alternatePaths = Object.fromEntries(locales.map((code) => [code, `${segmen
   locale={locale}
   alternatePaths={alternatePaths}
 >
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(breadcrumbListSchema([
+    { name: t(locale, 'nav.home'), item: new URL(`/${locale}/`, Astro.site).toString() },
+    { name: t(locale, 'guides.hubHeading') },
+  ]))} />
   <div class="mx-auto max-w-3xl px-4 py-16">
+    <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-6 text-sm">
+      <ol class="flex flex-wrap items-center gap-x-1">
+        <li>
+          <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+            {t(locale, 'nav.home')}
+          </a>
+        </li>
+        <li aria-hidden="true" class="text-muted">/</li>
+        <li aria-current="page" class="font-medium text-ink">{t(locale, 'guides.hubHeading')}</li>
+      </ol>
+    </nav>
     <h1 class="text-3xl font-bold tracking-tight sm:text-4xl">{t(locale, 'guides.hubHeading')}</h1>
     <p class="mt-4 text-muted">{t(locale, 'guides.hubIntro')}</p>
     <ul class="mt-10 flex flex-col gap-6">
       {
         entries.map((entry) => (
-          <li class="rounded-lg border border-ink/10 p-5">
-            <a href={`/${locale}/${segmentFor(locale)}/${entry.slug}/`} class="text-lg font-semibold hover:text-primary">
+          <li class="relative rounded-lg border border-ink/10 p-5 transition-colors hover:border-primary/40">
+            <a href={`/${locale}/${segmentFor(locale)}/${entry.slug}/`} class="text-lg font-semibold after:absolute after:inset-0 hover:text-primary">
               {entry.title}
             </a>
             <p class="mt-2 text-sm text-muted">{entry.description}</p>
@@ -64,5 +81,5 @@ const alternatePaths = Object.fromEntries(locales.map((code) => [code, `${segmen
         ))
       }
     </ul>
-  </div>
+  </div>  <ServiceWorkerRegister locale={locale} />
 </Base>

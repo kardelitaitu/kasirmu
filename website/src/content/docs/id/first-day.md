@@ -1,6 +1,6 @@
 ---
 title: Hari Pertama Beroperasi
-description: Daftar periksa go-live — perangkat terverifikasi, shift dibuka, staf menerima konter.
+description: "Daftar periksa hari pertama beroperasi dengan kasir.mu: verifikasi perangkat dan pembayaran, buka shift, serahkan konter, dan uji offline."
 category: gettingStarted
 order: 8
 updated: "2026-09-30"
@@ -83,6 +83,8 @@ koneksi kembali. Sekali dengan Anda di depan layar itu berlipat ganda
 nilainya dibanding esei-dokumentasi — [Mode Offline](../offline-mode/)
 menjelaskan apa yang ditampilkan antrean.
 
-Lanjut membaca · **Sebelumnya:** [Ruang Kerja](../workspaces/)
+Lanjut membaca · **Sebelumnya:** [Ruang Kerja](../workspaces/) · **Berikutnya:** [Shift & Rekonsiliasi](../shifts/) — ritme buka/tutup harian.
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

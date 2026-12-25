@@ -31,9 +31,18 @@
 >    `cargo tauri build` and will not emit it unsigned. That is deliberate, and
 >    the static gate (`scripts/verify-release-workflow.py`) exists partly to
 >    stop anyone making it optional again. `release-publish` never sees the key.
-> 2. **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
->    configured.** The build emits a `::warning::` and a no-op signCommand; it
->    does not fail. Check the release page for a publisher, not just for assets.
+> 2. **A `v*` tag refuses to build unsigned (G7.2 pilot signing gate).**
+>    `release-validate` fails the tag before any build unless Windows has
+>    one complete signing route (`UPDATER_CERT` or the full SignPath
+>    token + variables), macOS has the Developer ID pair, and one complete
+>    notarization route is configured. If SignPath is the only Windows
+>    route and it fails, the Windows leg fails rather than uploading
+>    unsigned installers.
+> 3. **A `v*` tag also refuses an unsigned Android APK.** `android.yml`
+>    fails before building unless `ANDROID_KEYSTORE_BASE64`,
+>    `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and verifies the
+>    built APK with `apksigner` (a debug certificate fails too). Only a
+>    `workflow_dispatch` compile check may build unsigned.
 >
 > The build/sign/publish path itself **cannot be verified without a real tag
 > push**, so treat the first release after any change to this file as a dry run.
@@ -47,7 +56,7 @@
 
 - [ ] All CI jobs pass — `dev-ci.yml` jobs are `changes` (path router),
       `website`, `rust-fmt` (cargo fmt --check, in a job of its own so a
-      formatting nit reports in ~20s), `cargo-check` (runs cargo check with
+      formatting nit reports in ~20s), `cli-build` (release CLI build + black-box suite, ubuntu/macos/windows matrix), `cli-build-gate` (matrix aggregator), `cli-build-gate` (aggregator grading the matrix under the required "CLI Build" context), `ops-validate` (compose/installer validation), `dependency-audit` (advisory dependency auditing), `cargo-check` (runs cargo check with
       all targets and all features), `cargo-clippy` (runs cargo clippy across
       the workspace with all targets and denies warnings; added 2026-09-25 by
       C25 — the old text here said clippy was local-only and not a CI step,
@@ -185,3 +194,5 @@
 - [ ] Release announced to team/channel
 
 > last audited 18-12-26 by docs-auditor
+
+> The static verifier (`scripts/verify/verify-release-workflow.py`, incl. `--self-test` mutations) pins the G7.2 signing gate: softening it to a warning, dropping a route check, moving it out of `release-validate`, or dropping the Android `apksigner`/debug-cert refusal all fail verification.

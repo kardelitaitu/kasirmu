@@ -197,3 +197,12 @@ describe('getSessionEmail', () => {
     expect(sessionStorage.getItem('oz_email')).toBe('new@test.com');
   });
 });
+
+describe('isPaddleConfigured', () => {
+  it('is false when no client token is configured at build time', () => {
+    // Paddle is parked (design phase): no PUBLIC_PADDLE_CLIENT_TOKEN in
+    // the test env, so checkout must report unconfigured and pricing
+    // shows the upfront-unavailable state instead of opening an overlay.
+    expect(paddle.isPaddleConfigured()).toBe(false);
+  });
+});

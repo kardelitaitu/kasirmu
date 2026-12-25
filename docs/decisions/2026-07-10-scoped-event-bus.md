@@ -1,3 +1,10 @@
+---
+num: 8
+area: module-system
+title: ADR #8: Scoped Real-Time Event Bus
+status: Implemented (2026-07-10)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-scoped-event-bus-audit-stamps.md -->
 
 # ADR #8: Scoped Real-Time Event Bus
@@ -94,8 +101,8 @@ All items completed 2026-07-10.
 > site still hold in substance, but one is now **false as a present-tense statement**, and the
 > files have moved. **(a) The tablet does NOT emit `store_id: None`.** Every live emission of
 > `SaleCompleted` today sets `Some(session.store_id.clone())` — the tablet at
-> `apps/mobile-tauri/src/commands/pos.rs:911` and
-> `apps/mobile-tauri/src/commands/pos/checkout.rs:731`, the desktop through the bridge at
+> `apps/mobile-tauri/src/commands/pos.rs:894` and
+> `apps/mobile-tauri/src/commands/pos/checkout.rs:706`, the desktop through the bridge at
 > `crates/kasirmu-bridge/src/pos/checkout.rs:537`. `store_id: None` appears only in test
 > constructions (plus the two live-test pins under `apps/desktop-tauri/src/commands/`), so the
 > "tablet uses None" line recorded a 2026-07-10 state that was later normalised to the scoped

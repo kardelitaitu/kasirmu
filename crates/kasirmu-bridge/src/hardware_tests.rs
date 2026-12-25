@@ -98,6 +98,24 @@ fn print_sales_receipt_args_deserialise_camel_case() {
 }
 
 #[test]
+fn print_sales_receipt_args_accept_legacy_statutory_rounding_key() {
+    // Phase 0 7B: print args no longer declare a statutory rounding mode
+    // (no total was ever rounded by one), but a legacy client still
+    // sending `statutoryRounding` must deserialize and keep its total.
+    let json = r#"{
+        "date": "01 Jan 2026",
+        "receiptNumber": "REC-001",
+        "items": [],
+        "subtotal": { "minorUnits": 351, "currency": "USD" },
+        "total": { "minorUnits": 351, "currency": "USD" },
+        "payments": [],
+        "statutoryRounding": "truncate"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.total.minor_units, 351);
+}
+
+#[test]
 fn line_item_dto_deserialise_with_note() {
     let json = r#"{
         "name": "Nasi Goreng Spesial",
@@ -510,7 +528,7 @@ fn an_explicit_grouping_setting_is_honoured() {
 }
 
 /// The trap this deliberately avoids: the setting's OWN default is `"comma"`
-/// (`platform/core/src/settings/typed.rs:704`), which is English. Trusting it
+/// (`platform/core/src/settings/typed.rs:743`), which is English. Trusting it
 /// for an unset key would print `Rp15,000` beside a preview reading
 /// `Rp 15.000` — trading one divergence for another.
 #[test]
@@ -691,6 +709,41 @@ fn print_sales_receipt_args_carry_an_outstanding_balance_due() {
     }"#;
     let args: PrintSalesReceiptArgs = serde_json::from_str(plain).unwrap();
     assert!(args.balance_due.is_none());
+}
+
+/// ADR-74 D2: the reprint stamp and unavailable-tenders line must survive
+/// the wire, or the copy prints unstamped with no explanation. Omitted
+/// fields stay `None`, so original checkout receipts keep their old paper.
+#[test]
+fn print_sales_receipt_args_carry_the_reprint_stamp_and_note() {
+    let json = r#"{
+        "date": "2026-12-25",
+        "receiptNumber": "R-103",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": [],
+        "reprintStamp": "CETAK ULANG",
+        "tendersUnavailableNote": "Rincian pembayaran tidak tersedia pada salinan ini"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.reprint_stamp.as_deref(), Some("CETAK ULANG"));
+    assert_eq!(
+        args.tenders_unavailable_note.as_deref(),
+        Some("Rincian pembayaran tidak tersedia pada salinan ini")
+    );
+
+    let plain = r#"{
+        "date": "2026-12-25",
+        "receiptNumber": "R-103",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": []
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(plain).unwrap();
+    assert!(args.reprint_stamp.is_none());
+    assert!(args.tenders_unavailable_note.is_none());
 }
 
 /// EDC-SETTLEMENT-CURRENCY-01: the settlement slip formatted its total with the

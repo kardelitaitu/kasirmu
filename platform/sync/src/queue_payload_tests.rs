@@ -469,3 +469,563 @@ fn empty_identity_sweep_refuses_instead_of_silent_success() {
         );
     }
 }
+
+/// Mistyped fields must refuse, never coerce: a string/float/bool/null where
+/// the producer sends an integer or string is payload drift. Coercing it to
+/// a plausible default (0, "Unknown", "USD") creates real rows from garbage
+/// and receipts the loss as success. Both dispatchers, every arm shape.
+#[test]
+fn mistyped_pull_fields_refuse_instead_of_coercing() {
+    let cases: Vec<(&str, &str)> = vec![
+        // product.created: manual Value parsing in both arms
+        (
+            "product.created",
+            r#"{"sku":"T1","name":"Cola","price_minor":"100","currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T2","name":"Cola","price_minor":10.5,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T3","name":42,"price_minor":100,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T4","name":"Cola","price_minor":100,"currency":123,"initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T5","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":"5"}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T6","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":1.5}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T7","name":null,"price_minor":100,"currency":"IDR","initial_stock":0}"#,
+        ),
+        (
+            "product.created",
+            r#"{"sku":"T8","name":"Cola","price_minor":true,"currency":"IDR","initial_stock":0}"#,
+        ),
+        // typed arms: serde must reject, not default
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":[{"sku":"COLA","qty":"2"}]}"#,
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":[{"sku":"COLA","qty":1.5}]}"#,
+        ),
+        (
+            "complete_sale",
+            r#"{"sale_id":"s1","line_items":{"sku":"COLA","qty":1}}"#,
+        ),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":"5"}"#),
+        ("stock.adjusted", r#"{"sku":"COLA","delta":2.5}"#),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":42,"terminal_id":"t1"}"#,
+        ),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":"x","terminal_id":null}"#,
+        ),
+        ("finalize_sale", r#"{"sale_id":42}"#),
+        ("void_sale", r#"{"sale_id":null}"#),
+    ];
+    for (i, (action, payload)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item(action, payload, &format!("mt{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            assert!(
+                result.is_err(),
+                "{action} mistyped payload must refuse (legacy={legacy}): {payload} -> {result:?}"
+            );
+            assert_eq!(
+                count(&conn, "products"),
+                0,
+                "no product from mistyped payload {payload}"
+            );
+        }
+    }
+}
+
+/// `created_at` is minted by the originator (RFC3339 millis-Z from
+/// `Utc::now().to_rfc3339_opts(Millis, true)`, SQLite
+/// `strftime('%Y-%m-%dT%H:%M:%fZ')` defaults, JS `toISOString()`), carried
+/// verbatim in the payload, and inserted verbatim here. Garbage no
+/// legitimate producer emits must refuse permanently instead of landing
+/// as an unorderable ledger/payment/refund row; every producer format
+/// must keep applying. Conservative on purpose: RFC3339 with any offset
+/// or fractional precision, plus the legacy SQLite space-separated
+/// naive form, are accepted.
+#[test]
+fn garbage_created_at_refuses_and_producer_formats_apply() {
+    let movement = |created_at: &str| {
+        format!(
+            r#"{{"id":"mov-1","item_id":"item-1","delta":5,"store_id":"store-1","created_at":"{created_at}"}}"#
+        )
+    };
+    let refund = |created_at: &str| {
+        format!(
+            r#"{{"id":"refund-1","sale_id":"sale-absent","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"{created_at}","lines":[]}}"#
+        )
+    };
+    let payment = |created_at: &str| {
+        format!(
+            r#"{{"id":"pay-1","sale_id":"sale-absent","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"{created_at}"}}"#
+        )
+    };
+    for garbage in [
+        "",
+        "not-a-timestamp",
+        "2026-13-45T99:99:99Z",
+        "2026-01-01",
+        "01/02/2026 10:00",
+        "1700000000",
+    ] {
+        for (action, payload) in [
+            ("stock.movement", movement(garbage)),
+            ("refund_sale", refund(garbage)),
+            ("payment.recorded", payment(garbage)),
+        ] {
+            for legacy in [false, true] {
+                let conn = kasirmu_core::migrations::fresh_db();
+                let store = Store::new(&conn);
+                let queue = SyncQueue::new();
+                let it = item(action, &payload, "ts-garbage");
+                let result = if legacy {
+                    #[allow(deprecated)]
+                    queue.apply_remote(&store, &it).map(|_| ())
+                } else {
+                    queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+                };
+                match result {
+                    Err(CoreError::Validation { field, .. }) => {
+                        assert_eq!(field, "created_at", "{action} garbage {garbage:?}")
+                    }
+                    other => panic!(
+                        "{action} garbage created_at {garbage:?} (legacy={legacy}): \
+                         expected Validation, got {other:?}"
+                    ),
+                }
+                assert_eq!(
+                    count(&conn, "sync_applied_items"),
+                    0,
+                    "no receipt for a refusal"
+                );
+            }
+        }
+    }
+    // Producer formats: RFC3339 Z with/without millis, numeric offset,
+    // microsecond precision, legacy SQLite naive space form.
+    for legit in [
+        "2026-01-02T00:00:00Z",
+        "2026-01-02T00:00:00.000Z",
+        "2026-01-02T07:00:00+07:00",
+        "2026-01-02T00:00:00.123456Z",
+        "2026-01-02 00:00:00",
+        "2026-01-02 00:00:00.123",
+    ] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        queue
+            .apply_remote_atomic_full(
+                &store,
+                &item("stock.movement", &movement(legit), "ts-legit"),
+            )
+            .unwrap_or_else(|e| panic!("producer format {legit:?} must apply: {e:?}"));
+        assert_eq!(count(&conn, "stock_movements"), 1, "{legit}");
+    }
+}
+
+#[test]
+fn replay_sweep_same_delivery_and_reminted_effect_never_double_apply() {
+    // Replay/idempotency audit: redelivery (same item id, cursor replay,
+    // duplicate page) must not double-apply stock, money, receipts, or
+    // settings events on ANY arm; and where the effect carries an
+    // originator identity, a re-minted delivery of the same effect must
+    // also be a no-op (the C3 effect receipt). stock.adjusted and
+    // settings carry no effect identity by design, so their pin is
+    // delivery-level only — two distinct deliveries ARE two effects.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-cola', 'COLA', 'Cola', 100, 'USD',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-cola', 50, '2026-01-01T00:00:00Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id,
+                            created_at, updated_at, subtotal_minor, tax_total_minor, version)
+         VALUES ('sale-1', 1000, 'USD', 1, 'completed', 'CARD', 1000, 0, NULL, 'user-1',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0, 1);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let qty = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'prod-cola'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    // (action, payload, reminted_is_noop)
+    let cases: Vec<(&str, String, bool)> = vec![
+        (
+            "stock.adjusted",
+            r#"{"sku":"COLA","delta":5}"#.to_string(),
+            false,
+        ),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":"Replay Store","terminal_id":"t1"}"#.to_string(),
+            false,
+        ),
+        (
+            "payment.recorded",
+            r#"{"id":"pay-1","sale_id":"sale-1","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":null}"#.to_string(),
+            true,
+        ),
+        (
+            "refund_sale",
+            r#"{"id":"refund-1","sale_id":"sale-absent","total_minor":100,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","lines":[{"id":"rl-1","sale_line_id":"sl-1","sku":"COLA","qty":2,"unit_minor":50,"line_minor":100,"currency":"USD","created_at":"2026-01-02T00:00:00Z"}]}"#.to_string(),
+            true,
+        ),
+        ("product.created", product_payload("FANTA"), true),
+        (
+            "stock.movement",
+            r#"{"id":"mov-1","item_id":"prod-cola","delta":3,"store_id":"store-1","created_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+            true,
+        ),
+        (
+            "finalize_sale",
+            r#"{"sale_id":"sale-1"}"#.to_string(),
+            true,
+        ),
+        (
+            "product.deleted",
+            r#"{"sku":"FANTA"}"#.to_string(),
+            true,
+        ),
+        (
+            "void_sale",
+            r#"{"sale_id":"sale-absent"}"#.to_string(),
+            true,
+        ),
+    ];
+
+    for (i, (action, payload, reminted_noop)) in cases.iter().enumerate() {
+        let first = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("replay-{i}")))
+            .unwrap_or_else(|e| panic!("{action} first apply failed: {e:?}"));
+        assert!(first.applied, "{action} first delivery must apply");
+        let qty_after_first = qty(&conn);
+        let receipts_after_first = count(&conn, "sync_applied_items");
+        let payments_after_first = count(&conn, "payments");
+
+        // Same delivery again: receipted skip, nothing moves, and a
+        // settings replay must not re-emit its change event.
+        let replay = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("replay-{i}")))
+            .unwrap_or_else(|e| panic!("{action} replay failed: {e:?}"));
+        assert!(!replay.applied, "{action} same-delivery replay re-applied");
+        assert!(
+            replay.settings_change.is_none(),
+            "{action} replay re-emitted a settings event"
+        );
+        assert_eq!(qty(&conn), qty_after_first, "{action} replay moved stock");
+        assert_eq!(
+            count(&conn, "payments"),
+            payments_after_first,
+            "{action} replay moved money"
+        );
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            receipts_after_first,
+            "{action} replay wrote a second receipt"
+        );
+
+        // Re-minted delivery (new item id, same effect).
+        let reminted = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("remint-{i}")))
+            .unwrap_or_else(|e| panic!("{action} reminted apply failed: {e:?}"));
+        if *reminted_noop {
+            assert!(
+                !reminted.applied,
+                "{action} re-minted delivery of the same effect re-applied"
+            );
+            assert_eq!(
+                qty(&conn),
+                qty_after_first,
+                "{action} re-minted delivery moved stock"
+            );
+            assert_eq!(
+                count(&conn, "payments"),
+                payments_after_first,
+                "{action} re-minted delivery moved money"
+            );
+        } else {
+            // No effect identity by design: a distinct delivery is a
+            // distinct effect (documented in remote_effect_key).
+            assert!(
+                reminted.applied,
+                "{action} distinct delivery must remain a distinct effect"
+            );
+        }
+    }
+}
+
+/// Clock-skew ingest policy (owner-approved 2026-12-25): legitimate
+/// producers mint `now()` (core RFC3339 millis, SQLite `strftime`,
+/// JS `toISOString()`), so a `created_at` more than 24h in the
+/// future is a broken or hostile clock, not data. Inserted verbatim
+/// it wins every `(created_at, id)` ordering / LWW comparison
+/// forever. It must refuse permanently (Validation naming
+/// `created_at`, dead-lettered on first failure, operator-requeueable
+/// after the clock or the bound is fixed) instead of applying.
+/// Within tolerance (+23h) and arbitrarily far in the past (-10y)
+/// must keep applying: past skew loses LWW on its own and is
+/// harmless.
+#[test]
+fn far_future_created_at_quarantines_and_tolerated_skew_applies() {
+    let stamp = |hours: i64| {
+        (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    };
+    let movement = |created_at: &str| {
+        format!(
+            r#"{{"id":"mov-skew","item_id":"item-1","delta":5,"store_id":"store-1","created_at":"{created_at}"}}"#
+        )
+    };
+    let refund = |created_at: &str| {
+        format!(
+            r#"{{"id":"refund-skew","sale_id":"sale-absent","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"{created_at}","lines":[]}}"#
+        )
+    };
+    let payment = |created_at: &str| {
+        format!(
+            r#"{{"id":"pay-skew","sale_id":"sale-absent","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"{created_at}"}}"#
+        )
+    };
+    // Beyond the bound: +25h and year 9999, every arm, both
+    // dispatchers. The atomic path must dead-letter visibly.
+    for future in [stamp(25), "9999-12-31T23:59:59.999Z".to_string()] {
+        for (action, payload) in [
+            ("stock.movement", movement(&future)),
+            ("refund_sale", refund(&future)),
+            ("payment.recorded", payment(&future)),
+        ] {
+            for legacy in [false, true] {
+                let conn = kasirmu_core::migrations::fresh_db();
+                let store = Store::new(&conn);
+                let queue = SyncQueue::new();
+                let it = item(action, &payload, "ts-skew");
+                let result = if legacy {
+                    #[allow(deprecated)]
+                    queue.apply_remote(&store, &it).map(|_| ())
+                } else {
+                    queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+                };
+                match result {
+                    Err(CoreError::Validation { field, message }) => {
+                        assert_eq!(field, "created_at", "{action} future {future}");
+                        assert!(
+                            message.contains("future"),
+                            "{action} refusal must name the skew: {message}"
+                        );
+                    }
+                    other => panic!(
+                        "{action} far-future created_at {future} (legacy={legacy}): \
+                         expected Validation, got {other:?}"
+                    ),
+                }
+                assert_eq!(
+                    count(&conn, "sync_applied_items"),
+                    0,
+                    "no receipt for a quarantined item"
+                );
+                assert_eq!(count(&conn, "stock_movements"), 0, "no ledger row");
+                if !legacy {
+                    assert!(
+                        store.is_remote_failure_dead_lettered("ts-skew").unwrap(),
+                        "{action} far-future item must dead-letter on first failure"
+                    );
+                }
+            }
+        }
+    }
+    // A far-future refund LINE refuses even with a legitimate header,
+    // before any stock credit moves.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let payload = format!(
+        r#"{{"id":"refund-line-skew","sale_id":"sale-absent","total_minor":100,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"{}","lines":[{{"id":"rl-skew","sale_line_id":"sl-1","sku":"COLA","qty":2,"unit_minor":50,"line_minor":100,"currency":"USD","created_at":"9999-12-31T23:59:59.999Z"}}]}}"#,
+        stamp(0)
+    );
+    match queue.apply_remote_atomic_full(&store, &item("refund_sale", &payload, "ts-line")) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "created_at"),
+        other => panic!("far-future refund line: expected Validation, got {other:?}"),
+    }
+    // Within tolerance and far past: applies on every arm.
+    for tolerated in [stamp(23), stamp(-24 * 365 * 10)] {
+        for (action, payload) in [
+            ("stock.movement", movement(&tolerated)),
+            ("refund_sale", refund(&tolerated)),
+            ("payment.recorded", payment(&tolerated)),
+        ] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            queue
+                .apply_remote_atomic_full(&store, &item(action, &payload, "ts-ok"))
+                .unwrap_or_else(|e| {
+                    panic!("{action} tolerated created_at {tolerated} must apply: {e:?}")
+                });
+            assert_eq!(
+                count(&conn, "sync_applied_items"),
+                1,
+                "{action} tolerated skew is receipted as applied"
+            );
+        }
+    }
+}
+
+/// The settings origin stamp (G3.3) is an LWW comparison: a
+/// far-future stamp would win against every legitimate later write
+/// forever. It quarantines instead, the stored value stands, and a
+/// legitimate write afterwards still lands (the refusal poisons
+/// nothing).
+#[test]
+fn far_future_settings_stamp_quarantines_and_legit_write_still_wins() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let settings_item = |id: &str, value: &str, created_at: String| {
+        let mut it = item(
+            "settings.update",
+            &format!(r#"{{"key":"store.name","value":"{value}","terminal_id":"term-remote"}}"#),
+            id,
+        );
+        it.created_at = created_at;
+        it
+    };
+    let now = chrono::Utc::now();
+    let fmt = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+
+    queue
+        .apply_remote_atomic_full(&store, &settings_item("set-legit", "Legit Store", fmt(now)))
+        .unwrap();
+
+    for legacy in [false, true] {
+        let skewed = settings_item(
+            "set-skewed",
+            "Year 9999 Store",
+            "9999-12-31T23:59:59.999Z".to_string(),
+        );
+        let result = if legacy {
+            #[allow(deprecated)]
+            queue.apply_remote(&store, &skewed).map(|_| ())
+        } else {
+            queue.apply_remote_atomic_full(&store, &skewed).map(|_| ())
+        };
+        match result {
+            Err(CoreError::Validation { field, .. }) => assert_eq!(field, "created_at"),
+            other => panic!(
+                "far-future settings stamp (legacy={legacy}): \
+                 expected Validation, got {other:?}"
+            ),
+        }
+        assert_eq!(
+            kasirmu_core::settings::Settings::get(&conn, "store.name")
+                .unwrap()
+                .as_deref(),
+            Some("Legit Store"),
+            "the far-future write must not win LWW"
+        );
+    }
+    assert!(
+        store.is_remote_failure_dead_lettered("set-skewed").unwrap(),
+        "far-future settings item must dead-letter visibly"
+    );
+
+    // Recoverable: a legitimate later write still lands.
+    queue
+        .apply_remote_atomic_full(
+            &store,
+            &settings_item(
+                "set-after",
+                "Recovered Store",
+                fmt(now + chrono::Duration::hours(1)),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        kasirmu_core::settings::Settings::get(&conn, "store.name")
+            .unwrap()
+            .as_deref(),
+        Some("Recovered Store")
+    );
+}
+
+/// The bound itself, pinned at the pure seam (fixed `now`, explicit
+/// tolerance — no env mutation, which would race parallel tests):
+/// exactly +24h applies, +24h1s refuses, a raised tolerance admits
+/// what the default refuses, strict `0` refuses any future stamp,
+/// and the config parser defaults on absent/garbage/negative
+/// instead of disabling the bound or quarantining everything.
+#[test]
+fn clock_skew_bound_boundary_and_config_parser_are_pinned() {
+    use super::appliers_validation::{
+        parse_max_future_skew_hours, refuse_far_future_created_at_at,
+    };
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-25T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    // Exactly at the bound applies; one second beyond refuses.
+    refuse_far_future_created_at_at("2026-12-26T00:00:00Z", now, 24).unwrap();
+    match refuse_far_future_created_at_at("2026-12-26T00:00:01Z", now, 24) {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "created_at");
+            assert!(
+                message.contains("OZ_SYNC_MAX_FUTURE_SKEW_HOURS"),
+                "refusal must name the operator knob: {message}"
+            );
+        }
+        other => panic!("+24h1s: expected Validation, got {other:?}"),
+    }
+    // Offset spellings compare by instant, not wall-clock digits:
+    // 2026-12-26T07:00+07:00 is exactly +24h UTC and applies.
+    refuse_far_future_created_at_at("2026-12-26T07:00:00+07:00", now, 24).unwrap();
+    // Configurable: 48h admits +25h; strict 0 refuses +1h but
+    // still admits the arbitrarily distant past.
+    refuse_far_future_created_at_at("2026-12-26T01:00:00Z", now, 48).unwrap();
+    assert!(refuse_far_future_created_at_at("2026-12-25T01:00:00Z", now, 0).is_err());
+    refuse_far_future_created_at_at("2016-12-25T00:00:00Z", now, 0).unwrap();
+    // Unparseable is not this gate's refusal.
+    refuse_far_future_created_at_at("not-a-timestamp", now, 24).unwrap();
+
+    assert_eq!(parse_max_future_skew_hours(None), 24);
+    assert_eq!(parse_max_future_skew_hours(Some("")), 24);
+    assert_eq!(parse_max_future_skew_hours(Some("garbage")), 24);
+    assert_eq!(parse_max_future_skew_hours(Some("-1")), 24);
+    assert_eq!(parse_max_future_skew_hours(Some("0")), 0);
+    assert_eq!(parse_max_future_skew_hours(Some(" 48 ")), 48);
+}

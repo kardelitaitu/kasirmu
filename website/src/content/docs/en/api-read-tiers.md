@@ -1,6 +1,6 @@
 ---
 title: API Read Tiers
-description: Control GET access through scoped JWT permissions — mint, preset, call.
+description: "Control API GET access with scoped JWT permissions: presets, minting tokens, terminal credentials, admin keys, and the read-key map."
 category: reference
 order: 3
 updated: "2026-12-08"
@@ -162,6 +162,8 @@ full registry.
 Open an issue tagged `auth-read-tiers` or ask in the dev Slack
 `#api` channel.
 
+
+<!--
 ### Re-verified 2026-12-08 — one route was missing from this page
 
 `kasirmu_api::read_tiers::READ_KEY_MAP` holds **13** entries today, not the twelve the
@@ -190,3 +192,4 @@ gated correctly in code, guarded correctly in CI, and still be absent from the p
 broken; the table was one row short and now is not.
 
 > last audited 08-12-26 by docs-auditor
+-->

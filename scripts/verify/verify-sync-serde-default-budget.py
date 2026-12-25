@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Ratchet `#[serde(default...)]` in platform-sync payload types.
+
+WHY THIS EXISTS
+---------------
+On 2026-12-25 a run of silent-success bugs in platform/sync shared one
+shape: a producer-always-sent field carried `#[serde(default)]`, so a
+pull payload missing that key deserialised to a plausible zero/empty
+value, was applied, and was receipted -- the lost data could never
+re-deliver (sale without line_items deducting no stock, refund without
+total_minor passing the money cap, payment without amount_minor
+inserting a zero tender). Each arm was fixed by removing the default so
+a missing key refuses as permanent Validation. This budget makes sure
+the count only ever shrinks: a new default in sync payload code must be
+a deliberate, reviewed act (re-baseline), never an accident.
+
+WHAT IT COUNTS
+--------------
+Occurrences of a `serde` attribute containing the `default` token --
+`#[serde(default)]`, `#[serde(default = "fn")]`, and combined forms
+like `#[serde(default, rename = "x")]` each count once -- in non-test
+Rust under `platform/sync/src/`, per file. Comments and string literals
+are stripped before counting, so prose explaining why a field has NO
+default does not inflate the budget. Excluded as test code:
+`*_tests.rs`, `*_proptests.rs`, `test_helpers.rs`, any `tests/`
+directory, and -- best-effort, by balanced-brace removal of the item
+following the attribute -- `#[cfg(test)]` items/modules inline in
+production files. That removal is textual, not a Rust parse: a
+`#[cfg(test)]` on an expression inside a function body is handled only
+as far as the next `;` or balanced block, which is documented here
+rather than pretended exact. It is exact for the shapes this crate
+uses (test modules, test-only impls/fns/uses/fields).
+
+THE RATCHET
+-----------
+The baseline JSON beside this script holds per-file ceilings measured
+from committed HEAD (git archive), never from a dirty working tree --
+another lane's uncommitted sync edits must not move the budget. A file
+count above its ceiling, or a file with defaults that is not in the
+baseline at all, fails. A decrease passes and prints a note to
+re-baseline with `--update` (explicit; nothing rewrites the baseline
+implicitly). `--update` against a dirty tree is the operator's
+responsibility to avoid: measure from a clean checkout/archive.
+
+Exit codes follow the house law: 0 = within budget (or self-test /
+update done), 1 = budget increase, 2 = the scope would not open
+(missing baseline, missing source tree, bad baseline JSON).
+
+Not yet wired into scripts/gates.json / scripts/check.sh -- that is a
+later coordinated step. Run manually:
+    python3.12 scripts/verify/verify-sync-serde-default-budget.py
+    python3.12 scripts/verify/verify-sync-serde-default-budget.py --self-test
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+if sys.version_info < (3, 12):
+    print(
+        f"FAIL: Python >= 3.12 required, running {sys.version.split()[0]}; "
+        "use python3.12 explicitly (macOS system python3 is 3.9)",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+_PARENTS = Path(__file__).resolve().parents
+REPO = _PARENTS[2] if len(_PARENTS) > 2 else _PARENTS[-1]
+SCOPE = "platform/sync/src"
+DEFAULT_BASELINE = (
+    Path(__file__).resolve().parent / "verify-sync-serde-default-budget-baseline.json"
+)
+
+TEST_FILE_SUFFIXES = ("_tests.rs", "_proptests.rs")
+TEST_FILE_NAMES = {"test_helpers.rs"}
+
+SERDE_ATTR_RE = re.compile(r"#\s*\[\s*serde\s*\((?P<args>[^)]*)\)\s*\]", re.DOTALL)
+DEFAULT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])default(?![A-Za-z0-9_])")
+CFG_TEST_RE = re.compile(
+    r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test(?![A-Za-z0-9_])"
+)
+
+
+def strip_comments_and_strings(source: str) -> str:
+    """Blank comments and string/char literal contents, preserving length.
+
+    Newlines are kept so positions stay meaningful. Handles `//` line
+    comments, nested `/* */` block comments, `"..."` with escapes,
+    raw strings `r#"..."#` (any hash count), and byte strings `b"..."`.
+    Char literals are only blanked in the unambiguous `'x'` / `'\\n'`
+    shapes so lifetimes (`&'a str`) survive untouched.
+    """
+    out = list(source)
+    i, n = 0, len(source)
+
+    def blank(start: int, end: int) -> None:
+        for j in range(start, min(end, n)):
+            if out[j] != "\n":
+                out[j] = " "
+
+    while i < n:
+        two = source[i : i + 2]
+        if two == "//":
+            end = source.find("\n", i)
+            end = n if end == -1 else end
+            blank(i, end)
+            i = end
+        elif two == "/*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if source[j : j + 2] == "/*":
+                    depth += 1
+                    j += 2
+                elif source[j : j + 2] == "*/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            blank(i, j)
+            i = j
+        elif source[i] == '"' or two == 'b"':
+            start = i
+            i += 2 if two == 'b"' else 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                elif source[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            blank(start, i)
+        elif source[i] == "r" and re.match(r'r#*"', source[i:]):
+            hashes = len(re.match(r"r(#*)\"", source[i:]).group(1))
+            closer = '"' + "#" * hashes
+            end = source.find(closer, i)
+            end = n if end == -1 else end + len(closer)
+            blank(i, end)
+            i = end
+        elif source[i] == "'" and re.match(r"'(\\.|[^'\\])'", source[i:]):
+            end = i + len(re.match(r"'(\\.|[^'\\])'", source[i:]).group(0))
+            blank(i, end)
+            i = end
+        else:
+            i += 1
+    return "".join(out)
+
+
+def remove_cfg_test_items(source: str) -> str:
+    """Best-effort removal of items gated by `#[cfg(test)]`.
+
+    For each cfg(test) attribute, blank from the attribute through the
+    end of the following item: up to and including the first `;` at
+    bracket depth zero (mod/use/field declarations), or through the
+    balanced `{...}` block (mod/fn/impl bodies), whichever shape the
+    item takes. Other attributes between cfg(test) and the item are
+    skipped over. `#[cfg(not(test))]` never matches CFG_TEST_RE.
+    """
+    chars = list(source)
+    n = len(source)
+    for match in CFG_TEST_RE.finditer(source):
+        start = match.start()
+        if chars[start] == " ":  # already blanked by an enclosing item
+            continue
+        # Find the end of the cfg attribute itself.
+        i = source.find("]", match.end())
+        if i == -1:
+            continue
+        i += 1
+        # Skip any further attributes on the same item.
+        while True:
+            j = i
+            while j < n and source[j] in " \t\r\n":
+                j += 1
+            if source[j : j + 2] == "#[":
+                depth, j = 0, j + 1
+                while j < n:
+                    if source[j] == "[":
+                        depth += 1
+                    elif source[j] == "]":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                    j += 1
+                i = j
+            else:
+                break
+        # Walk the item: `;` at depth 0 ends it, or a balanced block.
+        depth_paren = depth_bracket = 0
+        end = n
+        j = i
+        while j < n:
+            c = source[j]
+            if c == "(":
+                depth_paren += 1
+            elif c == ")":
+                depth_paren -= 1
+            elif c == "[":
+                depth_bracket += 1
+            elif c == "]":
+                depth_bracket -= 1
+            elif c == ";" and depth_paren == 0 and depth_bracket == 0:
+                end = j + 1
+                break
+            elif c == "{" and depth_paren == 0 and depth_bracket == 0:
+                depth, k = 1, j + 1
+                while k < n and depth:
+                    if source[k] == "{":
+                        depth += 1
+                    elif source[k] == "}":
+                        depth -= 1
+                    k += 1
+                end = k
+                break
+            j += 1
+        for k in range(start, min(end, n)):
+            if chars[k] != "\n":
+                chars[k] = " "
+    return "".join(chars)
+
+
+def count_defaults(source: str) -> int:
+    """Count serde attributes containing the `default` token in one file."""
+    cleaned = remove_cfg_test_items(strip_comments_and_strings(source))
+    return sum(
+        1
+        for match in SERDE_ATTR_RE.finditer(cleaned)
+        if DEFAULT_TOKEN_RE.search(match.group("args"))
+    )
+
+
+def is_test_file(rel: Path) -> bool:
+    if "tests" in rel.parts:
+        return True
+    if rel.name in TEST_FILE_NAMES:
+        return True
+    return rel.name.endswith(TEST_FILE_SUFFIXES)
+
+
+def measure(root: Path) -> dict[str, int]:
+    """Per-file default counts (only files with count > 0), scope-relative."""
+    scope_dir = root / SCOPE
+    if not scope_dir.is_dir():
+        raise FileNotFoundError(f"scope not found: {scope_dir}")
+    counts: dict[str, int] = {}
+    for path in sorted(scope_dir.rglob("*.rs")):
+        rel = path.relative_to(scope_dir)
+        if is_test_file(rel):
+            continue
+        count = count_defaults(path.read_text(encoding="utf-8"))
+        if count:
+            counts[f"{SCOPE}/{rel.as_posix()}"] = count
+    return counts
+
+
+def compare(current: dict[str, int], baseline_counts: dict[str, int]) -> tuple[list[str], list[str]]:
+    """Return (increases, decreases) as human-readable lines."""
+    increases, decreases = [], []
+    for name in sorted(set(current) | set(baseline_counts)):
+        old = int(baseline_counts.get(name, 0))
+        new = int(current.get(name, 0))
+        if new > old:
+            suffix = " (new file)" if name not in baseline_counts else ""
+            increases.append(f"{name}: {new} > {old} (+{new - old}){suffix}")
+        elif new < old:
+            decreases.append(f"{name}: {new} < {old} ({new - old})")
+    return increases, decreases
+
+
+def baseline_document(counts: dict[str, int]) -> dict:
+    return {
+        "schema": 1,
+        "scope": SCOPE,
+        "counts": dict(sorted(counts.items())),
+        "total": sum(counts.values()),
+        "_note": (
+            "Per-file ceilings for #[serde(default...)] in non-test "
+            "platform/sync/src Rust (comments/strings stripped, "
+            "*_tests.rs/*_proptests.rs/test_helpers.rs/tests/ excluded, "
+            "#[cfg(test)] items removed best-effort). Measured from "
+            "committed HEAD via git archive, never a dirty tree. "
+            "Decrease passes; increase or a new file fails. Re-baseline "
+            "only deliberately: verify-sync-serde-default-budget.py --update"
+        ),
+    }
+
+
+def load_baseline(path: Path) -> dict[str, int] | None:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid baseline JSON at {path}: {exc}") from exc
+    if not isinstance(document.get("counts"), dict):
+        raise ValueError(f"baseline has no counts object at {path}")
+    return {str(k): int(v) for k, v in document["counts"].items()}
+
+
+def self_test() -> int:
+    with tempfile.TemporaryDirectory(prefix="sync-serde-budget-") as tmp:
+        root = Path(tmp)
+        src = root / SCOPE
+        (src / "queue").mkdir(parents=True)
+        (src / "tests").mkdir()
+        (src / "a.rs").write_text(
+            "struct A {\n"
+            "    #[serde(default)]\n"
+            "    x: u64,\n"
+            '    #[serde(default = "default_x")]\n'
+            "    y: u64,\n"
+            "    // prose: deliberately without #[serde(default)] here\n"
+            "    z: u64,\n"
+            "}\n"
+            'const S: &str = "#[serde(default)] in a string";\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    struct T { #[serde(default)] q: u64 }\n"
+            "}\n"
+            "#[cfg(not(test))]\n"
+            "struct B { #[serde(default)] w: u64 }\n",
+            encoding="utf-8",
+        )
+        (src / "queue" / "b.rs").write_text(
+            'struct C { #[serde(default, rename = "c")] c: u64 }\n'
+            "struct D { #[serde(rename = \"d\")] d: u64 }\n",
+            encoding="utf-8",
+        )
+        (src / "a_tests.rs").write_text(
+            "struct T { #[serde(default)] q: u64 }\n", encoding="utf-8"
+        )
+        (src / "tests" / "integration.rs").write_text(
+            "struct T { #[serde(default)] q: u64 }\n", encoding="utf-8"
+        )
+
+        counts = measure(root)
+        expected = {f"{SCOPE}/a.rs": 3, f"{SCOPE}/queue/b.rs": 1}
+        assert counts == expected, f"measure: {counts} != {expected}"
+
+        # Clean control and decrease pass; increase and new file fail.
+        assert compare(counts, counts) == ([], [])
+        decreased = {f"{SCOPE}/a.rs": 2, f"{SCOPE}/queue/b.rs": 1}
+        inc, dec = compare(decreased, counts)
+        assert inc == [] and len(dec) == 1, (inc, dec)
+        gone = {f"{SCOPE}/a.rs": 3}
+        inc, dec = compare(gone, counts)
+        assert inc == [] and len(dec) == 1, (inc, dec)
+        increased = {f"{SCOPE}/a.rs": 4, f"{SCOPE}/queue/b.rs": 1}
+        inc, _ = compare(increased, counts)
+        assert len(inc) == 1 and "+1" in inc[0], inc
+        new_file = dict(counts, **{f"{SCOPE}/new.rs": 1})
+        inc, _ = compare(new_file, counts)
+        assert len(inc) == 1 and "new file" in inc[0], inc
+
+        # A default_something identifier is not the default token.
+        assert count_defaults('#[serde(default_value = "x")] struct E;') == 0
+        assert count_defaults("#[serde(default)] struct E;") == 1
+
+    print(
+        "SELF-TEST OK (counting, comment/string stripping, cfg(test) "
+        "exclusion, test-file exclusion, clean/decrease pass, "
+        "increase/new-file fail)"
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--self-test", action="store_true")
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="rewrite the baseline from the measured tree (deliberate act; "
+        "measure from committed HEAD / a clean archive, not a dirty tree)",
+    )
+    parser.add_argument("--root", type=Path, default=REPO,
+                        help="repo root to measure (default: this repo)")
+    parser.add_argument("--baseline-file", type=Path, default=DEFAULT_BASELINE)
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return self_test()
+
+    try:
+        current = measure(args.root)
+    except (FileNotFoundError, UnicodeDecodeError) as exc:
+        print(f"FAIL: cannot measure scope: {exc}", file=sys.stderr)
+        return 2
+
+    if args.update:
+        try:
+            old = load_baseline(args.baseline_file) or {}
+        except ValueError as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            return 2
+        increases, decreases = compare(current, old)
+        for line in increases:
+            print(f"  budget raised: {line}")
+        for line in decreases:
+            print(f"  budget lowered: {line}")
+        args.baseline_file.write_text(
+            json.dumps(baseline_document(current), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"wrote {args.baseline_file} "
+            f"({len(current)} files, total {sum(current.values())})"
+        )
+        return 0
+
+    try:
+        baseline = load_baseline(args.baseline_file)
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+    if baseline is None:
+        print(
+            f"FAIL: baseline missing at {args.baseline_file}; "
+            "run with --update from a clean HEAD archive",
+            file=sys.stderr,
+        )
+        return 2
+
+    increases, decreases = compare(current, baseline)
+    if increases:
+        print("FAIL: #[serde(default...)] budget increased in platform/sync:")
+        for line in increases:
+            print(f"  {line}")
+        print(
+            "A missing producer-always-sent key must refuse, not default "
+            "to a plausible value. Remove the default, or re-baseline "
+            "deliberately with --update and justify it in review."
+        )
+        return 1
+    total = sum(current.values())
+    print(
+        f"OK: #[serde(default...)] within budget in {SCOPE} "
+        f"({len(current)} files, total {total})"
+    )
+    if decreases:
+        print("Budget decreased -- re-baseline with --update to lock it in:")
+        for line in decreases:
+            print(f"  {line}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

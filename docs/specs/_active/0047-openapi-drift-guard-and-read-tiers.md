@@ -64,7 +64,7 @@ precedent); token revocation lists.
 | Fact | Evidence |
 |---|---|
 | OpenAPI 3.1 spec + Swagger UI + Scalar served publicly at `/api/openapi.json`, `/api/docs`, `/api/docs/scalar` | `apps/cloud-server/src/openapi.rs` (module doc, 212 lines today) + `main.rs` (docs router merged outside the auth layer) |
-| Prod binary `oz-cloud-server` (supervisord `program:sync`) embeds kasirmu-api's router via `oz_api::build_api_router` | `apps/unified/supervisord.conf:49`, `apps/cloud-server/src/main.rs:449-451`, `Cargo.toml:18` |
+| Prod binary `kasirmu-cloud` (supervisord `program:sync`) embeds kasirmu-api's router via `kasirmu_api::build_api_router` | `apps/unified/supervisord.conf:49`, `apps/cloud-server/src/main.rs:449-451`, `Cargo.toml:18` |
 | axum **0.7.9** — `Router: IntoIterator<Item = (String, MethodRouter)>` exists in this version | `Cargo.lock` axum 0.7.9 |
 | The read surface (the GET operations the spec declares) — 15 in the shared base document at the 2026-10-11 re-measure | `grep -c '"get":' crates/kasirmu-api/src/spec/paths.rs` |
 | Claims shape: `sub, jti, exp, iat, tenant_id, terminal_id` — no scope/permission field | `crates/kasirmu-api/src/auth.rs` `ApiTokenClaims` (the 2026-08-31 line range no longer holds it) |

@@ -30,24 +30,57 @@ use tokio::sync::Mutex;
 /// | `jitter_min()` | 60 s | `OZ_IMG_PUSH_JITTER_MIN` | Min wake interval |
 /// | `jitter_max()` | 300 s | `OZ_IMG_PUSH_JITTER_MAX` | Max wake interval |
 fn batch_max_images() -> usize {
-    env_or("OZ_IMG_PUSH_BATCH", 16)
+    // Bounded: 0 peeks an empty batch every cycle (LIMIT 0) and the
+    // queue silently never drains; an unbounded value peeks the whole
+    // queue into the missing-set request, and past i64 the peek itself
+    // refuses every cycle. The 512 KB byte cap bounds a POST to at
+    // most ~1024 half-KB frames, so a larger peek can never be sent.
+    env_knob("OZ_IMG_PUSH_BATCH", 16, 1, 1024) as usize
 }
 fn batch_max_bytes() -> usize {
     512 * 1024
 }
 fn jitter_min() -> u64 {
-    env_or("OZ_IMG_PUSH_JITTER_MIN", 60)
+    // Bounded: 0/0 is a busy loop hammering the server, and a typo'd
+    // millisecond value (300000) sleeps the scheduler for days. The
+    // spec cadence is 60..300 s; an hour is generous override room.
+    env_knob("OZ_IMG_PUSH_JITTER_MIN", 60, 1, 3600)
 }
 fn jitter_max() -> u64 {
-    env_or("OZ_IMG_PUSH_JITTER_MAX", 300)
+    env_knob("OZ_IMG_PUSH_JITTER_MAX", 300, 1, 3600)
 }
 
-/// Read a parseable value from the environment, falling back to `default`.
-fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+/// Read a bounded knob from the environment. An absent, unparseable,
+/// or out-of-range value falls back to `default` — the same treatment
+/// an unparseable value always had — with a warning when a present
+/// value was rejected, so a misconfiguration is visible in the log
+/// instead of silently stalling or busy-looping the scheduler.
+fn env_knob(name: &str, default: u64, min: u64, max: u64) -> u64 {
+    let raw = std::env::var(name).ok();
+    let value = parse_bounded_knob(raw.as_deref(), default, min, max);
+    if let Some(raw) = raw.as_deref()
+        && raw.trim().parse::<u64>() != Ok(value)
+    {
+        tracing::warn!(
+            knob = name,
+            value = raw,
+            default,
+            min,
+            max,
+            "image push: ignoring out-of-range knob value, using default"
+        );
+    }
+    value
+}
+
+/// Pure half of [`env_knob`], split out so the bounds are testable
+/// without mutating process environment (which would race parallel
+/// tests reading the same knobs).
+fn parse_bounded_knob(raw: Option<&str>, default: u64, min: u64, max: u64) -> u64 {
+    match raw.and_then(|v| v.trim().parse::<u64>().ok()) {
+        Some(v) if (min..=max).contains(&v) => v,
+        _ => default,
+    }
 }
 
 // ── HTTP client ───────────────────────────────────────────────────────
@@ -184,10 +217,38 @@ impl ImagePushScheduler {
             return;
         }
 
+        // Mirror the transport's construction gate: a configured
+        // server URL that is not an absolute http(s) base URL
+        // (blank, garbage, non-http, credential-bearing,
+        // query/fragment) can never be posted to, so presenting it
+        // to reqwest each cycle only burns a queue attempt toward
+        // dead-letter for a configuration problem. Skip the cycle
+        // like the no-key case instead; a padded/trailing-slash
+        // spelling of a real base URL canonicalises and drains.
+        // The URL is never logged: it may carry credentials.
+        let mut config = config;
+        match crate::transport::validated_base_url(&config.server_url) {
+            Some(base_url) => config.server_url = base_url,
+            None => {
+                tracing::warn!(
+                    "image push: configured sync_server_url is not an absolute http(s) base URL"
+                );
+                return;
+            }
+        }
+
+        // Mirror the transport's construction gate: a configured
+        // key carrying whitespace/control characters (blank included)
+        // is not a credential. Presenting it as a blank bearer fails
+        // against the server and burns a queue attempt toward
+        // dead-letter for a configuration problem; skip the cycle
+        // like the no-key case instead. The key is never logged.
         let token = match &config.api_key {
-            Some(k) if !k.is_empty() => k.clone(),
+            Some(k) if !k.is_empty() && !k.chars().any(|c| c.is_whitespace() || c.is_control()) => {
+                k.clone()
+            }
             _ => {
-                tracing::warn!("image push: no API key configured");
+                tracing::warn!("image push: no usable API key configured");
                 return;
             }
         };
@@ -252,7 +313,12 @@ impl ImagePushScheduler {
         }
 
         // Phase 3: POST the batch (no DB lock).
-        let url = format!("{}/api/v1/images:batch", config.server_url);
+        // Trim like the missing-set fetch: a trailing slash on the
+        // configured URL must not produce `//api/v1/images:batch`.
+        let url = format!(
+            "{}/api/v1/images:batch",
+            config.server_url.trim_end_matches('/')
+        );
         let resp = self
             .client
             .post(&url)
@@ -394,13 +460,29 @@ fn reorder_missing_first(
 /// real hash can match. A garbled or drifted response therefore cannot be
 /// mistaken for a successful push — the image is retried, never silently
 /// marked done.
+///
+/// A hash named twice is the same garble in duplicate form: last-wins
+/// insertion let `rejected` then `stored` remove the queue row as a
+/// success on a response that also said the opposite. Contradictory
+/// verdicts (one success-class, one not) resolve to `rejected` in either
+/// order; duplicates that agree — including the two success spellings,
+/// `stored` and `duplicate`, which both mean the server holds the image —
+/// keep their verdict.
 fn parse_batch_outcomes(json: &serde_json::Value) -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
+    let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     if let Some(results) = json["results"].as_array() {
         for item in results {
             let status = item["status"].as_str().unwrap_or("rejected");
             let hash = item["hash"].as_str().unwrap_or_default().to_owned();
-            map.insert(hash, status.to_owned());
+            let success_class = |s: &str| matches!(s, "stored" | "duplicate");
+            match map.get(&hash) {
+                Some(existing) if success_class(existing.as_str()) != success_class(status) => {
+                    map.insert(hash, "rejected".to_owned());
+                }
+                _ => {
+                    map.insert(hash, status.to_owned());
+                }
+            }
         }
     }
     map

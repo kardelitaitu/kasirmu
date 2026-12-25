@@ -270,6 +270,205 @@ fn create_refund_rejects_currency_mismatch() {
     );
 }
 
+/// Originator parity with the sync ingest currency audit (2b73d96c5):
+/// a prior refund stored under a spelling variant (`usd`, by a legacy
+/// or divergent writer) is still money already refunded and must count
+/// against the cumulative cap. Exact-match SUM missed it, so a second
+/// refund paid out past the sale total.
+#[test]
+fn create_refund_cap_counts_spelling_variant_prior_refunds() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by, created_at)
+         VALUES ('prior-r', 'ref-sale-1', 700, 'usd', 'replayed', 'user-1', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 1, price(350), price(350));
+    let refund = Refund::new("ref-sale-1", price(350), "second", "", "user-1", vec![line]);
+    let err = s.create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "prior lowercase refund must count against the cap, got: {err:?}"
+    );
+}
+
+/// A sale row spelled ` usd ` and a refund minted with lowercase
+/// `Currency(*b"usd")` bytes (the pub field bypasses `FromStr`
+/// normalisation) are the same money: the refund lands and what is
+/// STORED is the canonical code exact-match SQL reads back.
+#[test]
+fn create_refund_accepts_spelling_variants_and_stores_canonical() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "UPDATE sales SET currency = ' usd ' WHERE id = 'ref-sale-1'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let lower = |minor: i64| Money {
+        minor_units: minor,
+        currency: Currency(*b"usd"),
+    };
+    let line = RefundLine::new("ref-sl-1", "COFFEE", 1, lower(350), lower(350));
+    let refund = Refund::new(
+        "ref-sale-1",
+        lower(350),
+        "variant",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+    let stored: (String, String) = conn
+        .query_row(
+            "SELECT r.currency, rl.currency FROM refunds r
+             JOIN refund_lines rl ON rl.refund_id = r.id WHERE r.sale_id = 'ref-sale-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, ("USD".to_string(), "USD".to_string()));
+}
+
+/// Garbage header bytes are not a currency at all: refuse as
+/// Validation on `currency` before anything is written, rather than
+/// storing them verbatim or reporting a mismatch against the sale.
+#[test]
+fn create_refund_rejects_garbage_currency_bytes() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let garbage = Money {
+        minor_units: 350,
+        currency: Currency(*b"U1D"),
+    };
+    let refund = Refund::new("ref-sale-1", garbage, "garbage", "", "user-1", vec![]);
+    let err = s.create_refund(&refund).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "garbage currency bytes must refuse as Validation, got: {err:?}"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+/// A line denominated unlike its header (unit price OR line total)
+/// must refuse: the per-line ceiling compares minor units, so a EUR
+/// line under a USD header measures foreign units against USD bounds
+/// and stores the foreign code verbatim.
+#[test]
+fn create_refund_rejects_line_currency_unlike_header() {
+    let eur: Currency = "EUR".parse().unwrap();
+    let eur_money = |minor: i64| Money {
+        minor_units: minor,
+        currency: eur,
+    };
+    for (unit, total) in [(eur_money(350), price(350)), (price(350), eur_money(350))] {
+        let conn = fresh();
+        seed_completed_sale(&conn);
+        let s = store(&conn);
+        let line = RefundLine::new("ref-sl-1", "COFFEE", 1, unit, total);
+        let refund = Refund::new(
+            "ref-sale-1",
+            price(350),
+            "line fx",
+            "",
+            "user-1",
+            vec![line],
+        );
+        let err = s.create_refund(&refund).unwrap_err();
+        assert!(
+            matches!(err, CoreError::CurrencyMismatch(..)),
+            "line currency unlike header must refuse, got: {err:?}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "refused refund must not persist");
+    }
+}
+
+/// Kasbon spelling variants: an uncollected tender stored `usd` must
+/// still count as uncollected (exact-match SUM read it as collected
+/// and paid cash for money never received), and a receivable stored
+/// `usd` must still shrink when the refund cancels the debt.
+#[test]
+fn create_refund_kasbon_counts_spelling_variant_payment_and_receivable() {
+    // Uncollected tender, no receivable: refund is all cash-out
+    // against zero collected, so it must refuse.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-1', 'ref-sale-1', 'pay_later', 700, 'usd', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    assert!(
+        s.create_refund(&refund).is_err(),
+        "lowercase uncollected tender must not read as collected cash"
+    );
+
+    // Receivable spelled lowercase: the applied half must shrink it.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('pay-1', 'ref-sale-1', 'pay_later', 700, 'USD', '2025-01-01T00:00:00.000Z');
+         INSERT INTO customers (id, name, created_at, updated_at)
+           VALUES ('cust-1', 'Kasbon', '2025-01-01', '2025-01-01');
+         INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, reference,
+                                  amount_minor, paid_minor, currency, status)
+           VALUES ('recv-1', 'default', 'cust-1', 'ref-sale-1', 'pos', 'KASBON-1',
+                   700, 0, 'usd', 'open');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new("ref-sale-1", price(700), "kasbon", "", "user-1", vec![]);
+    s.create_refund(&refund).unwrap();
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM receivables WHERE id = 'recv-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "paid", "lowercase receivable must shrink to paid");
+}
+
+/// `total_refunded_for_sale` sums spelling variants of the sale's
+/// currency, including a padded/lowercase sale row itself.
+#[test]
+fn total_refunded_for_sale_counts_spelling_variants() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute_batch(
+        "UPDATE sales SET currency = ' usd ' WHERE id = 'ref-sale-1';
+         INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by, created_at) VALUES
+            ('r-a', 'ref-sale-1', 300, 'usd', 'a', 'user-1', '2025-01-01T00:00:00.000Z'),
+            ('r-b', 'ref-sale-1', 200, ' USD ', 'b', 'user-1', '2025-01-01T00:00:00.000Z'),
+            ('r-c', 'ref-sale-1', 999, 'EUR', 'c', 'user-1', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let total = s.total_refunded_for_sale("ref-sale-1").unwrap();
+    assert_eq!(total.minor_units, 500);
+    assert_eq!(total.currency, usd());
+}
+
 /// COR-25: the over-refund guard must fail CLOSED. The cumulative SUM read
 /// used `.unwrap_or(0)`, so a read error — e.g. an integer SUM overflowing
 /// to float and failing the i64 decode — was silently read as "no refunds
@@ -860,11 +1059,15 @@ fn a_negative_refund_total_does_not_credit_lifetime_spend() {
     // A negative total, as a corrupt replicated payload would carry it.
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
-        "cust-neg",
-        -1000,
-        700,
-        None,
-        "2025-02-01T00:00:00.000Z",
+        CustomerSpendReversal {
+            customer_id: "cust-neg",
+            sale_id: "ref-sale-1",
+            refund_id: "refund-neg",
+            refund_total_minor: -1000,
+            sale_total_minor: 700,
+            sale_base_total_minor: None,
+            at: "2025-02-01T00:00:00.000Z",
+        },
     )
     .unwrap();
 
@@ -906,11 +1109,15 @@ fn a_base_currency_conversion_cannot_wrap_into_a_credit() {
 
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
-        "cust-wrap",
-        1000,
-        1,
-        Some(i64::MAX),
-        "2025-02-01T00:00:00.000Z",
+        CustomerSpendReversal {
+            customer_id: "cust-wrap",
+            sale_id: "ref-sale-1",
+            refund_id: "refund-wrap",
+            refund_total_minor: 1000,
+            sale_total_minor: 1,
+            sale_base_total_minor: Some(i64::MAX),
+            at: "2025-02-01T00:00:00.000Z",
+        },
     )
     .unwrap();
 
@@ -2428,6 +2635,59 @@ fn committed_refund_writes_one_refund_sale_outbox_row() {
     );
 }
 
+/// `fc7ed67f6` canonicalised what `create_refund` compares, sums, and
+/// stores, but the outbox producer still copied the caller's currency
+/// bytes verbatim: a refund minted `Currency(*b"usd")` stored `USD`
+/// locally and pushed `usd` to every other terminal. The payload is
+/// the producer's contract, so header and line currencies leave
+/// canonical regardless of the spelling they arrived in.
+#[test]
+fn refund_outbox_payload_carries_canonical_currency() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let spelled = |minor: i64, code: [u8; 3]| Money {
+        minor_units: minor,
+        currency: Currency(code),
+    };
+    let line = RefundLine::new(
+        "ref-sl-1",
+        "COFFEE",
+        1,
+        spelled(350, *b"UsD"),
+        spelled(350, *b"uSd"),
+    );
+    let refund = Refund::new(
+        "ref-sale-1",
+        spelled(350, *b"usd"),
+        "variant",
+        "",
+        "user-1",
+        vec![line],
+    );
+    s.create_refund(&refund).unwrap();
+
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM offline_queue WHERE action = 'refund_sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(
+        v["currency"],
+        serde_json::json!("USD"),
+        "header currency leaves canonical, not as the caller spelled it"
+    );
+    assert_eq!(
+        v["lines"][0]["currency"],
+        serde_json::json!("USD"),
+        "line currency leaves canonical, not as the caller spelled it"
+    );
+}
+
 /// The rollback proof, and it is only possible because the enqueue sits BEFORE
 /// the stock credit: a refund line absent from `deduction_locations` fails the
 /// credit pass, the whole transaction rolls back, and the queue row already
@@ -2469,53 +2729,55 @@ fn rolled_back_refund_writes_no_outbox_row() {
     assert_eq!(refunds, 0, "and no refund row - the two die together");
 }
 
-/// LOY-03/CRM-06: the lifetime-spend reversal converts the refund into the BASE
-/// currency before deducting, because the accrual at finalize_sale was made on
-/// `base_total_minor` (`base_total_minor.unwrap_or(total_minor)`).
-///
-/// The conversion is ROUND-HALF-UP per refund, so a multi-currency sale that is
-/// refunded in SEVERAL partials does not reverse exactly the pro-rata share:
-/// three equal thirds of a 10000-cent sale rounded to 9999, seven equal sevenths
-/// to 10003. The drift is per-refund rounding on a quantity that is only exact
-/// in aggregate.
-///
-/// Pinned because the loyalty reversal beside it (:843) clamps at the un-reversed
-/// headroom, while THIS one has no such clamp -- a customer who never completes
-/// the refund keeps a permanently off lifetime-spend figure, and that figure is
-/// what the CRM screen shows as lifetime spend.
+/// CRM-06: partial refunds must reverse the accrued BASE-currency lifetime
+/// spend exactly in aggregate — the cumulative-share parity the loyalty
+/// reversal gained in df3e9963d. Per-refund half-up conversion drifts both
+/// ways on a 10_000 base / 100_000_000 charged sale: thirds reverse 9_999
+/// (undershoot), sevenths 10_003 (overshoot into spend from other sales,
+/// seeded as the extra 500). Rounding the CUMULATIVE refunded share and
+/// deducting only the delta telescopes to exactly 10_000 either way.
 #[test]
-fn base_currency_refund_conversion_rounds_half_up_per_refund() {
-    // Deliberately NO database handle: this pins the rounding arithmetic itself,
-    // which is why every figure below is computed rather than read back. A
-    // `let conn = fresh();` sat here unused and, under CI's `-D warnings`, that
-    // one binding failed six jobs at once (check, clippy, coverage, 3 shards).
-    let base: i64 = 10_000;
-    let charged: i64 = 100_000_000;
-
-    let convert = |refund_charge: i64| -> i64 {
-        let num = i128::from(refund_charge) * i128::from(base);
-        let den = i128::from(charged);
-        ((num * 2 + den) / (den * 2)) as i64
-    };
-
-    // Three equal thirds do not sum back to the base total.
-    let third = charged / 3;
-    let three_thirds = convert(third) * 3;
-    assert_eq!(
-        three_thirds, 9_999,
-        "three equal thirds under-reverse by one"
-    );
-
-    // Seven equal sevenths overshoot instead.
-    let seventh = charged / 7;
-    let seven_sevenths = convert(seventh) * 7;
-    assert_eq!(
-        seven_sevenths, 10_003,
-        "seven equal sevenths over-reverse by three"
-    );
-
-    // A single FULL refund is exact, because the ratio is 1:1.
-    assert_eq!(convert(charged), base);
+fn partial_refunds_reverse_lifetime_spend_exactly_in_aggregate() {
+    let thirds = vec![33_333_333, 33_333_333, 33_333_334];
+    let mut sevenths = vec![14_285_714; 6];
+    sevenths.push(14_285_716);
+    for pieces in [thirds, sevenths] {
+        let conn = fresh();
+        seed_completed_sale(&conn);
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at) VALUES
+                ('cust-cum', 'Cum', 10500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             UPDATE sales SET customer_id = 'cust-cum', total_minor = 100000000,
+                base_total_minor = 10000, deduction_locations = NULL WHERE id = 'ref-sale-1';
+             UPDATE sale_lines SET qty = 100, unit_minor = 1000000, line_minor = 100000000
+                WHERE id = 'ref-sl-1';",
+        )
+        .unwrap();
+        let s = store(&conn);
+        for amount in pieces {
+            let line = RefundLine::new("ref-sl-1", "COFFEE", 1, price(1), price(1));
+            let refund = Refund::new(
+                "ref-sale-1",
+                price(amount),
+                "part",
+                "",
+                "user-1",
+                vec![line],
+            );
+            s.create_refund(&refund).unwrap();
+        }
+        let spent: i64 = conn
+            .query_row(
+                "SELECT total_spent_minor FROM customers WHERE id = 'cust-cum'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            spent, 500,
+            "a full refund in pieces reverses exactly the 10000 accrued base"
+        );
+    }
 }
 
 #[test]
@@ -3222,4 +3484,198 @@ fn a_second_cash_refund_cannot_pay_out_more_than_was_collected() {
         }
         other => panic!("the second payout must be refused, got {other:?}"),
     }
+}
+
+#[test]
+fn create_refund_rejects_negative_total_and_non_positive_line_qty() {
+    // MONEY-COMPOSITION-02: the over-refund guard is an upper bound, so a
+    // negative total passed it and persisted — shrinking SUM(refunds) and
+    // manufacturing headroom — and a qty<=0 line was skipped by every
+    // bound yet persisted, netting its (negative) line total against a
+    // real claim. Both refuse at the door; the honest zero-price line
+    // (qty > 0, total 0) stays allowed.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let negative = Refund::new("ref-sale-1", price(-500), "r", "", "user-1", vec![]);
+    assert!(
+        matches!(
+            s.create_refund(&negative),
+            Err(CoreError::Validation { .. })
+        ),
+        "negative refund total must refuse as Validation, not a DB CHECK"
+    );
+
+    let netting = Refund::new(
+        "ref-sale-1",
+        price(100),
+        "r",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("ref-sl-1", "COFFEE", 2, price(350), price(700)),
+            RefundLine::new("ref-sl-1", "COFFEE", -1, price(600), price(-600)),
+        ],
+    );
+    assert!(
+        matches!(s.create_refund(&netting), Err(CoreError::Validation { .. })),
+        "a negative-qty line must not net against a real claim"
+    );
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused refunds persist nothing");
+}
+
+#[test]
+fn create_refund_rejects_overflowing_aggregated_line_qty() {
+    // Two lines for one sale line aggregate before the quantity bound;
+    // the aggregation must be checked, not wrap/panic.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(0),
+        "r",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("ref-sl-1", "COFFEE", i64::MAX, price(0), price(0)),
+            RefundLine::new("ref-sl-1", "COFFEE", i64::MAX, price(0), price(0)),
+        ],
+    );
+    assert!(
+        matches!(s.create_refund(&refund), Err(CoreError::Validation { .. })),
+        "aggregated qty overflow must refuse as Validation before any write"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+// ── VALUATION-COMPOSITION-01: partial credits must telescope to full ──
+// A partial refund walks deductions in REVERSE. The walk must CONTINUE
+// where prior partials stopped (offset by already-credited units), not
+// restart at the most-recent deduction every time: restarting credits
+// the last location beyond what it ever deducted and starves the first,
+// so a sequence of partials summing to the full qty does NOT reproduce
+// the full-refund per-location credit. Total units were right; the
+// per-location composition (what stock valuation/availability reads)
+// drifted.
+
+#[test]
+fn partial_refunds_telescope_to_the_full_split_location_credit() {
+    let conn = fresh();
+    seed_split_location_sale(&conn); // loc-store 2, loc-wh-a 3, qty 5
+    let s = store(&conn);
+    for (qty, total) in [(2, 1000), (2, 1000), (1, 500)] {
+        let refund = Refund::new(
+            "split-sale-1",
+            price(total),
+            "partial",
+            "",
+            "user-1",
+            vec![RefundLine::new(
+                "split-sl-1",
+                "CHO-001",
+                qty,
+                price(500),
+                price(total),
+            )],
+        );
+        s.create_refund(&refund).unwrap();
+        if qty == 2 && total == 1000 && get_stock_at(&conn, "CHO-001", "loc-wh-a") == 2 {
+            // after first partial: reverse walk credits warehouse only
+            assert_eq!(get_stock_at(&conn, "CHO-001", "loc-store"), 0);
+        }
+    }
+    assert_eq!(
+        get_stock_at(&conn, "CHO-001", "loc-wh-a"),
+        3,
+        "partials 2+2+1 must credit warehouse exactly its deducted 3"
+    );
+    assert_eq!(
+        get_stock_at(&conn, "CHO-001", "loc-store"),
+        2,
+        "partials 2+2+1 must credit store exactly its deducted 2"
+    );
+}
+
+#[test]
+fn one_refund_with_two_lines_for_one_sale_line_telescopes() {
+    let conn = fresh();
+    seed_split_location_sale(&conn);
+    let s = store(&conn);
+    // Same sale line claimed twice in ONE refund (2+2): the quantity
+    // bound aggregates, so the credit walk must aggregate too.
+    let refund = Refund::new(
+        "split-sale-1",
+        price(2000),
+        "split claim",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("split-sl-1", "CHO-001", 2, price(500), price(1000)),
+            RefundLine::new("split-sl-1", "CHO-001", 2, price(500), price(1000)),
+        ],
+    );
+    s.create_refund(&refund).unwrap();
+    assert_eq!(get_stock_at(&conn, "CHO-001", "loc-wh-a"), 3);
+    assert_eq!(get_stock_at(&conn, "CHO-001", "loc-store"), 1);
+}
+
+#[test]
+fn partial_recipe_refunds_telescope_ingredient_credit_per_location() {
+    let conn = fresh();
+    // Dish qty 5, qty_per_unit 2, ingredient deducted loc-store 6 +
+    // loc-wh-a 4 (=10). Partials 2+2+1 dishes credit 4+4+2 ingredient
+    // units and must land wh-a 4 / store 6, not wh-a 10 / store 0.
+    conn.execute_batch(
+        "INSERT INTO inventory_locations (id, name, type) VALUES
+            ('loc-store', 'Store Inventory', 'store'),
+            ('loc-wh-a', 'Warehouse A', 'warehouse');
+         INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at) VALUES
+            ('p-dish', 'DISH-VAL', 'Dish', 1000, 'USD', 'restaurant', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-ing', 'ING-VAL', 'Ingredient', 100, 'USD', 'retail', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('dish-sale-1', 5000, 'USD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+             '{\"version\":1,\"lines\":[{\"sale_line_id\":\"dish-sl-1\",\"sku\":\"DISH-VAL\",\"tracks_inventory\":false,\"deductions\":[{\"location_id\":\"loc-store\",\"qty\":5}],\"ingredients\":[{\"sku\":\"ING-VAL\",\"qty_per_unit\":2,\"deductions\":[{\"location_id\":\"loc-store\",\"qty\":6},{\"location_id\":\"loc-wh-a\",\"qty\":4}]}]}]}');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('dish-sl-1', 'dish-sale-1', 'DISH-VAL', 5, 1000, 5000, 'USD', 1);",
+    )
+    .unwrap();
+    let s = store(&conn);
+    for (qty, total) in [(2, 2000), (2, 2000), (1, 1000)] {
+        let refund = Refund::new(
+            "dish-sale-1",
+            price(total),
+            "partial",
+            "",
+            "user-1",
+            vec![RefundLine::new(
+                "dish-sl-1",
+                "DISH-VAL",
+                qty,
+                price(1000),
+                price(total),
+            )],
+        );
+        s.create_refund(&refund).unwrap();
+    }
+    assert_eq!(
+        get_stock_at(&conn, "ING-VAL", "loc-wh-a"),
+        4,
+        "ingredient partials must credit warehouse exactly its deducted 4"
+    );
+    assert_eq!(
+        get_stock_at(&conn, "ING-VAL", "loc-store"),
+        6,
+        "ingredient partials must credit store exactly its deducted 6"
+    );
+    assert_eq!(get_stock_at(&conn, "DISH-VAL", "loc-store"), 0);
 }

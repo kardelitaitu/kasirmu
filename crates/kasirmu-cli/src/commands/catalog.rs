@@ -11,13 +11,14 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 
 use crate::cli::{CategoryAction, CategoryArgs, InventoryAction, InventoryArgs};
+use crate::error::CliError;
 
 /// Dispatch a category subcommand.
 pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        CategoryAction::List => run_category_list(&store),
+        CategoryAction::List { limit, offset } => run_category_list(&store, limit, offset),
         CategoryAction::Get { id } => run_category_get(&store, &id),
         CategoryAction::Create { id, name, colour } => {
             run_category_create(&store, &id, &name, &colour)
@@ -27,8 +28,33 @@ pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> 
 }
 
 /// List all categories.
-pub(crate) fn run_category_list(store: &Store<'_>) -> Result<()> {
-    let categories = store.list_categories().context("listing categories")?;
+pub(crate) fn run_category_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_categories_bounded(probe, offset)
+        .context("listing categories")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let categories = rows;
+
+    if crate::output::is_json() {
+        crate::output::json(&categories)?;
+        return Ok(());
+    }
 
     if categories.is_empty() {
         println!("No categories found.");
@@ -49,12 +75,16 @@ pub(crate) fn run_category_list(store: &Store<'_>) -> Result<()> {
 pub(crate) fn run_category_get(store: &Store<'_>, id: &str) -> Result<()> {
     match store.get_category(id).context("looking up category")? {
         Some(c) => {
+            if crate::output::is_json() {
+                crate::output::json(&c)?;
+                return Ok(());
+            }
             println!("ID:     {}", c.id);
             println!("Name:   {}", c.name);
             println!("Colour: {}", c.colour);
         }
         None => {
-            println!("Category not found: {id}");
+            return Err(CliError::not_found("category", id).into());
         }
     }
     Ok(())
@@ -69,26 +99,28 @@ pub(crate) fn run_category_create(
 ) -> Result<()> {
     let cat = store
         .create_category(id, name, colour, "")
-        .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
-        })?;
+        .map_err(|e| CliError::from_core(&e))?;
 
-    println!("Created category: {} ({})", cat.name, cat.id);
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "id": cat.id,
+        "name": cat.name,
+    }))? {
+        println!("Created category: {} ({})", cat.name, cat.id);
+    }
     Ok(())
 }
 
 /// Delete a category.
 pub(crate) fn run_category_delete(store: &Store<'_>, id: &str) -> Result<()> {
     store.delete_category(id).map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Category not found: {id}"),
-        _ => anyhow::anyhow!("{e}"),
+        CoreError::NotFound { .. } => CliError::not_found("category", id),
+        _ => CliError::from_core(&e),
     })?;
 
-    println!("Deleted category: {id}");
+    if !crate::output::mutation(serde_json::json!({"ok": true, "id": id}))? {
+        println!("Deleted category: {id}");
+    }
     Ok(())
 }
 
@@ -108,6 +140,10 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
 
     match product {
         Some(p) => {
+            if crate::output::is_json() {
+                crate::output::json(&p)?;
+                return Ok(());
+            }
             println!("SKU:    {}", p.product.sku.as_str());
             println!("Name:   {}", p.product.name);
             // CLI-INVENTORY-GET-NON-RETAIL-01: an untracked product (service,
@@ -127,7 +163,7 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
             }
         }
         None => {
-            println!("Product not found: {sku}");
+            return Err(CliError::not_found("product", sku).into());
         }
     }
 
@@ -156,9 +192,13 @@ pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> 
     // qty: N" with exit 0 — a hand adjustment that changes nothing. Refuse
     // before opening a write; a no-op is not an adjustment.
     if delta == 0 {
-        anyhow::bail!(
-            "inventory adjust needs a non-zero delta for {sku} (positive restocks, negative removes); got 0 — nothing was changed"
-        );
+        return Err(CliError::Validation {
+            field: "delta",
+            message: format!(
+                "inventory adjust needs a non-zero delta for {sku} (positive restocks, negative removes); got 0 — nothing was changed"
+            ),
+        }
+        .into());
     }
     // CLI-INVENTORY-ADJUST-NON-RETAIL-01: a service or restaurant product
     // carries no finished-goods stock (`ProductType::tracks_inventory()` is
@@ -173,23 +213,33 @@ pub(crate) fn run_inventory_adjust(store: &Store<'_>, sku: &str, delta: i64) -> 
     let product = store
         .get_product(sku)
         .context("looking up product")?
-        .ok_or_else(|| anyhow::anyhow!("Product not found: {sku}"))?;
+        .ok_or_else(|| CliError::not_found("product", sku))?;
     let product_type = product.product.product_type;
     if !product_type.tracks_inventory() {
-        anyhow::bail!(
-            "inventory adjust refuses {sku}: its product type '{}' does not track finished-goods stock (only 'retail' does). A restaurant item's stock is its recipe ingredients, and a service has no stock — adjust the ingredient SKU instead. Nothing was changed.",
-            product_type.as_str()
-        );
+        return Err(CliError::Validation {
+            field: "product_type",
+            message: format!(
+                "inventory adjust refuses {sku}: its product type '{}' does not track finished-goods stock (only 'retail' does). A restaurant item's stock is its recipe ingredients, and a service has no stock — adjust the ingredient SKU instead. Nothing was changed.",
+                product_type.as_str()
+            ),
+        }
+        .into());
     }
     let new_qty = store
         .adjust_stock_with_reason(sku, delta, Some(CLI_ADJUST_REASON), None, Some("system"))
         .map_err(|e| match &e {
-            CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            _ => anyhow::anyhow!("{e}"),
+            CoreError::NotFound { .. } => CliError::not_found("product", sku),
+            _ => CliError::from_core(&e),
         })?;
 
-    let verb = if delta >= 0 { "restocked" } else { "sold" };
-    println!("Stock {verb} for {sku} (delta: {delta:+}) — new qty: {new_qty}");
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "sku": sku,
+        "delta": delta,
+        "qty": new_qty,
+    }))? {
+        let verb = if delta >= 0 { "restocked" } else { "sold" };
+        println!("Stock {verb} for {sku} (delta: {delta:+}) — new qty: {new_qty}");
+    }
     Ok(())
 }

@@ -200,6 +200,25 @@ impl PaymentKind {
             Self::Split => Self::SPLIT_MARKER.to_string(),
         }
     }
+
+    /// The `sales.payment_method` stamp for one checkout submission
+    /// (ADR-73 D1): the [`Self::SPLIT_MARKER`] whenever the caller supplied
+    /// a non-empty `payment_splits`, the header rail (lowercased, as every
+    /// door already stored it) otherwise. ONE definition for all four
+    /// checkout doors — bridge and tablet, main and shortfall-retry —
+    /// because the tablet stamping the raw header while the bridge stamped
+    /// the marker is the divergence ADR-73 exists to close. An explicit
+    /// one-leg split still stamps the marker: the splits were supplied, so
+    /// they are the per-rail truth. `None`/empty splits are a single tender
+    /// whose synthesized leg the caller builds from the header.
+    pub fn stamped_method<T>(header_method: &str, payment_splits: Option<&[T]>) -> String {
+        let kind = if payment_splits.is_some_and(|splits| !splits.is_empty()) {
+            Self::Split
+        } else {
+            Self::Single
+        };
+        kind.wire_method(&header_method.to_ascii_lowercase())
+    }
 }
 
 mod checkout;

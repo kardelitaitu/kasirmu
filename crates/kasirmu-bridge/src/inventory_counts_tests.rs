@@ -434,7 +434,7 @@ async fn create_stock_count_validates_count_type() {
 
 /// A count line naming a SKU the store does not have is REFUSED.
 ///
-/// WHY THIS EXISTS. `validate_product` (`inventory_counts.rs:262`) is reached from
+/// WHY THIS EXISTS. `validate_product` (`inventory_counts.rs:248`) is reached from
 /// `add_count_line_scoped`, and every existing test for that command seeds the product
 /// first and passes the SAME sku (WG-001) -- so both of this function's refusal branches
 /// were unexercised. MEASURED: replacing the whole body with `Ok(())` left all 20 tests

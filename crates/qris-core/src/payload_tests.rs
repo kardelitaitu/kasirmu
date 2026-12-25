@@ -66,3 +66,473 @@ fn invalid_crc_rejected() {
     s.push(if last == 'F' { '0' } else { 'F' });
     assert!(QrisPayload::parse(&s).is_err());
 }
+
+#[test]
+fn duplicate_amount_tag_is_refused_not_last_wins() {
+    // Two tag-54 amounts: this parser used to keep the LAST (11111) while a
+    // payer app reading the FIRST would charge 50000 — the POS and the
+    // customer would disagree on the amount. Ambiguous payloads refuse.
+    let dynamic = QrisPayload::parse(&minimal_payload())
+        .unwrap()
+        .into_dynamic("50000")
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let without_crc = &dynamic[..dynamic.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}540511111"));
+    let err = QrisPayload::parse(&forged).expect_err("duplicate amount tag must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(TAG_AMOUNT)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn duplicate_merchant_name_tag_is_refused() {
+    let s = minimal_payload();
+    let without_crc = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}5905OTHER"));
+    let err = QrisPayload::parse(&forged).expect_err("duplicate merchant name must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(TAG_MERCHANT_NAME)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn duplicate_nmid_sub_tag_is_refused_not_last_wins() {
+    // Same ambiguity one level down: two NMID sub-tags in one merchant slot
+    // used to resolve to the last, silently re-pointing the payment at a
+    // different merchant than a first-wins reader would pay.
+    let slot = tlv::encode_nested(
+        26,
+        &[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020001234567"),
+            (SUB_TAG_NMID, "ID9999007654321"),
+        ],
+    )
+    .unwrap();
+    let partial = format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+    let forged = crc::append_crc(partial);
+    let err = QrisPayload::parse(&forged).expect_err("duplicate NMID sub-tag must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(SUB_TAG_NMID)),
+        "got {err:?}"
+    );
+}
+
+fn reforge(partial: &str) -> String {
+    crc::append_crc(partial.to_string())
+}
+
+fn minimal_partial() -> String {
+    let s = minimal_payload();
+    s[..s.len() - 8].to_string()
+}
+
+#[test]
+fn missing_crc_tag_is_refused_even_with_correct_checksum() {
+    // Checksum digits appended without the 6304 tag/length prefix: the old
+    // verifier only compared the last four characters, so this passed.
+    let partial = minimal_partial();
+    let forged = format!("{partial}{:04X}", crc::crc16_ccitt(&partial));
+    let err = QrisPayload::parse(&forged).expect_err("missing 6304 must refuse");
+    assert!(matches!(err, QrisError::MissingTag(TAG_CRC)), "got {err:?}");
+    assert!(!QrisPayload::is_valid_crc(&forged));
+}
+
+#[test]
+fn lowercase_crc_hex_is_refused() {
+    // Find a payload whose CRC contains a hex letter, then lowercase it.
+    let mut forged = None;
+    for i in 0..100 {
+        let s = QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name(format!("Merchant {i}"))
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .build()
+            .unwrap()
+            .to_qris_string()
+            .unwrap();
+        if s[s.len() - 4..].chars().any(|c| c.is_ascii_alphabetic()) {
+            forged = Some(format!(
+                "{}{}",
+                &s[..s.len() - 4],
+                s[s.len() - 4..].to_lowercase()
+            ));
+            break;
+        }
+    }
+    let forged = forged.expect("some CRC in 100 tries contains a letter");
+    assert!(
+        QrisPayload::parse(&forged).is_err(),
+        "lowercase CRC must refuse"
+    );
+}
+
+#[test]
+fn payload_format_must_be_01_and_first() {
+    let partial = minimal_partial();
+    let wrong_value = reforge(&partial.replacen("000201", "000202", 1));
+    let err = QrisPayload::parse(&wrong_value).expect_err("format 02 must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_PAYLOAD_FORMAT,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let missing = reforge(&partial[6..]);
+    assert!(
+        QrisPayload::parse(&missing).is_err(),
+        "missing tag 00 must refuse"
+    );
+
+    let swapped = reforge(&format!("010211000201{}", &partial[12..]));
+    assert!(
+        QrisPayload::parse(&swapped).is_err(),
+        "tag 00 not first must refuse"
+    );
+}
+
+#[test]
+fn initiation_must_be_present_and_known() {
+    let partial = minimal_partial();
+    let unknown = reforge(&partial.replacen("010211", "010299", 1));
+    let err =
+        QrisPayload::parse(&unknown).expect_err("initiation 99 must refuse, not default static");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_INITIATION_METHOD,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let missing = reforge(&format!("000201{}", &partial[12..]));
+    assert!(
+        QrisPayload::parse(&missing).is_err(),
+        "missing tag 01 must refuse"
+    );
+}
+
+#[test]
+fn is_valid_qris_requires_a_parseable_payload_not_just_crc() {
+    let crc_only = reforge("000201010211");
+    assert!(QrisPayload::is_valid_crc(&crc_only));
+    assert!(
+        !crate::is_valid_qris(&crc_only),
+        "no merchant account: not a valid QRIS"
+    );
+    assert!(crate::is_valid_qris(&minimal_payload()));
+}
+
+#[test]
+fn compute_crc_does_not_double_append_6304() {
+    let partial = minimal_partial();
+    assert_eq!(
+        crate::compute_crc(&format!("{partial}6304")),
+        crate::compute_crc(&partial)
+    );
+}
+
+#[test]
+fn missing_mandatory_tags_refuse_instead_of_defaulting() {
+    // Currency defaulted to 360 and country to ID, MCC/name/city to empty:
+    // a payload missing them parsed as an IDR Indonesian merchant anyway.
+    let partial = minimal_partial();
+    for (segment, tag) in [
+        ("52045812", TAG_MCC),
+        ("5303360", TAG_CURRENCY),
+        ("5802ID", TAG_COUNTRY),
+        ("5913Test Merchant", TAG_MERCHANT_NAME),
+        ("6007Jakarta", TAG_MERCHANT_CITY),
+    ] {
+        assert!(partial.contains(segment), "fixture must contain {segment}");
+        let forged = reforge(&partial.replace(segment, ""));
+        let err =
+            QrisPayload::parse(&forged).expect_err(&format!("missing tag {tag:02} must refuse"));
+        assert!(
+            matches!(err, QrisError::MissingTag(t) if t == tag),
+            "tag {tag:02}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn empty_or_malformed_mandatory_values_refuse() {
+    let partial = minimal_partial();
+    for (from, to, tag) in [
+        ("5303360", "5300", TAG_CURRENCY),
+        ("5303360", "5303ABC", TAG_CURRENCY),
+        ("5303360", "530236", TAG_CURRENCY),
+        ("5802ID", "5802I1", TAG_COUNTRY),
+        ("5802ID", "5802id", TAG_COUNTRY),
+        ("52045812", "5204581A", TAG_MCC),
+        ("52045812", "5203581", TAG_MCC),
+        ("5913Test Merchant", "5900", TAG_MERCHANT_NAME),
+        ("6007Jakarta", "6000", TAG_MERCHANT_CITY),
+    ] {
+        let forged = reforge(&partial.replace(from, to));
+        let err = QrisPayload::parse(&forged).expect_err(&format!("{to} must refuse"));
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: t, .. } if t == tag),
+            "{to}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn merchant_slot_without_guid_refuses() {
+    let slot = tlv::encode_nested(26, &[(SUB_TAG_NMID, "ID1020001234567")]).unwrap();
+    let partial = format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+    let err = QrisPayload::parse(&reforge(&partial)).expect_err("slot without GUID must refuse");
+    assert!(
+        matches!(err, QrisError::InvalidTagValue { tag: 26, .. }),
+        "got {err:?}"
+    );
+}
+
+fn with_segment(segment: &str) -> String {
+    // Insert a 54-57 segment in tag order (before country tag 58).
+    reforge(&minimal_partial().replace("5802ID", &format!("{segment}5802ID")))
+}
+
+#[test]
+fn tip_indicator_must_be_a_known_value() {
+    for bad in ["550204", "550299", "55011", "5502AB"] {
+        let err = QrisPayload::parse(&with_segment(bad))
+            .expect_err(&format!("{bad} must refuse, not read as no tip"));
+        assert!(
+            matches!(
+                err,
+                QrisError::InvalidTagValue {
+                    tag: TAG_TIP_INDICATOR,
+                    ..
+                }
+            ),
+            "{bad}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn tip_indicator_01_is_consumer_prompted_and_round_trips() {
+    // EMVCo tag 55 = "01": consumer is prompted to enter the tip; there is
+    // no 56/57 detail tag. This used to be silently dropped to no tip.
+    let parsed = QrisPayload::parse(&with_segment("550201")).unwrap();
+    assert_eq!(parsed.tip, Some(Tip::Prompted));
+    let raw = parsed.to_qris_string().unwrap();
+    assert!(
+        raw.contains("550201"),
+        "prompted tip must survive serialisation: {raw}"
+    );
+    assert_eq!(QrisPayload::parse(&raw).unwrap().tip, Some(Tip::Prompted));
+}
+
+#[test]
+fn fee_tags_must_pair_with_their_indicator() {
+    // Orphan fee detail, mismatched detail, and detail beside a prompted
+    // indicator are all ambiguous: one reader applies the fee, another
+    // ignores it, and the totals disagree.
+    for bad in [
+        "56041000",              // fixed fee, no indicator
+        "57030.7",               // percent fee, no indicator
+        "55020257030.7",         // fixed indicator, percent detail
+        "55020356041000",        // percent indicator, fixed detail
+        "55020156041000",        // prompted indicator with fixed detail
+        "5502025604100057030.7", // both details
+    ] {
+        assert!(
+            QrisPayload::parse(&with_segment(bad)).is_err(),
+            "{bad} must refuse"
+        );
+    }
+    // Indicator without its detail keeps the existing IncompleteTip error.
+    for incomplete in ["550202", "550203"] {
+        let err = QrisPayload::parse(&with_segment(incomplete)).unwrap_err();
+        assert!(
+            matches!(err, QrisError::IncompleteTip),
+            "{incomplete}: got {err:?}"
+        );
+    }
+    // Correct pairings still parse.
+    assert!(QrisPayload::parse(&with_segment("55020256041000")).is_ok());
+    assert!(QrisPayload::parse(&with_segment("55020357030.7")).is_ok());
+}
+
+#[test]
+fn static_must_not_carry_amount_and_dynamic_must() {
+    let err = QrisPayload::parse(&with_segment("540550000"))
+        .expect_err("static payload with embedded amount must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_AMOUNT,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let dynamic_no_amount = reforge(&minimal_partial().replace("010211", "010212"));
+    let err = QrisPayload::parse(&dynamic_no_amount)
+        .expect_err("dynamic payload without amount must refuse");
+    assert!(
+        matches!(err, QrisError::MissingTag(TAG_AMOUNT)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn amount_must_be_a_positive_wire_decimal() {
+    let dynamic = |segment: &str| {
+        reforge(
+            &minimal_partial()
+                .replace("010211", "010212")
+                .replace("5802ID", &format!("{segment}5802ID")),
+        )
+    };
+    for bad in [
+        "54010",
+        "5403abc",
+        "5406+50000",
+        "5407 50000 ",
+        "540650.000",
+        "5400",
+    ] {
+        let err = QrisPayload::parse(&dynamic(bad)).expect_err(&format!(
+            "{bad} must refuse at parse, not only in validate()"
+        ));
+        assert!(
+            matches!(err, QrisError::InvalidAmount(_)),
+            "{bad}: got {err:?}"
+        );
+    }
+    // Canonical forms still parse.
+    assert!(QrisPayload::parse(&dynamic("540550000")).is_ok());
+    assert!(QrisPayload::parse(&dynamic("540850000.00")).is_ok());
+}
+
+#[test]
+fn fee_values_must_be_wire_decimals() {
+    for bad in [
+        "5502025603abc",   // fixed fee not a number
+        "5502025606+1000", // fixed fee with sign
+        "5502035703999",   // percent over 100
+        "5502035701.",     // percent is just a dot
+        "55020357025.",    // percent trailing dot
+        "5502035702.5",    // percent leading dot
+    ] {
+        assert!(
+            QrisPayload::parse(&with_segment(bad)).is_err(),
+            "{bad} must refuse"
+        );
+    }
+}
+
+#[test]
+fn invalid_nmid_in_merchant_slot_is_refused() {
+    // A sticker whose NMID is not ID<4-digit acquirer><digits> does not
+    // identify a merchant a payer app can settle to; parse used to accept
+    // any non-empty string in sub-tag 02.
+    let partial = minimal_partial();
+    let forged = reforge(&partial.replacen("ID1020001234567", "ID1020ABC123456", 1));
+    let err = QrisPayload::parse(&forged).expect_err("invalid NMID must refuse");
+    assert!(matches!(err, QrisError::InvalidNmid(_)), "got {err:?}");
+
+    // Same rule in an additional slot (tag 51 central repository).
+    let slot51 = tlv::encode_nested(
+        51,
+        &[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020ABC123"),
+        ],
+    )
+    .unwrap();
+    let forged = reforge(&partial.replacen("52045812", &format!("{slot51}52045812"), 1));
+    let err = QrisPayload::parse(&forged).expect_err("invalid slot-51 NMID must refuse");
+    assert!(matches!(err, QrisError::InvalidNmid(_)), "got {err:?}");
+}
+
+#[test]
+fn overlong_merchant_name_and_city_are_refused() {
+    // EMVCo caps tag 59 at 25 characters and tag 60 at 15; a longer
+    // value is truncated by some payer apps and shown whole by others,
+    // so the merchant identity the payer confirms is ambiguous.
+    let partial = minimal_partial();
+    let forged =
+        reforge(&partial.replacen("5913Test Merchant", &format!("5926{}", "A".repeat(26)), 1));
+    let err = QrisPayload::parse(&forged).expect_err("26-character name must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_NAME,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let forged = reforge(&partial.replacen("6007Jakarta", &format!("6016{}", "B".repeat(16)), 1));
+    let err = QrisPayload::parse(&forged).expect_err("16-character city must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_CITY,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn whitespace_only_merchant_identity_is_refused_at_parse() {
+    // CRC-correct payloads whose name/city tags carry only spaces:
+    // structurally present, but no merchant identity for the payer.
+    let s = minimal_payload();
+    let body = &s[..s.len() - 8];
+    let forged_name = crc::append_crc(body.replace("5913Test Merchant", "5903   "));
+    assert!(
+        QrisPayload::parse(&forged_name).is_err(),
+        "spaces-only merchant name must refuse"
+    );
+    let forged_city = crc::append_crc(body.replace("6007Jakarta", "6003   "));
+    assert!(
+        QrisPayload::parse(&forged_city).is_err(),
+        "spaces-only merchant city must refuse"
+    );
+}
+
+#[test]
+fn overlong_postal_code_is_refused_at_parse() {
+    let s = minimal_payload();
+    let body = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{body}611112345678901"));
+    assert!(
+        QrisPayload::parse(&forged).is_err(),
+        "11-char postal code must refuse at parse"
+    );
+    let boundary = crc::append_crc(format!("{body}61101234567890"));
+    assert_eq!(
+        QrisPayload::parse(&boundary)
+            .unwrap()
+            .postal_code
+            .as_deref(),
+        Some("1234567890"),
+        "10-char boundary parses"
+    );
+}

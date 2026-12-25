@@ -223,7 +223,6 @@ async fn content_write_targets_the_linked_entity_and_readback_agrees() {
             decimal_separator: "comma".into(),
             tax_id_label: None,
             tax_regime: None,
-            statutory_rounding: None,
         },
         "owner-tok",
     )
@@ -279,7 +278,6 @@ async fn content_write_fails_closed_without_a_linked_entity() {
             decimal_separator: "dot".into(),
             tax_id_label: None,
             tax_regime: None,
-            statutory_rounding: None,
         },
         "owner-tok",
     )

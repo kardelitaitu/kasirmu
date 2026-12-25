@@ -169,3 +169,23 @@ describe('plan comparison table — every string is translated', () => {
     expect(SRC).toContain("from '../i18n'");
   });
 });
+
+describe('plan comparison table — sticky tier header', () => {
+  it('releases the scrollport on wide screens so the header row can stick', () => {
+    // overflow-x-auto makes the panel the scrollport and traps sticky top;
+    // at lg the 46rem table fits the 7xl container, so overflow is visible
+    // and contain:paint (also a sticky trap) is lifted.
+    expect(MARKUP).toContain('lg:overflow-visible');
+    expect(MARKUP).toContain('lg:[contain:none]');
+  });
+
+  it('sticks header cells under the site header at lg', () => {
+    expect(MARKUP).toContain('lg:sticky lg:top-[5.1875rem]');
+  });
+
+  it('keeps th scope and caption', () => {
+    expect(MARKUP).toContain('scope="col"');
+    expect(MARKUP).toContain('scope="row"');
+    expect(MARKUP).toContain('<caption class="sr-only">');
+  });
+});

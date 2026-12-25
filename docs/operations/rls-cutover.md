@@ -187,3 +187,5 @@ immediately after.
 - Health/metrics: `apps/cloud-server/src/main.rs` (`health_handler`), `apps/cloud-server/src/metrics.rs`
 - Tenant guard (JWT must carry a tenant): `require_tenant_claim_middleware` in `crates/kasirmu-api/src/auth.rs`
 - Schema generator: `scripts/db/generate-pg-migration.py` (`RLS_TABLES`, `RLS_EXEMPT`)
+
+- [ ] Pilot schema freeze (ADR-79 G6.1): this deploy carries no cloud PG schema change.

@@ -8,7 +8,7 @@
 
 ## Prerequisites
 
-- Java JDK 21+ (`keytool` must be on `PATH`) — CI's `Setup JDK 21` step pins temurin 21 (`.github/workflows/android.yml:122-126`)
+- Java JDK 21+ (`keytool` must be on `PATH`) — CI's `Setup JDK 21` step pins temurin 21 (`.github/workflows/android.yml:152-156`)
 - OpenSSL (for base64 encoding)
 - GitHub Admin access to the repository (to set secrets)
 
@@ -63,7 +63,7 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
 
 | Secret Name | Value | Required |
 |-------------|-------|----------|
-| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:179`), but the decode step is guarded (`:177`), so an absent secret yields an UNSIGNED apk rather than a failure |
+| `ANDROID_KEYSTORE_BASE64` | Contents of your keystore's `.b64` (e.g. `kasirmu-release.keystore.b64`) | **For a signed APK** — the live `android.yml` reads it (`:179`), but the decode step is guarded (`:177`), so On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check (or a local build without `keystore.properties`) may produce an unsigned APK, and it must not be distributed. |
 | `KEYSTORE_PASSWORD` | The `-storepass` value (also used as key password — the Tauri v2 `keystore.properties` route has a single `password` field for both; generate the keystore with matching `-storepass`/`-keypass`) | **For a signed APK** — read at `:180` |
 | `KEY_ALIAS` | The `-alias` value (e.g. `kasirmu-key`) | **For a signed APK** — read at `:181` |
 
@@ -112,9 +112,9 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
    keys (`storeFile` pointing at your keystore, `password`, `keyAlias`).
 2. `cargo tauri android build --apk --target aarch64` from `apps/mobile-tauri/`.
 3. The signed artifact lands under
-   `apps/mobile-tauri/gen/android/app/build/outputs/apk/` (glob for `*.apk`
-   under the `aarch64`/`release` tree — gradle names it like
-   `app-aarch64-release.apk`, not the old CI artifact label).
+   `apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/`
+   as `kasirmu-v<v>-universal-release.apk` (Gradle rename hook; no `aarch64`
+   flavor directory exists, and the CI upload-artifact label is not a filename).
 
 ### Verify the signature
 

@@ -16,11 +16,11 @@ use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 use rusqlite::Connection;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// A category DTO for the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CategoryDto {
     /// Unique identifier.
     pub id: String,
@@ -33,7 +33,7 @@ pub struct CategoryDto {
 }
 
 /// Arguments for creating a category (CAT-01).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateCategoryArgs {
     /// Unique category id (e.g. "cat-drinks", "cat-bakery").
     pub id: String,
@@ -46,14 +46,14 @@ pub struct CreateCategoryArgs {
 }
 
 /// Result of creating a category.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CreateCategoryResult {
     /// Unique identifier.
     pub id: String,
 }
 
 /// Arguments for updating an existing category.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct UpdateCategoryArgs {
     /// Existing category id (immutable).
     pub id: String,
@@ -66,39 +66,24 @@ pub struct UpdateCategoryArgs {
 }
 
 /// Result of updating a category.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct UpdateCategoryResult {
     /// Unique identifier.
     pub id: String,
 }
 
 /// Arguments for deleting a category.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct DeleteCategoryArgs {
     /// Unique identifier.
     pub id: String,
 }
 
 /// Result of deleting a category (CAT-02).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct DeleteCategoryResult {
     /// Number of products unlinked from the deleted category.
     pub affected_products: i64,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the category write
-/// gates use `Store::require_permission` (not the scope-aware form), so they
-/// need the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a category permission against the global identity database.

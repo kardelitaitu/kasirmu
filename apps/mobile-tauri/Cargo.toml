@@ -66,6 +66,9 @@ platform-kernel = { workspace = true }
 platform-startup = { workspace = true }
 platform-instance-guard = { workspace = true }
 tauri = { workspace = true, features = ["protocol-asset"] }
+specta = { workspace = true }
+specta-typescript = { workspace = true }
+tauri-specta = { workspace = true }
 tauri-plugin-clipboard-manager = { workspace = true }
 tauri-plugin-opener = { workspace = true }
 # Tablet file pickers (todo-tablet-dialog-content-uri.md Phase 1). The desktop

@@ -14,6 +14,7 @@ use kasirmu_core::{CoreError, Currency, Money, ProductType, format_minor};
 
 use crate::cli::{ProductAction, ProductArgs};
 use crate::commands::format_money_with_code;
+use crate::error::CliError;
 
 /// Parse a `--product-type` spelling into the shared [`ProductType`].
 ///
@@ -22,11 +23,12 @@ use crate::commands::format_money_with_code;
 /// Anything else is refused with a validation error that names all three
 /// instead of being written to `products.product_type` and silently read
 /// back as `retail` by `parse_stored_or_default`.
-pub(crate) fn parse_product_type(raw: &str) -> Result<ProductType> {
-    ProductType::parse_str(raw).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Validation error: invalid product type '{raw}'; expected one of: retail, restaurant, service"
-        )
+pub(crate) fn parse_product_type(raw: &str) -> std::result::Result<ProductType, CliError> {
+    ProductType::parse_str(raw).ok_or_else(|| CliError::Validation {
+        field: "product_type",
+        message: format!(
+            "invalid product type '{raw}'; expected one of: retail, restaurant, service"
+        ),
     })
 }
 
@@ -35,7 +37,7 @@ pub(crate) fn run_product(conn: &Connection, args: ProductArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        ProductAction::List => run_product_list(&store),
+        ProductAction::List { limit, offset } => run_product_list(&store, limit, offset),
         ProductAction::Get { sku } => run_product_get(&store, &sku),
         ProductAction::Create {
             sku,
@@ -108,8 +110,33 @@ fn resolve_default_currency(conn: &Connection) -> Result<String> {
 }
 
 /// List all products.
-pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
-    let products = store.list_products().context("listing products")?;
+pub(crate) fn run_product_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_products_bounded(probe, offset)
+        .context("listing products")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let products = rows;
+
+    if crate::output::is_json() {
+        crate::output::json(&products)?;
+        return Ok(());
+    }
 
     if products.is_empty() {
         println!("No products found.");
@@ -142,6 +169,10 @@ pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
 pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
     match store.get_product(sku).context("looking up product")? {
         Some(p) => {
+            if crate::output::is_json() {
+                crate::output::json(&p)?;
+                return Ok(());
+            }
             let price_str = format!(
                 "{} {}",
                 format_minor(p.product.price.minor_units, p.product.price.currency),
@@ -172,7 +203,7 @@ pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
             println!("Updated:      {}", p.product.updated_at);
         }
         None => {
-            println!("Product not found: {sku}");
+            return Err(CliError::not_found("product", sku).into());
         }
     }
     Ok(())
@@ -190,8 +221,10 @@ pub(crate) fn run_product_create(
     barcode: Option<&str>,
     product_type: Option<&str>,
 ) -> Result<()> {
-    let currency = Currency::from_str(currency_code)
-        .with_context(|| format!("invalid currency code: {currency_code}"))?;
+    let currency = Currency::from_str(currency_code).map_err(|_| CliError::Validation {
+        field: "currency",
+        message: format!("invalid currency code: {currency_code}"),
+    })?;
     let money = Money {
         minor_units: price_minor,
         currency,
@@ -218,19 +251,19 @@ pub(crate) fn run_product_create(
     };
     let product = store
         .create_product(sku, name, money, category, barcode, 0, product_type)
-        .map_err(|e| match &e {
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
-        })?;
+        .map_err(|e| CliError::from_core(&e))?;
 
-    println!(
-        "Created product: {} ({})",
-        product.name,
-        product.sku.as_str()
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "sku": product.sku.as_str(),
+        "name": product.name,
+    }))? {
+        println!(
+            "Created product: {} ({})",
+            product.name,
+            product.sku.as_str()
+        );
+    }
     Ok(())
 }
 
@@ -264,12 +297,13 @@ pub(crate) fn run_product_update(
     // 15000 IDR became 15000 USD — and the money unit is the field no warning
     // can undo. With the flag present, the explicit value wins.
     let currency = match currency_code {
-        Some(code) => {
-            Currency::from_str(code).with_context(|| format!("invalid currency code: {code}"))?
-        }
+        Some(code) => Currency::from_str(code).map_err(|_| CliError::Validation {
+            field: "currency",
+            message: format!("invalid currency code: {code}"),
+        })?,
         None => match current.as_ref() {
             Some(p) => p.product.price.currency,
-            None => anyhow::bail!("Product not found: {sku}"),
+            None => return Err(CliError::not_found("product", sku).into()),
         },
     };
     let money = Money {
@@ -303,35 +337,37 @@ pub(crate) fn run_product_update(
     let product = store
         .update_product(sku, name, money, cat, bar, ptype.as_deref(), None)
         .map_err(|e| match &e {
-            CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-            CoreError::Validation { message, .. } => anyhow::anyhow!("Validation error: {message}"),
+            CoreError::NotFound { .. } => CliError::not_found("product", sku),
             // CLI-PRODUCT-UPDATE-CONFLICT-CASE-01: a duplicate barcode (or SKU)
-            // on `update` fell through to `{e}` and printed the core Display
-            // spelling `conflict: product already exists (…)`, while
-            // `product create` and the other CLI lanes print `Conflict: …`.
-            // Same condition, two casings, depending on which verb a
-            // script happened to call.
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
+            // on `update` used to print the core Display spelling
+            // `conflict: product already exists (…)`, while `product create`
+            // printed `Conflict: …`. Same condition, one casing now.
+            _ => CliError::from_core(&e),
         })?;
 
-    println!(
-        "Updated product: {} ({})",
-        product.name,
-        product.sku.as_str()
-    );
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "sku": product.sku.as_str(),
+        "name": product.name,
+    }))? {
+        println!(
+            "Updated product: {} ({})",
+            product.name,
+            product.sku.as_str()
+        );
+    }
     Ok(())
 }
 
 /// Delete a product.
 pub(crate) fn run_product_delete(store: &Store<'_>, sku: &str) -> Result<()> {
     store.delete_product(sku).map_err(|e| match &e {
-        CoreError::NotFound { .. } => anyhow::anyhow!("Product not found: {sku}"),
-        _ => anyhow::anyhow!("{e}"),
+        CoreError::NotFound { .. } => CliError::not_found("product", sku),
+        _ => CliError::from_core(&e),
     })?;
 
-    println!("Deleted product: {sku}");
+    if !crate::output::mutation(serde_json::json!({"ok": true, "sku": sku}))? {
+        println!("Deleted product: {sku}");
+    }
     Ok(())
 }

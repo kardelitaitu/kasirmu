@@ -109,8 +109,9 @@ pub struct BridgeCtx<'a> {
 ///
 /// `Store::require_permission_scoped` returns `CoreError::PermissionDenied`
 /// for every fail-closed case; anything else (DB errors) becomes a `Core`
-/// error as usual. Mirrors `commands/authz.rs::map_gate_error`.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
+/// error as usual. Mirrors `commands/authz.rs::map_gate_error`; the one
+/// bridge copy, shared `pub(crate)` by every module gate that needs it.
+pub(crate) fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
     match e {
         kasirmu_core::CoreError::PermissionDenied(message) => {
             BridgeError::PermissionDenied(message)

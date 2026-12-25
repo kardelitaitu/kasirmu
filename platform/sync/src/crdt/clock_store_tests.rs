@@ -114,3 +114,23 @@ fn settings_store_reports_a_corrupt_value_as_an_error() {
         "a corrupt stored counter must surface, not silently reset"
     );
 }
+
+/// Counter parsing at the extremes: u64::MAX round-trips, one past
+/// it is corruption (an error, never a wrap to a small counter),
+/// and non-decimal spellings are corruption too. A leading `+` and
+/// leading zeros parse as the number they spell — the writer only
+/// ever emits the canonical form, so accepting them cannot
+/// fabricate a different counter.
+#[test]
+fn parse_counter_extremes() {
+    assert_eq!(
+        parse_counter("18446744073709551615").expect("parse"),
+        u64::MAX
+    );
+    assert!(parse_counter("18446744073709551616").is_err());
+    assert_eq!(parse_counter("+5").expect("parse"), 5);
+    assert_eq!(parse_counter("007").expect("parse"), 7);
+    for raw in ["0x10", "1e3", "5_000", "５", "--5", "5.0"] {
+        assert!(parse_counter(raw).is_err(), "{raw:?} is corruption");
+    }
+}

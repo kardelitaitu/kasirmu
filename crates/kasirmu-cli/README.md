@@ -8,7 +8,8 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 
 | Command | Description |
 |---------|-------------|
-| `kasir migrate` | Apply pending SQL migrations; the closing line names how many were applied (`applied N migration(s)`) and only a run with nothing pending prints `migrations up to date` (CLI-MIGRATE-UP-TO-DATE-LIE-01) |
+| `kasir migrate [--check]` | Apply pending SQL migrations; the closing line names how many were applied (`applied N migration(s)`) and only a run with nothing pending prints `migrations up to date` (CLI-MIGRATE-UP-TO-DATE-LIE-01). `--check` opens the file read-only, never creates it, reports pending ids and exits 1 when anything is pending |
+| `kasir db status\|check\|vacuum` | Diagnostics: `status` reports path, file/WAL size, journal mode and applied/pending migrations; `check [--quick]` runs `integrity_check`/`quick_check` plus `foreign_key_check` and exits 1 on findings; `vacuum` is a dry-run until `--confirm`; `status`/`check` open the store read-only and report a damaged page as a finding instead of aborting with no report |
 | `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, cafe, franchise, custom — any other `--preset` value is refused before anything is written; CLI-INITDB-PRESET-DRIFT-01), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user, applying pending migrations first when the database is empty (CLI-INIT-DB-NEEDS-MIGRATE-01) |
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode, product type `retail`/`restaurant`/`service`); `create` without `--currency` uses the store's `currency.default` (USD when unset) instead of pinning USD (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
@@ -16,20 +17,71 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir sale list\|get [--format text\|json]\|update-status` | Sale listing, detail view, status transitions. Both `list` and `get` accept `--format json`: the listing's entries carry the sale header fields without a `lines` key (the list query never loads lines — CLI-SALE-LIST-JSON-LINES-01), while `get --format json` includes `lines` (CLI-SALE-LIST-FORMAT-01). `update-status … voided` routes through the lifecycle `void_sale` (audit row + KDS cancellation + sync outbox); the other transitions are a maintenance status flip with no lifecycle effects. In the text detail, the `Unit` column names the currency of the line's own `unit_price`, not the sale header's (CLI-SALE-GET-LINE-CURRENCY-MIXED-01 — a legacy/imported mixed-currency line printed the wrong code); the `Total:` and `Currency:` rows stay the sale's |
 | `kasir inventory adjust <sku> <delta>` | Records the delta ledger under the named reason `cli-inventory-adjust` and the actor `system` (CLI-INVENTORY-ADJUST-UNATTRIBUTED-01), so a hand adjustment is distinguishable from a register movement |
 | `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes); a new customer takes the store's `currency.default` as its currency, falling back to USD when unset (CLI-CUSTOMER-CURRENCY-DEFAULT-01) |
-| `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id); `create` validates `--pin-hash` as an argon2 PHC hash the verifier can actually accept — `argon2d`/`argon2i`/`argon2id`, salt and hash output present, version 16/19, params accepted by `argon2::Params` (CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01). On a migrated-only store (empty `roles` table, what `kasir migrate` alone leaves) the role refusal names the remedy — run `kasir init-db --db <path>` to seed the built-in presets (CLI-USER-CREATE-UNSEEDED-ROLES-01) |
-| `kasir backup --output <path>` | Online SQLite backup to a file |
+| `kasir audit list` | Read-only audit-log listing, newest first: `--since`/`--until` (RFC 3339, normalised to the stored millisecond form), `--actor`, `--action` (substring over action, target and user), `--outcome success\|failure`, `--limit` (1..=200, default 50) and `--offset`; JSON re-emits `details` as parsed JSON |
+| `kasir settings list\|get\|set` | Store settings: `list` prints every row but redacts credential and device-bound values (`<redacted>` / `null`); `get` refuses those keys and points at `credential-deltas`; `set` writes only the allow-list `store.name`, `store.address`, `store.tax_id`, `currency.default`, `store.branch`, `store.logo`, `receipt.footer` — an unknown key is a validation error (exit 4), not a new row; `currency.default` is upper-cased and must be three letters |
+| `kasir user list\|get\|create\|update\|set-pin` | User CRUD (username, pin_hash, display_name, role_id); `update` changes only the fields named (`--username`, `--display-name`, `--role`, `--active true\|false`) and exits 3 for an unknown id; `set-pin` hashes the PIN with argon2id before storage and never echoes it; `create` validates `--pin-hash` as an argon2 PHC hash the verifier can actually accept — `argon2d`/`argon2i`/`argon2id`, salt and hash output present, version 16/19, params accepted by `argon2::Params` (CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01). On a migrated-only store (empty `roles` table, what `kasir migrate` alone leaves) the role refusal names the remedy — run `kasir init-db --db <path>` to seed the built-in presets (CLI-USER-CREATE-UNSEEDED-ROLES-01) |
+| `kasir backup --output <path> [--verify]` | Online SQLite backup to a file; `--verify` reopens the snapshot read-only, runs the integrity check, keeps the file even on failure, and exits 1 on findings |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
-| `kasir export-csv <kind>` | CSV report for the current store-local day, written to stdout (scaffold — `kind` e.g. `daily-summary`; there are no `--from`/`--to` window flags) |
-| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01) |
-| `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing. Both `export` and `import` also accept the legacy `.ozpkg` extension |
+| `kasir export-csv <kind>` | CSV report (`daily-summary` or `sales-by-hour`): today by default, or an inclusive `--from`/`--to` `YYYY-MM-DD` window (both bounds together — a lone bound is exit 4); `--output <path>` writes the file instead of stdout (parent created) and reports `{ok,kind,from,to,output,rows}` in JSON, while stdout mode stays raw CSV; an empty report still carries its header |
+| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01); `--format json` reports `{ok,output,bytes,types,products,categories,sales,customers,users,settings}` after the file is written |
+| `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing; `--format json` reports one document `{ok,dry_run,store_name,app_version,created_at,types,products,categories,sales,customers,users,settings}` (the committed path adds `records_written`/`sales_skipped`). Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
-| `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row |
+| `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row. `--format json` reports `{ok,deny_list_keys,ledger:{exact_total,exact[],near_name_total},settings:{total,cleartext_total,encrypted_total,excluded_total,untested_total,by_key[],near_name_total},deleted}` — `deleted` stays `null` without `--confirm`; near-name suffixes are never included |
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
 | `kasir rekey [--confirm]` | Rotate the per-install at-rest key and re-encrypt every row sealed under it. A bare run reports what is in scope; `--confirm` performs the rotation. Refuses a non-durable keychain and a `--db` path it would have to create |
+| `kasir report margin --from <date> --to <date>` | Per-product margin for an inclusive store-local window: quantity, revenue, cost of goods (per-line checkout snapshot first, then the product's current cost) and margin percent, grouped by SKU and currency, most profitable first. Both bounds are required `YYYY-MM-DD`; a lone/inverted/non-ISO bound is exit 4. JSON is a bare array |
+| `kasir completions <bash\|zsh\|fish\|powershell\|elvish>` | Print that shell's completion script to stdout; an unknown shell is exit 4 (`field: "shell"`). Opens no database |
+| `kasir man` | Print the roff man page to stdout (`clap_mangen`; starts `.ie`/`.el` prelude then `.TH kasir 1`). Opens no database |
 | `kasir --version` | Print version |
+
+## Exit codes and machine output
+
+Exit codes are stable: `0` success, `1` runtime failure or a check that found
+problems, `2` usage error (clap), `3` target not found, `4` input rejected by
+validation, `5` conflict with existing state.
+
+`--format text|json` is global (`--format` may follow the subcommand). In JSON
+mode stdout carries exactly one document — a list is an array, an entity an
+object, a mutation `{"ok": true, ...}` — and diagnostics stay on stderr. Errors
+are one document on stderr, for example
+`{"error":{"kind":"not_found","code":3,"message":"Product not found: X","entity":"product","id":"X"}}`,
+and stdout stays empty. A clap usage error (unknown flag or subcommand, missing argument)
+also renders as one document with `"kind":"usage"` and `"code":2` when JSON was requested;
+in text mode clap's own message is printed unchanged. `--quiet` suppresses progress on
+stderr only.
+
+Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
+`inventory get`, `stock-variance`, `report margin`, `credential-deltas`, package
+`export`/`import`,
+plus `db status|check|vacuum`, `migrate --check` and `backup --verify`. Each prints
+exactly one JSON document under `--format json`; their prose moves to stderr.
+`export-csv` keeps raw CSV on stdout and reports a JSON summary only with
+`--output`. The JSON key sets are frozen by `tests/cli_black_box.rs`; a change is a
+CLI contract change.
+
+## Installing (internal tool)
+
+The CLI is **internal-only for beta** (ADR-79 G7.4 + D-CLI): no `kasir`
+archive is attached to a published release and none is promised to
+merchants. Support/recovery builds are the `internal-cli-<target>`
+workflow artifacts of the `cli-package` job in `release.yml`
+(collaborator-visible, 30-day retention): download the artifact for the
+target (`linux-x86_64` tar.gz, `macos-universal` tar.gz,
+`windows-x86_64` zip), verify its `.sha256` sidecar, extract, and run.
+The builds are **unsigned** — internal distribution plus checksum is the
+trust boundary, which is exactly why they are not published. The Linux
+archive is built on Ubuntu 22.04, so it needs glibc 2.35 or newer; macOS
+is a universal binary (Apple Silicon + Intel), Windows is x86-64.
+
+`cargo install --path crates/kasirmu-cli --locked` builds from a checkout; it
+needs `sccache` on PATH because the workspace sets it as the rustc wrapper.
 
 ## Notes
 
+- `product list`, `category list`, `customer list`, `user list` and `sale list`
+  accept `--limit` (1..=1000) and `--offset` (>= 0). A page cut by `--limit` prints a truncation note
+  on stderr and keeps exit 0; out-of-range values are a validation error (exit 4).
+  The bounded queries run in SQL (`LIMIT`/`OFFSET`), not by slicing a full load.
 - DB path defaults to `var/kasir.db`; use `--db <path>` (global flag) to override. It used to
   default to `./kasir.db` — the local SQLite default moved under `var/` on 2026-10-01 (`0aba04b35`),
   and this line was stale until now.
@@ -85,11 +137,11 @@ the `Cli`-field `:33`→`:39` (+6 only — that field sits above the two doc lin
 **Re-pointed 2026-12-22.** `init-db` now seeds roles through the shared
 `Store::seed_default_roles` (`db.rs:168`) — six presets from `ROLE_PRESETS`, not
 a hand-written three-row table — and the whole init runs in one transaction
-(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:177`) seeds the ISO-4217
+(`db.rs:81`); `run_init_db` (`crates/kasirmu-cli/src/commands/db.rs:247`) seeds the ISO-4217
 currency table in the same transaction. The preset slugs are not four hand-written arms any more:
 `run_init_db` asks `preset_registry` for one of SIX (`simple-retail`, `restaurant`, `full-store`,
 `cafe`, `franchise`, `custom`) and refuses an unknown one before writing
-(`crates/kasirmu-cli/src/commands/db.rs:202`).
+(`crates/kasirmu-cli/src/commands/db.rs:350-355`).
 (The coordinates moved again when `init-db` became able to provision a fresh
 database (`d9c00b6e5`), and once more when it refused to re-seed an already
 initialised store (`be3dec251`, +19 lines above them).)
@@ -103,15 +155,15 @@ initialised store (`be3dec251`, +19 lines above them).)
 - The keychain line prints `NOT DURABLE` right after `LONG_HELP`
   at `crates/kasirmu-cli/src/commands/rekey.rs:771`.
 - `credential-deltas` says `LEDGER ONLY` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:107`
-and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:550`.
+and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:598`.
 
 **The database default and the legacy extension are both still live.**
 
 - The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
   at `crates/kasirmu-cli/src/cli.rs:39`.
 - `Export` documents the legacy extension in its help at
-  `crates/kasirmu-cli/src/cli.rs:82`.
-- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:94`.
+  `crates/kasirmu-cli/src/cli.rs:148`.
+- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:160`.
 
 **Why this stamp was rewritten rather than extended.** The 2026-10-11 stamp carried every
 coordinate as bare `cli.rs:32`-style text with no backticks, and `check-cite-lines.py` only

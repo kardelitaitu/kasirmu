@@ -1,3 +1,10 @@
+---
+num: 60
+area: frontend-architecture
+title: ADR-60: Orientation & Adaptive Layout Strategy — the hybrid ladder (shell media queries, container queries, a declared escape hatch, and a walker gate)
+status: Implemented (2026-09-21) — all four tiers landed and gated; 7 sheets migrated
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr60-orientation-and-adaptive-layout-strategy-audit-stamps.md -->
 
 # ADR-60: Orientation & Adaptive Layout Strategy

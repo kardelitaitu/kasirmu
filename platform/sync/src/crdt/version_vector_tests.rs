@@ -199,3 +199,66 @@ fn iter_yields_str_references_in_terminal_order() {
     let pairs: Vec<(&str, u64)> = v.iter().map(|(t, c)| (t, *c)).collect();
     assert_eq!(pairs, vec![("t1", 3), ("t2", 7)]);
 }
+
+/// A malformed counter fails the WHOLE vector — string, float
+/// (including `5.0`), negative, null, boolean, or past u64::MAX —
+/// and one bad entry poisons its well-formed siblings. That is the
+/// safe direction for the cloud detector: `extract_vector` reads
+/// the failure as "no usable vector" and skips, rather than
+/// comparing against a half-parsed causality claim. The u64
+/// ceiling itself is a legitimate counter.
+#[test]
+fn malformed_counters_fail_the_whole_vector() {
+    for raw in [
+        r#"{"a":"5"}"#,
+        r#"{"a":1.5}"#,
+        r#"{"a":5.0}"#,
+        r#"{"a":-1}"#,
+        r#"{"a":null}"#,
+        r#"{"a":true}"#,
+        r#"{"a":18446744073709551616}"#,
+        r#"{"a":5,"b":"x"}"#,
+        "[]",
+        "5",
+        r#""a""#,
+    ] {
+        assert!(
+            serde_json::from_str::<VersionVector>(raw).is_err(),
+            "{raw} must not parse as a version vector"
+        );
+    }
+    let v: VersionVector = serde_json::from_str(r#"{"a":18446744073709551615}"#).unwrap();
+    assert_eq!(v.get("a"), u64::MAX);
+}
+
+/// Extremes of the comparison itself: a MAX counter dominates an
+/// empty vector, two MAX counters on different terminals are
+/// concurrent (neither has seen the other), ticking at MAX
+/// saturates in place, and a zero entry is semantically absent —
+/// `{"a":0}` compares Equal to `{}` because a missing terminal
+/// reads as 0. A duplicated terminal key keeps the last value
+/// (JSON map semantics; the producer writes each key once).
+#[test]
+fn counter_extremes_compare_and_saturate() {
+    let mut maxed = vector(&[("a", u64::MAX)]);
+    assert_eq!(maxed.compare(&VersionVector::new()), CausalOrder::After);
+    assert_eq!(VersionVector::new().compare(&maxed), CausalOrder::Before);
+    let other = vector(&[("b", u64::MAX)]);
+    assert_eq!(maxed.compare(&other), CausalOrder::Concurrent);
+    assert_eq!(maxed.tick("a"), u64::MAX);
+    maxed.observe(&other);
+    assert_eq!(maxed.get("a"), u64::MAX);
+    assert_eq!(maxed.get("b"), u64::MAX);
+    // Observing the same state again changes nothing.
+    let settled = maxed.clone();
+    maxed.observe(&settled.clone());
+    assert_eq!(maxed, settled);
+
+    let zero: VersionVector = serde_json::from_str(r#"{"a":0}"#).unwrap();
+    assert_eq!(zero.compare(&VersionVector::new()), CausalOrder::Equal);
+
+    let dup: VersionVector = serde_json::from_str(r#"{"a":1,"a":99}"#).unwrap();
+    assert_eq!(dup.get("a"), 99);
+    let dup: VersionVector = serde_json::from_str(r#"{"a":99,"a":1}"#).unwrap();
+    assert_eq!(dup.get("a"), 1);
+}

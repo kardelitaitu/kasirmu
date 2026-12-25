@@ -89,6 +89,32 @@ fn a_database_migrated_by_a_newer_build_is_refused_before_anything_applies() {
 }
 
 #[test]
+fn a_same_date_migration_this_build_does_not_know_is_refused() {
+    // G6.2: a newer build released the same day as this build's newest
+    // migration adds an id with the SAME date prefix. Date comparison alone
+    // (`> newest`) reads it as history and boots against a schema it cannot
+    // see; an unknown id dated at-or-after the newest known date is forward.
+    let mut conn = Connection::open_in_memory().unwrap();
+    ensure_schema_migrations_table(&conn).unwrap();
+    conn.execute(
+        "INSERT INTO schema_migrations (id) VALUES ('20260101_same_day_from_a_newer_build.sql')",
+        [],
+    )
+    .unwrap();
+
+    let err = run(&mut conn, DATE_REGISTRY).unwrap_err().to_string();
+    assert!(
+        err.contains("newer than this build")
+            && err.contains("20260101_same_day_from_a_newer_build.sql"),
+        "unhelpful refusal: {err}"
+    );
+    assert!(
+        !table_exists(&conn, "test_table"),
+        "the registry's own migration ran despite the refusal"
+    );
+}
+
+#[test]
 fn a_legacy_row_the_registry_no_longer_lists_still_upgrades() {
     // The documented dev-DB path, at this level: `001_sales.sql` is not
     // date-shaped, so it has no position in the chronology and must not be

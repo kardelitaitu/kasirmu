@@ -47,7 +47,6 @@ fn content() -> ReceiptContent {
         decimal_separator: "comma".into(),
         tax_id_label: None,
         tax_regime: None,
-        statutory_rounding: None,
     }
 }
 
@@ -136,6 +135,53 @@ fn content_write_rejects_bad_separator_and_long_footer() {
         store
             .set_receipt_content_for_entity("ent-1", &long, NOW)
             .is_err()
+    );
+}
+
+#[test]
+fn legacy_stored_statutory_rounding_is_accepted_but_not_redeclared() {
+    // Phase 0 7B: stored entity content written before the ruling may carry
+    // `statutory_rounding` in its config JSON. Reading it must not fail or
+    // lose the other fields, but the effective format must not re-declare a
+    // rounding mode no receipt total is rounded by.
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    store
+        .conn
+        .execute(
+            "INSERT INTO locations (id, name, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-legacy', 'Main', 'IDR', 'UTC', 1, '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    seed_entity(&store, "ent-legacy");
+    store
+        .conn
+        .execute(
+            "UPDATE locations SET legal_entity_id = 'ent-legacy' WHERE id = 'store-legacy'",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO receipt_formats (id, tenant_id, scope_type, scope_id, config, paper_width_mm, created_at, updated_at)
+             VALUES ('rf-legacy', 'default', 'legal_entity', 'ent-legacy', ?1, NULL, ?2, ?2)",
+            params![
+                r#"{"required_fields":["total"],"footer_text":"Terima kasih","show_tax":true,"show_currency":false,"decimal_separator":"comma","tax_regime":"PB1","statutory_rounding":"truncate"}"#,
+                NOW
+            ],
+        )
+        .unwrap();
+
+    let eff = store.effective_receipt_format(None, None).unwrap();
+    let content = eff.content.as_ref().unwrap();
+    assert_eq!(content.footer_text, "Terima kasih");
+    assert_eq!(content.tax_regime.as_deref(), Some("PB1"));
+    let json = serde_json::to_string(&eff).unwrap();
+    assert!(
+        !json.contains("statutoryRounding") && !json.contains("statutory_rounding"),
+        "effective format must not declare statutory rounding: {json}"
     );
 }
 

@@ -1,6 +1,6 @@
 // Sitemap options, extracted from astro.config.mjs so they can be unit-tested
 // (src/__tests__/sitemap-options.test.ts). The config keeps only the wiring;
-// the three rules below live here because each one has already regressed or
+// the rules below live here because each one has already regressed or
 // been wrong once.
 //
 //   1. <lastmod> per URL, from a real content date — never a build timestamp.
@@ -11,14 +11,24 @@
 //      emits only the en/id pair and no x-default at all, so the sitemap
 //      would otherwise contradict the page it describes.
 //
-//   3. The locale-detect root `/` must NOT be listed. `/` canonicalises to
+//   3. Guide URLs need their alternates injected. The segment is translated
+//      (/en/guides/ vs /id/panduan/) and so are the slugs, so the plugin's
+//      path grouping pairs nothing: all 26 guide URLs (24 articles + both
+//      hubs) shipped with no hreflang at all while their HTML declared the
+//      full en/id/x-default set. Pairing comes from the `pair:` frontmatter
+//      each guide already carries for exactly this counterpart lookup.
+//
+//   4. The locale-detect root `/` must NOT be listed. `/` canonicalises to
 //      /id/, so submitting it contradicts itself — and the plugin groups
 //      alternates by *path*, and the root parses to path `/` with the default
 //      locale, so listing it injects a third entry into the `/` group.
 //      Measured before the fix: `/`, `/en/` and `/id/` each carried
 //      hreflang="en" twice, the first pointing at the root itself. Duplicate
 //      hreflang values in one <url> are invalid and get discarded.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createLastmodResolver } from './sitemap-lastmod.mjs';
+import { GUIDE_SEGMENT, guidePath } from '../src/lib/guides.ts';
 import { SITE, isNonPublic } from '../src/lib/site.ts';
 
 // Re-exported for astro.config.mjs and the sitemap tests, so both keep one
@@ -66,12 +76,16 @@ export function createSitemapOptions() {
     serialize: (item) => {
       const lastmod = lastmodFor(item.url);
 
+      // Guides first: the plugin cannot pair them (rule 3), so their
+      // alternate set is built from the `pair:` frontmatter. Everything
+      // else keeps the plugin's grouping plus x-default.
+      const guideLinks = guideAlternatesFor(item.url);
       // `links` is undefined for a page with no sibling locale (the plugin
       // returns nothing when a path resolves to a single URL), so there is
       // nothing to annotate.
-      const links = item.links?.length
+      const links = guideLinks ?? (item.links?.length
         ? [...item.links, { url: idVariantOf(item), lang: 'x-default' }]
-        : item.links;
+        : item.links);
 
       const next = { ...item, links };
       // Omit the field rather than claim "now" when no date is resolvable.
@@ -88,4 +102,79 @@ export function createSitemapOptions() {
  */
 function idVariantOf(item) {
   return item.links.find((link) => link.lang === 'id')?.url ?? item.url;
+}
+
+const GUIDES_DIR = join(import.meta.dirname, '..', 'src', 'content', 'guides');
+
+/**
+ * Guide URL pathname -> its en/id absolute URLs, from the `pair:`
+ * frontmatter (each guide names its counterpart slug; the pairs are
+ * reciprocal, and either side alone is enough to build both URLs).
+ * Memoized: read once per process, lazily on the first guide URL, so
+ * `astro dev` and non-guide serializes never touch the content tree.
+ * A guide with no readable `pair:` is simply absent — its entry then
+ * ships without alternates, which the sitemap test enumerates and fails.
+ */
+let guidePairs;
+function loadGuidePairs() {
+  if (guidePairs) return guidePairs;
+  guidePairs = new Map();
+  const add = (enSlug, idSlug) => {
+    const pair = {
+      en: `${SITE}${guidePath('en', enSlug)}`,
+      id: `${SITE}${guidePath('id', idSlug)}`,
+    };
+    guidePairs.set(new URL(pair.en).pathname, pair);
+    guidePairs.set(new URL(pair.id).pathname, pair);
+  };
+  // The hubs pair with each other; only the segment differs.
+  guidePairs.set(`/en/${GUIDE_SEGMENT.en}/`, {
+    en: `${SITE}/en/${GUIDE_SEGMENT.en}/`,
+    id: `${SITE}/id/${GUIDE_SEGMENT.id}/`,
+  });
+  guidePairs.set(`/id/${GUIDE_SEGMENT.id}/`, guidePairs.get(`/en/${GUIDE_SEGMENT.en}/`));
+  for (const locale of ['en', 'id']) {
+    let files;
+    try {
+      files = readdirSync(join(GUIDES_DIR, locale));
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      if (!file.endsWith('.md')) continue;
+      const slug = file.slice(0, -'.md'.length);
+      let text;
+      try {
+        text = readFileSync(join(GUIDES_DIR, locale, file), 'utf8');
+      } catch {
+        continue;
+      }
+      const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+      const pair = block && /^pair:[ \t]*["']?([\w-]+)["']?[ \t]*$/m.exec(block[1]);
+      if (!pair) continue;
+      if (locale === 'en') add(slug, pair[1]);
+      else add(pair[1], slug);
+    }
+  }
+  return guidePairs;
+}
+
+/**
+ * The full alternate set for a guide URL — en, id, and x-default at the
+ * id variant, agreeing with the HTML — or undefined for non-guide URLs.
+ */
+function guideAlternatesFor(url) {
+  let pathname;
+  try {
+    pathname = new URL(url).pathname;
+  } catch {
+    return undefined;
+  }
+  const pair = loadGuidePairs().get(pathname);
+  if (!pair) return undefined;
+  return [
+    { url: pair.en, lang: 'en' },
+    { url: pair.id, lang: 'id' },
+    { url: pair.id, lang: 'x-default' },
+  ];
 }

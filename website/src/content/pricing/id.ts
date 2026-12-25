@@ -63,7 +63,7 @@ export const pricing: PricingTier[] = [
     bundle: {
       id: 'restaurant_starter',
       label: 'Paket Restaurant Starter',
-      note: 'Hemat 10% dari harga eceran',
+      note: 'Paket POS + Layar Dapur',
       prices: {
         monthly: { price: 'Rp 75.000', period: '/bulan', priceId: 'pri_placeholder_plus_bundle_monthly_usd' },
         yearly: { price: 'Rp 750.000', period: '/tahun', priceId: 'pri_placeholder_plus_bundle_yearly_usd' },
@@ -72,7 +72,7 @@ export const pricing: PricingTier[] = [
     features: [
       { label: '1 lokasi', included: true },
       { label: '2 register', included: true },
-      { label: 'e-wallet, kartu via Midtrans', included: true },
+      { label: 'e-wallet, kartu via Midtrans (WIP)', included: true },
       { label: 'Dasbor Penjualan Harian', included: true },
       { label: 'Sinkron cloud', included: true },
     ],
@@ -91,7 +91,9 @@ export const pricing: PricingTier[] = [
         priceId: 'pri_placeholder_pro_monthly', productId: 'pro_01m1amdwp700jp6183k9zjsgaz',
         // C4.1: A/B variant — Rp 79.000 vs Rp 99.000 (controlled by ?ab=pro_price).
         // The variant price is NOT created on Paddle yet — placeholder keeps
-        // the variant checkout on the mailto fallback.
+        // the variant checkout on the mailto fallback. Variant display is
+        // global-region-only, so this Rp mirror never renders; it exists for
+        // catalogue-shape parity with en.ts (pricing invariants pin both).
         variantPriceId: 'pri_placeholder_pro_monthly_usd_variant_799',
         variantPrice: 'Rp 79.000',
       },
@@ -103,7 +105,7 @@ export const pricing: PricingTier[] = [
       { label: '2 Layar Dapur (KDS)', included: true },
       { label: 'Laporan & analitik', included: true },
       { label: 'Memo', included: true },
-      { label: 'Gateway Stripe', included: true },
+      { label: 'Gateway Stripe (WIP)', included: true },
       { label: 'Sinkron cloud', included: true },
     ],
   },
@@ -112,7 +114,7 @@ export const pricing: PricingTier[] = [
     tierKey: 'premium',
     name: 'Premium',
     currency: 'IDR',
-    description: 'Untuk jaringan multi-lokasi — whitelabel, loyalitas, dan otomatisasi.',
+    description: 'Untuk jaringan multi-lokasi — loyalitas, gudang, dan otomatisasi.',
     cta: 'Berlangganan',
     prices: {
       monthly: { price: 'Rp 399.000', period: '/bulan', priceId: 'pri_placeholder_premium_monthly', productId: 'pro_01m1amema8yj6w5mfm8wx8jwhm' },
@@ -121,7 +123,6 @@ export const pricing: PricingTier[] = [
     features: [
       { label: '5 lokasi', included: true },
       { label: 'Register tanpa batas', included: true },
-      { label: 'Branding whitelabel', included: true },
       { label: 'Program loyalitas', included: true },
       { label: 'Skrip Lua', included: true },
       { label: 'Dukungan prioritas (1 jam)', included: true },
@@ -193,7 +194,7 @@ export const featureRows: FeatureRow[] = [
   // integrasinya belum siap dirilis, dan `stripeNote` menyatakannya supaya
   // tanda ✓ tidak dibaca sebagai "sudah bisa dipakai hari ini".
   { label: 'QRIS nominal dinamis*', values: { free: true, plus: true, pro: true, premium: true, enterprise: true } },
-  { label: 'Gateway Midtrans (e-wallet, kartu debit/kredit)*', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
+  { label: 'Gateway Midtrans (WIP) (e-wallet, kartu debit/kredit)*', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Gateway Stripe (WIP)*', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Sinkron cloud', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Dasbor Penjualan Harian', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
@@ -201,7 +202,7 @@ export const featureRows: FeatureRow[] = [
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Log audit lengkap', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Retensi log audit', values: { free: 'Tidak ada', plus: '90 hari', pro: '180 hari', premium: '1 tahun', enterprise: '3 tahun' } },
-  { label: 'Branding whitelabel', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
+  { label: 'Branding whitelabel', values: { free: false, plus: false, pro: false, premium: false, enterprise: true } },
   { label: 'Email laporan terjadwal', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Program loyalitas', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Skrip Lua', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },

@@ -249,15 +249,15 @@ async fn push_retry_after_auth_refresh(
             Some("push rejected (401) and token refresh failed".into()),
         );
     }
-    let (retry_cfg, _) = {
+    let (retry_cfg, _, _) = {
         let db_clone = db.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db_clone.blocking_lock();
             read_config_and_pending(&conn)
         })
         .await
-        .unwrap_or(Ok((None, Vec::new())))
-        .unwrap_or((None, Vec::new()))
+        .unwrap_or(Ok((None, Vec::new(), None)))
+        .unwrap_or((None, Vec::new(), None))
     };
     let Some(retry_cfg) = retry_cfg else {
         return (
@@ -451,24 +451,24 @@ pub(super) async fn run_tick_with_transport_override(
 ) {
     // Phase 1: Read config + pending items from DB (blocking)
     let db_clone = db.clone();
-    let (config, pending, read_error) = match tokio::task::spawn_blocking(move || {
+    let (config, pending, idle_reason, read_error) = match tokio::task::spawn_blocking(move || {
         let conn = db_clone.blocking_lock();
         read_config_and_pending(&conn)
     })
     .await
     {
-        Ok(Ok((cfg, pending))) => (cfg, pending, None),
+        Ok(Ok((cfg, pending, idle))) => (cfg, pending, idle, None),
         // The queue read failed inside the blocking closure. This is NOT an
         // empty queue: report the read as the cycle's error so the operator
         // sees a failed read instead of a clean, idle-looking tick.
         Ok(Err(msg)) => {
             tracing::error!(error = %msg, "sync daemon read phase failed");
-            (None, Vec::new(), Some(msg))
+            (None, Vec::new(), None, Some(msg))
         }
         Err(join_err) => {
             let msg = format!("sync config read panicked: {join_err}");
             tracing::error!(error = %msg, "sync daemon read phase failed");
-            (None, Vec::new(), Some(msg))
+            (None, Vec::new(), None, Some(msg))
         }
     };
 
@@ -638,6 +638,21 @@ pub(super) async fn run_tick_with_transport_override(
                 {
                     Ok(pull_resp) => {
                         pulled = pull_resp.items.len();
+                        if pull_resp.items.is_empty() && pull_resp.next_cursor.is_some() {
+                            // A garbled page: the producer only emits a
+                            // cursor when a full page overflowed, so an
+                            // empty page carrying one can never advance
+                            // the anchor. Skipping the apply block below
+                            // re-pulled the same empty page every cycle
+                            // and reported clean — a silent pull
+                            // livelock. Surface it; anchor retained.
+                            if sync_error.is_none() {
+                                sync_error = Some(
+                                    "empty pull page carried a next_cursor;                                      refusing to report a clean cycle while the pull anchor cannot advance"
+                                        .into(),
+                                );
+                            }
+                        }
                         if !pull_resp.items.is_empty() {
                             let db_clone = db.clone();
                             let items = pull_resp.items;
@@ -729,7 +744,16 @@ pub(super) async fn run_tick_with_transport_override(
     // and eventually stop data replication over an unrelated service.
     run_license_ride_along(db).await;
 
-    update_daemon_status(db, daemon_status, pushed, pulled, &sync_error, &read_error).await;
+    update_daemon_status(
+        db,
+        daemon_status,
+        pushed,
+        pulled,
+        &sync_error,
+        &read_error,
+        idle_reason,
+    )
+    .await;
 }
 
 /// The licence ride-along tick: ask the licence server for this tenant's
@@ -778,7 +802,15 @@ pub fn should_poll_crl(
         Some(ts) => match chrono::DateTime::parse_from_rfc3339(ts) {
             Ok(dt) => {
                 let age = now.signed_duration_since(dt.with_timezone(&chrono::Utc));
-                age.num_seconds() >= ttl_secs
+                // Due when older than the TTL — and when further in
+                // the FUTURE than the TTL. A small negative age is
+                // clock skew on a just-written stamp; a large one
+                // means the stamp was written by a clock set ahead
+                // (since corrected, or a future-dated backup), and
+                // waiting for wall-clock to catch up would freeze
+                // revocation checks for the whole skew. Polling
+                // restamps with the corrected clock.
+                age.num_seconds() >= ttl_secs || age.num_seconds() < -ttl_secs
             }
             Err(_) => true,
         },
@@ -786,7 +818,209 @@ pub fn should_poll_crl(
     }
 }
 
+/// Where the licence ride-along gets its verdicts.
+///
+/// Injection, not environment: the real source resolves its origin
+/// through `OZ_LICENSE_SERVER_URL` in the process environment, so a
+/// test that pointed the ride-along at a mock by mutating env would
+/// race every parallel test in the process. Production passes
+/// [`RealLicenceSource`] (the same core HTTP calls as before, build
+/// fingerprint `None` — see the ride-along body); tests pass a
+/// script. The credential read, decrypt fallback, verdict cache
+/// write, and CRL TTL gate run for real either way.
+type LicenceStatusFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    kasirmu_core::license_verification::LicenseStatusResponse,
+                    kasirmu_core::CoreError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+type LicenceCrlFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    kasirmu_core::license_verification::CrlResponse,
+                    kasirmu_core::CoreError,
+                >,
+            > + Send
+            + 'a,
+    >,
+>;
+
+pub(super) trait LicenceSource: Send + Sync {
+    fn status<'a>(
+        &'a self,
+        api_key: &'a str,
+        machine_id: &'a str,
+        hardware_fingerprint: Option<&'a str>,
+        hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a>;
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a>;
+
+    /// Public key a changed CRL payload must verify against. The
+    /// production source returns the embedded licence key, exactly
+    /// as `verify_crl_signature` did; a scripted source may carry a
+    /// test-only key so a fixture-signed CRL can pin the
+    /// changed-payload path without real keys.
+    fn crl_public_key_pem(&self) -> &str;
+}
+
+/// The production licence source: the core HTTP calls, unchanged.
+struct RealLicenceSource;
+
+impl LicenceSource for RealLicenceSource {
+    fn status<'a>(
+        &'a self,
+        api_key: &'a str,
+        machine_id: &'a str,
+        hardware_fingerprint: Option<&'a str>,
+        hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a> {
+        Box::pin(kasirmu_core::license_verification::check_license_status(
+            api_key,
+            machine_id,
+            None,
+            hardware_fingerprint,
+            hardware_token,
+        ))
+    }
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a> {
+        Box::pin(kasirmu_core::license_verification::fetch_license_crl(None))
+    }
+
+    fn crl_public_key_pem(&self) -> &str {
+        kasirmu_core::license_verification::LICENSE_PUBLIC_KEY_PEM
+    }
+}
+
+/// Scripted licence answers for the daemon harness (tests only).
+/// Status and CRL answers are FIFO queues of results, so a revoked
+/// verdict, an unreachable server, and a CRL poll are all scripted
+/// entries; call counts are recorded for assertion. An unscripted
+/// call refuses loudly rather than inventing a verdict.
+#[cfg(test)]
+pub(super) struct ScriptedLicenceSource {
+    status_answers: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<
+                kasirmu_core::license_verification::LicenseStatusResponse,
+                kasirmu_core::CoreError,
+            >,
+        >,
+    >,
+    crl_answers: std::sync::Mutex<
+        std::collections::VecDeque<
+            Result<kasirmu_core::license_verification::CrlResponse, kasirmu_core::CoreError>,
+        >,
+    >,
+    status_calls: std::sync::atomic::AtomicUsize,
+    crl_calls: std::sync::atomic::AtomicUsize,
+    /// `(api_key, machine_id)` each status call presented, so tests
+    /// can pin WHICH credential the ride-along sent (decrypted vs
+    /// legacy-plaintext fallback), not just that it called.
+    status_credentials: std::sync::Mutex<Vec<(String, String)>>,
+    crl_public_key_pem: String,
+}
+
+#[cfg(test)]
+impl ScriptedLicenceSource {
+    pub(super) fn new(
+        status_answers: Vec<
+            Result<
+                kasirmu_core::license_verification::LicenseStatusResponse,
+                kasirmu_core::CoreError,
+            >,
+        >,
+        crl_answers: Vec<
+            Result<kasirmu_core::license_verification::CrlResponse, kasirmu_core::CoreError>,
+        >,
+    ) -> Self {
+        Self {
+            status_answers: std::sync::Mutex::new(status_answers.into()),
+            crl_answers: std::sync::Mutex::new(crl_answers.into()),
+            status_calls: std::sync::atomic::AtomicUsize::new(0),
+            crl_calls: std::sync::atomic::AtomicUsize::new(0),
+            status_credentials: std::sync::Mutex::new(Vec::new()),
+            crl_public_key_pem: kasirmu_core::license_verification::LICENSE_PUBLIC_KEY_PEM
+                .to_owned(),
+        }
+    }
+
+    /// Verify scripted CRL payloads against a test-only public key
+    /// instead of the embedded licence key (fixture-signed CRLs).
+    pub(super) fn with_crl_public_key_pem(mut self, pem: &str) -> Self {
+        self.crl_public_key_pem = pem.to_owned();
+        self
+    }
+
+    pub(super) fn status_calls(&self) -> usize {
+        self.status_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(super) fn status_credentials(&self) -> Vec<(String, String)> {
+        self.status_credentials.lock().unwrap().clone()
+    }
+
+    pub(super) fn crl_calls(&self) -> usize {
+        self.crl_calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl LicenceSource for ScriptedLicenceSource {
+    fn status<'a>(
+        &'a self,
+        api_key: &'a str,
+        machine_id: &'a str,
+        _hardware_fingerprint: Option<&'a str>,
+        _hardware_token: Option<&'a str>,
+    ) -> LicenceStatusFuture<'a> {
+        self.status_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.status_credentials
+            .lock()
+            .unwrap()
+            .push((api_key.to_owned(), machine_id.to_owned()));
+        let answer = self.status_answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            answer.unwrap_or_else(|| {
+                Err(kasirmu_core::CoreError::Internal(
+                    "scripted licence source: no status answer scripted".into(),
+                ))
+            })
+        })
+    }
+
+    fn crl<'a>(&'a self) -> LicenceCrlFuture<'a> {
+        self.crl_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.crl_answers.lock().unwrap().pop_front();
+        Box::pin(async move {
+            answer.unwrap_or_else(|| {
+                Err(kasirmu_core::CoreError::Internal(
+                    "scripted licence source: no CRL answer scripted".into(),
+                ))
+            })
+        })
+    }
+
+    fn crl_public_key_pem(&self) -> &str {
+        &self.crl_public_key_pem
+    }
+}
+
 async fn run_license_ride_along(db: &DbConnection) {
+    run_license_ride_along_with(db, &RealLicenceSource).await
+}
+
+async fn run_license_ride_along_with(db: &DbConnection, source: &dyn LicenceSource) {
     // Read the credentials this needs. The api key is stored encrypted
     // (machine-bound); a decrypt failure falls back to the legacy plaintext
     // form exactly as the bridge lane does, so a pre-encryption install is
@@ -877,14 +1111,14 @@ async fn run_license_ride_along(db: &DbConnection) {
     // `mismatch` (§2.2), so this path cannot refuse a renewal. The Android tablet
     // reports its build fingerprint through the bridge's licence-status lane
     // (`kasirmu_bridge::license::check_license_status`), which can reach it.
-    let resp = match kasirmu_core::license_verification::check_license_status(
-        &api_key,
-        &machine_id,
-        None,
-        hardware_fingerprint.as_deref(),
-        hardware_token.as_deref(),
-    )
-    .await
+    let resp = match source
+        .status(
+            &api_key,
+            &machine_id,
+            hardware_fingerprint.as_deref(),
+            hardware_token.as_deref(),
+        )
+        .await
     {
         Ok(r) => r,
         Err(e) => {
@@ -927,7 +1161,7 @@ async fn run_license_ride_along(db: &DbConnection) {
         chrono::Utc::now(),
         DEFAULT_CRL_POLL_INTERVAL_SECS,
     ) {
-        if let Ok(crl_resp) = kasirmu_core::license_verification::fetch_license_crl(None).await {
+        if let Ok(crl_resp) = source.crl().await {
             let is_unchanged = cached_crl_json
                 .as_deref()
                 .map(|cached| cached.trim() == crl_resp.payload.trim())
@@ -944,10 +1178,13 @@ async fn run_license_ride_along(db: &DbConnection) {
                     );
                 })
                 .await;
-            } else if let Ok(crl_payload) = kasirmu_core::license_verification::verify_crl_signature(
-                &crl_resp.payload,
-                &crl_resp.signature,
-            ) {
+            } else if let Ok(crl_payload) =
+                kasirmu_core::license_verification::verify_crl_signature_with_pem(
+                    &crl_resp.payload,
+                    &crl_resp.signature,
+                    source.crl_public_key_pem(),
+                )
+            {
                 let db_clone = db.clone();
                 let mid = machine_id.clone();
                 let tid = tenant_id.clone();
@@ -979,6 +1216,7 @@ async fn update_daemon_status(
     pulled: usize,
     sync_error: &Option<String>,
     read_error: &Option<String>,
+    idle_reason: Option<SyncIdleReason>,
 ) {
     // Get pending count. A read that fails reports PENDING_COUNT_UNKNOWN
     // rather than 0: `sync_status` feeds the operator's "is my backlog
@@ -1018,6 +1256,13 @@ async fn update_daemon_status(
     s.last_pulled = pulled;
     // If the read phase panicked, surface that error in the status.
     s.last_error = sync_error.clone().or_else(|| read_error.clone());
+    // Idle and error are mutually exclusive states: a cycle that
+    // failed (or was refused) never also claims it idled by choice.
+    s.idle_reason = if s.last_error.is_some() {
+        None
+    } else {
+        idle_reason
+    };
 
     if let Some(err) = sync_error {
         tracing::error!(error = ?err, "sync cycle failed");
@@ -1052,6 +1297,10 @@ async fn update_daemon_status(
 /// A read failure yields the next link rather than a refusal: the server already scopes
 /// the pull, so this guard is defence in depth and must not stop a valid page.
 fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
+    // Trimmed, not just non-empty: a whitespace-only value is the empty
+    // value one spelling over, and as an expected tenant it would
+    // mismatch (and quarantine) every pulled row while the anchor
+    // advanced past them. A padded value means the tenant it names.
     let licensed = store
         .conn()
         .query_row(
@@ -1060,12 +1309,14 @@ fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
             |row| row.get::<_, String>(0),
         )
         .ok()
+        .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty());
     licensed.or_else(|| {
         store
             .list_pending_offline()
             .ok()
             .and_then(|items| items.into_iter().next().map(|i| i.tenant_id))
+            .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
     })
 }

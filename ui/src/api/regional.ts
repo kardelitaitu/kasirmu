@@ -93,11 +93,6 @@ export const REGIONAL_TIMEZONE_PRESETS: readonly string[] = [
 ] as const;
 
 /**
- * Statutory tax rounding mode matching `foundation::tax::RoundingMode` wire names.
- */
-export type StatutoryRoundingMode = 'half_up' | 'truncate';
-
-/**
  * The compiled, locked market profile governing local checkout.
  *
  * Initialized once from SQLite on cold boot; zero runtime database reads
@@ -112,7 +107,9 @@ export interface ActiveMarketProfile {
   default_locale: string;
   timezone: string;
   tax_regime: string;
-  statutory_rounding: StatutoryRoundingMode;
+  // No statutory_rounding declaration (Phase 0 7B): no receipt total is
+  // rounded by a statutory mode. Legacy payloads may still carry the key;
+  // it is ignored and never forwarded to a receipt.
   enabled_payment_rails: string[];
 }
 

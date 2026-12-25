@@ -278,9 +278,11 @@ The `ops/docker/docker-compose.yml` full-stack path enforces this even earlier: 
 `docker compose up` fails at parse time when either is unset — regardless of
 `OZ_PRODUCTION` (DOCKER-04). Generate both with `openssl rand -hex 32`.
 
-The license server has its own fail-fast boot gates (Paddle webhook secret + price
-tiers are unconditional; Brevo SMTP once `OZ_SMTP_HOST` is set) — the ordered,
-paste-ready checklist for taking the deployed instance from pre-gate to sandbox-live
+The license server has its own fail-fast boot gates (Midtrans server key + price
+tiers unconditional; Paddle webhook secret + price tiers only when Paddle is
+enabled — `PADDLE_ENABLED=false` is the declared disabled mode for the ID-only
+beta, unset means enabled; Brevo SMTP once `OZ_SMTP_HOST` is set) — the ordered,
+paste-ready checklist for taking the deployed instance live
 is [`go-live-checklist.md`](./go-live-checklist.md), with the full variable reference in
 `apps/license-server/DEPLOY.md` §7.
 
@@ -422,12 +424,12 @@ docker volume prune
 
 | Setting | Value |
 |---------|-------|
-| Service name | `oz-cloud` |
+| Service name | `cloud` |
 | Public URL | **two names, one service**: `https://license.kasir.mu` (canonical) and `https://license.ozpos.my.id` (alias) |
 | Dockerfile | `ops/docker/Dockerfile.unified` (under `ops/docker/`) |
 | Port | `80` (caddy; routes to :8080 PocketBase / :3099 Rust) |
 | Volume | single volume at `/data` (Northflank free tier = 1 volume) |
-| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:1886`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:1989` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
+| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:2664`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:2767` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
 
 **Single-volume layout (DOCKER-11):**
 
@@ -457,8 +459,11 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
 | `OZ_REDIRECT_ONLY` / `OZ_SYNC_REDIRECT_URL` | optional | sync-redirect mode — `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL`; dev/testing only |
-| `PADDLE_WEBHOOK_SECRET` | sandbox endpoint secret | Paddle Billing webhook provisioning — **required at boot** (fail-fast gate) |
-| `PADDLE_PRICE_TIERS` | `price_id:tier_key` map | **required at boot** — unmapped prices fail provisioning with 500 → Paddle retries |
+| `PADDLE_ENABLED` | `false` (ID-only beta) | declared disabled mode: boot succeeds with no Paddle secret/tiers, webhook answers `503 paddle is disabled`, health reports `paddle.enabled=false`. Unset/blank/`true` = enabled; unparseable = fatal boot error |
+| `PADDLE_WEBHOOK_SECRET` | sandbox endpoint secret | Paddle Billing webhook provisioning — **required at boot when Paddle is enabled** (fail-fast gate); not needed while disabled |
+| `PADDLE_PRICE_TIERS` | `pri_…:tier_key:period` map | **required at boot when enabled** — real `pri_…` price ids only (parser rejects `pro_…` product ids); no ids needed until enablement. A set value must parse even when disabled |
+| `MIDTRANS_SERVER_KEY` | `Mid-server-…` / `SB-Mid-server-…` | Midtrans Snap + webhook signature — **required at boot** (fail-fast gate) |
+| `MIDTRANS_PRICE_TIERS` | canonical amount map | **required at boot** — `49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year` (drop bundle pair if bundle not live); checkout refuses mapped amounts disagreeing with the published price book |
 | `PADDLE_API_URL` | `https://api.paddle.com` (default) / `https://sandbox-api.paddle.com` | Paddle API base for webhook customer lookups; use the sandbox URL until the live catalog exists |
 | `PADDLE_API_KEY` | optional | server-side API key — fallback `GET /customers/{id}` when `custom_data.email` is absent (checkout passes it, so rarely needed) |
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window |
@@ -467,7 +472,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration) |
 | `OZ_DISCORD_WEBHOOK` | optional | support-contact target for `/api/v1/web/contact`; unset → 503 + mailto fallback |
 | `OZ_HEALTH_SMTP_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `smtp.verified:false` probes |
-| `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes |
+| `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes; skipped entirely when `paddle.enabled:false` (declared disabled mode) |
 
 > ⚠️ **Do not set `OZ_PRODUCTION=1` unless both `OZ_API_SECRET` and
 > `OZ_ADMIN_KEY` are set** — startup fails fast by design (no dev-secret
@@ -481,7 +486,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 Web admin access is an email match against this variable (`admin_dashboard.go:87-91`, same test at `addon_admin.go:278-282`, `admin_tenant_lifecycle.go:31-37`, `password_rotation.go:176`); while it is unset the match target is a compiled-in inbox (`defaultAdminEmail`, `password_rotation.go:42`). It is in no compose file and no workflow, so assume unset. The repair makes the gate **refuse to match when it is unset** — ship that code first and web admin access stops working until someone sets the variable and restarts. Operator steps, in order (exact commands: `apps/license-server/DEPLOY.md` §7.7.1):
 
 1. Northflank carries `OZ_ADMIN_EMAIL`, and that email already has a `tenants` row with `status=active` — admin self-signup is refused, so the row must have been provisioned out of band.
-2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`main.go:467-484`) and false for webhook-created rows (`paddle_webhook.go:1188`), and admin login never reads it, so a row is not proof of an inbox.
+2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`main.go:467-484`) and false for webhook-created rows (`paddle_webhook.go:1278`), and admin login never reads it, so a row is not proof of an inbox.
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
@@ -545,14 +550,14 @@ hand-typed URL.
 > this reason.
 
 ```bash
-BASE="https://license.ozpos.my.id"
+BASE="https://license.kasir.mu"
 curl -s "$BASE/health"                                  # sync pill → 200 ok
 curl -s "$BASE/api/health"                              # auth pill → 200
 curl -s -X POST "$BASE/api/v1/license/activate" \
   -H 'Content-Type: application/json' -d '{}'           # PocketBase 400 (not 404)
 curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 200
 curl -s -o /dev/null -w '%{http_code}' -X POST \
-  "$BASE/api/v1/paddle/webhook"                          # 503 not-configured (not 404)
+  "$BASE/api/v1/paddle/webhook"                          # 503 paddle is disabled in declared disabled mode; 401 when enabled (not 404)
 
 # Origin attestation (ADR #55). 200 proves the route exists; the openssl verify
 # proves the deployed server signs with the key the POS binaries embed
@@ -647,14 +652,14 @@ All point at the unified host; each also has an env-var override:
 
 | File | Change | Override |
 |------|--------|----------|
-| `crates/kasirmu-core/src/license_verification.rs` | `LICENSE_SERVER_URL` const | `OZ_LICENSE_SERVER_URL` |
+| `crates/kasirmu-license/src/lib.rs` | `LICENSE_SERVER_URL` const | `OZ_LICENSE_SERVER_URL` |
 | `apps/desktop-tauri/tauri.conf.json` | CSP `connect-src` | — |
 | `apps/mobile-tauri/tauri.conf.json` | CSP `connect-src` | — |
 | `crates/kasirmu-core/src/server_origin.rs` | `MAIN_SERVER_ORIGIN` / `FALLBACK_SERVER_ORIGIN` — the only compiled origins | `OZ_LICENSE_SERVER_URL` |
 | `ui/src/features/auth/__tests__/LicenseActivationScreen.test.tsx` | pinned URL | — |
 
 The **sync server URL** is per-install user config: Settings → Cloud Sync
-→ enter `https://license.ozpos.my.id`. It is per-install user config, stored in the local DB —
+→ enter `https://license.kasir.mu`. It is per-install user config, stored in the local DB —
 and since ADR #55 it also has compiled fallbacks (`server_origin::MAIN_SERVER_ORIGIN` in the
 bridge probe, `FALLBACK_SERVER_ORIGIN` in the desktop debug bootstrap, and the `SettingsContext`
 draft), so the earlier claim that it is "never compiled in" no longer holds.
@@ -703,7 +708,7 @@ guard that keeps this table honest.
 > > **WITHDRAWN 2026-10-01 — the `release-readiness` half of that finding is not a gap.**
 > > It was carried here from AGENTS.md, which records it as a code-level finding. The
 > > workflow now answers it directly, and the answer is a decision, not an oversight
-> > (`dev-ci.yml:1581-1601`, "Two jobs are left out of `needs` as decisions, not as
+> > (`dev-ci.yml:2699`, "FOUR jobs are left out of `needs` as decisions, not as
 > > oversights"):
 > >
 > >   * `release-readiness` proves the **desktop updater signing chain**; this job
@@ -740,8 +745,8 @@ triggers a Northflank API build of the exact commit (`POST
 polls until the build concludes (a combined service auto-deploys after a
 successful build). The whole lifecycle is one auditable check on the commit — no
 dashboard clicks. **There is no post-deploy health smoke step.** The live job runs
-exactly three steps — *Check Northflank credentials* (`dev-ci.yml:1986`), *Trigger
-Northflank build* (`:1997`), *Wait for build to conclude* (`:2032`) — and
+exactly three steps — *Check Northflank credentials* (`dev-ci.yml:2764`), *Trigger
+Northflank build* (`:2775`), *Wait for build to conclude* (`:2810`) — and
 `NORTHFLANK_SERVICE_URL` has no reader outside the retired `.github/workflows/attic/deploy.yml.bak`.
 A concluded build is the only signal CI gives that the service came up.
 
@@ -772,7 +777,7 @@ build for the same commit** and watches it to conclusion — a merge shows
 one green, auditable check either way.
 
 > **⏱️ Expected build time:** the unified image compiles the full Rust
-> workspace (`oz-cloud-server` + its dependency graph), which takes roughly
+> workspace (`kasirmu-cloud` + its dependency graph), which takes roughly
 > **15 minutes** on Northflank's 4-core / 16 GB builders. The deploy job's
 > 90-minute timeout and 50-minute poll window are sized for worst-case
 > cold caches — a warm cache (unchanged `Cargo.toml`/`Cargo.lock` between
@@ -871,7 +876,7 @@ anyway because the type could not be mapped`
 (`modules/inventory/src/handlers.rs`, `operation` =
 `InventoryStockHandler::handle_line`). Search the prefix, so that finding
 nothing for one never reads as health for the other — and know which half the
-lane you are reading can even produce: `oz-cloud-server` links `kasirmu-api` and
+lane you are reading can even produce: `kasirmu-cloud` links `kasirmu-api` and
 `kasirmu-core` only (`apps/cloud-server/Cargo.toml:19-20`), so container logs can
 carry the fallback line (its `operation` there is
 `pg_row_to_product_with_details`, `crates/kasirmu-api/src/pg/products.rs:134-137`) but **never**
@@ -892,7 +897,7 @@ this diagnostic is the shipped half. Keep the `IS NULL` clause even though
 it looks redundant: `NOT IN` is three-valued, so a NULL matches nothing and
 drops out of the result silently instead of being reported, and although
 the column is `TEXT NOT NULL DEFAULT 'retail'` in both engines
-(`20260813_init.sql:451`, `20260813_init.pg.sql:881`), `None` is the shape a
+(`20260813_init.sql:451`, `20260813_init.pg.sql:2558`), `None` is the shape a
 missing or unwritten value takes on the read path, which is what the
 operator is actually asking about. If the column is absent entirely the
 statement errors — its own answer, and a better one than a clean count.
@@ -1043,9 +1048,11 @@ transaction that opens with `SET LOCAL oz.tenant_id = '<tenant>'` (§6.3).
 
 This is a **dev-machine and locally-built-binary note, not an incident
 procedure.** Transparent encryption at rest for the sync / PG / rate-sync
-credentials arrived at `e105109f6` (2026-08-29), and it deliberately passes a
-legacy plaintext value through instead of failing, so an install already holding
-one keeps working. The key it now encrypts, `sync_api_key`, had been written raw
+credentials arrived at `e105109f6` (2026-08-29), and it deliberately passes a **legacy plaintext** value — one with no ciphertext
+shape — through instead of failing, so an install already holding one keeps
+working. A ciphertext-shaped value that will not decrypt (v1, v2, or an unknown
+`kasirmu.v<N>.` envelope) fails closed instead, `license.api_key` included; it is
+never handed back or sent as though it were the secret. The key it now encrypts, `sync_api_key`, had been written raw
 since it first existed at `2ea09a595` (2026-06-29) — a **61-day primary window**.
 A row written in that window and never re-saved is still stored in the clear
 today, and nothing converts it by itself. The published-release version of the
@@ -1068,8 +1075,10 @@ SELECT key,
        length(value) AS chars,
        CASE
          WHEN trim(value) = ''                       THEN 'EMPTY — never written, nothing to convert'
+         WHEN value GLOB 'kasirmu.v2.*'              THEN 'V2-SHAPED — sealed envelope; survey key-id, do not re-save as cleartext'
+         WHEN value GLOB 'kasirmu.v[0-9]*.*'         THEN 'UNKNOWN ENVELOPE — reader fails closed; do not edit the row'
          WHEN length(value) >= 38
-              AND value NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'BASE64-SHAPED — read step 2'
+              AND value NOT GLOB '*[^A-Za-z0-9_-]*' THEN 'V1-BASE64-SHAPED — read step 2'
          ELSE 'NOT-SHAPED — cleartext, re-save it'
        END AS form
   FROM settings
@@ -1084,9 +1093,10 @@ SELECT key,
 That key list is `SECRET_KEY_DENY_LIST` in `platform/core/src/settings/keys.rs` —
 copy it from there if it has moved since this section was written, and note that
 the comparison in `is_non_exportable_setting_key` is trim-then-ASCII-case-fold,
-so an oddly spelled row is judged on its folded form. The 38-character floor comes
-from `looks_like_ciphertext` in `crates/kasirmu-crypto/src/lib.rs`: a 12-byte nonce and
-a 16-byte GCM tag minimum, base64url without padding. On PostgreSQL the same
+so an oddly spelled row is judged on its folded form. The 38-character floor is the **v1 payload** floor (12-byte nonce + 16-byte GCM
+tag, base64url without padding); envelope v2 (G5.1) prefixes it with a
+`kasirmu.v2.<key-id>.` header, so a v2 row is surveyable by version and key-id
+without decrypting (`kasirmu_crypto::survey_envelope`). On PostgreSQL the same
 thinking applies but `GLOB` does not exist — use `value !~ '^[A-Za-z0-9_-]+$'` for
 the inverted class.
 
@@ -1094,11 +1104,15 @@ the inverted class.
 than it sounds:
 
 - **`NOT-SHAPED`** → cleartext. Certain.
-- **`BASE64-SHAPED`** → either a genuine ciphertext or a plaintext that happens to
-  look like one. The stored bytes cannot tell you which, and the envelope carries no
-  prefix, no version byte and no marker to check: a hand-authored value in that
-  character class is indistinguishable by inspection.
-- **`BASE64-SHAPED` and it authenticates** → encrypted against someone who does not
+- **`V2-SHAPED`** → sealed in envelope v2; the key-id names the derivation that
+  wrote it. A malformed v2 value still fails closed on read — shape alone is not
+  proof it authenticates.
+- **`UNKNOWN ENVELOPE`** → a `kasirmu.v<N>.` value this build refuses; leave it
+  untouched for a newer build.
+- **`V1-BASE64-SHAPED`** → either a genuine pre-v2 ciphertext or a plaintext that
+  happens to look like one; the v1 envelope carries no prefix, version or marker,
+  so a hand-authored value in that character class is indistinguishable by inspection.
+- **`V1-BASE64-SHAPED` and it authenticates** → encrypted against someone who does not
   have the source. That is the whole of it; see the block below.
 
 > ⚠️ **The portable family keys are obfuscation, not confidentiality — and one rung
@@ -1111,7 +1125,7 @@ than it sounds:
 > decrypt every portable at-rest value in any deployment's database, and what the
 > encoding buys is protection against opportunistic inspection of the file, not
 > confidentiality. Read the ladder that way: a `NOT-SHAPED` row is cleartext to
-> anyone who can open it, and a `BASE64-SHAPED` row is cleartext to anyone holding
+> anyone who can open it, and a shaped row is cleartext to anyone holding
 > both the file and the source.
 >
 > And the branch no query can see. If `OZ_MASTER_KEY` (64 hex chars) was set in the
@@ -1148,7 +1162,7 @@ not before.
 **Which of those saves is wired today, measured at HEAD, because three are and two
 are not.** `set_sync_api_key` is called from command lanes both shells reach
 (`crates/kasirmu-bridge/src/sync.rs:79` and `apps/mobile-tauri/src/commands/sync.rs:98`, both `Settings::set_sync_api_key`), from
-the sync daemon (`platform/sync/src/daemon.rs:403`, the `unwrap_or(false)` fallback), from terminal auth
+the sync daemon (`platform/sync/src/daemon.rs:461`, the `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:472`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
@@ -1196,11 +1210,14 @@ an envelope shape, not a conversion any of the four surfaces above performs.
 
 - **Do not hand-edit `settings.value`.** The encrypted form cannot be written by
   hand: it is produced by the setter, and a value you wrap yourself fails to
-  authenticate on read — and the read path tolerates that failure by handing the
-  malformed string back to the caller as though it were the secret. That behaviour
-  is pinned as a *known hazard*, not as a contract, by the `known_hazard_*` tests in
-  `platform/core/src/settings/tests.rs`; turning it into an error is that crate's
-  own recorded next step and a runbook cannot shortcut it.
+  authenticate on read — and the read path **fails closed** on any
+  ciphertext-shaped value that decrypts under no known derivation, rather than
+  handing it back as though it were the secret (pinned by the
+  `fail_closed_*_rejects_shaped_undecryptable_bytes` tests in
+  `platform/core/src/settings/tests.rs`, and for `license.api_key` by
+  `sealed_api_key_refuses_ciphertext_that_fails_decryption`). Only a value with no
+  ciphertext shape at all still reads as legacy plaintext. The remedy for a
+  refused row is to re-save/re-activate through its owning surface, not to edit it.
 - **Do not aim `kasir credential-deltas purge` at the settings table.** That lane
   walks the `setting_updated` delta ledger and its delete path belongs there; the
   live settings row is untouched by it on purpose, which is the property that makes
@@ -1468,7 +1485,7 @@ first one.
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
-   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (`:766-782`), so an old
+   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:895-900`), so an old
    install's data follows the identifier change by copy.
 3. **Free the disk** — see the 3× note above.
 4. **Take an independent copy anyway.** The app's own snapshot is taken at boot, which is
@@ -1509,11 +1526,11 @@ kasir --db "$DB" restore --input "$DB.pre-migration.bak"
 ```
 
 `kasir` is the CLI binary name (`crates/kasirmu-cli/Cargo.toml:10-12`), `--db` is the global
-database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:31-33`, the `pub db: String` arg), and
+database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-41`, the `pub db: String` arg), and
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
 connection, then hands the swap to `restore_from` — validate, snapshot, drop the
 `-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
-(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:284`, with the CLI-4 rationale at `:241-247`). It prints the candidate's verdict reason
+(`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:441`, with the CLI-4 rationale at `:424-430`). It prints the candidate's verdict reason
 and the pre-restore snapshot path. §11 covers the boot-time request path and the rest of the
 recovery surface.
 
@@ -1589,9 +1606,9 @@ registration sweep reads:
 
 | IPC command | Permission | Where the gate is | What it does |
 |---|---|---|---|
-| `list_restore_candidates` | `SETTINGS_READ` | `commands/data.rs:177` | Lists the backup generations with their verdicts. Read-only. |
-| `restore_status` | `SETTINGS_READ` | `commands/data.rs:196` | Reports whether a request file is pending. Read-only. |
-| `restore_prepare` | **`SETTINGS_EDIT`** | `commands/data.rs:228` | Writes `<db>.restore-request.json` — the file the next boot promotes. **The only one that changes anything.** |
+| `list_restore_candidates` | `SETTINGS_READ` | `commands/data.rs:144` | Lists the backup generations with their verdicts. Read-only. |
+| `restore_status` | `SETTINGS_READ` | `commands/data.rs:163` | Reports whether a request file is pending. Read-only. |
+| `restore_prepare` | **`SETTINGS_EDIT`** | `commands/data.rs:194` | Writes `<db>.restore-request.json` — the file the next boot promotes. **The only one that changes anything.** |
 
 The read/write split is deliberate and load-bearing: the two reads take the **read** half of the
 same family, so an operator who may *see* that a restore is pending does not thereby gain the
@@ -1617,9 +1634,9 @@ role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTIN
 |---|---|---|
 | **Owner** | yes — via the `["*"]` wildcard grant | `rbac_presets.rs:75` |
 | **Manager** | yes, explicitly | `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `rbac_presets.rs:234` |
+| **Admin** | yes, explicitly | `rbac_presets.rs:249` |
 | Staff | **no** — the preset grants neither key | `rbac_presets.rs:169-202` |
-| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:311` |
+| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
 stale, and the verdicts were all still correct — which is the dangerous combination, because a
@@ -1639,7 +1656,7 @@ designed. A custom role needs `settings:edit` added explicitly.
 
 **What an operator sees when they do not hold it.** The gate denies fail-closed and the renderer
 receives `{ kind: "permissionDenied", message: … }`
-(`PermissionDenied` at `apps/desktop-tauri/src/error.rs:124-126` and `:147`; the underlying denial text is produced
+(`PermissionDenied` at `apps/desktop-tauri/src/error.rs:136` and `:51`; the underlying denial text is produced
 in `crates/kasirmu-core/src/db/staff.rs:551-563`, e.g. `"user is inactive"`,
 `"role <id> not found"`). The UI maps that kind to the localized string
 **"You don't have permission to do this."** (`ui/src/utils/app-error.ts:248-249` →
@@ -1657,7 +1674,7 @@ above: the tablet side must return no line at all.
 
 **Re-check every claim in this table in one command:**
 ```bash
-python3 scripts/verify/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:71
+python3 scripts/verify/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:252
 ```
 It cross-checks each shell's `generate_handler!` against the UI's command strings and the
 registration ledger, and it is what would have caught this section going stale.
@@ -1677,7 +1694,7 @@ placeholder shell). Re-derive with
 **Why the in-app path is nonetheless the intended one.** On Android the default backup lands in
 app-private storage an operator cannot reach with a file manager, so a shell is not an available
 tool on that shell; that is the whole reason D5 chose a safe-mode boot consumer over an
-in-process restore (`docs/plans/_active/manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
+in-process restore (`docs/plans/_done/done-manager-codebase-review-decisions.md:105-118` <!-- dead-ref: ok: a prose range in a dated record, not a symbol -->).
 
 **B. The CLI restore** — reachable on both shells today, and it does **not** use the request
 file. See §11.8.
@@ -1718,9 +1735,9 @@ from `Debug`, so a refactor cannot silently change what the file and the IPC sur
 
 | Verdict | Meaning | Restorable? | What the boot does |
 |---|---|---|---|
-| `Acceptable` | Candidate schema is exactly this build's. | yes | Promotes it. |
+| `Acceptable` | Newest dated id matches this build's and no unknown at-or-after id is present. | yes | Promotes it. |
 | `OlderButAcceptable` | Candidate is behind this build; migrations re-apply forward. Also the verdict for a candidate with **no** `schema_migrations` at all. | yes | Promotes it; the forward runner brings it up to date. |
-| `NewerThanThisBuild` | Candidate schema is ahead — columns and tables this build cannot read. | **no** | Refuses; this is the boot-brick path. |
+| `NewerThanThisBuild` | Candidate carries an unknown migration dated at or after this build's newest (incl. same-day newer build), or a newer dated schema. | **no** | Refuses; this is the boot-brick path. |
 | `Corrupt` | Could not be opened, or failed `PRAGMA integrity_check`. | **no** | Refuses. |
 
 `OlderButAcceptable` is what keeps a **pre-migration snapshot restorable**
@@ -1739,7 +1756,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
-> `docs/plans/_active/manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
+> `docs/plans/_done/done-manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
 > actually ships in both shells is `.restore-boot.lock`. Documenting the design name would send
 > an operator to a file that never exists.
 
@@ -1768,9 +1785,9 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
   stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:517-665`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:542-690`). Those are plain filesystem operations with
   **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:492-549`),
+  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:629-688`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1795,7 +1812,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      ones, precisely so you can read why (`crates/kasirmu-bridge/src/data/restore.rs:124-159`).
      `list_restore_candidates` is itself an IPC command on the desktop shell (§11.2), so you can
      read the verdicts without leaving the app.
-   - `NewerThanThisBuild` — the candidate came from a **newer** build. Do not force it: run the
+   - `NewerThanThisBuild` — the candidate came from a **newer** build (including a same-day build, G6.2). Do not force it: run the
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
@@ -1818,7 +1835,7 @@ kasir --db "$DB" restore --input "/path/to/kasir.db.backup.db"
 ```
 
 It prints the candidate's verdict reason and the pre-restore snapshot path
-(`crates/kasirmu-cli/src/commands/backup.rs:310`). It uses the **same** validator and the
+(`crates/kasirmu-cli/src/commands/backup.rs:403`). It uses the **same** validator and the
 same swap as the boot path — one `validate_candidate`, one `restore_from` — so every verdict in
 §11.4 applies identically. What it does *not* do is use `<db>.restore-request.json`: it performs
 the swap directly, which is why the app must be closed.

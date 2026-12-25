@@ -1,3 +1,10 @@
+---
+num: 30
+area: module-system
+title: ADR #30: Domain Module Extraction & oz-core Decomposition
+status: Accepted — Phase 4 (Currency) Complete (2026-07-25)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-24-domain-module-extraction-audit-stamps.md -->
 
 # ADR #30: Domain Module Extraction & oz-core Decomposition

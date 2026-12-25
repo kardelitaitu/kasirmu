@@ -456,31 +456,34 @@ async fn test_location_quota_alert_cooldown() {
     );
 }
 
-/// PIN (C36): the locations quota axis is structurally inert — it can never
-/// fire. A red measurement, not a fix: the axis, the query and the tier caps are
-/// all deliberately unchanged (the fix is owner decision D10).
-///
-/// The claim this pins: a tenant whose DEVICE holds location rows is still
-/// counted as ZERO by the cloud, because nothing writes `locations` into
-/// PostgreSQL. The test therefore proves the asymmetry that is the whole
-/// finding — device has them, cloud cannot see them.
+/// PIN (C36), CLOSED by the locations-quota closure (2026-12-25):
+/// the locations quota axis is live end to end.
+/// `location.created` / `location.updated` / `location.deleted` are
+/// known sync actions with pull appliers (c92d1b60c), the core
+/// producer enqueues them in the mutation transaction (e5e5596d7),
+/// and the cloud materializer upserts them into the cloud
+/// `locations` copy under the authenticated tenant (a23569562), so
+/// `CONDITION_LOCATIONS_OVER_QUOTA` can fire. This final live-axis
+/// pin holds the vocabulary, the device-side firing and the tier
+/// caps; the over-cap cloud proof lives with the materializer and
+/// is not duplicated here: `sqlite_location_push_at_cap_silent_over_cap_fires`
+/// (at-cap silent, over-cap fires),
+/// `pg_integration_location_materialize_quota_axis` (live PG:
+/// 2 over a Free cap of 1 fires, replay does not double-count,
+/// cross-tenant `default` counts separately) and
+/// `sqlite_location_replay_does_not_double_count`.
 ///
 /// Three assertions, each catching a different way the pin could rot:
 ///
-/// 1. A device-side store WITH location rows still yields no Locations
-///    violation (the SQLite axis is fed, and stays silent).
-/// 2. `locations` has no writer and no copy entry anywhere in the repo — the
-///    compile-time source scan over the shipped files, so the claim fails loudly
-///    if someone adds the missing writer.
-/// 3. The tier caps make firing impossible even if the count were non-zero.
-///
-/// Assertion 2 is what makes this testable in every environment: the crate's PG
-/// integration tests self-skip without a database, so a PG-only test would
-/// silently pin nothing here. The live query is also exercised against a real
-/// server by `pg_integration_locations_axis_counts_zero_on_the_cloud` below.
+/// 1. A device-side store WITH location rows fires the SQLite axis
+///    (the detector itself was never broken — it was starved).
+/// 2. The sync vocabulary carries the location actions — the
+///    compile-time source scan over the shipped queue dispatcher,
+///    so removing the applier arms fails loudly here.
+/// 3. The tier caps the live axis must enforce are unchanged.
 #[test]
-fn test_locations_axis_is_structurally_inert() {
-    // ── 1. Device side HAS location rows; the detector stays silent. ──
+fn test_locations_axis_is_live() {
+    // ── 1. Device side HAS location rows; the detector fires. ──
     let conn = setup_test_db();
     let tenant = "tenant-40-stores";
     for i in 1..=40 {
@@ -492,9 +495,10 @@ fn test_locations_axis_is_structurally_inert() {
         "precondition: the device-side store really does hold 40 locations"
     );
 
-    // Free/OneTime/Plus cap is 1, so 40 > 1 WOULD fire — if the cloud could see
-    // them. On the PG path the count is always 0, so no Locations violation is
-    // ever produced for any tenant.
+    // Free/OneTime/Plus cap is 1, so 40 > 1 fires on the device path.
+    // The cloud path receives these rows over sync; an over-cap
+    // tenant firing there is proven by the materialize tests named
+    // in this pin's doc comment.
     let violations = check_tenant_quota_sqlite(&conn, tenant).expect("the check runs");
     let locations_violations: Vec<_> = violations
         .iter()
@@ -502,36 +506,34 @@ fn test_locations_axis_is_structurally_inert() {
         .collect();
     assert!(
         !locations_violations.is_empty(),
-        "the SQLite axis is fed and does fire — this is the DEVICE path, and it \
-         is why the inert cloud path is invisible in practice"
+        "the SQLite axis is fed and does fire — the detector was starved, \
+         not broken"
     );
 
-    // ── 2. The structural claim: no PG writer, no copy entry. ──
-    // Compile-time source scan of the files that would have to change for the
-    // cloud to see a location row. If a writer lands without updating the axis,
-    // this fails and points at the axis rather than at a silent zero.
+    // ── 2. The live-axis claim: the vocabulary carries locations. ──
+    // Compile-time source scan of the shipped queue dispatcher: both
+    // dispatchers must implement the location arms, or location rows
+    // silently stop reaching the cloud and the axis starves again.
     const COPY_SURFACE: &str = include_str!("bin/migrate_sqlite_to_pg/main.rs");
     const SYNC_QUEUE: &str = include_str!("../../../platform/sync/src/queue.rs");
 
-    assert!(
-        !COPY_SURFACE.contains("\"locations\""),
-        "locations gained a PG copy-surface entry — the cloud can now see location \
-         rows, so the quota axis is no longer inert and C36/D10 needs revisiting"
-    );
-    assert!(
-        !SYNC_QUEUE.contains("location.created") && !SYNC_QUEUE.contains("\"locations\""),
-        "the sync action vocabulary gained a location action — the cloud can now see \
-         location rows, so the quota axis is no longer inert"
-    );
+    for action in ["location.created", "location.updated", "location.deleted"] {
+        assert!(
+            SYNC_QUEUE.contains(action),
+            "the sync queue lost its {action} arm — location rows can no longer \
+             reach the cloud and the quota axis is inert again"
+        );
+    }
 
-    // The two axes that DO reach PostgreSQL, for contrast. If this ever fails,
-    // the copy surface itself changed and the comparison above is void.
+    // The two axes that already reached PostgreSQL before this slice,
+    // for contrast. If this ever fails, the copy surface itself
+    // changed and the comparison above is void.
     assert!(
         COPY_SURFACE.contains("\"products\"") && COPY_SURFACE.contains("\"users\""),
         "products/users must remain on the PG copy surface — they are the live axes"
     );
 
-    // ── 3. Even a non-zero count could not fire below these caps. ──
+    // ── 3. The caps the live axis must enforce are unchanged. ──
     assert_eq!(SubscriptionTier::Free.max_locations(), Some(1));
     // `OneTime` is deprecated (legacy perpetual) but still a live tier, so its
     // cap is asserted with the deprecation explicitly acknowledged.
@@ -545,18 +547,19 @@ fn test_locations_axis_is_structurally_inert() {
     assert_eq!(
         SubscriptionTier::Enterprise.max_locations(),
         None,
-        "Enterprise is unlimited, so the axis is inert there by design"
+        "Enterprise is unlimited, so the axis never fires there by design"
     );
-    // The cloud-side count is structurally 0 and the smallest cap is 1, so the
-    // firing predicate `count > cap` is false for every tenant.
+    // The seeded tenant is over every finite cap, and the cloud
+    // materialize path now counts pushed rows, so the firing
+    // predicate `count > cap` holds end to end — asserted on the
+    // cloud path by the materialize tests named above.
     let smallest_cap = SubscriptionTier::Free
         .max_locations()
         .expect("Free tier has a finite locations cap");
-    let cloud_side_count = 0_i64;
     assert!(
-        cloud_side_count <= smallest_cap,
-        "the cloud-side count ({cloud_side_count}) can never exceed the smallest cap \
-         ({smallest_cap}), so the axis never fires"
+        device_side > smallest_cap,
+        "the seeded tenant ({device_side}) must exceed the smallest cap \
+         ({smallest_cap}) for the live-axis pin to mean anything"
     );
 }
 
@@ -712,12 +715,15 @@ fn a_count_that_could_not_run_fails_the_check_rather_than_reporting_compliance()
     );
 }
 
-/// Integration test (C36): the live PostgreSQL query really does return 0 for a
-/// tenant whose device holds location rows — the executed form of the pin above.
+/// Integration test (C36, closed): the live PostgreSQL count sees a
+/// materialized location row and returns 0 only for a tenant with
+/// none — the executed companion to the pin above. The end-to-end
+/// over-cap firing on pushed rows is
+/// `pg_integration_location_materialize_quota_axis`.
 ///
 /// Self-skips when Postgres is unreachable (the established pattern in this
 /// crate), so it pins nothing in an environment without a database; the
-/// structural assertions in `test_locations_axis_is_structurally_inert` are what
+/// structural assertions in `test_locations_axis_is_live` are what
 /// hold everywhere.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
@@ -748,10 +754,8 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
     let tenant = format!("c36-locations-{}", std::process::id());
 
     // Step 1 — the query itself is CORRECT. Seed a location row directly in
-    // PostgreSQL (the write a production path would perform) and prove the count
-    // sees it. Without this the 0 below would be vacuous: a fresh tenant returns
-    // 0 even if a writer existed. This separates "the query is broken" from
-    // "nothing writes the row", which is the whole point of the pin.
+    // PostgreSQL (the shape the materializer writes) and prove the count
+    // sees it. Without this the 0 below would be vacuous.
     let seeded = client
         .execute(
             "INSERT INTO locations (id, tenant_id, name) VALUES ($1, $2, $3)",
@@ -778,19 +782,19 @@ async fn pg_integration_locations_axis_counts_zero_on_the_cloud() {
         .expect("count_tenant_locations_pg should succeed against a live schema");
     assert_eq!(
         count_with_row, 1,
-        "the query counts a seeded row — it is not broken, so a production 0 means \
-         nothing wrote the row"
+        "the query counts a seeded row — a production 0 means that tenant \
+         has pushed no locations"
     );
 
-    // Step 2 — the production claim. A tenant with NO synced location row (the
-    // only state any supported path can produce) counts 0.
+    // Step 2 — a tenant with NO synced location row counts 0.
     let absent = format!("{tenant}-absent");
     let count_without = count_tenant_locations_pg(&client, &absent)
         .await
         .expect("count_tenant_locations_pg should succeed against a live schema");
     assert_eq!(
         count_without, 0,
-        "no PG writer exists, so every tenant the cloud sees counts 0 (C36)"
+        "a tenant that pushed no locations counts 0; pushed rows are counted \
+         by the materialize tests (C36 closed)"
     );
 
     // Clean up the probe row so repeated runs stay idempotent.
@@ -905,5 +909,31 @@ async fn pg_integration_scan_fails_when_a_tenant_check_could_not_run() {
         result.is_err(),
         "a scan whose tenant check could not run must be Err, not Ok({:?})",
         result.map(|v| v.len())
+    );
+}
+
+/// f43aacc9d policy applied to the quota alert path: the operator
+/// recipient (`config.admin_email`) is PII and must never land in
+/// logs. Both the delivered (info) and failed (error) log lines name
+/// the single recipient by position/count only. Source-scan pin
+/// (the midtrans_ledger_tests pattern): there is no log-capture
+/// harness in this crate, and the coupling under test is exactly
+/// which fields the two log macros carry.
+#[test]
+fn quota_alert_logs_name_recipient_by_position_and_count_only() {
+    const SRC: &str = include_str!("quota_detector.rs");
+    assert!(
+        !SRC.contains("recipient = %config.admin_email"),
+        "quota alert logs must not carry the admin_email address (PII)"
+    );
+    assert_eq!(
+        SRC.matches("recipient_position = 1").count(),
+        2,
+        "both quota alert log lines name the recipient position"
+    );
+    assert_eq!(
+        SRC.matches("recipient_count = 1").count(),
+        2,
+        "both quota alert log lines name the recipient count"
     );
 }

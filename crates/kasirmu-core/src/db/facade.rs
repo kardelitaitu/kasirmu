@@ -73,7 +73,7 @@ pub trait ReportingFacade {
     ///
     /// The inventory section 5 names the plan's `low_stock_alerts` as the family
     /// representative, but that method is `#[deprecated]` in favour of
-    /// `low_stock_alerts_at_location` (product_sales.rs:218). Reproducing a
+    /// `low_stock_alerts_at_location` (product_sales.rs:226). Reproducing a
     /// deprecated method on a NEW interface would freeze the deprecation, so the
     /// trait takes the successor; this deviation from the plan's literal method
     /// name is recorded here and in the inventory.

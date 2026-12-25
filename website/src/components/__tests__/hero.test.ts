@@ -36,3 +36,11 @@ describe('hero funding badge', () => {
     expect(idJson.hero.badge).toContain('Y Combinator');
   });
 });
+
+describe('hero badge styling mechanism', () => {
+  it('uses token classes, not inline styles with a system font stack', () => {
+    expect(HERO_SRC).not.toContain('style=');
+    expect(HERO_SRC).toContain('bg-primary/10');
+    expect(HERO_SRC).toContain('border-primary/30');
+  });
+});

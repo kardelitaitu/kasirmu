@@ -1136,3 +1136,388 @@ fn creating_a_location_refuses_a_malformed_currency() {
         "the refused location must not be written"
     );
 }
+
+// ── LOCATIONS-QUOTA-AXIS-INERT-01 slice 1: sync producer + pull applier ──
+//
+// Locations never reached the offline queue, so nothing could materialize
+// them in PostgreSQL and the cloud quota detector counted 0 forever. These
+// pin the producer seat (create/update/delete enqueue in the SAME tx as the
+// mutation), the primary backfill for installs whose primary was seeded
+// before this producer existed, and the pull-side upsert/delete helpers
+// (which must NOT enqueue — that would echo-loop).
+
+fn sync_profile(id: &str, name: &str) -> LocationProfile {
+    LocationProfile {
+        id: id.into(),
+        name: name.into(),
+        address: "456 Oak Ave".into(),
+        tax_id: "TAX-002".into(),
+        currency: "IDR".into(),
+        timezone: "Asia/Jakarta".into(),
+        is_primary: false,
+        created_at: "2026-07-01T10:00:00Z".into(),
+        updated_at: "2026-07-01T10:00:00Z".into(),
+    }
+}
+
+/// Pending `location.*` queue rows as `(action, payload-json)`, enqueue order.
+fn pending_location_rows(db: &rusqlite::Connection) -> Vec<(String, serde_json::Value)> {
+    let mut stmt = db
+        .prepare(
+            "SELECT action, payload FROM offline_queue
+             WHERE status = 'pending' AND action LIKE 'location.%' ORDER BY rowid",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap();
+    rows.map(|r| {
+        let (action, payload) = r.unwrap();
+        (action, serde_json::from_str(&payload).unwrap())
+    })
+    .collect()
+}
+
+#[test]
+fn creating_a_location_enqueues_location_created_and_backfills_the_primary() {
+    let store_db = migrations::fresh_db();
+    let (store, primary_id) = setup(&store_db);
+    // The seeded primary was written directly (provisioning/migration seat),
+    // so the queue starts empty — the existing-install shape.
+    assert!(pending_location_rows(&store_db).is_empty());
+
+    store
+        .create_location_profile(&sync_profile("branch-2", "Branch 2"))
+        .unwrap();
+
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(rows.len(), 2, "branch created + primary backfill: {rows:?}");
+    let created: Vec<_> = rows
+        .iter()
+        .filter(|(a, p)| a == "location.created" && p["id"] == "branch-2")
+        .collect();
+    assert_eq!(created.len(), 1, "exactly one created row for the branch");
+    let payload = &created[0].1;
+    assert_eq!(payload["name"], "Branch 2");
+    assert_eq!(payload["address"], "456 Oak Ave");
+    assert_eq!(payload["tax_id"], "TAX-002");
+    assert_eq!(payload["currency"], "IDR");
+    assert_eq!(payload["timezone"], "Asia/Jakarta");
+    assert_eq!(payload["is_primary"], false);
+    assert_eq!(payload["created_at"], "2026-07-01T10:00:00Z");
+    assert_eq!(payload["updated_at"], "2026-07-01T10:00:00Z");
+    // D9: no terminal tenant stamp, and no invented version key.
+    assert!(payload.get("tenant_id").is_none(), "{payload}");
+    assert!(payload.get("version").is_none(), "{payload}");
+    assert!(payload.get("v").is_none(), "{payload}");
+    // The backfill carries the primary's own profile, flagged primary.
+    let backfill: Vec<_> = rows
+        .iter()
+        .filter(|(a, p)| a == "location.created" && p["id"] == primary_id.as_str())
+        .collect();
+    assert_eq!(backfill.len(), 1, "primary backfilled exactly once");
+    assert_eq!(backfill[0].1["is_primary"], true);
+    assert_eq!(backfill[0].1["name"], "Main Store");
+}
+
+#[test]
+fn primary_backfill_is_emitted_once_across_mutations_and_sync() {
+    let store_db = migrations::fresh_db();
+    let (store, _) = setup(&store_db);
+    store
+        .create_location_profile(&sync_profile("branch-2", "Branch 2"))
+        .unwrap();
+    store
+        .create_location_profile(&sync_profile("branch-3", "Branch 3"))
+        .unwrap();
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(
+        rows.iter().filter(|(_, p)| p["id"] == "default").count(),
+        1,
+        "a still-pending backfill is not duplicated: {rows:?}"
+    );
+    // Drain the queue, then mutate again: a synced backfill also counts as
+    // emitted, so only the mutation's own row appears.
+    store_db
+        .execute(
+            "UPDATE offline_queue SET status = 'synced', synced_at = '2026-07-02T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    store
+        .update_location_profile("branch-2", "Branch Two", "1 St", "T", "IDR", "Asia/Jakarta")
+        .unwrap();
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(rows.len(), 1, "only the update row: {rows:?}");
+    assert_eq!(rows[0].0, "location.updated");
+    assert_eq!(rows[0].1["id"], "branch-2");
+}
+
+#[test]
+fn updating_the_primary_enqueues_exactly_one_location_updated() {
+    let store_db = migrations::fresh_db();
+    let (store, id) = setup(&store_db);
+    let updated = store
+        .update_location_profile(&id, "Renamed", "9 New St", "TAX-9", "idr", "Asia/Jakarta")
+        .unwrap();
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(
+        rows.len(),
+        1,
+        "the primary's own update covers it: {rows:?}"
+    );
+    assert_eq!(rows[0].0, "location.updated");
+    let payload = &rows[0].1;
+    assert_eq!(payload["id"], id.as_str());
+    assert_eq!(payload["name"], "Renamed");
+    assert_eq!(
+        payload["currency"], "IDR",
+        "canonicalised like the stored row"
+    );
+    assert_eq!(payload["is_primary"], true);
+    assert_eq!(payload["updated_at"], updated.updated_at.as_str());
+    assert!(payload.get("tenant_id").is_none(), "{payload}");
+}
+
+#[test]
+fn a_quota_refused_create_enqueues_nothing() {
+    let store_db = migrations::fresh_db();
+    let (store, _) = setup(&store_db);
+    // Free caps at 1 and the seed is that 1: the in-tx veto must roll the
+    // queue rows back with the location row (atomicity, not cleanup).
+    store.arm_creation_quota(QuotaDimension::Locations, SubscriptionTier::Free);
+    let err = store
+        .create_location_profile(&sync_profile("branch-2", "Branch 2"))
+        .unwrap_err();
+    assert!(matches!(err, CoreError::SubscriptionLimitExceeded(_)));
+    assert_eq!(store.count_locations().unwrap(), 1);
+    assert!(
+        pending_location_rows(&store_db).is_empty(),
+        "no created row and no primary backfill survive the rollback"
+    );
+}
+
+#[test]
+fn deleting_a_location_enqueues_location_deleted_with_id_only() {
+    let store_db = migrations::fresh_db();
+    let (store, primary_id) = setup(&store_db);
+    store
+        .create_location_profile(&sync_profile("branch-2", "Branch 2"))
+        .unwrap();
+    store_db
+        .execute(
+            "UPDATE offline_queue SET status = 'synced', synced_at = '2026-07-02T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    store.delete_location_profile("branch-2").unwrap();
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "location.deleted");
+    assert_eq!(rows[0].1, serde_json::json!({ "id": "branch-2" }));
+    // Refused deletes enqueue nothing.
+    assert!(store.delete_location_profile(&primary_id).is_err());
+    assert!(store.delete_location_profile("missing").is_err());
+    assert_eq!(pending_location_rows(&store_db).len(), 1);
+}
+
+#[test]
+fn provisioning_enqueues_location_created_for_the_provisioned_location() {
+    use crate::db::provisioning::{
+        LocationKind, ProvisionDeviceArgs, ProvisioningMode, provision_device,
+    };
+    let store_db = migrations::fresh_db();
+    let args = ProvisionDeviceArgs {
+        terminal_id: "dev-loc-quota-01".into(),
+        location_name: "Sunset Cafe".into(),
+        currency: "IDR".into(),
+        timezone: "Asia/Jakarta".into(),
+        owner_username: "Owner".into(),
+        owner_display_name: "Adi".into(),
+        owner_pin: "1234".into(),
+        preset: "cafe".into(),
+        features: vec!["store-pos".into()],
+        location_kind: LocationKind::Restaurant,
+        mode: ProvisioningMode::Local,
+        tenant_id: None,
+        device_credential_id: None,
+        tax_preset: None,
+        seed_sample_products: None,
+    };
+    let out = provision_device(&store_db, &args).unwrap();
+    assert!(out.created);
+    let rows = pending_location_rows(&store_db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "location.created");
+    assert_eq!(rows[0].1["id"], out.location_id.as_str());
+    assert_eq!(rows[0].1["name"], "Sunset Cafe");
+    assert_eq!(rows[0].1["currency"], "IDR");
+    assert_eq!(rows[0].1["is_primary"], true);
+    assert!(rows[0].1.get("tenant_id").is_none(), "{}", rows[0].1);
+    // A replayed provisioning call emits nothing new.
+    let replay = provision_device(&store_db, &args).unwrap();
+    assert!(!replay.created);
+    assert_eq!(pending_location_rows(&store_db).len(), 1);
+}
+#[test]
+fn upsert_inserts_a_remote_location_without_enqueueing_or_stealing_primary() {
+    let store_db = migrations::fresh_db();
+    let (store, _) = setup(&store_db);
+    let mut remote = sync_profile("branch-remote", "Remote Branch");
+    remote.is_primary = true;
+    remote.currency = "idr".into();
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(store.upsert_location_profile_in_tx(&tx, &remote).unwrap());
+    tx.commit().unwrap();
+    let stored = store
+        .get_location_profile("branch-remote")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.name, "Remote Branch");
+    assert_eq!(stored.currency, "IDR", "canonicalised at the applier door");
+    assert!(
+        !stored.is_primary,
+        "a local primary exists, so the remote primary flag is not stored"
+    );
+    assert!(store.get_primary_location().unwrap().unwrap().is_primary);
+    assert!(
+        pending_location_rows(&store_db).is_empty(),
+        "the applier must not echo back into the queue"
+    );
+}
+
+#[test]
+fn upsert_stores_remote_primary_only_when_no_local_primary_exists() {
+    let store_db = migrations::fresh_db();
+    let store = Store::new(&store_db);
+    let mut first = sync_profile("remote-main", "Remote Main");
+    first.is_primary = true;
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(store.upsert_location_profile_in_tx(&tx, &first).unwrap());
+    tx.commit().unwrap();
+    assert!(
+        store
+            .get_location_profile("remote-main")
+            .unwrap()
+            .unwrap()
+            .is_primary
+    );
+    // A second remote primary (another terminal's) lands non-primary.
+    let mut second = sync_profile("remote-other", "Remote Other");
+    second.is_primary = true;
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(store.upsert_location_profile_in_tx(&tx, &second).unwrap());
+    tx.commit().unwrap();
+    assert!(
+        !store
+            .get_location_profile("remote-other")
+            .unwrap()
+            .unwrap()
+            .is_primary
+    );
+    assert_eq!(
+        store
+            .list_locations()
+            .unwrap()
+            .iter()
+            .filter(|p| p.is_primary)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn upsert_never_demotes_the_local_primary_and_ignores_stale_updates() {
+    let store_db = migrations::fresh_db();
+    let (store, id) = setup(&store_db);
+    let mut remote = sync_profile(&id, "Renamed Remotely");
+    remote.is_primary = false;
+    remote.updated_at = "2026-07-05T10:00:00Z".into();
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(store.upsert_location_profile_in_tx(&tx, &remote).unwrap());
+    tx.commit().unwrap();
+    let stored = store.get_location_profile(&id).unwrap().unwrap();
+    assert_eq!(stored.name, "Renamed Remotely");
+    assert!(
+        stored.is_primary,
+        "remote non-primary must not demote local primary"
+    );
+    // Stale and replayed (equal-stamp) updates are no-ops, not errors.
+    let mut stale = sync_profile(&id, "Stale Name");
+    stale.updated_at = "2026-07-04T10:00:00Z".into();
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(!store.upsert_location_profile_in_tx(&tx, &stale).unwrap());
+    tx.commit().unwrap();
+    let mut replay = sync_profile(&id, "Replay Name");
+    replay.updated_at = "2026-07-05T10:00:00Z".into();
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(!store.upsert_location_profile_in_tx(&tx, &replay).unwrap());
+    tx.commit().unwrap();
+    assert_eq!(
+        store.get_location_profile(&id).unwrap().unwrap().name,
+        "Renamed Remotely"
+    );
+    assert!(pending_location_rows(&store_db).is_empty());
+}
+
+#[test]
+fn upsert_refuses_a_malformed_currency_and_writes_nothing() {
+    let store_db = migrations::fresh_db();
+    let (store, _) = setup(&store_db);
+    let mut remote = sync_profile("branch-remote", "Remote Branch");
+    remote.currency = "US".into();
+    let tx = store_db.unchecked_transaction().unwrap();
+    let err = store
+        .upsert_location_profile_in_tx(&tx, &remote)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CoreError::Validation {
+            field: "currency",
+            ..
+        }
+    ));
+    tx.rollback().unwrap();
+    assert!(
+        store
+            .get_location_profile("branch-remote")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn delete_in_tx_applies_remote_delete_but_refuses_the_primary() {
+    let store_db = migrations::fresh_db();
+    let (store, primary_id) = setup(&store_db);
+    store
+        .create_location_profile(&sync_profile("branch-2", "Branch 2"))
+        .unwrap();
+    store_db.execute("DELETE FROM offline_queue", []).unwrap();
+    let tx = store_db.unchecked_transaction().unwrap();
+    assert!(
+        store
+            .delete_location_profile_in_tx(&tx, "branch-2")
+            .unwrap()
+    );
+    // Replay of the same delete is an idempotent no-op.
+    assert!(
+        !store
+            .delete_location_profile_in_tx(&tx, "branch-2")
+            .unwrap()
+    );
+    tx.commit().unwrap();
+    assert!(store.get_location_profile("branch-2").unwrap().is_none());
+    assert!(
+        pending_location_rows(&store_db).is_empty(),
+        "the applier must not echo back into the queue"
+    );
+    // Remote delete of the primary mirrors the local refusal.
+    let tx = store_db.unchecked_transaction().unwrap();
+    let err = store
+        .delete_location_profile_in_tx(&tx, &primary_id)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field: "id", .. }));
+    tx.rollback().unwrap();
+    assert!(store.get_location_profile(&primary_id).unwrap().is_some());
+}

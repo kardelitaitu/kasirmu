@@ -139,8 +139,8 @@ pub use products::{
 #[path = "pg/sales.rs"]
 mod sales;
 pub use sales::{
-    SaleClaim, claim_sale_idempotency, create_sale, get_sale, record_unguarded_sale,
-    release_sale_idempotency, update_sale_status,
+    SaleClaim, claim_sale_idempotency, create_sale, get_sale, materialize_refund_tx,
+    materialize_sale_tx, record_unguarded_sale, release_sale_idempotency, update_sale_status,
 };
 
 // ── Exchange rates ───────────────────────────────────────────────────

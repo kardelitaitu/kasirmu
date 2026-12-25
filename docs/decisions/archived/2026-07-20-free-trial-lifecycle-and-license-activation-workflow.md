@@ -1,3 +1,10 @@
+---
+num: 23
+area: subscription
+title: ADR #23: Free Trial Lifecycle & License Activation Workflow
+status: Re-scoped — superseded by subscription-tiers.md §4 (FINAL, approved 2026-08-17)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-archived-2026-07-20-free-trial-lifecycle-and-license-activation-workflow-audit-stamps.md -->
 
 # ADR #23: Free Trial Lifecycle & License Activation Workflow

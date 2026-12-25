@@ -61,3 +61,5 @@ cargo test -p foundation money::      # one module
 - [`ARCHITECTURE.md`](../ARCHITECTURE.md) — how the tiers fit together.
 - [`docs/architecture/codebase-map.md`](../docs/architecture/codebase-map.md) — every component and its edges.
 - [`crates/kasirmu-core/README.md`](../crates/kasirmu-core/README.md) — the next tier up.
+
+**Topology (2026-12-25, policy E):** `topology` (semantic validation of the topology graph + vendored `topologySemantics.json` contract, moved from kasirmu-core; core re-exports) and `workspace_type` (workspace type keys) now live here. `serde_json` is a third recorded exception beside tracing/chrono (pure data-format, per Cargo.toml).

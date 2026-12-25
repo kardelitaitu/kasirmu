@@ -71,4 +71,7 @@ Jika toko Anda mengalami pemadaman listrik mendadak di tengah jam kerja, ikuti l
 
 Kehilangan data transaksi berarti kehilangan kendali atas uang dan stok toko Anda. Memilih sistem kasir dengan [fitur lengkap kasir offline](/id/features/) memberikan jaminan bahwa pembukuan usaha Anda tetap utuh, akurat, dan terus berjalan meski listrik padam dan koneksi internet terputus total.
 
+Desain local-first yang sama membuat toko tetap bisa berjualan tanpa sinyal
+sama sekali — lihat [mengapa warung membutuhkan aplikasi kasir tanpa internet](/id/panduan/aplikasi-kasir-tanpa-internet/).
+
 > last audited 08-12-26 by docs-auditor

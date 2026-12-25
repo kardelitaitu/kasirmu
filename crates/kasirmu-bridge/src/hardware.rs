@@ -30,8 +30,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
+use kasirmu_core::Settings;
 use kasirmu_core::permissions;
-use kasirmu_core::{Currency, Money, Settings};
 use kasirmu_hal::drivers::receipt;
 use kasirmu_hal::transport::usb::{UsbDeviceInfo, probe_all};
 use kasirmu_hal::{BarcodeScanner, DisplayContent, HalErrorKind};
@@ -187,9 +187,10 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional tax regime (e.g. PB1, PPN, LOCAL/SG).
     pub tax_regime: Option<String>,
-    #[serde(default)]
-    /// Optional statutory rounding mode.
-    pub statutory_rounding: Option<String>,
+    // No `statutoryRounding` arg (Phase 0 7B): no receipt total is
+    // rounded by a statutory mode, so print args must not assert one.
+    // Legacy payloads carrying the key still deserialize (serde ignores
+    // unknown fields) and print their total unchanged.
     #[serde(default)]
     /// Optional document kind (e.g. "receipt", "kitchen", "kot").
     pub document_kind: Option<String>,
@@ -214,6 +215,14 @@ pub struct PrintSalesReceiptArgs {
     /// Printed as a `BALANCE DUE:` line; without it an under-total receipt
     /// reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
     pub balance_due: Option<MoneyDto>,
+    #[serde(default)]
+    /// Localized reprint stamp (`REPRINT` / `CETAK ULANG`), ADR-74 D2.
+    /// Absent on an original checkout receipt.
+    pub reprint_stamp: Option<String>,
+    #[serde(default)]
+    /// Localized line printed instead of tender rows when a reprint cannot
+    /// prove the recorded breakdown (ADR-74 D2); `payments` is empty then.
+    pub tenders_unavailable_note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,34 +263,7 @@ pub struct PaymentDto {
     pub card_last_four: Option<String>,
 }
 
-/// Flat serialisable representation of Money — the front-end sends
-/// these instead of a nested Money object for simplicity.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MoneyDto {
-    /// Minor Units.
-    #[serde(alias = "minor_units")]
-    pub minor_units: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
-}
-
-impl MoneyDto {
-    /// Convert to an `kasirmu_core::Money`, validating the currency code.
-    ///
-    /// # Errors
-    ///
-    /// [`BridgeError::Invalid`] when `currency` is not a known ISO-4217 code.
-    pub fn to_money(&self) -> Result<Money, BridgeError> {
-        let currency: Currency = self.currency.parse().map_err(|_| {
-            BridgeError::Invalid(format!("invalid currency code '{}'", self.currency))
-        })?;
-        Ok(Money {
-            minor_units: self.minor_units,
-            currency,
-        })
-    }
-}
+pub use crate::money::MoneyDto;
 
 #[derive(Debug, Serialize)]
 /// Printsalesreceiptresult.
@@ -625,6 +607,8 @@ pub async fn run_print_receipt_inner(
         // it also has to reach the formatter, which prints no money lines on a
         // kitchen/bar document.
         document_kind: args.document_kind,
+        reprint_stamp: args.reprint_stamp,
+        tenders_unavailable_note: args.tenders_unavailable_note,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

@@ -108,7 +108,12 @@ pub(super) fn build_cloud_schemas() -> Value {
                 // action that concerns no sale (a settings change, a shift close)
                 // has none to record, and because rows written before that
                 // migration backfilled to null.
-                "sale_id": { "type": ["string", "null"], "description": "Sale this queue item is about, denormalised from the payload for indexed idempotency probes. Serialised as null for actions that concern no sale, and for rows predating the backfill" }
+                "sale_id": { "type": ["string", "null"], "description": "Sale this queue item is about, denormalised from the payload for indexed idempotency probes. Serialised as null for actions that concern no sale, and for rows predating the backfill" },
+                // G3.1 (sync envelope version): always emitted, never null. A
+                // legacy item with no `v` on the wire deserialises as version 1
+                // through `default_envelope_version`, so the field is optional
+                // in the document while the struct always writes it.
+                "v": { "type": "integer", "format": "int32", "description": "Sync envelope version stamped by the producer; a missing value deserialises as 1 for legacy rows", "default": 1 }
             }
         },
         "SyncPushRequest": {

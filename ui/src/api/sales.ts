@@ -3,6 +3,8 @@
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { CartId, LineId, Money } from '@/types/domain';
+import { commands } from './generated/tablet';
+import type { SerialTrackRow } from './generated/tablet';
 
 // ── Cart operations ────────────────────────────────────────────────
 
@@ -508,11 +510,8 @@ export const voidPendingSale = (sessionToken: string, saleId: string): Promise<v
 export const overrideCartDeductionLocation = (sessionToken: string, cartId: string): Promise<void> =>
   loggedInvoke<void>('override_cart_deduction_location_scoped', { sessionToken, cartId });
 
-/** One serial-tracking flag row in a batch response. */
-export interface SerialTrackRow {
-  sku: string;
-  track_serial: boolean;
-}
+/** One serial-tracking flag row in a batch response (generated, Specta H2). */
+export type { SerialTrackRow };
 
 /**
  * ADR #7: Scoped batch serial-tracking — `userId` is read from session.
@@ -522,7 +521,7 @@ export interface SerialTrackRow {
  * here with it, because this is the only form the cart uses (RetailPosScreen.tsx:185).
  */
 export const getProductTrackSerialBatchScoped = (sessionToken: string, skus: string[]): Promise<SerialTrackRow[]> =>
-  loggedInvoke<SerialTrackRow[]>('get_product_track_serial_batch_scoped', { sessionToken, skus });
+  commands.getProductTrackSerialBatchScoped(sessionToken, skus);
 
 /** ADR #7: Scoped cart discount — `userId` is read from session. */
 export interface SetCartDiscountScopedArgs {
@@ -1057,7 +1056,6 @@ export interface PrintSalesReceiptArgs {
   taxId?: string | null | undefined;
   taxIdLabel?: string | null | undefined;
   taxRegime?: string | null | undefined;
-  statutoryRounding?: string | null | undefined;
   documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | undefined;
   isInvoice?: boolean | undefined;
   statutoryNumber?: string | null | undefined;
@@ -1074,6 +1072,14 @@ export interface PrintSalesReceiptArgs {
    * the same field.
    */
   balanceDue?: MoneyDto | undefined;
+  /** ADR-74 D2 interim: localized stamp printed on every reprint copy
+   *  (`REPRINT` / `CETAK ULANG`). Absent on an original checkout receipt. */
+  reprintStamp?: string | undefined;
+  /** ADR-74 D2 interim: localized line printed INSTEAD of tender rows when
+   *  the reprint cannot prove the recorded breakdown (split / pay_later /
+   *  legacy null method) — `payments` is empty in that case, never one
+   *  fabricated full-total row. */
+  tendersUnavailableNote?: string | undefined;
   customerTaxId?: string | null | undefined;
   printerTarget?: string | null | undefined;
 }

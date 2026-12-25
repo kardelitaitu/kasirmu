@@ -41,10 +41,12 @@ const activeIndex = locales.indexOf(locale);
     locales.map((code, i) => (
       <a
         href={getRelativeLocaleUrl(code, pathFor(code))}
+        lang={code}
+        aria-label={code === 'en' ? 'EN — English' : 'ID — Bahasa Indonesia'}
         aria-current={locale === code ? 'page' : undefined}
         class:list={[
-          'relative z-10 flex-1 min-w-[40px] px-3 py-[5px] rounded-lg text-[13px] font-semibold transition-colors duration-200 text-center',
-          locale === code ? 'text-on-primary' : 'text-[#606470] hover:text-ink',
+          'relative z-10 flex min-h-11 flex-1 min-w-11 items-center justify-center px-3 py-[5px] rounded-lg text-[13px] font-semibold transition-colors duration-200 text-center',
+          locale === code ? 'text-on-primary' : 'text-muted hover:text-ink',
         ]}
         data-index={i}
       >

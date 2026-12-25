@@ -498,3 +498,41 @@ fn stock_threshold_location_id_nullable() {
     let back: StockThreshold = serde_json::from_str(&json).unwrap();
     assert!(back.location_id.is_none());
 }
+
+// ── Coverage-floor repair (2026-12-25): barcode builder + serde defaults ──
+
+#[test]
+fn product_builder_with_barcode() {
+    let barcode = Barcode::new("5901234123457").unwrap();
+    let p = make_product().with_barcode(barcode.clone());
+    assert_eq!(p.barcode, Some(barcode));
+    // The builder touches only the barcode.
+    assert_eq!(p.sku.as_str(), "SKU-1");
+    assert_eq!(p.name, "Widget");
+    assert!(p.category_id.is_none());
+}
+
+#[test]
+fn product_serde_defaults_version_and_is_active_for_legacy_payloads() {
+    // Payloads persisted before `version` / `is_active` existed must
+    // deserialize as version 1 and active — a retired-by-default reading
+    // would silently hide every legacy product, and version 0 would
+    // break the optimistic-concurrency baseline.
+    let mut value = serde_json::to_value(make_product()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("version");
+    object.remove("is_active");
+    let back: Product = serde_json::from_value(value).unwrap();
+    assert_eq!(back.version, 1);
+    assert!(back.is_active);
+
+    // Explicit values are not overwritten by the defaults: a retired
+    // product at version 7 stays retired at version 7.
+    let mut retired = make_product();
+    retired.version = 7;
+    retired.is_active = false;
+    let json = serde_json::to_string(&retired).unwrap();
+    let back: Product = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.version, 7);
+    assert!(!back.is_active);
+}

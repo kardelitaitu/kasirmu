@@ -2446,7 +2446,6 @@ retryCurrencyLoad,
                 ...(activeMarketProfile ? {
                   taxIdLabel: activeMarketProfile.country_code === 'ID' ? 'NPWP' : activeMarketProfile.country_code === 'SG' ? 'GST Reg No' : 'Tax ID',
                   taxRegime: activeMarketProfile.tax_regime !== 'NONE' ? activeMarketProfile.tax_regime : undefined,
-                  statutoryRounding: activeMarketProfile.statutory_rounding,
                 } : {}),
               };
               setReceiptArgs(receiptData);

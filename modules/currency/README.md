@@ -119,7 +119,7 @@ Nothing on this page had drifted; every method it lists still exists where it sa
   `list_exchange_rates_for_pair`, `create_exchange_rate`, `upsert_exchange_rate`,
   `delete_exchange_rate`, `list_currencies`, `get_default_currency`.
 - The error taxonomy really did move: it is defined in
-  `platform/core/src/error.rs:39` and re-exported here, so `modules_currency::CurrencyError`
+  `platform/core/src/error.rs:51` and re-exported here, so `modules_currency::CurrencyError`
   still resolves; `From<platform_core::CurrencyError> for CoreError` is at
   `crates/kasirmu-core/src/error.rs:194`.
 - The retired wrappers are still retired: `crates/kasirmu-core/src/db/settings.rs` carries no

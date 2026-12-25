@@ -507,7 +507,7 @@ impl AppState {
 /// create their own primary stores). If that row already exists we must
 /// promote it to primary with an explicit `UPDATE`, because an
 /// `INSERT OR IGNORE` cannot change the existing `is_primary` value — leaving
-/// `get_primary_store()` (which queries `is_primary = 1`) returning `None`
+/// `get_primary_location()` (which queries `is_primary = 1`) returning `None`
 /// and breaking boot on a fresh install.
 fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

@@ -340,6 +340,34 @@ fn rand_jitter_tolerates_inverted_bounds() {
     assert_eq!(rand_jitter(42, 42).as_secs(), 42);
 }
 
+/// Env knobs are bounded: a present-but-unusable value falls back to
+/// the default instead of stalling or busy-looping the scheduler.
+/// Batch 0 peeks LIMIT 0 (queue never drains, silently); jitter 0/0
+/// is a busy loop; a millisecond typo sleeps for days; a batch past
+/// i64 makes the peek itself refuse every cycle.
+#[test]
+fn bounded_knobs_reject_zero_and_unbounded_values() {
+    // Batch knob: default 16, range 1..=1024.
+    assert_eq!(parse_bounded_knob(Some("0"), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("1025"), 16, 1, 1024), 16);
+    assert_eq!(
+        parse_bounded_knob(Some("18446744073709551615"), 16, 1, 1024),
+        16
+    );
+    assert_eq!(parse_bounded_knob(Some("1"), 16, 1, 1024), 1);
+    assert_eq!(parse_bounded_knob(Some("1024"), 16, 1, 1024), 1024);
+    assert_eq!(parse_bounded_knob(Some(" 32 "), 16, 1, 1024), 32);
+    // Jitter knobs: defaults 60/300, range 1..=3600.
+    assert_eq!(parse_bounded_knob(Some("0"), 60, 1, 3600), 60);
+    assert_eq!(parse_bounded_knob(Some("300000"), 300, 1, 3600), 300);
+    assert_eq!(parse_bounded_knob(Some("3600"), 300, 1, 3600), 3600);
+    // Absent / unparseable keep the long-standing default fallback.
+    assert_eq!(parse_bounded_knob(None, 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some(""), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("-1"), 16, 1, 1024), 16);
+    assert_eq!(parse_bounded_knob(Some("sixteen"), 16, 1, 1024), 16);
+}
+
 /// Success drain end-to-end: the missing-set nudge reorders the batch,
 /// `stored`/`duplicate` outcomes remove their queue rows, and a
 /// `rejected` outcome keeps its row with a bumped attempt counter.
@@ -439,5 +467,376 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
         )
         .unwrap();
     assert_eq!(attempts, 1, "rejected hash stays queued with one attempt");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A batch response naming one hash twice with contradictory
+/// verdicts is a garbled/drifted response, and the parse defaults
+/// already fail closed for every other garble. Last-wins insertion
+/// broke that: `rejected` then `stored` removed the queue row as a
+/// success on a response that also said the opposite. Contradiction
+/// must resolve to the retry branch in either order; a duplicate
+/// that AGREES stays the success it claims.
+#[test]
+fn batch_outcome_contradictory_duplicates_fail_closed() {
+    let json: serde_json::Value = serde_json::json!({
+        "results": [
+            {"hash": "h-rej-then-stored", "status": "rejected"},
+            {"hash": "h-rej-then-stored", "status": "stored"},
+            {"hash": "h-stored-then-rej", "status": "stored"},
+            {"hash": "h-stored-then-rej", "status": "rejected"},
+            {"hash": "h-agreeing", "status": "stored"},
+            {"hash": "h-agreeing", "status": "stored"},
+            {"hash": "h-success-spellings", "status": "stored"},
+            {"hash": "h-success-spellings", "status": "duplicate"}
+        ]
+    });
+    let outcomes = parse_batch_outcomes(&json);
+    assert!(
+        !outcome_is_success(&outcomes, "h-rej-then-stored"),
+        "rejected+stored is a contradiction, not a success"
+    );
+    assert!(
+        !outcome_is_success(&outcomes, "h-stored-then-rej"),
+        "stored+rejected is a contradiction, not a success"
+    );
+    assert!(outcome_is_success(&outcomes, "h-agreeing"));
+    assert!(
+        outcome_is_success(&outcomes, "h-success-spellings"),
+        "stored+duplicate agree that the server holds the image"
+    );
+}
+
+/// A whitespace-only stored API key is no credential (the transport
+/// refuses such a key at construction): the drain must skip the
+/// cycle like the no-key case, NOT present a blank bearer, fail
+/// against the server, and burn a queue attempt toward dead-letter
+/// for a configuration problem.
+#[tokio::test]
+async fn drain_once_whitespace_api_key_burns_no_attempt() {
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let hash = "d".repeat(16);
+    std::fs::write(
+        tmp.join("images").join(format!("{hash}.webp")),
+        b"fake-webp",
+    )
+    .unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "   ").unwrap();
+        store.enqueue_image_push(&hash, 9).unwrap();
+    }
+
+    sched.drain_once().await;
+
+    let db = sched.db.lock().await;
+    let attempts: i32 = db
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        attempts, 0,
+        "a blank credential is a config skip, not a failed push attempt"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A configured server URL with a trailing slash is the same server:
+/// the missing-set fetch already trims it, but the batch POST did
+/// not, producing `//api/v1/images:batch` — a path a strict router
+/// 404s, marking every hash failed toward dead-letter while the
+/// missing-set nudge against the same config worked.
+#[tokio::test]
+async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
+    use axum::{Json, Router, extract::State, routing::any};
+
+    let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hash = "e".repeat(16);
+    let h = hash.clone();
+    async fn handle(
+        State(paths): State<Arc<std::sync::Mutex<Vec<String>>>>,
+        req: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let path = req.uri().path().to_owned();
+        paths.lock().unwrap().push(path.clone());
+        if path.ends_with("images:missing") {
+            return Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+        }
+        Json(serde_json::json!({
+            "results": [{ "hash": "e".repeat(16), "status": "stored" }]
+        }))
+        .into_response()
+    }
+    let app = Router::new()
+        .fallback(any(handle))
+        .with_state(Arc::clone(&paths));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    std::fs::write(tmp.join("images").join(format!("{h}.webp")), b"eeeee").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("http://localhost:{port}/"),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store.enqueue_image_push(&h, 5).unwrap();
+    }
+
+    sched.drain_once().await;
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p == "/api/v1/images:batch"),
+        "batch must post to the canonical path, saw: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|p| !p.starts_with("//")),
+        "no request may carry a double-slash path, saw: {seen:?}"
+    );
+    let db = sched.db.lock().await;
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![h],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "stored outcome leaves the queue");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Drain failure matrix: every degraded server/file answer must
+/// resolve to the retry branch (attempt recorded, row retained) —
+/// never to a silent success that drops the queue row — except a
+/// garbled missing-set nudge, which is advisory only and must fall
+/// back to queue order and still push. One mock, four modes.
+#[tokio::test]
+async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
+    use axum::{Router, extract::State, routing::any};
+
+    // (mode, write_file, expect_row_retained_with_one_attempt)
+    let cases: [(&str, bool, bool); 4] = [
+        // Cache file vanished: no batch is posted at all.
+        ("missing-file", false, true),
+        // 200 with a non-JSON body: outcomes unknowable, retry.
+        ("batch-garbled", true, true),
+        // 500: server refused the batch, retry.
+        ("batch-500", true, true),
+        // Garbled advisory missing-set: fall back and push anyway.
+        ("missing-garbled", true, false),
+    ];
+
+    for (mode, write_file, retained) in cases {
+        let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hash = "f".repeat(16);
+        async fn handle(
+            State((paths, mode)): State<(Arc<std::sync::Mutex<Vec<String>>>, &'static str)>,
+            req: axum::extract::Request,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let path = req.uri().path().to_owned();
+            paths.lock().unwrap().push(path.clone());
+            if path.ends_with("images:missing") {
+                if mode == "missing-garbled" {
+                    return (axum::http::StatusCode::OK, "not json").into_response();
+                }
+                return axum::Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+            }
+            match mode {
+                "batch-garbled" => (axum::http::StatusCode::OK, "not json").into_response(),
+                "batch-500" => {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                }
+                _ => axum::Json(serde_json::json!({
+                    "results": [{ "hash": "f".repeat(16), "status": "stored" }]
+                }))
+                .into_response(),
+            }
+        }
+        let app = Router::new()
+            .fallback(any(handle))
+            .with_state((Arc::clone(&paths), mode));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let tmp = crate::test_helpers::scratch_dir("oz-ip");
+        std::fs::create_dir_all(tmp.join("images")).unwrap();
+        let sched = test_scheduler(&tmp);
+        if write_file {
+            std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"fffff").unwrap();
+        }
+        {
+            let db = sched.db.lock().await;
+            let store = Store::new(&db);
+            kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+            kasirmu_core::settings::Settings::set_sync_server_url(
+                &db,
+                &format!("http://localhost:{port}"),
+            )
+            .unwrap();
+            kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+            store.enqueue_image_push(&hash, 5).unwrap();
+        }
+
+        sched.drain_once().await;
+
+        let seen = paths.lock().unwrap().clone();
+        if mode == "missing-file" {
+            assert!(
+                seen.iter().all(|p| !p.ends_with("images:batch")),
+                "no file, no batch POST, saw: {seen:?}"
+            );
+        } else {
+            assert!(
+                seen.iter().any(|p| p.ends_with("images:batch")),
+                "{mode}: batch must be attempted, saw: {seen:?}"
+            );
+        }
+        let db = sched.db.lock().await;
+        let row: Option<i32> = {
+            use rusqlite::OptionalExtension;
+            db.query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        if retained {
+            assert_eq!(
+                row,
+                Some(1),
+                "{mode}: row retained with exactly one failed attempt"
+            );
+        } else {
+            assert_eq!(row, None, "{mode}: stored outcome leaves the queue");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+/// A configured server URL that is not an absolute http(s) base URL
+/// is a configuration problem, not a failed push: the transport
+/// refuses such a URL at construction (`validated_base_url`), but
+/// the image drain used the stored string verbatim, so garbage /
+/// whitespace / credential-bearing values failed every POST and
+/// burned a queue attempt toward dead-letter each cycle — the same
+/// shape as the blank-API-key burn. The drain must skip the cycle
+/// with no attempt recorded. A whitespace-padded but otherwise
+/// valid URL is the same server and must drain normally.
+#[tokio::test]
+async fn drain_once_invalid_server_url_burns_no_attempt_and_padded_url_drains() {
+    for url in [
+        "   ",
+        "garbage",
+        "ftp://127.0.0.1:1",
+        "http://user:pass@127.0.0.1:1",
+        "http://127.0.0.1:1?x=1",
+    ] {
+        let tmp = crate::test_helpers::scratch_dir("oz-ip");
+        std::fs::create_dir_all(tmp.join("images")).unwrap();
+        let sched = test_scheduler(&tmp);
+        let hash = "9".repeat(16);
+        std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"99999").unwrap();
+        {
+            let db = sched.db.lock().await;
+            let store = Store::new(&db);
+            kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+            kasirmu_core::settings::Settings::set_sync_server_url(&db, url).unwrap();
+            kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+            store.enqueue_image_push(&hash, 5).unwrap();
+        }
+
+        sched.drain_once().await;
+
+        let db = sched.db.lock().await;
+        let attempts: i32 = db
+            .query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            attempts, 0,
+            "server_url {url:?} is a config skip, not a failed push attempt"
+        );
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // Positive guard: padding around a real base URL still drains.
+    use axum::{Json, Router, routing::any};
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    async fn handle(req: axum::extract::Request) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if req.uri().path().ends_with("images:missing") {
+            return Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+        }
+        Json(serde_json::json!({
+            "results": [{ "hash": "9".repeat(16), "status": "stored" }]
+        }))
+        .into_response()
+    }
+    let app = Router::new().fallback(any(handle));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let hash = "9".repeat(16);
+    std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"99999").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("  http://localhost:{port}/  "),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store.enqueue_image_push(&hash, 5).unwrap();
+    }
+
+    sched.drain_once().await;
+
+    let db = sched.db.lock().await;
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "padded valid URL drains and stored leaves queue");
     let _ = std::fs::remove_dir_all(&tmp);
 }

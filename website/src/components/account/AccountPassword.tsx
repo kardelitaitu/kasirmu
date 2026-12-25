@@ -23,13 +23,14 @@ interface Props {
   pw: string;
   pwConfirm: string;
   msg: PasswordMsg;
+  errorText?: string | null;
   saving: boolean;
   onPwChange: (v: string) => void;
   onPwConfirmChange: (v: string) => void;
   onSave: (pw: string) => void;
 }
 
-export default function AccountPassword({ labels, email, pw, pwConfirm, msg, saving, onPwChange, onPwConfirmChange, onSave }: Props) {
+export default function AccountPassword({ labels, email, pw, pwConfirm, msg, errorText, saving, onPwChange, onPwConfirmChange, onSave }: Props) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const wasSaved = useRef(false);
   // A successful save clears both fields, which disables the submit button the
@@ -84,13 +85,13 @@ export default function AccountPassword({ labels, email, pw, pwConfirm, msg, sav
           <p className="text-sm text-success" role="status">{t(labels, 'account.passwordSaved')}</p>
         )}
         {msg === 'error' && (
-          <p className="text-sm text-danger" role="alert">{t(labels, 'account.passwordError')}</p>
+          <p className="text-sm text-danger" role="alert">{errorText ?? t(labels, 'account.passwordError')}</p>
         )}
         <PasswordStrength labels={labels} password={pw} />
         <button
           type="submit"
           disabled={saving || !isStrongPassword(pw) || !passwordsMatch(pw, pwConfirm)}
-          className="rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"
+          className="inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"
         >
           {saving ? '…' : t(labels, 'account.passwordSave')}
         </button>

@@ -129,7 +129,7 @@ describe('SignupForm — Google entry (ADR #54 §2.4 P2)', () => {
     try {
       const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
       expect(link).not.toBeNull();
-      expect(link?.getAttribute('href')).toContain('/api/v1/web/oauth/google/start?next=/en/account');
+      expect(link?.getAttribute('href')).toContain('/api/v1/web/oauth/google/start?next=%2Fen%2Faccount');
       expect(link?.textContent).toContain('Continue with Google');
       // The email path stays visible: Google is an addition, not a replacement (ADR #54 §1.2).
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
@@ -323,6 +323,33 @@ describe('SignupForm — region selector', () => {
     }
   });
 
+  it('defaults to Indonesia on the id locale when no region is saved', async () => {
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const regionBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Indonesia',
+      );
+      expect(regionBtn).toBeDefined();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('saved global region wins over the id locale default', async () => {
+    localStorage.setItem('oz_region', 'global');
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const regionBtn = Array.from(container.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === 'Global',
+      );
+      expect(regionBtn).toBeDefined();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('reads saved region from localStorage on mount', async () => {
     localStorage.setItem('oz_region', 'id');
     const { container, root } = await renderSignupForm('en');
@@ -438,7 +465,7 @@ describe('SignupForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderSignupForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -453,7 +480,7 @@ describe('SignupForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderSignupForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
 
       act(() => {
         window.__OZ_CONFIG__ = { licenseApiUrl: 'https://late.example' };
@@ -463,7 +490,7 @@ describe('SignupForm — not-configured state', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      assertNoText(container, 'The auth API is not configured on this deployment.');
+      assertNoText(container, 'This service is temporarily unavailable. Please try again later.');
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
@@ -529,5 +556,213 @@ describe('SignupForm — input field styling regression', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+});
+
+// ── Open redirect guard ───────────────────────────────────────────────
+// redirectAfterAuth honors ?next= only for same-site paths. The old
+// prefix guard (!startsWith('//')) returned /\evil.com and /<tab>/evil.com
+// verbatim, and the URL parser resolves both to //evil.com — the bypass
+// lib/safe-next.ts documents. AuthForm already routes through
+// sameOriginPath; these tests pin SignupForm to the same behavior.
+
+describe('SignupForm — open redirect guard', () => {
+  async function signupWithNext(search: string): Promise<string> {
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-next-001' });
+      return okJson({ ok: true });
+    });
+    let capturedHref = '';
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      value: {
+        get href() { return capturedHref; },
+        set href(v: string) { capturedHref = v; },
+        search,
+        pathname: '/en/signup',
+        origin: 'https://kasir.mu',
+      },
+      writable: true,
+    });
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      return capturedHref;
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      Object.defineProperty(window, 'location', { value: originalLocation, writable: true });
+    }
+  }
+
+  it('blocks the backslash shape /\\evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=/\\evil.com')).toBe('/en/account');
+  });
+
+  it('blocks the tab shape /<tab>/evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=/\t/evil.com')).toBe('/en/account');
+  });
+
+  it('blocks protocol-relative //evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=//evil.com')).toBe('/en/account');
+  });
+
+  it('allows same-site paths in ?next=, preserving the query string', async () => {
+    expect(await signupWithNext('?next=/en/pricing%3Ftier%3Dpro')).toBe('/en/pricing?tier=pro');
+  });
+});
+
+describe('SignupForm — funnel friction fixes', () => {
+  it('normalizes email, names it on the code step, and uses mobile email attrs', async () => {
+    const bodies: string[] = [];
+    mockFetch((_url, init) => { bodies.push(String(init?.body ?? '')); return okJson({ ok: true }); });
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const email = container.querySelector('input[type="email"]') as HTMLInputElement;
+      expect(email.getAttribute('inputmode')).toBe('email');
+      expect(email.getAttribute('autocapitalize')).toBe('none');
+      expect(email.className).toContain('text-base');
+      setEmail(container, '  Toko@Contoh.COM ');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(JSON.parse(bodies[0]).email).toBe('toko@contoh.com');
+      expect(container.textContent).toContain('toko@contoh.com');
+      expect(container.textContent).toContain('spam');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('clears a rejected code and refocuses the first box', async () => {
+    mockFetch((url) => url.includes('verify-otp') ? badRequest(401) : okJson({ ok: true }));
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'a@b.co'); setPassword(container, 'Str0ngP@ss'); setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      const first = container.querySelector('#signup-otp-digit-0') as HTMLInputElement;
+      expect(first.value).toBe('');
+      expect(document.activeElement).toBe(first);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('region selector exposes listbox semantics', async () => {
+    const { container, root } = await renderSignupForm('en');
+    try {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.getAttribute('aria-haspopup') === 'listbox');
+      expect(btn).not.toBeNull();
+      expect(btn?.getAttribute('aria-expanded')).toBe('false');
+      act(() => { btn?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      expect(btn?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+      expect(container.querySelector('[role="option"][aria-selected="true"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});
+
+describe('SignupForm — funnel leftovers', () => {
+  it('Google entry preserves validated ?next= and bundle', async () => {
+    const original = window.location.href;
+    Object.defineProperty(window, 'location', {
+      value: { href: original, search: '?next=/id/pricing&bundle=restaurant_starter', pathname: '/id/signup', origin: 'https://kasir.mu' },
+      writable: true,
+    });
+    try {
+      const { container, root } = await renderSignupForm('id');
+      const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
+      const next = new URL(link?.getAttribute('href') ?? '').searchParams.get('next');
+      expect(next).toBe('/id/pricing?bundle=restaurant_starter');
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/signup' }, writable: true });
+    }
+  });
+
+  it('invalid email shows the localized hint instead of silent disable', async () => {
+    const { container, root } = await renderSignupForm('id');
+    setEmail(container, 'bukan-email');
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(container.textContent).toContain('Masukkan alamat email yang valid.');
+    const input = container.querySelector('input[type="email"]');
+    expect(input?.getAttribute('aria-invalid')).toBe('true');
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('unknown register server error is not appended verbatim', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockFetch(() => ({ ok: false, status: 500, json: async () => ({ error: 'tenant store melted qqq' }) }));
+    const { container, root } = await renderSignupForm('id');
+    setEmail(container, 'alice@example.com');
+    setPassword(container, 'Str0ngP@ss');
+    setConfirmPassword(container, 'Str0ngP@ss');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('sedang tidak tersedia');
+    expect(container.querySelector('a[href="/id/contact"]')).not.toBeNull();
+    expect(container.textContent).not.toContain('tenant store melted qqq');
+    expect(warn.mock.calls.flat().join(' ')).toContain('tenant store melted qqq');
+    warn.mockRestore();
+    act(() => root.unmount());
+    container.remove();
+  });
+});
+
+describe('SignupForm — progress + region explainer', () => {
+  it('shows two honest steps, aria-current moves details -> verify', async () => {
+    mockFetch(() => okJson({ ok: true }));
+    const { container, root } = await renderSignupForm('en');
+    try {
+      const steps = () => Array.from(container.querySelectorAll('ol[aria-label] > li'));
+      expect(steps()).toHaveLength(2);
+      expect(steps()[0].textContent).toContain('Account details');
+      expect(steps()[0].getAttribute('aria-current')).toBe('step');
+      expect(steps()[1].textContent).toContain('Verify email');
+      expect(steps()[1].getAttribute('aria-current')).toBeNull();
+      setEmail(container, 'a@b.co'); setPassword(container, 'Str0ngP@ss'); setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(steps()).toHaveLength(2);
+      expect(steps()[0].getAttribute('aria-current')).toBeNull();
+      expect(steps()[1].getAttribute('aria-current')).toBe('step');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('region explainer states currency/provider consequence and updates on change', async () => {
+    const { container, root } = await renderSignupForm('en');
+    try {
+      expect(container.textContent).toContain("Prices in US dollars (USD). Online checkout via Paddle isn't available yet.");
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Global');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      const opt = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Indonesia');
+      act(() => { opt!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('Prices in rupiah (Rp), paid via Midtrans.');
+      expect(container.textContent).not.toContain("isn't available yet");
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('id locale defaults to the rupiah/Midtrans explainer with localized steps', async () => {
+    const { container, root } = await renderSignupForm('id');
+    try {
+      expect(container.textContent).toContain('Harga dalam rupiah (Rp), dibayar via Midtrans.');
+      const current = container.querySelector('li[aria-current="step"]');
+      expect(current?.textContent).toContain('Detail akun');
+    } finally { act(() => root.unmount()); container.remove(); }
   });
 });

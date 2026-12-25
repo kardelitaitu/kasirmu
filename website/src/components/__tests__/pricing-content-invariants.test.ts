@@ -194,7 +194,8 @@ describe('tier shape invariants', () => {
     // Authority, in order: subscription-tiers.md §3 "Payments" (the published
     // matrix) and SubscriptionTier::supports_qris / supports_stripe in
     // crates/kasirmu-core/src/subscription/tier.rs (what the app enforces).
-    // supports_stripe() is Pro+; the Midtrans wallet/card gateway is Plus+.
+    // supports_stripe() is Pro+; the Midtrans wallet/card gateway row is
+    // Plus+ in the matrix (intended gate, WIP/unenforced — D1 2026-12-25).
     //
     // Dynamic amount QRIS is the recorded EXCEPTION to the usual paid-rail
     // pattern. The owner ruled it available on Free on 2026-09-29, which is
@@ -207,12 +208,12 @@ describe('tier shape invariants', () => {
     const RAILS: Record<(typeof LOCALES)[number], { label: string; from: TierKey }[]> = {
       en: [
         { label: 'Dynamic amount QRIS*', from: 'free' },
-        { label: 'Midtrans Gateway (e-wallet, debit/credit cards)*', from: 'plus' },
+        { label: 'Midtrans Gateway (WIP) (e-wallet, debit/credit cards)*', from: 'plus' },
         { label: 'Stripe Gateway (WIP)*', from: 'pro' },
       ],
       id: [
         { label: 'QRIS nominal dinamis*', from: 'free' },
-        { label: 'Gateway Midtrans (e-wallet, kartu debit/kredit)*', from: 'plus' },
+        { label: 'Gateway Midtrans (WIP) (e-wallet, kartu debit/kredit)*', from: 'plus' },
         { label: 'Gateway Stripe (WIP)*', from: 'pro' },
       ],
     };
@@ -275,12 +276,19 @@ describe('tier shape invariants', () => {
     ];
     expect(idLabels).toContain('Ruang kerja gudang');
     expect(idLabels).toContain('Layar Dapur (KDS)');
-    expect(idLabels).toContain('Gateway Stripe');
+    expect(idLabels).toContain('Gateway Stripe (WIP)');
     expect(idLabels).toContain('Memo');
     expect(idLabels).toContain('2 register');
     expect(idLabels.some((label) => /workspace/i.test(label))).toBe(false);
     expect(idLabels.some((label) => /display dapur/i.test(label))).toBe(false);
     expect(idLabels.some((label) => /^kartu stripe$/i.test(label))).toBe(false);
+  });
+
+  it('qualifies the Stripe card bullet as WIP in both locales, like the table row', () => {
+    const enPro = pricingFor('en').find((tier) => tier.tierKey === 'pro');
+    const idPro = pricingFor('id').find((tier) => tier.tierKey === 'pro');
+    expect(enPro?.features.map((f) => f.label)).toContain('Stripe gateway (WIP)');
+    expect(idPro?.features.map((f) => f.label)).toContain('Gateway Stripe (WIP)');
   });
 
   it('spells whitelabel the same way on every id surface', () => {
@@ -363,11 +371,53 @@ describe('marketing claim invariants', () => {
     // Offline-first sync is eventual: sales record locally and sync when a
     // connection returns. "Never lose data" / "instant sync" overpromise
     // what the architecture guarantees, so the copy must not say it.
-    const BANNED = ['tidak pernah hilang', 'never lose a sale', 'sinkronisasi instan', 'instant sync'];
+    const BANNED = [
+      'tidak pernah hilang',
+      'never lose a sale',
+      'never lost',
+      'cloud backup',
+      'cadangan cloud',
+      'sinkronisasi instan',
+      'instant sync',
+    ];
     for (const locale of LOCALES) {
       for (const leaf of stringLeaves(DICTS[locale])) {
         for (const phrase of BANNED) {
           expect(leaf.toLowerCase(), `${locale} copy must not claim "${phrase}"`).not.toContain(phrase);
+        }
+      }
+    }
+  });
+
+  it('whitelabel is Enterprise-only on the features grid too', () => {
+    // R36-14: whitelabel branding is Enterprise-only. The pricing cards and
+    // matrix already say so; the dictionary features grid must not sell it
+    // as a Premium feature.
+    for (const locale of LOCALES) {
+      const item = DICTS[locale].features.items.find((entry: { title: string }) =>
+        /whitelabel/i.test(entry.title),
+      );
+      expect(item, `${locale} features grid has a whitelabel item`).toBeDefined();
+      expect(item.description, `${locale} whitelabel tier`).toContain('Enterprise');
+      expect(item.description, `${locale} whitelabel tier`).not.toContain('Premium');
+    }
+  });
+
+  it('Free is not claimed to cloud-sync', () => {
+    // Cloud sync starts on paid plans (pricing matrix: free=false). FAQ and
+    // landing copy must not promise it to the Free plan.
+    const CLAIM_SHAPES = [
+      /free[^.]*\bsyncs\b/i,
+      /including free[^.]*\bsyncs\b/i,
+      /gratis[^.]*\btersinkron\b/i,
+      /termasuk yang gratis[^.]*\btersinkron\b/i,
+      /every feature works offline and syncs/i,
+      /semua fitur berjalan offline dan tersinkron/i,
+    ];
+    for (const locale of LOCALES) {
+      for (const leaf of stringLeaves(DICTS[locale])) {
+        for (const shape of CLAIM_SHAPES) {
+          expect(leaf, `${locale} copy must not claim Free cloud-sync: "${leaf}"`).not.toMatch(shape);
         }
       }
     }
@@ -444,6 +494,12 @@ describe('yearly saving copy (subscription-tiers.md §2)', () => {
         const yearly = amount(tier.prices.yearly.price);
         if (!monthly || !yearly) continue; // Free / Custom
         expect(yearly, `${locale} ${tier.tierKey} yearly`).toBeCloseTo(monthly * 10, 2);
+        if (tier.bundle) {
+          const bMonthly = amount(tier.bundle.prices.monthly.price);
+          const bYearly = amount(tier.bundle.prices.yearly.price);
+          expect(bYearly, `${locale} ${tier.tierKey} bundle yearly`).toBeCloseTo(bMonthly * 10, 2);
+          expect(tier.bundle.note, `${locale} ${tier.tierKey} bundle note quotes no percentage`).not.toContain('%');
+        }
       }
     }
   });

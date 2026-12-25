@@ -1,6 +1,6 @@
 ---
 title: Settings & Data
-description: Branding, receipts, currencies, and local data.
+description: "Configure kasir.mu settings and data: store branding and receipts, currencies, device preferences, staff security, and local data management."
 category: reference
 order: 2
 updated: "2026-12-08"
@@ -51,7 +51,8 @@ Business name, currency, receipt layout, and hardware defaults are configured
 here and synced to every register. **Tax Rates** and **Exchange Rates** add
 the rates the checkout and reports use. Receipt settings control paper
 width, currency and tax display, rounding, the footer, and the printer —
-per workspace, so each screen prints its own way.
+per workspace, so each screen prints its own way. See
+[Printer Setup](../printer-setup/) for connections and paper sizes.
 
 ## Device preferences
 
@@ -90,4 +91,9 @@ reach the cloud — see [Cloud Sync](../cloud-sync/) and
 [Offline-First Mode](../offline-mode/). **License** shows your tier, expiry,
 grace period, and limits — see [Licensing & Plans](../licensing/).
 
+The **Local API** screen is where scoped read access is managed; the token
+shapes it mints are documented under [API Read Tiers](../api-read-tiers/).
+
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

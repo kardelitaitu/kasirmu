@@ -1,0 +1,1679 @@
+//! Black-box contract tests for the `kasir` binary: real argv, real exit
+//! status, real files on disk.
+//!
+//! Phase 0 of `docs/plans/_active/plan-cli-production-readiness.md`. These
+//! tests pin behaviour that later phases change deliberately (notably the
+//! not-found exit code); when a pin moves, the diff explains why.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use kasirmu_test_support::ScratchDir;
+
+/// The binary under test, built by Cargo for this integration test.
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_kasir")
+}
+
+/// Run the binary in `dir` with `args`.
+fn run_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(bin())
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("spawn kasir")
+}
+
+/// A scratch directory plus the database path inside it.
+///
+/// The guard removes the directory on drop; every command receives an explicit
+/// `--db` so no test can touch the working tree's `var/kasir.db`.
+struct Store {
+    _dir: ScratchDir,
+    db: PathBuf,
+}
+
+impl Store {
+    fn new() -> Self {
+        let dir = ScratchDir::new("cli-black-box");
+        let db = dir.path().join("store.db");
+        Self { _dir: dir, db }
+    }
+
+    fn db(&self) -> &str {
+        self.db.to_str().expect("scratch path is UTF-8")
+    }
+
+    fn db_path(&self) -> &Path {
+        &self.db
+    }
+
+    fn root(&self) -> &Path {
+        self.db.parent().expect("scratch db has a parent")
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(bin())
+            .arg("--db")
+            .arg(self.db())
+            .args(args)
+            .output()
+            .expect("spawn kasir")
+    }
+
+    fn migrate(&self) -> Output {
+        self.run(&["migrate"])
+    }
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn code(out: &Output) -> i32 {
+    out.status.code().expect("kasir exits normally")
+}
+
+#[test]
+fn help_lists_every_subcommand() {
+    let out = run_in(Path::new("."), &["--help"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = stdout(&out).to_lowercase();
+    for name in [
+        "migrate",
+        "db",
+        "init-db",
+        "product",
+        "backup",
+        "export-csv",
+        "category",
+        "inventory",
+        "sale",
+        "customer",
+        "user",
+        "restore",
+        "export",
+        "import",
+        "seed-demo",
+        "credential-deltas",
+        "stock-variance",
+        "rekey",
+    ] {
+        assert!(text.contains(name), "--help does not list {name}:\n{text}");
+    }
+}
+
+#[test]
+fn version_matches_the_workspace_version() {
+    let out = run_in(Path::new("."), &["--version"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert_eq!(
+        stdout(&out).trim(),
+        format!("kasir {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn bare_invocation_prints_help_and_creates_no_database() {
+    let dir = ScratchDir::new("cli-black-box-bare");
+    let out = run_in(dir.path(), &[]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Usage"),
+        "bare invocation must print usage, got: {}",
+        stdout(&out)
+    );
+    assert!(
+        !dir.path().join("var").exists(),
+        "bare `kasir` must not create var/kasir.db just to print help"
+    );
+}
+
+#[test]
+fn unknown_subcommand_is_a_usage_error() {
+    let out = run_in(Path::new("."), &["definitely-not-a-command"]);
+    assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
+    let err = stderr(&out).to_lowercase();
+    assert!(
+        err.contains("unrecognized subcommand") || err.contains("unexpected argument"),
+        "expected a clap usage error, got: {err}"
+    );
+}
+
+#[test]
+fn usage_errors_are_json_when_json_was_requested() {
+    let out = run_in(
+        Path::new("."),
+        &["--format", "json", "definitely-not-a-command"],
+    );
+    assert_eq!(code(&out), 2, "stderr: {}", stderr(&out));
+    assert!(
+        out.stdout.is_empty(),
+        "a usage error is not a data document"
+    );
+    let error: serde_json::Value =
+        serde_json::from_slice(&out.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["kind"], "usage", "{error}");
+    assert_eq!(error["error"]["code"], 2, "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("unrecognized subcommand")),
+        "{error}"
+    );
+
+    let help = run_in(Path::new("."), &["--format", "json", "--help"]);
+    assert_eq!(code(&help), 0);
+    assert!(
+        stdout(&help).contains("Usage"),
+        "help stays clap's human rendering on stdout"
+    );
+}
+
+#[test]
+fn migrate_is_idempotent_and_says_which_run_it_was() {
+    let store = Store::new();
+
+    let first = store.migrate();
+    assert_eq!(code(&first), 0, "stderr: {}", stderr(&first));
+    assert!(
+        stderr(&first).contains("applied"),
+        "first migrate must report applied migrations, got: {}",
+        stderr(&first)
+    );
+
+    let second = store.migrate();
+    assert_eq!(code(&second), 0, "stderr: {}", stderr(&second));
+    assert!(
+        stderr(&second).contains("up to date"),
+        "second migrate must report up to date, got: {}",
+        stderr(&second)
+    );
+}
+
+#[test]
+fn a_missing_read_lane_database_is_refused_without_creating_it() {
+    let dir = ScratchDir::new("cli-black-box-missing");
+    let db = dir.path().join("missing.db");
+    let out = Command::new(bin())
+        .arg("--db")
+        .arg(&db)
+        .args(["product", "list"])
+        .output()
+        .expect("spawn kasir");
+
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    assert!(
+        !db.exists(),
+        "a read lane must not create the database it was asked to read"
+    );
+    assert!(
+        stderr(&out).contains("never creates one"),
+        "refusal must name the read-lane rule, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn in_memory_database_paths_are_refused() {
+    let out = run_in(Path::new("."), &["--db", ":memory:", "migrate"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).contains("private temporary/in-memory"),
+        "refusal must explain why :memory: cannot be used, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn a_missing_get_exits_three_without_a_data_document() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["product", "get", "NOPE"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    assert!(
+        stdout(&out).is_empty(),
+        "a failed lookup must print no data document: {}",
+        stdout(&out)
+    );
+    assert!(
+        stderr(&out).contains("Product not found: NOPE"),
+        "stderr must name the missing entity, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn validation_failures_exit_four() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["product", "create", "SKU-NEG", "Negative", "-5"]);
+    assert_eq!(code(&out), 4, "stderr: {}", stderr(&out));
+    assert!(
+        stderr(&out).to_ascii_lowercase().contains("price"),
+        "validation refusal must name the field, got: {}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn duplicate_state_exits_five() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let created = store.run(&["product", "create", "SKU-DUP", "First", "100"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let duplicate = store.run(&["product", "create", "SKU-DUP", "Second", "200"]);
+    assert_eq!(code(&duplicate), 5, "stderr: {}", stderr(&duplicate));
+    assert!(
+        stderr(&duplicate).contains("Conflict:"),
+        "stderr must name the conflict, got: {}",
+        stderr(&duplicate)
+    );
+}
+
+#[test]
+fn json_mode_emits_one_document_and_keeps_stderr_clean() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let empty = store.run(&["product", "list", "--format", "json"]);
+    assert_eq!(code(&empty), 0, "stderr: {}", stderr(&empty));
+    let document: serde_json::Value =
+        serde_json::from_slice(&empty.stdout).expect("stdout must be one JSON document");
+    assert_eq!(document, serde_json::json!([]));
+
+    let created = store.run(&["product", "create", "SKU-JSON", "Json Product", "1250"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let listed = store.run(&["product", "list", "--format", "json"]);
+    assert_eq!(code(&listed), 0, "stderr: {}", stderr(&listed));
+    let rows: serde_json::Value =
+        serde_json::from_slice(&listed.stdout).expect("list must be a JSON array");
+    let row = rows.as_array().expect("array").first().expect("one row");
+    // `ProductWithDetails` flattens the product fields and adds
+    // `category_name` / `stock_qty`, so `sku` is top-level on the row.
+    assert_eq!(row["sku"], "SKU-JSON");
+    assert_eq!(row["name"], "Json Product");
+    assert_eq!(row["price"]["minor_units"], 1250);
+
+    let got = store.run(&["product", "get", "SKU-JSON", "--format", "json"]);
+    assert_eq!(code(&got), 0, "stderr: {}", stderr(&got));
+    let entity: serde_json::Value =
+        serde_json::from_slice(&got.stdout).expect("get must be one JSON object");
+    assert_eq!(entity["sku"], "SKU-JSON");
+    assert_eq!(entity["price"]["currency"], "USD");
+}
+
+#[test]
+fn report_margin_validates_the_window_and_emits_one_array() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let empty = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-02",
+    ]);
+    assert_eq!(code(&empty), 0, "stderr: {}", stderr(&empty));
+    let rows: serde_json::Value =
+        serde_json::from_slice(&empty.stdout).expect("report margin prints a JSON array");
+    assert_eq!(rows, serde_json::json!([]));
+
+    let text = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "2026-01-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&text), 0, "stderr: {}", stderr(&text));
+    assert!(
+        stdout(&text).contains("No completed sale lines"),
+        "an empty window says so: {}",
+        stdout(&text)
+    );
+
+    let inverted = store.run(&[
+        "--format",
+        "json",
+        "report",
+        "margin",
+        "--from",
+        "2026-02-01",
+        "--to",
+        "2026-01-01",
+    ]);
+    assert_eq!(code(&inverted), 4, "stderr: {}", stderr(&inverted));
+    let error: serde_json::Value =
+        serde_json::from_slice(&inverted.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "from");
+
+    let bad = store.run(&[
+        "report",
+        "margin",
+        "--from",
+        "01/02/2026",
+        "--to",
+        "2026-01-02",
+    ]);
+    assert_eq!(code(&bad), 4, "stderr: {}", stderr(&bad));
+    assert!(
+        stderr(&bad).contains("YYYY-MM-DD"),
+        "names the expected shape: {}",
+        stderr(&bad)
+    );
+}
+
+#[test]
+fn completions_and_man_render_without_a_store() {
+    let store = Store::new();
+
+    let bash = store.run(&["completions", "bash"]);
+    assert_eq!(code(&bash), 0, "stderr: {}", stderr(&bash));
+    assert!(
+        stdout(&bash).contains("kasir"),
+        "the bash script names the binary: {}",
+        stdout(&bash)
+    );
+    assert!(
+        !store.db_path().exists(),
+        "rendering a completion script must not create the database"
+    );
+
+    for shell in ["zsh", "fish", "powershell", "elvish"] {
+        let out = store.run(&["completions", shell]);
+        assert_eq!(code(&out), 0, "{shell} stderr: {}", stderr(&out));
+        assert!(!out.stdout.is_empty(), "{shell} script is empty");
+    }
+
+    let man = store.run(&["man"]);
+    assert_eq!(code(&man), 0, "stderr: {}", stderr(&man));
+    assert!(
+        stdout(&man).contains(".TH kasir 1") && stdout(&man).contains(".SH NAME"),
+        "a roff man page carries .TH and .SH NAME: {}",
+        stdout(&man)
+    );
+    assert!(
+        !store.db_path().exists(),
+        "the man page must not create the database either"
+    );
+
+    let unknown = store.run(&["--format", "json", "completions", "tcsh"]);
+    assert_eq!(code(&unknown), 4, "stderr: {}", stderr(&unknown));
+    let document: serde_json::Value =
+        serde_json::from_slice(&unknown.stderr).expect("one JSON error document");
+    assert_eq!(document["error"]["kind"], "validation");
+    assert_eq!(document["error"]["field"], "shell");
+}
+
+#[test]
+fn credential_deltas_reports_counts_as_json() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let report = store.run(&["--format", "json", "credential-deltas"]);
+    assert_eq!(code(&report), 0, "stderr: {}", stderr(&report));
+    let document: serde_json::Value =
+        serde_json::from_slice(&report.stdout).expect("one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["ledger"]["exact_total"], 0);
+    assert_eq!(document["settings"]["total"], 0);
+    assert!(
+        document["deleted"].is_null(),
+        "a bare invocation deletes nothing: {document}"
+    );
+    assert!(
+        !stdout(&report).contains("NOTHING DELETED"),
+        "the prose report stays out of the JSON document"
+    );
+
+    let confirmed = store.run(&["--format", "json", "credential-deltas", "--confirm"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let document: serde_json::Value =
+        serde_json::from_slice(&confirmed.stdout).expect("one JSON document");
+    assert_eq!(document["deleted"]["ledger_rows"], 0);
+    assert_eq!(document["ledger"]["exact_total"], 0);
+}
+
+#[test]
+fn package_export_and_dry_run_import_report_json() {
+    let store = Store::new();
+    assert_eq!(
+        code(&store.run(&["init-db"])),
+        0,
+        "stderr: {}",
+        stderr(&store.run(&["init-db"]))
+    );
+    assert_eq!(
+        code(&store.run(&["product", "create", "SKU-PKG", "Packaged", "900"])),
+        0
+    );
+
+    let package = store.root().join("export.kasirpkg");
+    let package_arg = package.to_str().expect("scratch path is UTF-8");
+    let exported = store.run(&[
+        "--format",
+        "json",
+        "export",
+        "--output",
+        package_arg,
+        "--types",
+        "products",
+        "--password",
+        "correct-horse-battery",
+    ]);
+    assert_eq!(code(&exported), 0, "stderr: {}", stderr(&exported));
+    let document: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("export prints one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["output"], package_arg);
+    assert_eq!(document["types"], serde_json::json!(["products"]));
+    assert_eq!(document["products"], 1);
+    assert!(document["bytes"].as_u64().expect("byte count") > 0);
+    assert!(package.exists(), "the package file is written");
+
+    let dry = store.run(&[
+        "--format",
+        "json",
+        "import",
+        "--input",
+        package_arg,
+        "--password",
+        "correct-horse-battery",
+        "--dry-run",
+    ]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let document: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("dry-run prints one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["dry_run"], true);
+    assert_eq!(document["products"], 1);
+    assert!(
+        document["store_name"]
+            .as_str()
+            .is_some_and(|n| !n.is_empty()),
+        "the package names its store: {document}"
+    );
+    assert!(
+        document.get("records_written").is_none(),
+        "a dry run writes nothing: {document}"
+    );
+    assert!(
+        !stdout(&dry).contains("Store:      "),
+        "metadata prose must not share stdout with the JSON document: {}",
+        stdout(&dry)
+    );
+}
+
+#[test]
+fn input_refusals_use_the_validation_exit_code() {
+    let store = Store::new();
+
+    let preset = store.run(&["--format", "json", "init-db", "--preset", "nope"]);
+    assert_eq!(code(&preset), 4, "stderr: {}", stderr(&preset));
+    let error: serde_json::Value =
+        serde_json::from_slice(&preset.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "preset", "{error}");
+
+    let slice = store.run(&["--format", "json", "seed-demo"]);
+    assert_eq!(code(&slice), 4, "stderr: {}", stderr(&slice));
+    let error: serde_json::Value =
+        serde_json::from_slice(&slice.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "slice", "{error}");
+
+    let days = store.run(&["--format", "json", "seed-demo", "--retail", "--days", "0"]);
+    assert_eq!(code(&days), 4, "stderr: {}", stderr(&days));
+    let error: serde_json::Value =
+        serde_json::from_slice(&days.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "days", "{error}");
+
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let output = store.run(&["--format", "json", "backup", "--output", ""]);
+    assert_eq!(code(&output), 4, "stderr: {}", stderr(&output));
+    let error: serde_json::Value =
+        serde_json::from_slice(&output.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "output", "{error}");
+}
+
+#[test]
+fn export_type_refusals_are_validation_errors() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let package = store.root().join("refused.kasirpkg");
+    let package_arg = package.to_str().expect("scratch path is UTF-8");
+    for types in ["bogus", "products,products", "all,products"] {
+        let refused = store.run(&[
+            "--format",
+            "json",
+            "export",
+            "--output",
+            package_arg,
+            "--types",
+            types,
+            "--password",
+            "x",
+        ]);
+        assert_eq!(code(&refused), 4, "{types}: {}", stderr(&refused));
+        let error: serde_json::Value =
+            serde_json::from_slice(&refused.stderr).expect("a refusal is one JSON error document");
+        assert_eq!(error["error"]["kind"], "validation", "{types}: {error}");
+        assert_eq!(error["error"]["field"], "types", "{types}: {error}");
+        assert!(
+            !package.exists(),
+            "{types}: a refused export must write no package"
+        );
+    }
+}
+
+#[test]
+fn json_errors_land_on_stderr_as_one_document() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["--format", "json", "product", "get", "NOPE"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "an error is not a data document");
+    let error: serde_json::Value =
+        serde_json::from_slice(&out.stderr).expect("stderr must be one JSON error document");
+    assert_eq!(error["error"]["kind"], "not_found");
+    assert_eq!(error["error"]["code"], 3);
+    assert_eq!(error["error"]["entity"], "product");
+    assert_eq!(error["error"]["id"], "NOPE");
+}
+
+#[test]
+fn user_json_never_carries_the_pin_hash() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let seeded = store.run(&["init-db", "--preset", "simple-retail"]);
+    assert_eq!(code(&seeded), 0, "stderr: {}", stderr(&seeded));
+
+    let out = store.run(&["user", "list", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !text.contains("pin_hash"),
+        "pin_hash leaked into JSON: {text}"
+    );
+    assert!(
+        !text.contains("$argon2"),
+        "a verifier leaked into JSON: {text}"
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON array");
+    assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+}
+
+#[test]
+fn quiet_suppresses_progress_but_not_the_outcome() {
+    let store = Store::new();
+
+    let loud = store.migrate();
+    assert_eq!(code(&loud), 0);
+    assert!(stderr(&loud).contains("applying migrations..."));
+
+    let store = Store::new();
+    let quiet = store.run(&["--quiet", "migrate"]);
+    assert_eq!(code(&quiet), 0);
+    assert!(
+        !stderr(&quiet).contains("applying migrations..."),
+        "--quiet must suppress progress, got: {}",
+        stderr(&quiet)
+    );
+    assert!(
+        stderr(&quiet).contains("applied"),
+        "--quiet must keep the outcome line, got: {}",
+        stderr(&quiet)
+    );
+}
+
+/// The read lanes' JSON key sets are a CLI contract: a rename in a core entity
+/// must fail here rather than silently change what scripts consume.
+#[test]
+fn read_lane_key_sets_are_frozen() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let created = store.run(&["category", "create", "CAT-1", "Cat One", "#ff0000"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let created = store.run(&[
+        "product",
+        "create",
+        "SKU-1",
+        "Prod One",
+        "500",
+        "--category-id",
+        "CAT-1",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let adjusted = store.run(&["inventory", "adjust", "SKU-1", "3"]);
+    assert_eq!(code(&adjusted), 0, "stderr: {}", stderr(&adjusted));
+    let created = store.run(&["customer", "create", "Cust One", "--email", "a@b.co"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let keys = |out: &std::process::Output| -> Vec<String> {
+        let value: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("stdout must be JSON");
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("one object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    };
+
+    let product = store.run(&["product", "get", "SKU-1", "--format", "json"]);
+    assert_eq!(
+        keys(&product),
+        [
+            "barcode",
+            "brand",
+            "category_id",
+            "category_name",
+            "cost_minor",
+            "created_at",
+            "default_supplier_id",
+            "id",
+            "images",
+            "is_active",
+            "name",
+            "notes",
+            "popularity_score",
+            "price",
+            "price_updated_at",
+            "product_type",
+            "rack_location",
+            "sku",
+            "stock_qty",
+            "track_serial",
+            "unit",
+            "updated_at",
+            "version",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let category = store.run(&["category", "get", "CAT-1", "--format", "json"]);
+    assert_eq!(
+        keys(&category),
+        ["colour", "icon", "id", "name"].map(String::from).to_vec()
+    );
+
+    let customer = store.run(&["customer", "list", "--format", "json"]);
+    let customer_rows: serde_json::Value =
+        serde_json::from_slice(&customer.stdout).expect("JSON array");
+    let mut customer_keys: Vec<String> = customer_rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.as_object())
+        .expect("one customer row")
+        .keys()
+        .cloned()
+        .collect();
+    customer_keys.sort();
+    assert_eq!(
+        customer_keys,
+        [
+            "created_at",
+            "currency",
+            "email",
+            "id",
+            "loyalty_points",
+            "name",
+            "notes",
+            "phone",
+            "total_spent_minor",
+            "updated_at",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let user = store.run(&["user", "list", "--format", "json"]);
+    let user_rows: serde_json::Value = serde_json::from_slice(&user.stdout).expect("JSON array");
+    let mut user_keys: Vec<String> = user_rows
+        .as_array()
+        .and_then(|rows| rows.first())
+        .and_then(|row| row.as_object())
+        .expect("one user row")
+        .keys()
+        .cloned()
+        .collect();
+    user_keys.sort();
+    assert_eq!(
+        user_keys,
+        [
+            "created_at",
+            "display_name",
+            "id",
+            "is_active",
+            "role_id",
+            "updated_at",
+            "username",
+        ]
+        .map(String::from)
+        .to_vec()
+    );
+
+    let inventory = store.run(&["inventory", "get", "SKU-1", "--format", "json"]);
+    assert_eq!(
+        keys(&inventory),
+        keys(&product),
+        "inventory get mirrors product get"
+    );
+}
+
+#[test]
+fn mutation_json_reports_the_result_object() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let created = store.run(&[
+        "product", "create", "SKU-M", "Mutated", "750", "--format", "json",
+    ]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+    let value: serde_json::Value = serde_json::from_slice(&created.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["sku"], "SKU-M");
+    assert_eq!(value["name"], "Mutated");
+
+    let updated = store.run(&[
+        "product",
+        "update",
+        "SKU-M",
+        "Mutated 2",
+        "900",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&updated), 0, "stderr: {}", stderr(&updated));
+    let value: serde_json::Value = serde_json::from_slice(&updated.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["name"], "Mutated 2");
+
+    let deleted = store.run(&["product", "delete", "SKU-M", "--format", "json"]);
+    assert_eq!(code(&deleted), 0, "stderr: {}", stderr(&deleted));
+    let value: serde_json::Value = serde_json::from_slice(&deleted.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["sku"], "SKU-M");
+
+    let gone = store.run(&["product", "get", "SKU-M", "--format", "json"]);
+    assert_eq!(code(&gone), 3);
+}
+
+#[test]
+fn validation_matrix_exits_four_and_names_the_field() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let cases: &[(&[&str], &str, &str)] = &[
+        (
+            &["product", "create", "P-1", "P", "-5"],
+            "price",
+            "negative price",
+        ),
+        (
+            &["product", "create", "P-2", "P", "100", "--currency", "NOPE"],
+            "currency",
+            "bad currency",
+        ),
+        (
+            &[
+                "product",
+                "create",
+                "P-3",
+                "P",
+                "100",
+                "--product-type",
+                "wizard",
+            ],
+            "product_type",
+            "bad product type",
+        ),
+        (
+            &["customer", "create", "C", "--email", "not-an-email"],
+            "email",
+            "bad email",
+        ),
+        (&["inventory", "adjust", "ANY", "0"], "delta", "zero delta"),
+        (
+            &["sale", "update-status", "any-id", "bogus"],
+            "status",
+            "bad sale status",
+        ),
+    ];
+
+    for (args, field, label) in cases {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{label}: stderr {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "{label}: stdout must stay empty");
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr)
+            .unwrap_or_else(|_| panic!("{label}: stderr must be JSON, got: {}", stderr(&out)));
+        assert_eq!(error["error"]["kind"], "validation", "{label}");
+        assert_eq!(error["error"]["field"], *field, "{label}");
+    }
+}
+
+#[test]
+fn mutations_report_a_missing_target_as_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, entity) in [
+        (vec!["product", "update", "NOPE", "N", "100"], "product"),
+        (vec!["product", "delete", "NOPE"], "product"),
+        (vec!["category", "delete", "NOPE"], "category"),
+    ] {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(&args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "not_found");
+        assert_eq!(error["error"]["entity"], entity);
+    }
+}
+
+#[test]
+fn migrate_json_reports_the_applied_counts() {
+    let store = Store::new();
+    let first = store.run(&["migrate", "--format", "json"]);
+    assert_eq!(code(&first), 0, "stderr: {}", stderr(&first));
+    let value: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(value["after"].as_i64().unwrap() > 0);
+    assert_eq!(
+        value["applied"],
+        value["after"].as_i64().unwrap() - value["before"].as_i64().unwrap()
+    );
+
+    let second = store.run(&["migrate", "--format", "json"]);
+    assert_eq!(code(&second), 0);
+    let value: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(value["applied"], 0);
+    assert_eq!(value["before"], value["after"]);
+}
+
+#[test]
+fn empty_stock_variance_is_an_empty_json_array() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let out = store.run(&["stock-variance", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value, serde_json::json!([]));
+    assert!(stderr(&out).is_empty(), "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn migrate_check_never_creates_the_file_it_inspects() {
+    let store = Store::new();
+    let missing = store.root().join("nope.db");
+
+    let out = run_in(
+        store.root(),
+        &["--db", missing.to_str().unwrap(), "migrate", "--check"],
+    );
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr(&out).contains("no database"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(
+        !missing.exists(),
+        "migrate --check must not create the file"
+    );
+}
+
+#[test]
+fn migrate_check_is_zero_when_current_and_one_when_pending() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let current = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&current), 0, "stderr: {}", stderr(&current));
+    let value: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["pending"], serde_json::json!([]));
+    assert!(value["applied"].as_i64().unwrap() > 0);
+
+    // Remove one ledger row: the registry still lists that migration, so the
+    // check must report it and exit 1.
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    let removed: String = conn
+        .query_row("SELECT id FROM schema_migrations LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    conn.execute("DELETE FROM schema_migrations WHERE id = ?1", [&removed])
+        .unwrap();
+    drop(conn);
+
+    let pending = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&pending), 1, "stderr: {}", stderr(&pending));
+    let value: serde_json::Value = serde_json::from_slice(&pending.stdout).unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["pending"], serde_json::json!([removed]));
+}
+
+#[test]
+fn db_status_reports_the_migration_state() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let out = store.run(&["db", "status", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["database"], store.db());
+    assert_eq!(value["migrations"]["pending"], 0);
+    assert!(value["migrations"]["applied"].as_i64().unwrap() > 0);
+    assert!(
+        value["store_name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty()),
+        "store name must be reported, got {:?}",
+        value["store_name"]
+    );
+    assert!(value["size_bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn db_check_is_clean_on_a_migrated_store() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value, serde_json::json!([]));
+}
+
+#[test]
+fn db_check_reports_foreign_key_violations() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Foreign keys are off by default on a fresh rusqlite connection, so this
+    // orphan row is exactly the class of damage `foreign_key_check` exists to
+    // catch: a sale line whose sale is not in the store.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         INSERT INTO sale_lines \
+         (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, tax_minor, tenant_id) \
+         VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
+    )
+    .expect("plant orphan sale line");
+    drop(conn);
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let findings: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["check"] == "foreign_key"
+                && finding["detail"].as_str().unwrap().contains("sale_lines")),
+        "expected a sale_lines foreign-key finding, got {findings}"
+    );
+}
+
+#[test]
+fn db_check_reports_a_damaged_page_instead_of_dying() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    // Corrupt the payload of page 2 (offset 2 * 4096 + 100). Diagnostics now
+    // open read-only, so the tree walk reaches the damage and reports it;
+    // before that, setting WAL on the WritABLE open failed first and `db
+    // check` printed a bare runtime error with no findings.
+    let mut bytes = std::fs::read(store.db_path()).unwrap();
+    let start = 2 * 4096 + 100;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(store.db_path(), bytes).unwrap();
+
+    let out = store.run(&["db", "check", "--format", "json"]);
+    assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
+    let findings: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = findings.as_array().expect("findings array");
+    assert!(!findings.is_empty(), "damage must not pass as clean");
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["check"] == "integrity"),
+        "expected integrity findings, got {findings:?}"
+    );
+}
+
+#[test]
+fn db_vacuum_is_a_dry_run_until_confirmed() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let before = std::fs::read(store.db_path()).unwrap();
+
+    let dry = store.run(&["db", "vacuum", "--format", "json"]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let value: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(value["confirmed"], false);
+    assert_eq!(
+        std::fs::read(store.db_path()).unwrap(),
+        before,
+        "dry-run must not touch the file"
+    );
+
+    let confirmed = store.run(&["db", "vacuum", "--confirm", "--format", "json"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let value: serde_json::Value = serde_json::from_slice(&confirmed.stdout).unwrap();
+    assert_eq!(value["confirmed"], true);
+    assert!(value["size_after_bytes"].as_i64().unwrap() > 0);
+}
+
+#[test]
+fn backup_verify_reports_a_verified_snapshot() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let backup = store.root().join("verified.db");
+
+    let out = store.run(&[
+        "backup",
+        "--output",
+        backup.to_str().unwrap(),
+        "--verify",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["verified"], true);
+    assert_eq!(value["findings"], serde_json::json!([]));
+    assert!(backup.is_file());
+}
+
+#[test]
+fn list_paging_round_trips_and_notes_truncation() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    for (sku, name) in [("S-A", "Alpha"), ("S-B", "Bravo"), ("S-C", "Charlie")] {
+        let out = store.run(&["product", "create", sku, name, "100"]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+
+    let page_one = store.run(&["product", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page_one), 0, "stderr: {}", stderr(&page_one));
+    let rows: serde_json::Value = serde_json::from_slice(&page_one.stdout).unwrap();
+    let names: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alpha", "Bravo"]);
+    assert!(
+        stderr(&page_one).contains("truncated to 2 row(s)"),
+        "a cut page must say so on stderr: {}",
+        stderr(&page_one)
+    );
+
+    let page_two = store.run(&[
+        "product", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&page_two), 0, "stderr: {}", stderr(&page_two));
+    let rows: serde_json::Value = serde_json::from_slice(&page_two.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+    assert!(
+        !stderr(&page_two).contains("truncated"),
+        "a short page must not claim truncation: {}",
+        stderr(&page_two)
+    );
+}
+
+#[test]
+fn list_paging_validates_the_bounds() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (vec!["product", "list", "--limit", "0"], "limit"),
+        (vec!["product", "list", "--limit", "1001"], "limit"),
+        (vec!["product", "list", "--offset", "-1"], "offset"),
+        (vec!["sale", "list", "--limit", "0"], "limit"),
+        (vec!["sale", "list", "--offset", "-1"], "offset"),
+    ] {
+        let mut argv = vec!["--format", "json"];
+        argv.extend_from_slice(&args);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "validation");
+        assert_eq!(error["error"]["field"], field);
+    }
+}
+
+/// `sale list` is the one list lane over an append-only table: without a
+/// bound it loads the whole history. Paging is pushed into SQL and the same
+/// stderr truncation note the other lists use.
+#[test]
+fn sale_list_pages_and_notes_truncation() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    for (id, created) in [
+        ("sale-1", "2026-12-24T10:00:00.000Z"),
+        ("sale-2", "2026-12-24T11:00:00.000Z"),
+        ("sale-3", "2026-12-24T12:00:00.000Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![id, created],
+        )
+        .unwrap();
+    }
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["sale-3", "sale-2"]);
+    assert!(
+        stderr(&page).contains("truncated to 2 row(s)"),
+        "stderr: {}",
+        stderr(&page)
+    );
+
+    let tail = store.run(&[
+        "sale", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&tail), 0, "stderr: {}", stderr(&tail));
+    let rows: serde_json::Value = serde_json::from_slice(&tail.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "sale-1");
+
+    let offset_only = store.run(&["sale", "list", "--offset", "2", "--format", "json"]);
+    assert_eq!(code(&offset_only), 0, "stderr: {}", stderr(&offset_only));
+    let rows: serde_json::Value = serde_json::from_slice(&offset_only.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "sale-1");
+
+    let all = store.run(&["sale", "list", "--format", "json"]);
+    assert_eq!(code(&all), 0, "stderr: {}", stderr(&all));
+    let rows: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(!stderr(&all).contains("truncated"));
+}
+
+/// A full 1000-row page must still learn that more rows exist; the core's
+/// probe clamp has one row of headroom for exactly this.
+#[test]
+fn sale_list_reports_truncation_at_the_maximum_page() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let conn = rusqlite::Connection::open(&store.db).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    for i in 0..1001 {
+        tx.execute(
+            "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                                line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+             VALUES (?1, 'u1', 'completed', 100, 'cash', 'USD', 1, 100, 0, ?2, ?2)",
+            rusqlite::params![
+                format!("sale-{i:04}"),
+                format!("2026-12-24T10:{:02}:{:02}.000Z", i / 60, i % 60)
+            ],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(conn);
+
+    let page = store.run(&["sale", "list", "--limit", "1000", "--format", "json"]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1000);
+    assert!(
+        stderr(&page).contains("truncated to 1000 row(s)"),
+        "stderr: {}",
+        stderr(&page)
+    );
+}
+
+#[test]
+fn every_list_family_pages() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    for (id, name) in [("C-1", "Alpha"), ("C-2", "Bravo"), ("C-3", "Charlie")] {
+        let out = store.run(&["category", "create", id, name, "#000000"]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+    for name in ["Alpha", "Bravo", "Charlie"] {
+        let out = store.run(&["customer", "create", name]);
+        assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    }
+
+    let category = store.run(&[
+        "category", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&category), 0, "stderr: {}", stderr(&category));
+    let rows: serde_json::Value = serde_json::from_slice(&category.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+
+    let customer = store.run(&[
+        "customer", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&customer), 0, "stderr: {}", stderr(&customer));
+    let rows: serde_json::Value = serde_json::from_slice(&customer.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["name"], "Charlie");
+
+    let users = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&users), 0, "stderr: {}", stderr(&users));
+    let rows: serde_json::Value = serde_json::from_slice(&users.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+}
+
+/// The seeded admin, as the CLI itself reports it.
+fn seeded_admin(store: &Store) -> serde_json::Value {
+    let out = store.run(&["user", "list", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    rows.as_array()
+        .expect("user list array")
+        .first()
+        .expect("init-db seeds an admin")
+        .clone()
+}
+
+#[test]
+fn user_update_keeps_omitted_fields_and_can_deactivate() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&[
+        "user",
+        "update",
+        id,
+        "--display-name",
+        "Operator",
+        "--active",
+        "false",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["user"]["display_name"], "Operator");
+    assert_eq!(value["user"]["is_active"], false);
+    assert_eq!(
+        value["user"]["username"], admin["username"],
+        "the omitted username must survive"
+    );
+    assert_eq!(value["user"]["role_id"], admin["role_id"]);
+
+    let get = store.run(&["user", "get", id, "--format", "json"]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let fetched: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(fetched["display_name"], "Operator");
+    assert_eq!(fetched["is_active"], false);
+}
+
+#[test]
+fn user_update_unknown_user_exits_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let out = store.run(&[
+        "user",
+        "update",
+        "user-missing",
+        "--display-name",
+        "Ghost",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
+}
+
+#[test]
+fn user_set_pin_never_echoes_the_plaintext() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&["user", "set-pin", id, "--pin", "9999", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("9999"),
+        "the PIN must never be printed: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(
+        value["user"].get("pin_hash").is_none(),
+        "no credential verifier in the result: {value}"
+    );
+
+    // The read lanes must not expose it either.
+    let get = store.run(&["user", "get", id, "--format", "json"]);
+    let fetched: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert!(fetched.get("pin_hash").is_none());
+    assert!(!String::from_utf8_lossy(&get.stdout).contains("argon2"));
+}
+
+#[test]
+fn user_set_pin_refuses_a_short_pin() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&["user", "set-pin", id, "--pin", "123", "--format", "json"]);
+    assert_eq!(code(&out), 4, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "validation");
+    assert_eq!(error["error"]["field"], "pin");
+}
+
+#[test]
+fn settings_set_get_and_list_redact_credentials() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let set = store.run(&[
+        "settings",
+        "set",
+        "store.name",
+        "Warung Test",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&set), 0, "stderr: {}", stderr(&set));
+    let value: serde_json::Value = serde_json::from_slice(&set.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["key"], "store.name");
+    assert_eq!(value["value"], "Warung Test");
+
+    let get = store.run(&["settings", "get", "store.name", "--format", "json"]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let value: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(value["value"], "Warung Test");
+    assert_eq!(value["redacted"], false);
+
+    // Plant a credential row directly: the CLI must never print its value.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_api_key', 'sk-live-secret')",
+        [],
+    )
+    .expect("plant credential row");
+    drop(conn);
+
+    let list = store.run(&["settings", "list", "--format", "json"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    assert!(
+        !String::from_utf8_lossy(&list.stdout).contains("sk-live-secret"),
+        "the credential value must not reach stdout"
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let credential = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "sync_api_key")
+        .expect("the planted row is listed");
+    assert_eq!(credential["redacted"], true);
+    assert!(credential["value"].is_null());
+
+    let text = store.run(&["settings", "list"]);
+    assert_eq!(code(&text), 0, "stderr: {}", stderr(&text));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("sync_api_key = <redacted>"));
+}
+
+#[test]
+fn settings_set_refuses_unknown_and_credential_keys() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let typo = store.run(&["settings", "set", "store.nmae", "typo", "--format", "json"]);
+    assert_eq!(code(&typo), 4, "stderr: {}", stderr(&typo));
+    let error: serde_json::Value = serde_json::from_slice(&typo.stderr).unwrap();
+    assert_eq!(error["error"]["field"], "key");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("store.name")
+    );
+
+    let credential = store.run(&[
+        "settings",
+        "set",
+        "sync_api_key",
+        "sk-live",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&credential), 4, "stderr: {}", stderr(&credential));
+    let error: serde_json::Value = serde_json::from_slice(&credential.stderr).unwrap();
+    assert_eq!(error["error"]["field"], "key");
+
+    let get = store.run(&["settings", "get", "sync_api_key", "--format", "json"]);
+    assert_eq!(code(&get), 4, "stderr: {}", stderr(&get));
+}
+
+#[test]
+fn settings_get_missing_exits_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["migrate"])), 0);
+    let out = store.run(&["settings", "get", "store.name", "--format", "json"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
+    assert_eq!(error["error"]["entity"], "setting");
+}
+
+fn seed_audit_rows(store: &Store) {
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at) VALUES
+            ('aud-1', 'user-1', 'sale.create',   'sale',   'sale-1', '{\"total\":1000}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-2', 'user-2', 'sale.void',     'sale',   'sale-2', '{}', 'success', '2025-01-01T12:05:00.000Z'),
+            ('aud-3', 'user-1', 'product.create','product','prod-1', '{}', 'success', '2025-01-01T13:00:00.000Z'),
+            ('aud-4', 'system', 'user.login',    'user',   'user-1', '{}', 'failure', '2025-01-01T14:00:00.000Z');",
+    )
+    .expect("seed audit rows");
+}
+
+#[test]
+fn audit_list_filters_window_actor_action_and_outcome() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_audit_rows(&store);
+
+    let since = store.run(&[
+        "audit",
+        "list",
+        "--since",
+        "2025-01-01T12:03:00Z",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&since), 0, "stderr: {}", stderr(&since));
+    let rows: serde_json::Value = serde_json::from_slice(&since.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["aud-4", "aud-3", "aud-2"]);
+    assert_eq!(rows[1]["details"], serde_json::json!({}));
+
+    let actor = store.run(&["audit", "list", "--actor", "user-1", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&actor.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["id"], "aud-3");
+
+    let action = store.run(&["audit", "list", "--action", "void", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&action.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "aud-2");
+
+    let failure = store.run(&["audit", "list", "--outcome", "failure", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&failure.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "aud-4");
+
+    let page = store.run(&[
+        "audit", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["aud-2", "aud-1"]);
+}
+
+#[test]
+fn audit_list_rejects_bad_filters() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (vec!["audit", "list", "--since", "yesterday"], "since"),
+        (vec!["audit", "list", "--outcome", "ok"], "outcome"),
+        (vec!["audit", "list", "--limit", "0"], "limit"),
+        (vec!["audit", "list", "--limit", "201"], "limit"),
+        (vec!["audit", "list", "--offset", "-1"], "offset"),
+    ] {
+        let mut argv = args.clone();
+        argv.extend_from_slice(&["--format", "json"]);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["field"], field, "{args:?}");
+    }
+}
+
+#[test]
+fn export_csv_window_writes_a_file_and_reports_rows() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let report = store.root().join("reports").join("daily.csv");
+
+    let out = store.run(&[
+        "export-csv",
+        "daily-summary",
+        "--from",
+        "2000-01-01",
+        "--to",
+        "2000-01-02",
+        "--output",
+        report.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["kind"], "daily-summary");
+    assert_eq!(value["from"], "2000-01-01");
+    assert_eq!(value["to"], "2000-01-02");
+    assert_eq!(value["rows"], 0);
+
+    let written = std::fs::read_to_string(&report).expect("report file exists");
+    assert_eq!(
+        written, "sale_id,total_minor,currency,line_count,status,created_at\n",
+        "an empty window still writes the header"
+    );
+}
+
+#[test]
+fn export_csv_rejects_bad_windows() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (
+            vec!["export-csv", "daily-summary", "--from", "2026-01-01"],
+            "from",
+        ),
+        (
+            vec![
+                "export-csv",
+                "daily-summary",
+                "--from",
+                "2026-01-02",
+                "--to",
+                "2026-01-01",
+            ],
+            "from",
+        ),
+        (
+            vec![
+                "export-csv",
+                "daily-summary",
+                "--from",
+                "01/02/2026",
+                "--to",
+                "2026-01-03",
+            ],
+            "from",
+        ),
+    ] {
+        let mut argv = args.clone();
+        argv.extend_from_slice(&["--format", "json"]);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["field"], field, "{args:?}");
+    }
+}

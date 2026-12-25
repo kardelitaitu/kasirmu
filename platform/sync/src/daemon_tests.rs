@@ -26,7 +26,7 @@ fn setup_db() -> DbConnection {
 /// Wait for a daemon condition by polling `status()`, not by sleeping a
 /// multiple of the tick.
 ///
-/// O-T05 (`docs/plans/_active/todo-optimize-crates-part-2.md:984`). Every daemon
+/// O-T05 (`docs/plans/_done/done-todo-optimize-crates-part-2.md:984`). Every daemon
 /// test slept a fixed 500 ms after `start()` and 200 ms after `stop()` against a
 /// daemon whose
 /// tick is 100 ms — a 5x floor paid on each of the seven start/stop pairs,
@@ -632,7 +632,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     }
 
     // The item stays pending — no quarantine, no mark_all_failed.
-    let (_, pending) = tokio::task::spawn_blocking({
+    let (_, pending, _) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
             let conn = db.blocking_lock();
@@ -672,7 +672,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
 //
 // The panic path itself still exists and is still handled: every closure that
 // DOES take the lock joins through `spawn_blocking` and surfaces a
-// `JoinError` (daemon.rs:337, :393, :421, :726; the prune path logs it at :743), so
+// `JoinError` (daemon.rs:438, :473, :589, :620; the prune path logs it at :858), so
 // the behaviour is covered where it actually lives. Nothing is owed here.
 
 /// The acceptance case: a LOW-priority item is enqueued FIRST, so the
@@ -697,7 +697,7 @@ fn read_config_and_pending_orders_critical_before_an_earlier_low_item() {
         .enqueue_offline_priority("catalog", r#"{}"#, SyncPriority::Normal)
         .unwrap();
 
-    let (_config, pending) = read_config_and_pending(&conn).unwrap();
+    let (_config, pending, _idle) = read_config_and_pending(&conn).unwrap();
 
     let order: Vec<&str> = pending.iter().map(|i| i.action.as_str()).collect();
     assert_eq!(
@@ -788,11 +788,14 @@ fn read_config_and_pending_returns_pending_count() {
     let store = Store::new(&conn);
     store.enqueue_offline("test", r#"{}"#).unwrap();
 
-    let (config, pending) = read_config_and_pending(&conn).unwrap();
+    let (config, pending, idle_reason) = read_config_and_pending(&conn).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].action, "test");
-    // Config is None because sync is not enabled in fresh DB.
+    // Config is None because sync is not enabled in fresh DB, and
+    // the read phase names that idle state instead of collapsing it
+    // into a clean-looking empty cycle.
     assert!(config.is_none());
+    assert_eq!(idle_reason, Some(SyncIdleReason::SyncDisabled));
 }
 
 #[test]
@@ -814,7 +817,7 @@ fn read_config_and_pending_bounds_batch_size_to_max_outbox_items() {
             .unwrap();
     }
 
-    let (_config, pending) = read_config_and_pending(&conn).unwrap();
+    let (_config, pending, _idle) = read_config_and_pending(&conn).unwrap();
 
     assert_eq!(
         pending.len(),
@@ -1869,7 +1872,7 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 /// * The write is UNTRACKED. `persist_migration_url` (daemon_tick.rs:284-:300) calls
 ///   `Settings::set_sync_server_url`, which is the bare `Self::set`
 ///   (platform/core/src/settings/typed.rs:406 -> raw.rs:37), NOT `set_with_policy`
-///   (raw.rs:98). The row therefore changes with no delta-ledger entry and no audit
+///   (raw.rs:208). The row therefore changes with no delta-ledger entry and no audit
 ///   row — and no assertion can read a missing record, which is why this is a
 ///   comment and not a fourth test.
 /// * The escalation is worse than the write. The next tick rebuilds the transport with
@@ -1973,20 +1976,17 @@ async fn daemon_migration_redirect_accepts_plain_http_target_pin() {
     wait_for_stopped(&daemon).await;
 }
 
-/// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
-///
-/// No shape check at all. `new_url` is stored verbatim whatever it is — here a relative
-/// path, which is not a server address in any reading, and which is persisted because
-/// `parse_server_migrated` returns `Some(String::from)` for any JSON string under the
-/// `new_url` key with no validation of scheme, host, or length.
-///
-/// The persistence happens BEFORE anything tries to use the value, so the visible damage
-/// is not a failed request: the sync target now holds a string no config screen could
-/// have produced, with no delta row and no audit row (pin one, second bullet). The
-/// control below proves the row was reachable and the daemon was running, so the change
-/// cannot be explained by an unrelated setup failure.
+/// FLIPPED 2026-12-25: this pin recorded the hazard that `new_url` was
+/// stored verbatim whatever it was — here a relative path, persisted
+/// because `parse_server_migrated` returned any JSON string under the
+/// `new_url` key with no validation of scheme or host. The parser now
+/// requires an absolute http(s) base URL (`validated_base_url`), so an
+/// unshaped target falls through to the ordinary transport error and
+/// the configured server is kept. The control below proves the row was
+/// reachable and the daemon was running, so keeping the old URL cannot
+/// be explained by an unrelated setup failure.
 #[tokio::test]
-async fn daemon_migration_redirect_persists_an_unshaped_target_pin() {
+async fn daemon_migration_redirect_refuses_an_unshaped_target() {
     let new_url = "/not-a-server";
     let old_url = spawn_redirect_server(new_url).await;
     let db = setup_db();
@@ -2022,8 +2022,8 @@ async fn daemon_migration_redirect_persists_an_unshaped_target_pin() {
 
     assert_eq!(
         updated_url.as_deref(),
-        Some(new_url),
-        "GREEN TODAY AND THAT IS THE FINDING: the literal string /not-a-server is now this install's sync server. Flip to Some(old_url) when new_url is validated; do not delete this test."
+        Some(old_url.as_str()),
+        "an unshaped migration target ({new_url}) must not overwrite the configured server"
     );
     assert!(
         still_enabled,
@@ -3977,5 +3977,327 @@ async fn a_blank_migration_url_never_overwrites_the_configured_server() {
         hits.load(Ordering::SeqCst),
         2,
         "the next tick still contacts the configured server"
+    );
+}
+
+/// SYNC-EW end to end: a nudge on a RUNNING daemon must run a tick
+/// long before the periodic interval elapses — the permit tests pin
+/// that the notification is stored/coalesced, but nothing proved the
+/// run loop's wakeup arm actually ticks. Paused time makes this
+/// deterministic with no real sleeps: the interval is an hour of
+/// virtual time, so a completed cycle inside a 30 s virtual budget
+/// can only be the nudge (plus its 1.5 s debounce). The DB is
+/// unconfigured, so the tick is a clean idle cycle whose only
+/// observable is the status stamp.
+#[tokio::test(start_paused = true)]
+async fn nudge_triggers_a_tick_before_the_interval_elapses() {
+    let db = setup_db();
+    let daemon = SyncDaemon::with_interval(Duration::from_secs(3600));
+    assert!(daemon.start(db).await);
+    assert!(daemon.is_running().await);
+    assert!(
+        daemon.status().await.last_sync_at.is_none(),
+        "no tick may run before the interval or a nudge"
+    );
+
+    daemon.nudge();
+
+    // Advance virtual time past the debounce in small steps, yielding
+    // so the tick's spawn_blocking phases can complete on their real
+    // threads. Bounded: 300 x 100 ms = 30 s virtual, far inside the
+    // hour-long interval.
+    for _ in 0..300 {
+        if daemon.status().await.last_sync_at.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_sync_at.is_some(),
+        "the nudge must trigger a tick well before the interval elapses"
+    );
+    assert!(status.running, "the daemon keeps running after the tick");
+    assert!(
+        status.last_error.is_none(),
+        "unconfigured tick is a clean idle cycle: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.pending_count, 0);
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
+}
+
+/// A push-apply write failure must surface as the cycle error, not a
+/// log line behind a clean status: the server accepted the item, the
+/// local row could not be marked synced, and the operator's status
+/// said the cycle succeeded while the backlog silently stayed.
+#[tokio::test]
+async fn apply_push_results_surfaces_a_mark_synced_failure() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    let item = kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    let error = apply_push_results(&db, vec![item], vec![PushOutcome::Accepted]).await;
+    assert!(
+        error.is_some(),
+        "mark-synced failure must surface, got a clean apply"
+    );
+}
+
+/// One prune cycle, extracted from the fire-and-forget loop so the
+/// retention contract is testable without waiting out the 60-120s
+/// jitter: movements older than the 90-day window archive into a
+/// per-item rollup (ledger total preserved), recent rows stay live,
+/// a second cycle is a no-op (rollups are never re-archived), and a
+/// broken ledger reports `Failed` — the loop logs and continues —
+/// rather than panicking the task.
+#[tokio::test]
+async fn prune_once_archives_old_movements_and_preserves_the_ledger() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute_batch(
+            "INSERT INTO stock_movements (id, item_id, delta, reason, store_id, created_at) VALUES
+                ('sm-old-1', 'prod-1', 30, 'restock', '', '2020-01-01T00:00:00.000Z'),
+                ('sm-old-2', 'prod-1', -5, 'sale',    '', '2020-02-01T00:00:00.000Z');
+             INSERT INTO stock_movements (id, item_id, delta, reason, store_id) VALUES
+                ('sm-recent', 'prod-1', 7, 'restock', '');",
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        prune_once(&db).await,
+        PruneOutcome::Archived(1),
+        "one item group past the retention window"
+    );
+
+    {
+        let conn = db.lock().await;
+        let live_total: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(delta), 0) FROM stock_movements WHERE item_id = 'prod-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            live_total, 32,
+            "rollup 25 + recent 7: ledger total preserved"
+        );
+        let archived: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements_archive WHERE item_id = 'prod-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(archived, 2, "both old rows copied to the archive");
+        let recent: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements WHERE id = 'sm-recent'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recent, 1, "recent row stays live, unarchived");
+    }
+
+    assert_eq!(
+        prune_once(&db).await,
+        PruneOutcome::Archived(0),
+        "second cycle archives nothing: rollups are excluded"
+    );
+
+    // A broken ledger is a failed cycle, not a dead task.
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE stock_movements;").unwrap();
+    }
+    assert!(
+        matches!(prune_once(&db).await, PruneOutcome::Failed(_)),
+        "unreadable ledger must report Failed so the loop can continue"
+    );
+}
+
+/// The default-interval run loop is the production rhythm (60-120s
+/// jitter), and its failure arm is the only place `backoff_ms` is
+/// ever set: a failed cycle must publish the backoff it is about
+/// to sleep and count the failure, and the next clean cycle must
+/// clear both — otherwise the operator status shows a daemon that
+/// is neither backing off nor recovering. Paused time drives the
+/// 1.5s debounce and the backoff sleep without real waiting; the
+/// failing tick is the enabled-but-unconfigured refusal, so no
+/// transport is attempted.
+#[tokio::test(start_paused = true)]
+async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        // No sync_server_url: enabled-but-unconfigured, an error cycle.
+    }
+    // SyncDaemon::new() carries DEFAULT_SYNC_INTERVAL, the sentinel
+    // that selects the jitter/backoff rhythm over a fixed interval.
+    let daemon = SyncDaemon::new();
+    assert!(daemon.start(db.clone()).await);
+
+    daemon.nudge();
+    // Advance past the debounce in small steps, yielding so the
+    // tick's spawn_blocking phases complete on real threads. The
+    // backoff jitter may be near zero, so a later cycle may already
+    // have run by the time we observe: assert the published state,
+    // not an exact failure count.
+    let mut status = daemon.status().await;
+    for _ in 0..300 {
+        if status.consecutive_failures >= 1 && status.backoff_ms.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+        status = daemon.status().await;
+    }
+    assert!(
+        status.consecutive_failures >= 1,
+        "a failed cycle must count toward backoff: {status:?}"
+    );
+    let backoff_ms = status
+        .backoff_ms
+        .expect("a failed cycle must publish the backoff it is about to sleep");
+    assert!(
+        backoff_ms <= MAX_BACKOFF_MS,
+        "published backoff {backoff_ms}ms exceeds the cap"
+    );
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("sync_server_url")),
+        "the error names the missing setting: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.idle_reason, None, "a failed cycle is not idle");
+
+    // The operator switches sync off: the next cycle is a clean
+    // idle, which must reset the failure count and clear the
+    // published backoff rather than leaving a stale delay behind.
+    {
+        let conn = db.lock().await;
+        Settings::set_sync_enabled(&conn, false).unwrap();
+    }
+    daemon.nudge();
+    for _ in 0..300 {
+        status = daemon.status().await;
+        if status.consecutive_failures == 0
+            && status.backoff_ms.is_none()
+            && status.idle_reason == Some(SyncIdleReason::SyncDisabled)
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        status.consecutive_failures, 0,
+        "a clean cycle resets the failure count: {status:?}"
+    );
+    assert_eq!(
+        status.backoff_ms, None,
+        "a clean cycle clears the published backoff: {status:?}"
+    );
+    assert_eq!(status.idle_reason, Some(SyncIdleReason::SyncDisabled));
+    assert!(
+        status.last_error.is_none(),
+        "the idle cycle carries no error: {:?}",
+        status.last_error
+    );
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
+}
+
+/// When several push outcomes fail to apply locally in one cycle,
+/// the reported cycle error must name the FIRST failure: it is the
+/// one that left the earliest server-acknowledged item unrecorded,
+/// and a later failure overwriting it would send the operator to
+/// the wrong row. The mark-synced failure alone is pinned above;
+/// this covers the rejected and conflict arms failing in the same
+/// batch, in both orders, with an accepted item's batch-mark
+/// failure also competing in the first order.
+#[tokio::test]
+async fn apply_push_results_reports_the_first_apply_failure() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    let mut rejected =
+        kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    rejected.id = "rejected-first".to_owned();
+    let mut conflicted = kasirmu_core::offline::OfflineQueueItem::new(
+        "product.update",
+        r#"{"version":5,"name":"Local New"}"#.to_owned(),
+    );
+    conflicted.id = "conflicted-second".to_owned();
+    let mut accepted =
+        kasirmu_core::offline::OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    accepted.id = "accepted-third".to_owned();
+    let server_item = kasirmu_core::offline::OfflineQueueItem::new(
+        "product.update",
+        r#"{"version":3,"name":"Server Stale"}"#.to_owned(),
+    );
+
+    // Rejected first, then a failing conflict resolution, then an
+    // accepted item whose batch mark also fails: the mark-failed
+    // error for the first item is the one reported.
+    let error = apply_push_results(
+        &db,
+        vec![rejected.clone(), conflicted.clone(), accepted],
+        vec![
+            PushOutcome::Rejected {
+                reason: "server refused the item".to_owned(),
+            },
+            PushOutcome::Conflict(server_item.clone()),
+            PushOutcome::Accepted,
+        ],
+    )
+    .await
+    .expect("apply failures must surface as the cycle error");
+    assert!(
+        error.contains("failed to mark push outcome for rejected-first"),
+        "the first apply failure is reported: {error}"
+    );
+    assert!(
+        !error.contains("conflicted-second"),
+        "a later apply failure must not overwrite the first: {error}"
+    );
+
+    // Reversed: the conflict resolution fails first and the
+    // rejected item's mark failure must not overwrite it.
+    let error = apply_push_results(
+        &db,
+        vec![conflicted, rejected],
+        vec![
+            PushOutcome::Conflict(server_item),
+            PushOutcome::Rejected {
+                reason: "server refused the item".to_owned(),
+            },
+        ],
+    )
+    .await
+    .expect("apply failures must surface as the cycle error");
+    assert!(
+        error.contains("failed to apply conflict resolution for conflicted-second"),
+        "the first apply failure is reported: {error}"
+    );
+    assert!(
+        !error.contains("rejected-first"),
+        "a later apply failure must not overwrite the first: {error}"
     );
 }

@@ -281,19 +281,37 @@ fn apply_pulled_page_retains_anchor_on_retryable_failure() {
 fn apply_pulled_page_dead_letters_then_advances() {
     let conn = migrations::fresh_db();
     let store = Store::new(&conn);
-    // A missing referenced product is a PERMANENT failure, so the item is
-    // quarantined on its first failure and the anchor advances at once.
+    // A missing referenced product DEFERS (out-of-order audit 2026-12-25):
+    // the identical sale succeeds once `product.created` lands, so it
+    // keeps the three-attempt budget and the anchor is retained while
+    // deferring. Only when the product never arrives does it dead-letter
+    // — and only then may the anchor advance past it.
     let page = vec![remote_poison_sale("pg-poison-2")];
+
+    for attempt in 1..=2 {
+        let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
+        assert!(
+            new_since.is_none(),
+            "attempt {attempt}: a deferring sale must retain the pull anchor"
+        );
+        assert!(
+            !store
+                .is_remote_failure_dead_lettered("pg-poison-2")
+                .unwrap(),
+            "attempt {attempt}: deferral must not quarantine before the budget is spent"
+        );
+    }
 
     let new_since = apply_pulled_page(&store, &page, None, None, &noop_settings_sink());
     assert!(
         new_since.is_some(),
-        "a permanent failure may advance the anchor on the first attempt"
+        "the third failure dead-letters, so the anchor may advance"
     );
     assert!(
         store
             .is_remote_failure_dead_lettered("pg-poison-2")
-            .unwrap()
+            .unwrap(),
+        "a product that never arrives still dead-letters visibly after the budget"
     );
 }
 
@@ -1511,6 +1529,7 @@ fn pg_daemon_status_default_values() {
     assert!(!status.running);
     assert!(status.last_sync_at.is_none());
     assert!(status.last_error.is_none());
+    assert_eq!(status.idle_reason, None);
     assert_eq!(status.last_pushed, 0);
     assert_eq!(status.last_pulled, 0);
     assert_eq!(status.pending_count, 0);
@@ -1523,6 +1542,7 @@ fn pg_daemon_status_clone() {
         running: true,
         last_sync_at: Some("2026-07-22T00:00:00Z".into()),
         last_error: Some("test error".into()),
+        idle_reason: Some(SyncIdleReason::PgSyncDisabled),
         last_pushed: 5,
         last_pulled: 3,
         pending_count: 10,
@@ -1533,6 +1553,7 @@ fn pg_daemon_status_clone() {
     assert_eq!(cloned.running, status.running);
     assert_eq!(cloned.last_sync_at, status.last_sync_at);
     assert_eq!(cloned.last_error, status.last_error);
+    assert_eq!(cloned.idle_reason, status.idle_reason);
     assert_eq!(cloned.last_pushed, status.last_pushed);
     assert_eq!(cloned.last_pulled, status.last_pulled);
     assert_eq!(cloned.pending_count, status.pending_count);
@@ -1576,6 +1597,52 @@ async fn nudge_coalesces_a_burst_into_one_permit() {
             .is_err(),
         "three nudges must coalesce into one permit; a second permit means Notify queued"
     );
+}
+
+/// SYNC-EW end to end on the PG lane: a nudge on a RUNNING daemon
+/// must run a tick long before the periodic interval elapses. The
+/// permit tests above pin storage/coalescing; this pins the run
+/// loop's wakeup arm actually ticking (mirror of the HTTP daemon
+/// pin). Paused time: hour-long virtual interval, 30 s virtual
+/// budget past the 1.5 s debounce, no real sleeps. The DB is
+/// unconfigured, so the tick is a clean idle cycle whose only
+/// observable is the status stamp.
+#[tokio::test(start_paused = true)]
+async fn nudge_triggers_a_pg_tick_before_the_interval_elapses() {
+    let db = setup_db();
+    let daemon = PgSyncDaemon::with_interval(Duration::from_secs(3600));
+    assert!(daemon.start(db).await);
+    assert!(daemon.is_running().await);
+    assert!(
+        daemon.status().await.last_sync_at.is_none(),
+        "no tick may run before the interval or a nudge"
+    );
+
+    daemon.nudge();
+
+    for _ in 0..300 {
+        if daemon.status().await.last_sync_at.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_sync_at.is_some(),
+        "the nudge must trigger a tick well before the interval elapses"
+    );
+    assert!(status.running, "the daemon keeps running after the tick");
+    assert!(
+        status.last_error.is_none(),
+        "unconfigured tick is a clean idle cycle: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.pending_count, 0);
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
 }
 
 // ── apply_push_outcomes: the PG daemon applier ───────────────
@@ -1702,10 +1769,14 @@ fn pg_apply_push_outcomes_conflict_uses_shared_resolver() {
     let pending = store.list_pending_offline().unwrap();
 
     // The server's copy of the same action, newer so the resolver has a
-    // defined winner.
+    // defined winner — relative and within the 24h future clock-skew
+    // tolerance, or the push-conflict gate quarantines it instead of
+    // resolving (a fixed far-future stamp did exactly that).
     let mut server_item = pending[0].clone();
     server_item.id = "pg-server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
 
     let results = vec![crate::transport::PushOutcome::Conflict(server_item)];
     apply_push_outcomes(&queue, &store, &pending, &results);
@@ -2092,6 +2163,10 @@ async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
     assert_eq!(status.last_pulled, 2);
     assert_eq!(status.pending_count, 0);
     assert_eq!(status.dead_letter_count, 0);
+    assert_eq!(
+        status.idle_reason, None,
+        "a drained clean cycle is not idle"
+    );
     assert!(
         status.last_error.is_none(),
         "a clean harness tick reports no error, got {:?}",
@@ -2120,6 +2195,175 @@ async fn seed_harness_db(db: &DbConnection, anchor: Option<&str>) {
     })
     .await
     .unwrap();
+}
+
+/// Idle state, PG lane: PG sync DISABLED (with a complete target
+/// still configured, so the disable is the only gate) must attempt
+/// no transport — including through the harness override, which is
+/// gated on a built config exactly as the HTTP lane gates it — leave
+/// the pending item pending and the anchor untouched, and say WHY
+/// it idled instead of reading as a drained clean cycle.
+#[tokio::test]
+async fn harness_pg_disabled_sync_idles_without_touching_transport() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_enabled(&conn, false).unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "disabled: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "disabled: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "disabled: no snapshot attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason,
+        Some(SyncIdleReason::PgSyncDisabled),
+        "the idle reason is explicit, distinct from drained and from error"
+    );
+    assert!(
+        s.last_error.is_none(),
+        "disabled is not an error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the backlog is still there, not drained"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "an idle tick must not move the durable anchor"
+    );
+    assert_eq!(
+        status_of(&conn, &local_id),
+        "pending",
+        "nothing is marked synced or failed"
+    );
+}
+
+/// Misconfigured state, PG lane: PG sync ENABLED with an incomplete
+/// target reports an error naming the missing fields (never a clean
+/// idle cycle, never the idle reason) and attempts no transport —
+/// including through the harness override. First every field
+/// missing, then only the user, so the naming is pinned per-field.
+#[tokio::test]
+async fn harness_pg_enabled_with_missing_settings_reports_them() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "").unwrap();
+        Settings::set_pg_sync_user(&conn, "").unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-incomplete is not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        for field in ["pg_sync.host", "pg_sync.dbname", "pg_sync.user"] {
+            assert!(err.contains(field), "the error names {field}: {err:?}");
+        }
+        assert_eq!(s.last_pushed, 0);
+        assert_eq!(s.last_pulled, 0);
+        assert_eq!(
+            s.pending_count, 1,
+            "the backlog is still there, not drained"
+        );
+    }
+
+    // Host and dbname restored: only the user is named now.
+    {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+    }
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None);
+        let err = s.last_error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("pg_sync.user"),
+            "only the user is missing: {err:?}"
+        );
+        assert!(
+            !err.contains("pg_sync.host"),
+            "a configured field is not named missing: {err:?}"
+        );
+        assert_eq!(s.pending_count, 1);
+    }
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "incomplete target: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "incomplete target: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "incomplete target: no snapshot attempted"
+    );
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a refused tick must not move the durable anchor"
+    );
+    assert_eq!(
+        status_of(&conn, &local_id),
+        "pending",
+        "nothing is marked synced or failed"
+    );
 }
 
 /// Anchor expiry through the harness: the pull answers AnchorExpired, the
@@ -2434,7 +2678,11 @@ async fn harness_push_rejection_and_conflict_outcomes() {
 
     let mut server_item = OfflineQueueItem::new("sale.create", r#"{"total":102}"#);
     server_item.id = "pg-harness-server-copy".into();
-    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    // Newer than the pinned local stamps, relative and within the 24h
+    // future clock-skew tolerance (see pg_apply_push_outcomes_conflict).
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
     server_item.tenant_id = "tenant-a".into();
     let (transport, script) = PgTransport::scripted(
         "tenant-a",
@@ -2849,5 +3097,414 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
             .is_some_and(|e| e.contains("snapshot recovery failed")),
         "the cycle error must report the failed recovery, got {:?}",
         status.last_error
+    );
+}
+
+/// An UNREADABLE `pg_sync.enabled` is not a deliberate OFF. The read
+/// used to collapse to `false`, so a settings-table failure reported
+/// the explicit PgSyncDisabled idle state — clean, error-free, and
+/// indistinguishable from an operator switching sync off — while the
+/// backlog grew. Every other settings read in the tick propagates to
+/// `read_error`, and the HTTP lane propagates `sync_enabled` the same
+/// way; this read now does too.
+#[tokio::test]
+async fn harness_pg_unreadable_enabled_setting_is_an_error_not_disabled_idle() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        let id = enqueue_item(&conn, "settings.update", "{}");
+        conn.execute_batch("DROP TABLE settings").unwrap();
+        id
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(script.pushed_ids().is_empty(), "no push attempted");
+    assert!(script.pull_calls().is_empty(), "no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no snapshot attempted");
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason, None,
+        "an unreadable enabled flag must not claim deliberate idle"
+    );
+    let err = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        err.contains("pg_sync.enabled"),
+        "the error names the unreadable setting: {err:?}"
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(s.pending_count, 1, "the backlog is still there");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed read must not move the durable anchor"
+    );
+    assert_eq!(status_of(&conn, &local_id), "pending");
+}
+
+/// A stored `pg_sync.port` that is not a usable port must refuse the
+/// tick naming the setting — never silently connect to 5432, which
+/// may be a different PostgreSQL than the operator configured (the
+/// bridge producer validates 1-65535 and stores trimmed, so a bad
+/// stored value is legacy/corrupt/direct-written). Absent/empty
+/// keeps the documented 5432 default, and a padded valid port is
+/// read as the producer's validator read it (trimmed).
+#[tokio::test]
+async fn harness_pg_invalid_stored_port_is_an_error_not_5432() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    for bad in ["not-a-port", "0", "65536", "-1", "15x432"] {
+        {
+            let conn = db.lock().await;
+            Settings::set_pg_sync_port(&conn, bad).unwrap();
+        }
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "port {bad:?}: not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("pg_sync.port"),
+            "port {bad:?}: the error names the setting: {err:?}"
+        );
+        assert_eq!(s.last_pushed, 0, "port {bad:?}");
+        assert_eq!(s.pending_count, 1, "port {bad:?}: backlog untouched");
+    }
+    assert!(
+        script.pushed_ids().is_empty(),
+        "invalid port: no push attempted on a guessed target"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "invalid port: no pull attempted on a guessed target"
+    );
+    assert_eq!(script.snapshot_calls(), 0);
+
+    // Empty (cleared) and padded-valid both build a config and tick.
+    for good in ["", " 15432 "] {
+        {
+            let conn = db.lock().await;
+            Settings::set_pg_sync_port(&conn, good).unwrap();
+        }
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+        let s = status.read().await;
+        assert!(
+            s.last_error.is_none(),
+            "port {good:?} is usable: {:?}",
+            s.last_error
+        );
+    }
+    let conn = db.lock().await;
+    assert_eq!(status_of(&conn, &local_id), "synced");
+}
+
+/// Whitespace-only target fields are missing fields, not a target:
+/// the bridge producer trims host/dbname/user and stores trimmed, so
+/// a stored `"   "` is legacy/corrupt/direct-written. It used to
+/// pass the `is_empty` missing check and build a transport aimed at
+/// a blank host/database/user, whose connect failure named none of
+/// the settings. Padded valid values are read trimmed, as the
+/// producer's validator read them.
+#[tokio::test]
+async fn harness_pg_whitespace_target_fields_report_as_missing() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "   ").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "\t").unwrap();
+        Settings::set_pg_sync_user(&conn, " \n ").unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-blank is not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        for field in ["pg_sync.host", "pg_sync.dbname", "pg_sync.user"] {
+            assert!(err.contains(field), "the error names {field}: {err:?}");
+        }
+        assert_eq!(s.pending_count, 1);
+    }
+    assert!(script.pushed_ids().is_empty(), "blank target: no push");
+    assert!(script.pull_calls().is_empty(), "blank target: no pull");
+    assert_eq!(script.snapshot_calls(), 0);
+
+    // Padded valid values tick clean (trimmed before the transport).
+    {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, " 127.0.0.1 ").unwrap();
+        Settings::set_pg_sync_dbname(&conn, " ozsync ").unwrap();
+        Settings::set_pg_sync_user(&conn, " ozsync ").unwrap();
+    }
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "padded valid target ticks: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(status_of(&conn, &local_id), "synced");
+}
+
+/// PG lane of the whitespace-tenant rule: a whitespace-only
+/// `license.tenant_id` used to scope the pull (and the transport)
+/// to `"   "`, so the page's real rows tenant-mismatched into
+/// quarantine while the anchor advanced past them. It must fall
+/// through to the queued work's tenant, exactly as an empty value
+/// already did.
+#[tokio::test]
+async fn harness_pg_whitespace_licence_tenant_falls_through_to_queue() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, "license.tenant_id", "   ").unwrap();
+        Store::new(&conn)
+            .enqueue_offline_with_tenant("settings.update", "{}", "tenant-a")
+            .unwrap();
+    }
+    let mut stock_item = remote_stock_adjustment("pg-ws-tenant-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![stock_item],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert_eq!(script.pushed_ids().len(), 1);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn).get_stock("prod-coffee").unwrap(),
+        60,
+        "the tenant-a row applies; it is not quarantined against a blank tenant"
+    );
+    let s = status.read().await;
+    assert!(s.last_error.is_none(), "clean tick: {:?}", s.last_error);
+}
+
+/// PG-lane parity with the HTTP daemon: a push-apply write failure
+/// surfaces as the cycle error instead of a log line behind a clean
+/// status — the server accepted the item, the local row could not be
+/// marked synced, and the backlog silently stayed.
+#[test]
+fn apply_push_outcomes_surfaces_a_mark_synced_failure() {
+    let conn = migrations::fresh_db();
+    conn.execute("DROP TABLE offline_queue", []).unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let item = OfflineQueueItem::new("complete_sale", "{}".to_owned());
+    let error = apply_push_outcomes(
+        &queue,
+        &store,
+        &[item],
+        &[crate::transport::PushOutcome::Accepted],
+    );
+    assert!(
+        error.is_some(),
+        "mark-synced failure must surface, got a clean apply"
+    );
+}
+
+/// PG-lane parity with the HTTP daemon's empty-page stall: a pull
+/// page with NO items but a next_cursor can never advance the
+/// anchor (the producer only emits a cursor when a full page
+/// overflowed), so breaking clean re-pulls the same empty page
+/// every cycle forever — a silent pull livelock behind a clean
+/// status. The tick must surface it and retain the anchor; a
+/// genuinely empty page (no cursor) stays a clean drained cycle.
+#[tokio::test]
+async fn harness_empty_pull_page_with_cursor_surfaces_stall_not_clean_cycle() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: Some("2026-01-02T00:00:00.000Z|pg-ghost".into()),
+            }),
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        let error = s
+            .last_error
+            .as_deref()
+            .expect("empty page with a cursor must surface as the cycle error");
+        assert!(
+            error.contains("empty pull page"),
+            "error names the stall, got: {error}"
+        );
+    }
+    assert_eq!(script.pull_calls().len(), 1, "the stall stops the pull");
+    {
+        let conn = db.lock().await;
+        assert_eq!(
+            Store::new(&conn)
+                .get_sync_pull_state()
+                .unwrap()
+                .since
+                .as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "the anchor is retained, not advanced past a page that never landed"
+        );
+    }
+
+    // Recovery: a genuinely empty page (no cursor) is a clean cycle.
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "empty page without a cursor stays clean, got {:?}",
+        s.last_error
+    );
+}
+
+/// PG-lane parity with the HTTP daemon's anchor_error: when a pulled
+/// page applies but persisting the advanced durable anchor fails,
+/// the failure must surface as the cycle error. Log-only (the old
+/// PG behaviour) reported a clean cycle while the durable anchor
+/// still pointed at the old watermark, so every later cycle
+/// re-pulled the same page behind a healthy-looking status. The
+/// applied page itself is NOT rolled back — the idempotency ledger
+/// absorbs the re-pull — so once the write heals, the replay is a
+/// no-op and the anchor advances.
+#[tokio::test]
+async fn harness_anchor_persist_failure_surfaces_as_cycle_error() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        // Fail ONLY the anchor write: reads and the page apply keep
+        // working, which is the exact split the old code hid.
+        conn.execute_batch(
+            "CREATE TRIGGER pg_anchor_persist_block_insert
+                 BEFORE INSERT ON sync_pull_state
+                 BEGIN SELECT RAISE(ABORT, 'anchor persist blocked'); END;
+             CREATE TRIGGER pg_anchor_persist_block_update
+                 BEFORE UPDATE ON sync_pull_state
+                 BEGIN SELECT RAISE(ABORT, 'anchor persist blocked'); END;",
+        )
+        .unwrap();
+    }
+    let mut stock_item = remote_stock_adjustment("pg-anchor-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let page = PullResponse {
+        items: vec![stock_item],
+        next_cursor: None,
+    };
+    let (transport, _script) =
+        PgTransport::scripted("tenant-a", vec![], vec![Ok(page.clone()), Ok(page)]);
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 1, "the page itself applied");
+        let error = s
+            .last_error
+            .as_deref()
+            .expect("anchor persist failure must surface as the cycle error");
+        assert!(
+            error.contains("persist"),
+            "error names the anchor persist, got: {error}"
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(
+            store.get_stock("prod-coffee").unwrap(),
+            60,
+            "the applied page is not rolled back"
+        );
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "the durable anchor did not move"
+        );
+        conn.execute_batch(
+            "DROP TRIGGER pg_anchor_persist_block_insert;
+             DROP TRIGGER pg_anchor_persist_block_update;",
+        )
+        .unwrap();
+    }
+
+    // Healed: the same page re-pulls, the ledger absorbs the replay
+    // (stock does not double-apply), and the anchor advances clean.
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-02T00:00:00.000Z"),
+        "the anchor advances once the persist heals"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "healed cycle is clean, got {:?}",
+        s.last_error
     );
 }

@@ -505,6 +505,123 @@ fn rolled_back_settlement_writes_no_payment_outbox_row() {
     );
     assert_eq!(sale_count(&conn), 0);
 }
+
+/// Parity with the refund producer (`7a18d19a6`): `Currency`'s bytes are
+/// pub, so a caller can mint `Currency(*b"usd")` bypassing `FromStr`
+/// normalisation. The sale and payment producers took that spelling as a
+/// `currency: &str` and copied it verbatim into both payloads, pushing
+/// `usd` to every other terminal. The payload is the producer's
+/// contract, so both currencies leave canonical regardless of the
+/// spelling they arrived in.
+#[test]
+fn sale_and_payment_outbox_payloads_carry_canonical_currency() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "PAY-CANONICAL");
+    let mut sale = single_line_sale("PAY-CANONICAL", Some("cashier-5"));
+    sale.currency = Currency(*b"usd");
+
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &tender(1000),
+        "cashier-5",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+
+    for action in ["complete_sale", "payment.recorded"] {
+        let payload: String = conn
+            .query_row(
+                "SELECT payload FROM offline_queue WHERE action = ?1",
+                [action],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            v["currency"],
+            serde_json::json!("USD"),
+            "{action} payload currency leaves canonical, not as the caller spelled it"
+        );
+    }
+}
+
+/// The shortfall-resolved door is the producers' second caller: same
+/// canonical emit, not a sibling spelling.
+#[test]
+fn shortfall_sale_and_payment_outbox_payloads_carry_canonical_currency() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "SF-CANONICAL");
+    let mut sale = single_line_sale("SF-CANONICAL", Some("cashier-6"));
+    sale.currency = Currency(*b"UsD");
+
+    s.complete_sale_with_resolved_shortfalls(
+        &sale,
+        None,
+        &tender(1000),
+        "cashier-6",
+        None,
+        &[],
+        &[],
+    )
+    .unwrap();
+
+    for action in ["complete_sale", "payment.recorded"] {
+        let payload: String = conn
+            .query_row(
+                "SELECT payload FROM offline_queue WHERE action = ?1",
+                [action],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(
+            v["currency"],
+            serde_json::json!("USD"),
+            "{action} payload currency leaves canonical on the shortfall door too"
+        );
+    }
+}
+
+/// Garbage bytes have no canonical code: the producer refuses as
+/// `Validation` inside the settlement transaction, so the whole sale
+/// rolls back instead of committing locally and dead-lettering on
+/// every other terminal. `U1D` is genuinely invalid — `Currency`'s
+/// `FromStr` requires three ASCII letters (a code like `XXX` parses).
+#[test]
+fn garbage_sale_currency_refuses_settlement_and_writes_no_outbox_rows() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "PAY-GARBAGE");
+    let mut sale = single_line_sale("PAY-GARBAGE", Some("cashier-7"));
+    sale.currency = Currency(*b"U1D");
+
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender(1000),
+            "cashier-7",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "currency"),
+        "garbage currency refuses as Validation on currency, got {err:?}"
+    );
+    assert_eq!(sale_count(&conn), 0, "the settlement rolls back whole");
+    assert_eq!(queue_rows(&conn, "complete_sale"), 0);
+    assert_eq!(queue_rows(&conn, "payment.recorded"), 0);
+}
 // ── MSL-28: a failed recipe read must not silently skip the deduction ──
 
 /// `complete_sale_with_resolved_shortfalls` read the recipe with

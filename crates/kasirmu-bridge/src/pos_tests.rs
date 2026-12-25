@@ -1760,6 +1760,94 @@ async fn a_split_tender_records_one_payment_row_per_method() {
         stored_header, "split",
         "a split sale's header is the marker, not the first tender's rail"
     );
+    // ADR-73 D2/D4: the payment-mix breakdown decomposes the marker per rail
+    // — the same rows the tablet parity test asserts for its split sale.
+    Store::new(&db).finalize_sale(&sale.sale_id).unwrap();
+    let rows = Store::new(&db)
+        .payment_method_breakdown("2000-01-01", "2099-12-31")
+        .unwrap();
+    assert!(
+        rows.iter().all(|r| r.payment_method != "split"),
+        "the breakdown has no split segment: {rows:?}"
+    );
+    let by = |m: &str| rows.iter().find(|r| r.payment_method == m).unwrap();
+    assert_eq!(by("cash").total_minor, 200);
+    assert_eq!(by("card").total_minor, 150);
+}
+
+/// ADR-73 D1 on the bridge's shortfall-retry door: it stamped the raw
+/// `payment_method` arg even with splits present, so a split sale settled
+/// after a stock resolution filed under one rail — the tablet defect, on
+/// the desktop.
+#[tokio::test]
+async fn a_bridge_shortfall_split_sale_stamps_the_split_marker() {
+    let bridge = replay_guard_bridge();
+    let settled = complete_sale_with_resolved_shortfalls_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleWithResolvedShortfallsArgs {
+            cart_id: CartId::new(),
+            payment_method: "cash".into(),
+            tendered_minor: Some(700),
+            customer_id: None,
+            payment_splits: Some(vec![
+                kasirmu_core::PaymentSplitArg {
+                    method: "cash".into(),
+                    amount_minor: 400,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+                kasirmu_core::PaymentSplitArg {
+                    method: "card".into(),
+                    amount_minor: 300,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+            ]),
+            customer_name: None,
+            serial_numbers: None,
+            lines: vec![CartLineData {
+                sku: "REPLAY-COFFEE".into(),
+                qty: 2,
+                unit_price_minor: 350,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            }],
+            total_minor: 700,
+            currency: "USD".into(),
+            discount_percent: 0,
+            discount_label: None,
+            promotion_ids: None,
+            resolutions: vec![],
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            attempt_id: Some("att-bridge-sf-split".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let header: String = db
+        .query_row(
+            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(header, "split", "the retry door stamps the marker too");
 }
 
 #[tokio::test]
@@ -2907,6 +2995,16 @@ async fn publish_course_fired_rejects_unknown_sale_and_empty_course() {
 
 // ── C13: a plugin discount clears the same gate as the manual path ──
 
+/// G8.1: signing is required for non-bundled plugins; these unsigned
+/// fixtures load only under the explicit dev-mode policy.
+fn dev_plugin_manager(path: &std::path::Path) -> kasirmu_plugin::PluginManager {
+    kasirmu_plugin::PluginManager::new_with_signing_policy(
+        path,
+        kasirmu_plugin::SigningPolicy::AllowUnsignedDevMode,
+    )
+    .unwrap()
+}
+
 /// Write a one-plugin directory whose script is `lua` and whose manifest
 /// declares exactly `permissions`. Mirrors kasirmu-plugin's own fixture.
 fn plugin_dir(name: &str, lua: &str, permissions: &[&str]) -> tempfile::TempDir {
@@ -3101,9 +3199,7 @@ async fn plugin_discount_without_sales_discount_is_refused() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-nodiscount",
@@ -3135,9 +3231,7 @@ async fn plugin_discount_with_sales_discount_succeeds() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-discount",
@@ -3187,9 +3281,7 @@ async fn a_queued_plugin_discount_labels_the_sale_with_a_description_not_the_tar
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-label",
@@ -3264,9 +3356,7 @@ async fn a_second_queued_plugin_discount_is_refused_not_silently_dropped() {
         "oz.apply_discount(\"cart\", 10)\noz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-two",
@@ -3291,9 +3381,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
         "function apply_discount(lines)\n    return { percent = 30, label = \"Legacy\" }\nend\noz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-doors",
@@ -3309,7 +3397,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
 #[tokio::test]
 async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_honour_it() {
     // PLG-LINETARGET-01, the silent half. The guide advertises
-    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:177), but
+    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:187), but
     // the sale model has no per-line discount field anywhere — sales carries
     // one discount_percent/discount_label pair (foundation/src/sales.rs:226-227)
     // — so the checkout applied the drained percent to the WHOLE basket. A
@@ -3322,9 +3410,7 @@ async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_
         "oz.apply_discount(\"line:PLUGIN-COFFEE\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     let bridge = plugin_gate_bridge(
         "role-plugin-line",
@@ -3349,9 +3435,7 @@ async fn shortfall_door_applies_the_same_plugin_tax_overrides_as_the_main_door()
         "function calc_line_tax(sku, qty, unit_price_minor, currency)\n    if sku == \"REPLAY-COFFEE\" then\n        return { rate_bps = 500, is_inclusive = false }\n    end\n    return nil\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
 
     // replay_guard_bridge seeds REPLAY-COFFEE at 350 with NO tax rate rows, so
     // an override that never arrived would leave the line's tax at 0.
@@ -3438,22 +3522,42 @@ fn build_preview_cart_refuses_a_non_positive_qty_instead_of_panicking() {
     }
 }
 
-/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01: `add_line` took the client's price under
-/// `SALES_PROCESS` alone while `override_line_price` demands `SALES_OVERRIDE_PRICE`.
-/// Nothing downstream re-checks the catalog, so a cashier could sell any item for one
-/// minor unit. A line at the catalog price stays untouched; a line below it needs the
-/// same privilege the edit path asks for.
+/// POS-CART-ADD-BYPASSES-PRICE-OVERRIDE-01 + G1#9C-A: `add_line` demands
+/// `SALES_OVERRIDE_PRICE` for any price that differs from the catalog
+/// (0630cd906) — but bundle expansion prices each component below its
+/// catalog price, so without the privilege an ordinary cashier could not
+/// sell a bundle at all. Phase 0 ruling 9C (2026-12-25), step A: the Staff
+/// preset holds `SALES_OVERRIDE_PRICE` by default until the dedicated
+/// bundle command (9C-B, post-freeze) prices bundles server-side, at which
+/// point the grant is revoked and this test flips back to a Staff denial.
+/// The guard itself stays pinned below via a role that lacks the privilege.
 #[tokio::test]
-async fn staff_cannot_add_a_line_below_the_catalog_price() {
+async fn staff_can_add_a_bundle_component_below_the_catalog_price() {
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
-    conn.execute(
+    conn.execute_batch(
         "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
-         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
-        [],
+         VALUES ('user-staff-belt', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-lite-belt', 'Lite', 'Sales only, no price override', '[\"sales:process\",\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-lite-belt', 'lite', 'hash', 'Lite', 'role-lite-belt', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
     )
     .unwrap();
     let bridge = scoped_bridge(conn, "tok-belt", "user-staff-belt", "role-staff", "s-belt");
+    bridge.sessions().write().unwrap().insert(
+        "tok-lite-belt".into(),
+        SessionContext::new(
+            "user-lite-belt".into(),
+            "role-lite-belt".into(),
+            "terminal-1".into(),
+            "s-belt".into(),
+            "instance-1".into(),
+            DEFAULT_TEST_TYPE_KEY.into(),
+            None,
+            0,
+        ),
+    );
     {
         let store_conn = bridge.db_manager().open_store("s-belt").unwrap();
         let db = store_conn.lock().unwrap();
@@ -3498,12 +3602,43 @@ async fn staff_cannot_add_a_line_below_the_catalog_price() {
     .await
     .expect("a catalog-price add needs no override privilege");
 
-    // One minor unit is a price override in disguise.
-    let err = add_line_scoped(
+    // A bundle component: the bundle price is spread across its items, so
+    // this line lands below the 1000 catalog price. Under 9C-A the Staff
+    // preset holds SALES_OVERRIDE_PRICE, so the cashier can sell it.
+    add_line_scoped(
         &bridge.ctx(),
         "tok-belt",
         AddLineArgs {
             cart_id: started.cart_id,
+            sku: Sku::new("BELT-1"),
+            qty: 1,
+            unit_price_minor: 750,
+            unit_price_currency: None,
+            course: None,
+            modifiers_json: None,
+            note: None,
+        },
+    )
+    .await
+    .expect("Staff must sell a below-catalog bundle component under G1#9C-A");
+
+    // The 0630cd906 guard itself is unchanged: a role WITHOUT
+    // SALES_OVERRIDE_PRICE is still refused a below-catalog add, so the
+    // grant above — not a weakened guard — is what lets Staff through.
+    let lite_started = start_sale_scoped(
+        &bridge.ctx(),
+        "tok-lite-belt",
+        StartSaleArgs {
+            currency: "USD".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let err = add_line_scoped(
+        &bridge.ctx(),
+        "tok-lite-belt",
+        AddLineArgs {
+            cart_id: lite_started.cart_id,
             sku: Sku::new("BELT-1"),
             qty: 1,
             unit_price_minor: 1,
@@ -3600,9 +3735,7 @@ async fn preview_charges_the_plugin_discount_the_checkout_will_apply() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview",
         "user-plugin-preview",
@@ -3671,9 +3804,7 @@ async fn preview_does_not_consume_the_plugin_discount() {
         "oz.apply_discount(\"cart\", 20)\n",
         &["cart:read", "cart:write"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview-twice",
         "user-plugin-preview-twice",
@@ -3767,9 +3898,7 @@ async fn preview_refuses_an_order_the_plugin_validation_rejects() {
         "function validate_order(lines, total_minor, currency)\n    return {\"no alcohol before 10:00\"}\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-preview-validate",
         "user-plugin-preview-validate",
@@ -3833,9 +3962,7 @@ async fn lines_preview_charges_the_plugin_discount_and_honours_validation() {
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 10, label = \"House rule\" }\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-lines-preview",
         "user-plugin-lines-preview",
@@ -3903,9 +4030,7 @@ async fn shortfall_retry_door_charges_the_plugin_discount_and_honours_validation
         "function validate_order(lines, total_minor, currency)\n    if total_minor > 900 then\n        return {\"basket over the house limit\"}\n    end\n    return {}\nend\n\nfunction apply_discount(lines, total_minor, currency)\n    return { percent = 20, label = \"House rule\" }\nend\n",
         &["cart:read"],
     );
-    let plugins = tokio::sync::Mutex::new(Some(
-        kasirmu_plugin::PluginManager::new(dir.path()).unwrap(),
-    ));
+    let plugins = tokio::sync::Mutex::new(Some(dev_plugin_manager(dir.path())));
     let bridge = plugin_gate_bridge(
         "role-plugin-shortfall",
         "user-plugin-shortfall",

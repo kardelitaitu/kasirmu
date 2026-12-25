@@ -1,4 +1,6 @@
-# Dependabot keeps the CICD-05 SHA pins current.
+# Dependabot keeps the CICD-05 SHA pins current, and (since 2026-12-25)
+# proposes dependency updates for cargo/npm/gomod/docker so the advisory
+# dependency-audit job has a remediation path, not just findings.
 #
 # Every `uses:` in .github/workflows/*.yml is pinned to a full commit SHA
 # (audit CICD-05), annotated with the original version tag comment:
@@ -19,3 +21,36 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      cargo:
+        patterns:
+          - "*"
+  - package-ecosystem: "npm"
+    directory: "/website"
+    schedule:
+      interval: "weekly"
+    groups:
+      website-npm:
+        patterns:
+          - "*"
+  - package-ecosystem: "npm"
+    directory: "/ui"
+    schedule:
+      interval: "weekly"
+    groups:
+      ui-npm:
+        patterns:
+          - "*"
+  - package-ecosystem: "gomod"
+    directory: "/apps/license-server"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "docker"
+    directory: "/ops/docker"
+    schedule:
+      interval: "weekly"

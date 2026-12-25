@@ -1,6 +1,6 @@
 ---
 title: Your First Sale
-description: Ring up a sale end to end — even with no internet.
+description: "Ring up your first kasir.mu sale end to end: set up a workspace, add categories and products, take payment, and print the receipt."
 category: gettingStarted
 order: 6
 updated: "2026-12-08"
@@ -113,4 +113,6 @@ See [Payments & QRIS](../payments/) for the payment methods in depth, or
 
 Keep reading · **Previous:** [License Activation](../activation/) · **Next:** [Workspaces](../workspaces/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

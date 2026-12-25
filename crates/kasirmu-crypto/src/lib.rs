@@ -8,10 +8,18 @@ next: none — crate is stable and well-tested | perf: N/A
 //! the machine's hardware fingerprint (machine-bound) or a static
 //! derivation (portable across machines).
 //!
-//! Ciphertext format: `base64(nonce || ciphertext || tag)` where
-//! `nonce` is 12 bytes (random), `ciphertext` is the encrypted
-//! plaintext, and `tag` is the 16-byte GCM authentication tag
-//! (appended automatically by `aes-gcm`).
+//! Ciphertext format (envelope v2, G5.1):
+//! `kasirmu.v2.<key-id>.<base64url(nonce || ciphertext || tag)>` where
+//! `nonce` is 12 bytes (random), `tag` is the 16-byte GCM tag, and
+//! `key-id` is 16 lowercase hex chars identifying the derived key that
+//! wrote the row (see [`survey_envelope`]). The `kasirmu.v2.<key-id>`
+//! header is bound into the AEAD as additional data, so relabelling a
+//! row fails authentication. Readers also accept the pre-v2 (v1) bare
+//! `base64(nonce || ciphertext || tag)` form forever; a `kasirmu.v<N>.`
+//! value with `N != 2` is refused, never passed through as legacy
+//! plaintext. The `kasirmu.v<digits>.` namespace is therefore reserved:
+//! a legacy plaintext credential in that shape is refused rather than
+//! returned.
 //!
 //! Reads are branch-tolerant: a row is accepted under whichever candidate
 //! derivation authenticates it - the family's legacy derivation, the
@@ -46,7 +54,10 @@ next: none — crate is stable and well-tested | perf: N/A
 #![deny(unsafe_code)]
 #![allow(rustdoc::private_intra_doc_links)]
 
-use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead, aead::generic_array::GenericArray};
+use aes_gcm::{
+    Aes256Gcm, KeyInit,
+    aead::{Aead, Payload, generic_array::GenericArray},
+};
 use hmac::{Hmac, Mac};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
@@ -246,7 +257,7 @@ fn portable_key_with(
 /// master-key HMAC derivation when a master key decodes to 32 bytes.
 ///
 /// This is [`portable_key`] widened for READING only. Writes still call
-/// [`portable_key`], so bytes written today are byte-identical; a reader that
+/// [`portable_key`] (envelope v2 since G5.1, same derivation selection); a reader that
 /// finds a newly installed key can still open rows the legacy and master
 /// branches wrote before it existed.
 ///
@@ -417,7 +428,7 @@ pub fn install_key_derivation_active() -> bool {
 /// readable: rows still under the old key decrypt through this slot, rows already
 /// re-encrypted decrypt through the new one. That is the whole reason the rotation
 /// order is "park the OLD key, promote the NEW one" rather than the reverse — see
-/// `docs/plans/_active/plan-c1-install-key-s2b-s2c.md` §6 S2c.
+/// `docs/plans/_done/done-plan-c1-install-key-s2b-s2c.md` §6 S2c.
 ///
 /// **It is a READ-ONLY slot and is deliberately NOT consulted by [`portable_key`].**
 /// A write must always use the current key; if the old key could win a write, a
@@ -454,11 +465,20 @@ pub fn previous_install_key_derivation_active() -> bool {
 
 /// Internal: decrypt with the first candidate key that authenticates.
 ///
-/// AES-GCM tag verification is the only oracle: a key that did not write the
-/// row fails it, and the wrong-key acceptance probability is negligible - so
-/// no marker column, version byte or salt row is needed. The error returned
-/// is the last candidate's, which names no key and no domain.
+/// AES-GCM tag verification is the oracle for WHICH candidate wrote the
+/// row; the v2 key-id only names it for survey (and must match the
+/// opening key, so a relabelled row is refused). An unknown envelope
+/// version or a malformed v2 value is refused before any candidate is
+/// tried, so that error is never masked as a generic tag failure. The
+/// error returned otherwise is the last candidate's.
 fn decrypt_with_candidates(encrypted_b64: &str, keys: &[[u8; 32]]) -> Result<String, CryptoError> {
+    match parse_envelope(encrypted_b64) {
+        EnvelopeParse::UnknownVersion(version) => {
+            return Err(unsupported_version_error(version));
+        }
+        EnvelopeParse::Malformed => return Err(malformed_envelope_error()),
+        _ => {}
+    }
     let mut last_err = CryptoError::Internal("no candidate decryption key".into());
     for key in keys {
         match decrypt(encrypted_b64, key) {
@@ -883,12 +903,87 @@ pub fn is_legacy_local_api_secret(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// The key-id the CURRENT writer for `family` stamps on new v2 rows.
+///
+/// Lets a sweep survey which rows already sit under the current key
+/// without decrypting anything: compare each row's [`survey_envelope`]
+/// key-id against this. It identifies a derivation, never key material.
+#[must_use]
+pub fn current_key_id(family: AtRestFamily) -> String {
+    let (domain, legacy) = family.derivation();
+    key_id_for(&portable_key(domain, legacy))
+}
+
+/// Whether `value` is already a v2 envelope under `family`'s current key.
+///
+/// The resumable-sweep skip test: key-id matches the current writer AND
+/// the row actually opens under the current key alone (the prefix is
+/// survey metadata, so the tag — not the label — decides). A v1 row
+/// under the current key answers `false`: cryptographically current,
+/// but not yet converted to the surveyable envelope.
+#[must_use]
+pub fn is_current_envelope(family: AtRestFamily, value: &str) -> bool {
+    match survey_envelope(value) {
+        EnvelopeSurvey::V2 { key_id } => {
+            key_id == current_key_id(family) && opens_under_current_key_only(family, value)
+        }
+        _ => false,
+    }
+}
+
+/// Outcome of [`rewrap_resumable`]: the three states a sweep tally needs
+/// kept apart. `AlreadyCurrent` is what makes an interrupted sweep
+/// resumable — converted rows are recognised and skipped, not rewritten
+/// (and not miscounted as unreadable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RewrapOutcome {
+    /// Already a v2 envelope under the current key; leave the row as is.
+    AlreadyCurrent,
+    /// Readable (any candidate key, or legacy plaintext) and re-encrypted
+    /// as a v2 envelope under the current key; write this value.
+    Rewritten(String),
+    /// Could not be read at all (foreign/corrupt ciphertext, or an
+    /// envelope version this build refuses); leave the row untouched
+    /// rather than destroying whatever a key restore could still open.
+    Unreadable,
+}
+
+/// [`rewrap`] with the already-current state reported instead of folded
+/// into a rewrite, so a sweep can resume after interruption and survey
+/// its progress row by row.
+///
+/// # Errors
+///
+/// Only from the encrypt step — an RNG or AEAD failure.
+pub fn rewrap_resumable(family: AtRestFamily, value: &str) -> Result<RewrapOutcome, CryptoError> {
+    if is_current_envelope(family, value) {
+        return Ok(RewrapOutcome::AlreadyCurrent);
+    }
+    let (domain, legacy) = family.derivation();
+    if let Ok(plaintext) = decrypt_with_candidates(value, &candidate_keys(domain, legacy)) {
+        return Ok(RewrapOutcome::Rewritten(encrypt(
+            &plaintext,
+            &portable_key(domain, legacy),
+        )?));
+    }
+    if family.accepts_legacy_plaintext(value) {
+        return Ok(RewrapOutcome::Rewritten(encrypt(
+            value,
+            &portable_key(domain, legacy),
+        )?));
+    }
+    Ok(RewrapOutcome::Unreadable)
+}
+
 /// Re-encrypt one stored at-rest value under the CURRENT install key.
 ///
 /// Returns `Ok(Some(new_value))` when the value was readable — ciphertext under any
 /// candidate key (current, previous, legacy, master) or a legacy plaintext — and has
-/// been re-encrypted; `Ok(None)` when it could not be read at all, so a sweep leaves
-/// it untouched rather than destroying it.
+/// been re-encrypted as a v2 envelope; `Ok(None)` when it could not be read at all, so a sweep leaves
+/// it untouched rather than destroying it. A row already current is
+/// returned byte-for-byte unchanged, so re-running a sweep is idempotent;
+/// use [`rewrap_resumable`] to tell that state apart from a rewrite.
 ///
 /// This is the read half of a rotation. The write half is the `encrypt_*` arm
 /// [`portable_key`] selects, which is always the current key.
@@ -898,14 +993,11 @@ pub fn is_legacy_local_api_secret(value: &str) -> bool {
 /// Only from the encrypt step — an RNG or AEAD failure. An unreadable value is
 /// `Ok(None)`, deliberately not an error: pre-existing damage must not stop a sweep.
 pub fn rewrap(family: AtRestFamily, value: &str) -> Result<Option<String>, CryptoError> {
-    let (domain, legacy) = family.derivation();
-    if let Ok(plaintext) = decrypt_with_candidates(value, &candidate_keys(domain, legacy)) {
-        return Ok(Some(encrypt(&plaintext, &portable_key(domain, legacy))?));
-    }
-    if family.accepts_legacy_plaintext(value) {
-        return Ok(Some(encrypt(value, &portable_key(domain, legacy))?));
-    }
-    Ok(None)
+    Ok(match rewrap_resumable(family, value)? {
+        RewrapOutcome::AlreadyCurrent => Some(value.to_string()),
+        RewrapOutcome::Rewritten(new_value) => Some(new_value),
+        RewrapOutcome::Unreadable => None,
+    })
 }
 
 /// Whether `value` decrypts under the CURRENT install key **alone**.
@@ -913,7 +1005,9 @@ pub fn rewrap(family: AtRestFamily, value: &str) -> Result<Option<String>, Crypt
 /// The rotation's verification question, and the one that decides whether the
 /// outgoing key may be retired. A legacy plaintext, or a row still under the
 /// previous / master / legacy derivation, answers `false` — which is exactly what
-/// must block the retirement.
+/// must block the retirement. Envelope version is not asked here: a v1 row
+/// under the current key answers `true` (retirement is safe) even though
+/// [`is_current_envelope`] answers `false` (conversion is incomplete).
 #[must_use]
 pub fn opens_under_current_key_only(family: AtRestFamily, value: &str) -> bool {
     let (domain, legacy) = family.derivation();
@@ -922,32 +1016,84 @@ pub fn opens_under_current_key_only(family: AtRestFamily, value: &str) -> bool {
 
 // ── Internal encrypt / decrypt ───────────────────────────────────────
 
-/// Whether `value` has the shape of this crate's ciphertext
-/// (`base64(nonce || ciphertext || tag)`, i.e. decodable base64 of at
-/// least 12 nonce + 16 tag bytes).
+// ── Envelope v2 (G5.1) ───────────────────────────────────────────────
+
+/// What a stored value's envelope says about itself, without decrypting.
 ///
-/// Used by the legacy-passthrough decrypt paths to distinguish "this
-/// value was never encrypted" (legacy plaintext, pass through) from
-/// "this value is our format but failed authentication" (tampering,
-/// error out).
+/// The survey instrument a resumable rewrap sweep needs: converted rows
+/// (`V2` with the current key-id, see [`current_key_id`]) are
+/// distinguishable from unconverted ones (`V1`, or `V2` under another
+/// key-id) by inspection alone. The key-id is a truncated hash of the
+/// derived key — it identifies the derivation, never the key material,
+/// and the AEAD header binding means a relabelled row does not open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnvelopeSurvey {
+    /// Not ciphertext-shaped: a legacy plaintext (or junk a family gate
+    /// will judge), in no envelope this crate wrote.
+    LegacyPlaintext,
+    /// Pre-v2 bare `base64url(nonce || ciphertext || tag)`: readable,
+    /// but names no key or version.
+    V1,
+    /// Envelope v2 carrying the key-id of the derivation that wrote it.
+    V2 {
+        /// 16 lowercase hex chars; compare with [`current_key_id`].
+        key_id: String,
+    },
+    /// A `kasirmu.v<N>.` envelope from a newer format generation.
+    /// Readers refuse it; a sweep must leave it untouched.
+    UnknownVersion {
+        /// The version the value claims.
+        version: u32,
+    },
+    /// Claims the v2 namespace but is not a well-formed v2 envelope
+    /// (bad key-id, truncated or non-base64url payload). Refused.
+    Malformed,
+}
+
+/// Classify a stored value's envelope without decrypting it.
+#[must_use]
+pub fn survey_envelope(value: &str) -> EnvelopeSurvey {
+    match parse_envelope(value) {
+        EnvelopeParse::V2 { key_id, .. } => EnvelopeSurvey::V2 {
+            key_id: key_id.to_string(),
+        },
+        EnvelopeParse::UnknownVersion(version) => EnvelopeSurvey::UnknownVersion { version },
+        EnvelopeParse::Malformed => EnvelopeSurvey::Malformed,
+        EnvelopeParse::NotEnvelope if looks_like_v1_ciphertext(value) => EnvelopeSurvey::V1,
+        EnvelopeParse::NotEnvelope => EnvelopeSurvey::LegacyPlaintext,
+    }
+}
+
+/// Whether `value` has the shape of this crate's ciphertext, in either
+/// envelope generation — the public discriminator every reader gate
+/// should call instead of restating the shape locally.
+///
+/// `true` for a v1-shaped bare value, a well-formed v2 envelope, and
+/// also for unknown-version / malformed `kasirmu.v<N>.` values: those
+/// must fail closed, never pass through as legacy plaintext. `false`
+/// only for values in no envelope this crate writes, which is exactly
+/// the legacy-plaintext arm.
 ///
 /// # Round 34: the dialect the ENCODER emits, not the union the DECODER tolerates
 ///
-/// [`base64_decode`] tried four engines, including the STANDARD `+/=`
-/// alphabet, so this gate answered "our format" for a value [`base64_encode`]
-/// could never have written. The injury sat on the legacy-passthrough arm: a
-/// pre-sealing SMTP password in the standard alphabet — an API token, a
-/// generated secret — read as ciphertext, failed every candidate key, and came
-/// back as `Err` instead of the password the operator typed, while `rewrap`
-/// returned `Ok(None)` and the rotation reported the row `Unreadable`, leaving
-/// the plaintext credential cleartext for the life of the install.
-///
-/// The gate now decodes with the ONE engine [`base64_encode`] uses, so a value
-/// carrying `+`, `/` or `=` is correctly "not our format". This is a narrowing,
-/// and it costs no tamper detection: everything this crate writes is URL-safe
-/// no-pad, so a corrupted ciphertext of ours still answers `true` and still
-/// fails closed (pinned by `tampered_ciphertext_of_ours_still_fails_closed`).
+/// The v1 arm decodes with the ONE engine [`base64_encode`] uses
+/// (`URL_SAFE_NO_PAD`), so a legacy credential carrying `+`, `/` or `=`
+/// is correctly "not our format" and passes through, while corrupted
+/// ciphertext of ours still answers `true` and still fails closed.
+#[must_use]
+pub fn has_ciphertext_shape(value: &str) -> bool {
+    !matches!(survey_envelope(value), EnvelopeSurvey::LegacyPlaintext)
+}
+
+/// Internal alias kept for the family gates below.
 fn looks_like_ciphertext(value: &str) -> bool {
+    has_ciphertext_shape(value)
+}
+
+/// The v1 shape test: decodable base64url-no-pad of at least
+/// 12 nonce + 16 tag bytes.
+fn looks_like_v1_ciphertext(value: &str) -> bool {
     use base64::Engine;
     match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value) {
         Ok(bytes) => bytes.len() >= 12 + 16,
@@ -955,7 +1101,122 @@ fn looks_like_ciphertext(value: &str) -> bool {
     }
 }
 
-/// Internal: encrypt plaintext with a pre-derived key.
+/// Parsed envelope header. `NotEnvelope` covers both v1 values and
+/// legacy plaintext; the shape test separates those.
+enum EnvelopeParse<'a> {
+    NotEnvelope,
+    V2 {
+        key_id: &'a str,
+        header: &'a str,
+        payload: &'a str,
+    },
+    UnknownVersion(u32),
+    Malformed,
+}
+
+/// Parse the `kasirmu.v<digits>.` namespace. Anything outside it is
+/// `NotEnvelope`; anything inside it is judged strictly, because the
+/// namespace is reserved (see the module doc).
+fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
+    let Some(rest) = value.strip_prefix("kasirmu.v") else {
+        // A single-character corruption of the brand must not demote an
+        // envelope to legacy plaintext: a value still shaped exactly
+        // like `<brand>.v<digits>.<key-id>.<payload>` is a malformed
+        // envelope, refused. A legacy credential colliding with that
+        // whole shape is not a plausible typed password.
+        return if looks_like_corrupted_envelope(value) {
+            EnvelopeParse::Malformed
+        } else {
+            EnvelopeParse::NotEnvelope
+        };
+    };
+    let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_len == 0 {
+        // e.g. a legacy password starting "kasirmu.vault…": not ours.
+        return EnvelopeParse::NotEnvelope;
+    }
+    let (digits, after) = rest.split_at(digit_len);
+    let Some(body) = after.strip_prefix('.') else {
+        return EnvelopeParse::Malformed;
+    };
+    let version = digits.bytes().fold(0u32, |acc, b| {
+        acc.saturating_mul(10).saturating_add(u32::from(b - b'0'))
+    });
+    if version != 2 {
+        return EnvelopeParse::UnknownVersion(version);
+    }
+    let Some((key_id, payload)) = body.split_once('.') else {
+        return EnvelopeParse::Malformed;
+    };
+    let kid_ok = key_id.len() == 16
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !kid_ok || !looks_like_v1_ciphertext(payload) {
+        return EnvelopeParse::Malformed;
+    }
+    EnvelopeParse::V2 {
+        key_id,
+        // "kasirmu.v2." + key_id, bound as AEAD additional data.
+        header: &value[..value.len() - payload.len() - 1],
+        payload,
+    }
+}
+
+/// Loose envelope shape with a possibly-corrupted brand segment; see
+/// [`parse_envelope`].
+fn looks_like_corrupted_envelope(value: &str) -> bool {
+    let mut parts = value.split('.');
+    let (Some(brand), Some(version), Some(key_id), Some(payload), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    brand.len() >= 3
+        && brand.bytes().all(|b| b.is_ascii_alphabetic())
+        && version.len() >= 2
+        && version.starts_with('v')
+        && version[1..].bytes().all(|b| b.is_ascii_digit())
+        && key_id.len() == 16
+        && key_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && looks_like_v1_ciphertext(payload)
+}
+
+fn unsupported_version_error(version: u32) -> CryptoError {
+    CryptoError::Internal(format!(
+        "unsupported credential envelope version v{version}: this build reads v1 and v2;          refusing to treat the value as plaintext"
+    ))
+}
+
+fn malformed_envelope_error() -> CryptoError {
+    CryptoError::Internal(
+        "malformed credential envelope v2: refusing to treat the value as plaintext".into(),
+    )
+}
+
+/// The key-id stamped on rows `key` writes: the first 8 bytes of
+/// SHA-256 over a domain separator and the derived key, hex-encoded.
+///
+/// Safe to publish in the stored value: the derived key is 32 bytes of
+/// (in the install/master branches) high-entropy material, and a
+/// truncated hash of it gives an attacker no more of an oracle than
+/// the GCM tag already does. In the legacy branch the key is a public
+/// constant, so its key-id is public too — and that is the point: a
+/// sweep can see the row is still on the public derivation.
+fn key_id_for(key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"kasirmu.envelope-kid.v2:");
+    hasher.update(key);
+    hex::encode(&hasher.finalize()[..8])
+}
+
+/// Internal: encrypt plaintext with a pre-derived key, as envelope v2.
 fn encrypt(plaintext: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
     let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
 
@@ -963,23 +1224,53 @@ fn encrypt(plaintext: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
     let nonce = GenericArray::from_slice(&nonce_bytes);
 
+    let header = format!("kasirmu.v2.{}", key_id_for(key));
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: header.as_bytes(),
+            },
+        )
         .map_err(|e| CryptoError::Internal(format!("encryption failed: {e}")))?;
 
-    // Format: nonce (12) + ciphertext+tag (variable)
+    // Payload format (as v1): nonce (12) + ciphertext+tag (variable)
     let mut combined = Vec::with_capacity(12 + ciphertext.len());
     combined.extend_from_slice(&nonce_bytes);
     combined.extend_from_slice(&ciphertext);
 
-    Ok(base64_encode(&combined))
+    Ok(format!("{header}.{}", base64_encode(&combined)))
 }
 
-/// Internal: decrypt a base64-encoded ciphertext with a pre-derived key.
-fn decrypt(encrypted_b64: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
-    let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
+/// Internal: decrypt a stored value with a pre-derived key.
+///
+/// Accepts envelope v2 (key-id must name THIS key, header bound as AAD)
+/// and the pre-v2 bare form. Unknown versions and malformed v2 values
+/// are refused with an error that says so.
+fn decrypt(encrypted: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
+    let (payload, aad): (&str, &[u8]) = match parse_envelope(encrypted) {
+        EnvelopeParse::UnknownVersion(version) => {
+            return Err(unsupported_version_error(version));
+        }
+        EnvelopeParse::Malformed => return Err(malformed_envelope_error()),
+        EnvelopeParse::V2 {
+            key_id,
+            header,
+            payload,
+        } => {
+            if key_id != key_id_for(key) {
+                return Err(CryptoError::Internal(
+                    "credential envelope key id does not name this key".into(),
+                ));
+            }
+            (payload, header.as_bytes())
+        }
+        EnvelopeParse::NotEnvelope => (encrypted, b""),
+    };
 
-    let combined = base64_decode(encrypted_b64)?;
+    let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
+    let combined = base64_decode(payload)?;
 
     if combined.len() < 12 + 16 {
         return Err(CryptoError::Internal(
@@ -991,7 +1282,13 @@ fn decrypt(encrypted_b64: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
     let ciphertext = &combined[12..];
 
     let plaintext = cipher
-        .decrypt(nonce, ciphertext)
+        .decrypt(
+            nonce,
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .map_err(|e| CryptoError::Internal(format!("decryption failed: {e}")))?;
 
     String::from_utf8(plaintext)

@@ -181,7 +181,8 @@ describe('AuthForm — OTP login flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      assertText(container, "Couldn't send the code. Please try again later.");
+      assertText(container, 'Our sign-in service is temporarily unavailable.');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -481,7 +482,7 @@ describe('AuthForm — Google sign-in entry', () => {
     const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
     expect(link).not.toBeNull();
     expect(link?.getAttribute('href')).toBe(
-      'https://license.test/api/v1/web/oauth/google/start?next=/en/account',
+      'https://license.test/api/v1/web/oauth/google/start?next=%2Fen%2Faccount',
     );
     expect(link?.textContent).toContain('Continue with Google');
     // An anchor, never a cross-origin form: the Worker CSP sets form-action 'self'.
@@ -757,6 +758,40 @@ describe('AuthForm — open redirect guard', () => {
 
 // ── Not-configured state ──────────────────────────────────────────────
 
+describe('AuthForm — service-fault resilience', () => {
+  it('network failure on password login never blames the credentials', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'whatever1');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('temporarily unavailable');
+      expect(container.textContent).not.toContain('Invalid email or password');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
+      const btn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('reset request 5xx shows unavailable, never a raw status code', async () => {
+    mockFetch(() => badRequest(500));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      clickButton(container, 'Forgot password?');
+      setEmail(container, 'reset@example.com');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('temporarily unavailable');
+      expect(container.textContent).not.toContain('Code 500');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});
+
 describe('AuthForm — not-configured state', () => {
   it('shows not-configured notice when API URL is absent after mount', async () => {
     const env = import.meta.env as Record<string, unknown>;
@@ -764,10 +799,11 @@ describe('AuthForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderAuthForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
       // The Google entry is hidden with it: it navigates to the licence host, so
       // offering it without an API URL would only produce a 404 for the user.
       expect(container.querySelector('a[href*="/api/v1/web/oauth/google/start"]')).toBeNull();
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -784,7 +820,7 @@ describe('AuthForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderAuthForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
 
       act(() => {
         window.__OZ_CONFIG__ = { licenseApiUrl: 'https://late.example' };
@@ -794,7 +830,7 @@ describe('AuthForm — not-configured state', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      assertNoText(container, 'The auth API is not configured on this deployment.');
+      assertNoText(container, 'This service is temporarily unavailable. Please try again later.');
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
       expect(container.querySelector('a[href*="/api/v1/web/oauth/google/start"]')).not.toBeNull();
     } finally {
@@ -839,5 +875,68 @@ describe('AuthForm — input field styling regression', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+});
+
+describe('AuthForm — funnel leftovers (server errors, Google next, loading)', () => {
+  it('Google entry preserves validated ?next= and tier', async () => {
+    const original = window.location.href;
+    Object.defineProperty(window, 'location', {
+      value: { href: original, search: '?next=/id/pricing&tier=pro&bundle=restaurant_starter', pathname: '/id/login', origin: 'https://kasir.mu' },
+      writable: true,
+    });
+    try {
+      const { container, root } = await renderAuthForm('id');
+      const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
+      const href = link?.getAttribute('href') ?? '';
+      const next = new URL(href).searchParams.get('next');
+      expect(next).toBe('/id/pricing?tier=pro&bundle=restaurant_starter');
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/login' }, writable: true });
+    }
+  });
+
+  it('unknown server error text is not appended verbatim; detail goes to console', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockFetch(() => ({ ok: false, status: 500, json: async () => ({ error: 'database exploded xyz' }) }));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('sedang tidak tersedia');
+    expect(container.textContent).not.toContain('database exploded xyz');
+    expect(warn.mock.calls.flat().join(' ')).toContain('database exploded xyz');
+    warn.mockRestore();
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('known server error maps to localized copy', async () => {
+    mockFetch(() => ({ ok: false, status: 400, json: async () => ({ error: 'email must be a valid address' }) }));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('Masukkan alamat email yang valid.');
+    expect(container.textContent).not.toContain('email must be a valid address');
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('loading submit keeps a localized accessible name and aria-busy', async () => {
+    let resolveFetch: (v: unknown) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise((r) => { resolveFetch = r; })));
+    const { container, root } = await renderAuthForm('id');
+    setEmail(container, 'alice@example.com');
+    clickSubmit(container);
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const btn = container.querySelector('button[type="submit"]');
+    expect(btn?.textContent).toContain('Mohon tunggu…');
+    expect(btn?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { resolveFetch(okJson({ ok: true })); await new Promise((r) => setTimeout(r, 10)); });
+    act(() => root.unmount());
+    container.remove();
   });
 });

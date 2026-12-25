@@ -379,7 +379,7 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// apps/desktop-tauri/src/sync_bootstrap.rs:83 and
 /// platform/sync/src/daemon_tick.rs:83 - none calls
 /// `Store::enqueue_settings_update_superseding`
-/// (crates/kasirmu-core/src/db/offline.rs:194). Note that last one writes this row
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). Note that last one writes this row
 /// from a network RESPONSE, outside the ingest lane entirely (the ADR 11
 /// migration redirect), so this list does not reach that path either.
 ///

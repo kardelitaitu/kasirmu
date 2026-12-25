@@ -1,6 +1,6 @@
 ---
 title: Sinkron Cloud
-description: Sinkron lintas lokasi dan register melalui cloud.
+description: "Cara sinkron cloud kasir.mu bekerja lintas lokasi dan register: status sinkron, data yang tersinkron, dan hak paket di baliknya."
 category: guides
 order: 8
 updated: "2026-12-08"
@@ -51,6 +51,11 @@ Transaksi, pergerakan stok, shift, staf, produk, dan perubahan topologi semua
 tersinkron. Tenant diisolasi per akun, sehingga data tidak pernah tercampur
 antar usaha.
 
+Sinkronisasi adalah separuh cerita saat terhubung; apa yang tetap bisa
+berjualan saat koneksi putus dibahas di [Mode Offline-First](../offline-mode/).
+
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — hak akses yang tak pernah disebut halaman ini
 
 Model push/pull, tiga bidang status (kedalaman antrean, sinkron terakhir yang berhasil, item
@@ -75,3 +80,4 @@ lama akan mengharapkan sinkron lalu menyimpulkan produknya rusak. Halaman ini ki
 aksesnya dan menyebut dua permukaan yang menegakkannya.
 
 > last audited 08-12-26 by docs-auditor
+-->

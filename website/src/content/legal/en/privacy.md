@@ -101,6 +101,7 @@ No method of transmission or storage is completely secure. You also have a role:
 
 - The website does **not** use advertising or analytics cookies, and does not use third-party tracking scripts.
 - To keep you signed in, the website uses your browser's **session storage** (a temporary browser feature that clears when you close the tab or browser). We do not use persistent cookies for this purpose.
+- The pricing page keeps a small **local-only** log in your browser (which plan you viewed or clicked, your region and language, and any price-variant assignment). It contains no name, email, or account identifier, is never sent to us or anyone else, and is cleared when you clear site data.
 - The website stores your theme preference (light/dark) in your browser's local storage.
 
 Because the Service is primarily a business tool, we do not engage in behavioral advertising and we do not create advertising profiles.

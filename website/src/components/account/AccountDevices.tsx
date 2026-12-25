@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
 import { fmtDate } from './accountShared';
 
@@ -41,6 +41,21 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const revokeButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusedFor = useRef<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  // Inline-confirm focus (audit 2026-12-25): opening the confirm replaces the
+  // focused Revoke button and focus fell to <body>. Confirm takes focus on
+  // open; Cancel returns it to the trigger. Success recovery is the effect
+  // above (next Revoke button / heading).
+  const confirmButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const returnFocusTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (confirmingId) confirmButtonRefs.current[confirmingId]?.focus();
+    else if (returnFocusTo.current) {
+      const target = revokeButtonRefs.current[returnFocusTo.current];
+      returnFocusTo.current = null;
+      target?.focus();
+    }
+  }, [confirmingId]);
 
   useEffect(() => {
     if (!revokedMachine || focusedFor.current === revokedMachine) return;
@@ -50,6 +65,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
     const pressed = (devices ?? []).find((d) => d.machine_id === revokedMachine);
     if (pressed && !pressed.revoked_at) return;
     focusedFor.current = revokedMachine;
+    setConfirmingId((cur) => (pressed && cur === pressed.id ? null : cur));
     // The next terminal still offering Revoke keeps the keyboard where the work
     // is; the section heading is the stable fallback. Focus deliberately does
     // NOT go to the status line: that is a live region, and moving focus into it
@@ -73,9 +89,9 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
           <h2 ref={headingRef} tabIndex={-1} className="text-lg font-semibold">
             {t(labels, 'account.devices')}
           </h2>
-          <span className="rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-link">
+          <span className="rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-link">
             {devices !== null
-              ? t(labels, 'account.terminalCountLive').replace('{count}', String(devices.length))
+              ? t(labels, devices.filter((d) => !d.revoked_at).length === 1 ? 'account.terminalCountLiveOne' : 'account.terminalCountLive').replace('{count}', String(devices.filter((d) => !d.revoked_at).length))
               : licenseTierKey === 'pro' || licenseTierKey === 'enterprise' || licenseTierKey === 'premium'
                 ? t(labels, 'account.terminalUnlimited')
                 : t(labels, 'account.terminalCount')}
@@ -83,7 +99,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
         </div>
         <a
           href={`/${locale}/pair`}
-          className="inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" />
@@ -93,7 +109,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
         </a>
       </div>
       <p className="mt-1 text-sm text-muted">{t(labels, 'account.devicesHint')}</p>
-      {devices && devices.length > 0 ? (
+      {devices === null ? null : devices.length > 0 ? (
         <div className="mt-4 space-y-2">
           {devices.slice(0, 5).map((d) => (
             <div key={d.machine_id} className="rounded-lg border border-ink/10 bg-surface p-3 flex items-center justify-between">
@@ -116,15 +132,21 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
                 }`}>
                   {d.revoked_at ? t(labels, 'account.statusRevoked') : t(labels, 'account.statusActive')}
                 </span>
-                {!d.revoked_at && d.id && (
+                {!d.revoked_at && d.id && confirmingId === d.id && (
+                  <>
+                    <button type="button" ref={(el) => { if (d.id) confirmButtonRefs.current[d.id] = el; }} onKeyDown={(e) => { if (e.key === 'Escape' && revokingId !== d.id) { e.preventDefault(); returnFocusTo.current = d.id ?? null; setConfirmingId(null); } }} onClick={() => { if (revokingId !== d.id) onRevoke(d); }} aria-disabled={revokingId === d.id} className={`inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger ${revokingId === d.id ? 'opacity-50' : ''}`}>{revokingId === d.id ? '…' : t(labels, 'account.revokeConfirm')}</button>
+                    <button type="button" onKeyDown={(e) => { if (e.key === 'Escape' && revokingId !== d.id) { e.preventDefault(); returnFocusTo.current = d.id ?? null; setConfirmingId(null); } }} onClick={() => { if (revokingId !== d.id) { returnFocusTo.current = d.id ?? null; setConfirmingId(null); } }} aria-disabled={revokingId === d.id} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
+                  </>
+                )}
+                {!d.revoked_at && d.id && confirmingId !== d.id && (
                   <button
                     type="button"
                     ref={(el) => {
                       if (d.id) revokeButtonRefs.current[d.id] = el;
                     }}
-                    onClick={() => onRevoke(d)}
+                    onClick={() => setConfirmingId(d.id ?? null)}
                     disabled={revokingId === d.id}
-                    className="inline-flex items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink transition hover:bg-ink/5 hover:border-danger/40 disabled:opacity-50"
+                    className="inline-flex min-h-11 items-center gap-1 rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink transition hover:bg-ink/5 hover:border-danger/40 disabled:opacity-50"
                   >
                     {revokingId === d.id ? '…' : t(labels, 'account.revokeDevice')}
                   </button>
@@ -144,7 +166,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
             </p>
           )}
           {devices.length > 5 && (
-            <p className="text-xs text-muted text-center pt-1">+{devices.length - 5} more</p>
+            <p className="text-xs text-muted text-center pt-1">{t(labels, 'account.moreDevices').replace('{count}', String(devices.length - 5))}</p>
           )}
         </div>
       ) : (
@@ -165,13 +187,13 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
           <div className="flex items-center gap-2 flex-shrink-0 ml-2">
             <a
               href={`/${locale}/pair`}
-              className="rounded-md bg-accent px-3 py-1 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
+              className="inline-flex min-h-11 items-center rounded-md bg-accent px-3 py-1 text-xs font-semibold text-on-primary transition hover:opacity-90 shadow-sm"
             >
               {t(labels, 'account.registerTerminal')}
             </a>
             <a
               href={`/${locale}/docs/activation`}
-              className="rounded-md border border-ink/15 bg-surface px-2.5 py-1 text-xs font-medium text-ink transition hover:bg-ink/5"
+              className="inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-2.5 py-1 text-xs font-medium text-ink transition hover:bg-ink/5"
             >
               {t(labels, 'account.activationGuide')}
             </a>

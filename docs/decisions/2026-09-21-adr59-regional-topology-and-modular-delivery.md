@@ -1,3 +1,10 @@
+---
+num: 59
+area: topology
+title: "ADR #59: Regional Topology and Modular Delivery — market scope on the Legal Entity, residency on the Organization, and the built-vs-module seam"
+status: Proposed (2026-09-21) — the region field, admin route and audit trail are IMPLEMENTED; topology and modules are not
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr59-regional-topology-and-modular-delivery-audit-stamps.md -->
 
 # ADR #59: Regional Topology and Modular Delivery
@@ -88,7 +95,7 @@ Tenant separation is not merely conventional — it is enforced by Postgres row-
 - Every index on `sync_conflicts` is tenant-scoped, deliberately
   (`20261002_sync_conflicts.sql:24-26`: *"tenant A must never see tenant B's conflicts, so no
   index here is tenant-blind"*).
-- `sync_conflicts` joins `RLS_TABLES` in `scripts/generate-pg-migration.py` (`:32-34`).
+- `sync_conflicts` joins `RLS_TABLES` in `scripts/db/generate-pg-migration.py` (`:32-34`).
 
 **Consequence that matters here:** there is already exactly one place where "which tenant is this"
 is decided — the authenticated token's claims, stamped into the GUC. A region is the same kind of

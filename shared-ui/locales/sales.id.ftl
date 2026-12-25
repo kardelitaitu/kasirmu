@@ -258,6 +258,10 @@ sales-history-detail-total = Total
 sales-history-detail-tendered = Diterima:
 sales-history-detail-change = Kembalian:
 sales-history-reprint-success = Struk berhasil dicetak ulang
+# ADR-74 D2: lihat sales.ftl — cap salinan + baris rincian pembayaran yang
+# tidak dapat dibuktikan dari detail penjualan (split / pay_later / metode null).
+sales-history-reprint-stamp = CETAK ULANG
+sales-history-reprint-tenders-unavailable = Rincian pembayaran tidak tersedia pada salinan ini
 sales-history-nsfp-stamped = NSFP e-Faktur berhasil dicap
 sales-history-pengganti-created = Faktur Pengganti dibuat ({ $number })
 sales-history-statutory-issued = Faktur pajak statutori diterbitkan: { $number }

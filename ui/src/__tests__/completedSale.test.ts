@@ -74,7 +74,6 @@ const makeMarketProfile = (overrides: Partial<ActiveMarketProfile> = {}): Active
   default_locale: 'id-ID',
   timezone: 'Asia/Jakarta',
   tax_regime: 'PB1',
-  statutory_rounding: 'half_up',
   enabled_payment_rails: ['cash', 'qris'],
   ...overrides,
 });
@@ -337,8 +336,14 @@ describe('buildCompletedSaleReceipt', () => {
     expect(receipt.taxRegime).toBeUndefined();
   });
 
-  it('carries statutory rounding from market profile', () => {
-    const profile = makeMarketProfile({ statutory_rounding: 'truncate' });
+  it('does not declare statutory rounding on the receipt (Phase 0 7B)', () => {
+    // A legacy profile payload may still carry the field; the receipt
+    // template must not assert a rounding mode no total was rounded by,
+    // and the total must pass through unchanged.
+    const profile = {
+      ...makeMarketProfile(),
+      statutory_rounding: 'truncate',
+    } as ActiveMarketProfile;
     const receipt = buildCompletedSaleReceipt({
       saleId: 's1',
       saleTotal: makeMoney(5000),
@@ -350,7 +355,8 @@ describe('buildCompletedSaleReceipt', () => {
       marketProfile: profile,
     });
 
-    expect(receipt.statutoryRounding).toBe('truncate');
+    expect(receipt).not.toHaveProperty('statutoryRounding');
+    expect(receipt.total.minorUnits).toBe(5000);
   });
 
   it('formats as formal statutory tax invoice when statutoryNumber is present', () => {

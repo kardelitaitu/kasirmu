@@ -111,9 +111,10 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional tax regime (e.g. PB1, PPN, LOCAL/SG).
     pub tax_regime: Option<String>,
-    #[serde(default)]
-    /// Optional statutory rounding mode.
-    pub statutory_rounding: Option<String>,
+    // No `statutoryRounding` arg (Phase 0 7B): no receipt total is
+    // rounded by a statutory mode, so print args must not assert one.
+    // Legacy payloads carrying the key still deserialize (serde ignores
+    // unknown fields) and print their total unchanged.
     #[serde(default)]
     /// Optional document kind (e.g. "receipt", "kitchen", "kot").
     pub document_kind: Option<String>,
@@ -132,6 +133,15 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional total outstanding debt balance after this sale.
     pub outstanding_balance: Option<MoneyDto>,
+    #[serde(default)]
+    /// Localized reprint stamp (`REPRINT` / `CETAK ULANG`), ADR-74 D2.
+    /// Declared here as well as the bridge: serde ignores unknown keys, so
+    /// omitting it would silently drop the stamp on the tablet.
+    pub reprint_stamp: Option<String>,
+    #[serde(default)]
+    /// Localized line printed instead of tender rows when a reprint cannot
+    /// prove the recorded breakdown (ADR-74 D2); `payments` is empty then.
+    pub tenders_unavailable_note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -526,6 +536,8 @@ pub async fn print_sales_receipt_scoped(
         // KITCHEN-CHIT-PRINTS-ZERO-PRICES-01: same as the desktop bridge - the kind
         // chose the printer above and must also reach the formatter.
         document_kind: args.document_kind,
+        reprint_stamp: args.reprint_stamp,
+        tenders_unavailable_note: args.tenders_unavailable_note,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

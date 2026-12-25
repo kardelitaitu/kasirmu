@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::ExchangeRateRow;
 
 /// A currency DTO returned by the `list_currencies` command.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct CurrencyDto {
     /// ISO-4217 alpha-3 code, e.g. "USD".
     pub code: String,
@@ -27,7 +27,7 @@ pub struct CurrencyDto {
 }
 
 /// A serializable exchange-rate DTO returned by Tauri commands.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct ExchangeRateDto {
     /// Unique identifier.
     pub id: String,
@@ -60,7 +60,7 @@ impl From<ExchangeRateRow> for ExchangeRateDto {
 }
 
 /// Arguments for the `create_exchange_rate` Tauri command.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct CreateExchangeRateArgs {
     /// From Currency.
     pub from_currency: String,

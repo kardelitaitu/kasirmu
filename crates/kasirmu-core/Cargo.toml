@@ -15,6 +15,7 @@ workspace = true
 foundation = { workspace = true }
 platform-core = { workspace = true }
 serde = { workspace = true }
+specta = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
@@ -22,6 +23,8 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 argon2 = { workspace = true }
 kasirmu-crypto = { workspace = true }
+kasirmu-export = { workspace = true }
+kasirmu-license = { workspace = true }
 aes-gcm = { workspace = true }
 zstd = { workspace = true }
 aead = { workspace = true }
@@ -37,7 +40,7 @@ mdns-sd = { workspace = true, optional = true }
 
 [features]
 default = ["sync-http"]
-sync-http = ["reqwest"]
+sync-http = ["reqwest", "kasirmu-license/sync-http", "kasirmu-export/sync-http"]
 cache-redis = ["dep:redis"]
 lan-mdns = ["dep:mdns-sd"]
 

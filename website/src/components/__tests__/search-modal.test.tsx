@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import SearchModal, { SEARCH_LABELS } from '../SearchModal';
-import SearchTrigger from '../SearchTrigger';
+import { toggleSearch } from '../search-mount';
 import { labelMap } from '../../i18n';
 import type { SearchDoc } from '../../lib/search-index';
 
@@ -403,70 +403,25 @@ describe('SearchModal — focus restore', () => {
   });
 });
 
-// ── SearchTrigger (gap analysis: 0 tests) ────────────────────────────
+// ── Lazy mount toggle (the vanilla trigger's React root) ───────────
 
-describe('SearchTrigger — toggle', () => {
-  async function renderTrigger(locale = 'en') {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    await act(async () => {
-      root.render(<SearchTrigger locale={locale} labels={labelMap(locale, SEARCH_LABELS)} docs={DOCS} />);
-    });
+describe('search-mount — toggle', () => {
+  const payload = (locale = 'en') => ({
+    locale,
+    labels: labelMap(locale, SEARCH_LABELS),
+    docs: DOCS,
+  });
+
+  it('opens on open intent and toggles closed', async () => {
+    await act(async () => toggleSearch(payload(), 'open'));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 10));
     });
-    return {
-      container,
-      root,
-      button: () =>
-        container.querySelector(
-          `button[aria-label="${labelMap(locale, SEARCH_LABELS)['search.quickSearch']}"]`,
-        ) as HTMLButtonElement | null,
-      unmount: async () => {
-        await act(async () => { root.unmount(); });
-        container.remove();
-      },
-    };
-  }
-
-  it('opens the modal on button click', async () => {
-    const m = await renderTrigger();
-    try {
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      await act(async () => {
-        m.button()!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
-      });
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    } finally {
-      await m.unmount();
-    }
-  });
-
-  it('toggles the modal with Ctrl+K', async () => {
-    const m = await renderTrigger();
-    try {
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
-      });
-      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-      // Toggle closed.
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', metaKey: true, bubbles: true }));
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10));
-      });
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    } finally {
-      await m.unmount();
-    }
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => toggleSearch(payload(), 'toggle'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

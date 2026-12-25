@@ -1,3 +1,10 @@
+---
+num: 7
+area: architecture
+title: ADR #7: Data Scope Guard & Query Enforcement
+status: Implemented (2026-07-10)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-data-scope-guard-audit-stamps.md -->
 
 # ADR #7: Data Scope Guard & Query Enforcement
@@ -169,7 +176,7 @@ This lint runs in CI but is **not** enforced locally during development (to avoi
 - [x] Tables module (9 commands): `list_tables_scoped`, `get_table_scoped`, `list_sections_scoped`, `create_table_scoped`, `update_table_scoped`, `delete_table_scoped`, `update_table_status_scoped`, `assign_table_order_scoped`, `release_table_scoped` — all with token rejection tests + API wrappers
 - [x] Terminals module (16 commands): all read + write terminal commands, device bindings, profiles, overrides — all with token rejection tests + API wrappers
 - [x] Workspaces module (10 commands): `list_workspaces_scoped`, `get_workspace_instance_scoped`, `create_workspace_instance_scoped`, `list_workspace_screens_scoped`, `set_user_workspace_instances_scoped`, `get_user_workspace_instances_scoped`, `list_all_workspaces_scoped`, `set_user_workspaces_scoped`, `get_user_workspaces_scoped` — includes 3 legacy-to-scoped wrappers for renamed commands
-- [x] Phase 4 verification script — `scripts/verify-no-raw-params.sh` updated with portable ERE grep, `_scoped$` self-skip, and deprecated-variant matching. Reports 0 violations.
+- [x] Phase 4 verification script — `scripts/verify/verify-no-raw-params.sh` updated with portable ERE grep, `_scoped$` self-skip, and deprecated-variant matching. Reports 0 violations.
 - [x] **ALL 84 DESKTOP COMMANDS MIGRATED. 47 deprecated commands coexist with _scoped variants. Migration complete.**
 
   > **Correction note (2026-10-11, docs-auditor).** The backward-compatibility half of this
@@ -179,7 +186,7 @@ This lint runs in CI but is **not** enforced locally during development (to avoi
   > `apps/desktop-tauri/src/lib.rs` `generate_handler!` and from the command sources, there
   > are **0** `#[deprecated]` markers anywhere under `apps/desktop-tauri/src/`, and the
   > registry carries **394** `_scoped` entries. The guard script still passes
-  > (`bash scripts/verify-no-raw-params.sh` → exit 0) but it now reports **15** "deprecated
+  > (`bash scripts/verify/verify-no-raw-params.sh` → exit 0) but it now reports **15** "deprecated
   > command(s) with _scoped variant", and those are an artifact of its own heuristic — it
   > counts a `_scoped` function's own `store_id: String`/… domain parameters as if they were
   > twins, not 47 real leftovers. The claim was accurate when written (the 2026-07-22 stamp
@@ -187,9 +194,9 @@ This lint runs in CI but is **not** enforced locally during development (to avoi
   > than rewritten because the checklist is a dated record of the migration.
 
 ### Phase 4: Enforcement ✅
-- [x] `scripts/verify-no-raw-params.sh` — portable ERE grep-based guard that scans desktop command files for `store_id: String` / `user_id: String` function parameters without a corresponding `_scoped` variant. Excludes struct fields, comments, and tablet-client (not yet migrated). **0 violations.**
+- [x] `scripts/verify/verify-no-raw-params.sh` — portable ERE grep-based guard that scans desktop command files for `store_id: String` / `user_id: String` function parameters without a corresponding `_scoped` variant. Excludes struct fields, comments, and tablet-client (not yet migrated). **0 violations.**
 - [x] Integrated into `scripts/check.sh` CI pipeline (runs after clippy, before tests).
-- [x] **All 84 desktop commands migrated — 47 deprecated commands coexist with `_scoped` variants, 0 violations.** `scripts/verify-no-raw-params.sh` returns clean.
+- [x] **All 84 desktop commands migrated — 47 deprecated commands coexist with `_scoped` variants, 0 violations.** `scripts/verify/verify-no-raw-params.sh` returns clean.
 - [x] Backward-compatible deprecation period: all 84 migrated old commands preserved with `**Deprecated**` doc comments.
 - [ ] Custom Clippy lint rule: reject `store_id: String` in command params *(future enhancement — grep-based guard is the pragmatic first step)*.
 

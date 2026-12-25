@@ -1,6 +1,6 @@
 ---
 title: Setup Wizard
-description: What the first-launch provisioning screen asks and when each step matters.
+description: What the kasir.mu first-launch setup wizard asks — account, shop, and owner steps — plus locale defaults and what happens after provisioning.
 category: gettingStarted
 order: 4
 updated: "2026-09-30"
@@ -85,4 +85,6 @@ category and a couple of products, then a test sale —
 
 Keep reading · **Previous:** [Installation](../installation/) · **Next:** [License Activation](../activation/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

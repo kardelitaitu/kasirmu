@@ -25,9 +25,11 @@
 > verified until the scaffold exists. Prefer discovery over a hardcoded name:
 > `find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj"`.
 
+> **Out for beta (ADR-79, 2026-12-25).** iOS/iPad is not part of the beta or pilot: no build, no TestFlight track, no support promise. The iOS sections below are revival documentation only and describe no current pipeline. Pilot Android distribution is a signed APK via sideload or a closed track — not Play Store production.
+
 # kasir.mu Mobile Build & Deployment Guide
 
-> Build kasir.mu for Android tablets and iPads using Tauri v2 mobile.
+> Build kasir.mu for Android tablets using Tauri v2 mobile. (iOS/iPad: out for beta, ADR-79 — revival sections only.)
 
 ---
 
@@ -114,7 +116,7 @@ cd ui && npx vite build --config vite.mobile.config.ts
 cd apps/mobile-tauri && cargo tauri ios init
 
 # 4. Open in Xcode and configure signing
-open apps/mobile-tauri/gen/apple/kasirmu-mobile.xcodeproj
+open "$(find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -1)"
 #    Set Team + Bundle Identifier in Signing & Capabilities
 
 # 5. Run in iOS simulator
@@ -146,7 +148,7 @@ cd apps/mobile-tauri && cargo tauri android build --apk
 # Release build (signed, requires keystore)
 cd apps/mobile-tauri && cargo tauri android build --apk --target aarch64
 
-# Android App Bundle (Google Play Store)
+# Android App Bundle (future Play option — pilot is signed-APK sideload/closed track, ADR-79 G7.3)
 cd apps/mobile-tauri && cargo tauri android build --aab
 ```
 
@@ -163,8 +165,8 @@ cd apps/mobile-tauri && cargo tauri android build --aab
 ### Output Locations
 
 ```
-APK:  apps/mobile-tauri/gen/android/app/build/outputs/apk/release/kasirmu-mobile-arm64-v8a.apk
-AAB:  apps/mobile-tauri/gen/android/app/build/outputs/bundle/release/kasirmu-mobile.aab
+APK:  apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
+AAB:  discover with `find apps/mobile-tauri/gen/android/app/build/outputs/bundle -name "*.aab"` (no live workflow builds one)
 ```
 
 ---
@@ -184,14 +186,14 @@ cd apps/mobile-tauri && cargo tauri ios build --release
 ### Output Location
 
 ```
-IPA:  apps/mobile-tauri/gen/apple/build/kasirmu-mobile.ipa
+IPA:  discover with `find apps/mobile-tauri/gen/apple -name "*.ipa"` (iOS out for beta; revival only)
 ```
 
 ### Code Signing Setup
 
 1. Open the Xcode project:
    ```bash
-   open apps/mobile-tauri/gen/apple/kasirmu-mobile.xcodeproj
+   open "$(find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -1)"
    ```
 2. Select the target → **Signing & Capabilities**
 3. Choose your **Team** from the dropdown
@@ -218,7 +220,7 @@ Pipeline steps (re-read from `.github/workflows/android.yml`, 2026-10-08):
 3. Install **Android NDK 30.0.14904198** explicitly and export `ANDROID_NDK_HOME`
 4. Install the `aarch64-linux-android` Rust target
 5. Build via the Tauri CLI, which runs `npm run build:mobile --prefix ../ui` as its `beforeBuildCommand` — the tablet UI is **not** built as a separate step
-6. Decode the keystore from `ANDROID_KEYSTORE_BASE64` (only when that secret is set; an absent keystore yields an **UNSIGNED** APK that still proves the target compiles)
+6. On a `v*` tag the G7.2 gate fails pre-build without the keystore secrets and the APK must pass `apksigner verify` (no debug cert); only `workflow_dispatch` may build unsigned. Decode the keystore from `ANDROID_KEYSTORE_BASE64` (only when that secret is set; an absent keystore yields an **UNSIGNED** APK that still proves the target compiles)
 7. Upload the artifact (`kasirmu-tablet-aarch64`)
 8. On a `v*` tag only: first run `check-release-version.mjs` against the pushed tag
    (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the

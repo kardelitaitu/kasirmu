@@ -221,7 +221,7 @@ async fn fallback_chain_does_not_reach_the_second_processor_after_a_decline() {
 /// **Why it works, and why that is worth pinning rather than assuming.** §1.2(a) of
 /// the doc names the mechanism: the chain *"escalates to the next processor unless
 /// the class is `Terminal`"*, and an open breaker returns `PaymentError::Network`
-/// (`resilience.rs`), which classifies `Transient` (`error.rs:71`). So the two
+/// (`resilience.rs`), which classifies `Transient` (`error.rs:79`). So the two
 /// mechanisms compose correctly — but only by virtue of a classification that
 /// neither file states as a contract with the other. A future edit reclassifying
 /// the fail-fast error as `Terminal` would make every open breaker fatal to its

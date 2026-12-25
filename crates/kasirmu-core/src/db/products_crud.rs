@@ -10,7 +10,7 @@
 //! Invariants: SKU uniqueness per tenant; money fields are i64 minor
 //! units; writes run inside transactions; version CAS returns Conflict.
 use super::*;
-use rusqlite::{Transaction, TransactionBehavior};
+use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::downgrade::QuotaDimension;
 use crate::subscription::SubscriptionTier;
@@ -59,6 +59,32 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError> {
+        self.list_products_page(-1, 0)
+    }
+
+    /// List one page of products, ordered by name.
+    ///
+    /// `limit` is a SQL `LIMIT` (a negative value means "no limit") and
+    /// `offset` skips that many rows. Bounds are validated at the CLI
+    /// boundary; this method passes them to SQLite unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn list_products_bounded(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ProductWithDetails>, CoreError> {
+        self.list_products_page(limit, offset)
+    }
+
+    /// Shared product page query; `limit < 0` means every row.
+    fn list_products_page(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<ProductWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT p.id, p.sku, p.name, p.price_minor, p.currency,
                      p.category_id, p.barcode, p.created_at, p.updated_at, p.price_updated_at,
@@ -71,9 +97,10 @@ impl Store<'_> {
              FROM products p
              LEFT JOIN categories c ON p.category_id = c.id
              LEFT JOIN inventory i ON p.id = i.product_id
-             ORDER BY p.name",
+             ORDER BY p.name
+             LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map([], row_to_product_with_details)?;
+        let rows = stmt.query_map(params![limit, offset], row_to_product_with_details)?;
         let mut products: Vec<ProductWithDetails> = rows.collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         self.attach_recipe_stock(&mut products)?;

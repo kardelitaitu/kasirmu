@@ -310,6 +310,14 @@ func main() {
 		if err := ensureTenantMachinesHardwareFingerprint(app); err != nil {
 			return err
 		}
+		// G4#2: Midtrans checkout-intent records. Created programmatically
+		// (see midtrans_checkout_intent.go) so fresh and existing volumes
+		// take the same path; the Snap checkout refuses to charge without
+		// persisting an intent, and the webhook refuses to mint without
+		// one, so a missing collection must fail boot, not first sale.
+		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
+			return err
+		}
 		// Admin identity precondition (admin registration squat guard):
 		// createTenant now refuses self-signup for the admin email on
 		// every registration path, so the admin tenants row is a hard
@@ -409,6 +417,10 @@ func main() {
 		se.Router.GET("/api/v1/web/identities", handleWebIdentities(app))
 		se.Router.DELETE("/api/v1/web/identities/{id}", handleWebUnlinkIdentity(app))
 		se.Router.POST("/api/v1/web/devices/{id}/revoke", handleWebRevokeDevice(app))
+		// Web-session subscription resume — the account-portal counterpart
+		// of /api/v1/license/resume (see resume.go). Tenant from session only.
+		se.Router.POST("/api/v1/web/subscription/resume", handleWebResumeSubscription(app))
+		se.Router.POST("/api/v1/web/subscription/pause", handleWebPauseSubscription(app))
 		// Admin dashboard (ADR #42 Phase 3) — OZ_ADMIN_KEY gated.
 		se.Router.GET("/api/v1/admin/tenants", handleAdminListTenants(app))
 		se.Router.GET("/api/v1/admin/tenants/{id}", handleAdminGetTenant(app))

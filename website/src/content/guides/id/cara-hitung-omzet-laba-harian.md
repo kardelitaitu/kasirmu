@@ -86,4 +86,10 @@ Sistem kasir modern kasir.mu dirancang agar pengusaha kecil mendapatkan visibili
 
 Dengan memisahkan omzet dari laba bersih, disiplin mencatat HPP modal, dan memanfaatkan otomasi sistem kasir, Anda dapat mengelola arus kas toko secara sehat dan memastikan bisnis kecil Anda tumbuh di atas fondasi keuangan yang kokoh.
 
+Untuk kafe, sisi HPP dimulai dari resep: panduan [cara hitung HPP menu kafe](/id/panduan/cara-hitung-hpp-menu-kafe/) mengerjakan contoh latte dari harga bahan sampai target persentase food cost.
+
+Laba harian adalah kebiasaannya; laporan bulanan adalah putusannya. [Panduan laporan laba rugi sederhana](/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/) menyusun pendapatan, HPP, dan beban operasional sebulan menjadi satu halaman.
+
+Setelah margin harian terlihat, program loyalitas bisa dihitung dari angka itu, bukan ditebak: lihat [program poin member](/id/panduan/cara-membuat-program-poin-member/).
+
 > last audited 08-12-26 by docs-auditor

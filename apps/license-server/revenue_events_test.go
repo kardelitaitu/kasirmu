@@ -294,6 +294,7 @@ func TestMidtransRevenueCapture(t *testing.T) {
 	t.Setenv("MIDTRANS_SERVER_KEY", "test-midtrans-srv-key")
 	t.Setenv("MIDTRANS_PRICE_TIERS", "149000:plus:month")
 
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1234", "plus", "month", "", "149000", "midtrans-rev@test.com")
 	body := midtransSignedBody("test-midtrans-srv-key",
 		"txn-midtrans-rev-001", "OZ-PLUS-1234", "sub_001",
 		"settlement", "200", "149000", "plus", "midtrans-rev@test.com")

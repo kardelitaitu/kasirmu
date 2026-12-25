@@ -69,8 +69,8 @@ def fixture_root():
 # whitespace. That anchor is load-bearing and was added after this script
 # reported five false positives on 2026-09-27 — all of them comment text or
 # string literals DESCRIBING `unsafe impl Send/Sync`, including
-# `kasirmu-lua/src/lib.rs:106` (a comment explaining the crate deliberately
-# does NOT implement it) and a test assertion at `lib_tests.rs:22-23` whose
+# `kasirmu-lua/src/lib.rs:118` (a comment explaining the crate deliberately
+# does NOT implement it) and a test assertion at `crates/kasirmu-lua/src/lib_tests.rs:22-23` whose
 # literal starts with that exact phrase. An unanchored `\bunsafe\s+impl\b`
 # matches the checker's own subject matter.
 #

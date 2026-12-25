@@ -129,13 +129,33 @@ fn a_stamp_older_than_the_ttl_polls() {
 }
 
 #[test]
-fn a_stamp_in_the_future_skips_the_poll() {
-    // Clock skew on a restored backup: the age is NEGATIVE, which is below
-    // every TTL, so the daemon must not treat it as due (that would poll every
-    // tick until wall-clock time caught up).
+fn a_stamp_slightly_in_the_future_skips_the_poll() {
+    // Small clock skew: the age is NEGATIVE but within the TTL, so the
+    // stamp is plausibly a just-written check from a clock moments
+    // ahead; treating it as due would poll every tick until wall-clock
+    // time caught up.
     let now = at(1_000_000);
-    let checked = at(1_000_000 + 3_600);
+    let checked = at(1_000_000 + 60);
     assert!(!should_poll_crl(Some(&checked.to_rfc3339()), now, TTL));
+}
+
+#[test]
+fn a_stamp_far_in_the_future_polls_rather_than_freezing_revocation() {
+    // A stamp further ahead than the TTL cannot be ordinary skew: the
+    // clock was set ahead when it was written (or a backup came from a
+    // future-dated device) and has since been corrected. Skipping
+    // until wall-clock catches up would freeze revocation checks for
+    // the whole skew — a year-ahead stamp blinds the terminal to a
+    // revoked device for a year. Poll instead: a successful poll
+    // restamps with the corrected clock and the freeze ends.
+    let now = at(1_000_000);
+    for ahead in [TTL + 1, 3_600, 365 * 24 * 3_600] {
+        let checked = at(1_000_000 + ahead);
+        assert!(
+            should_poll_crl(Some(&checked.to_rfc3339()), now, TTL),
+            "stamp {ahead}s in the future must not suppress polling"
+        );
+    }
 }
 
 #[test]
@@ -523,6 +543,7 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
     assert_eq!(s.last_pushed, 1);
     assert_eq!(s.last_pulled, 1);
     assert_eq!(s.pending_count, 0);
+    assert_eq!(s.idle_reason, None, "a drained clean cycle is not idle");
     assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
     drop(s);
     let conn = db.lock().await;
@@ -541,6 +562,161 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
         )
         .unwrap();
     assert_eq!(local_status, "synced");
+}
+
+/// Idle state, HTTP lane: sync DISABLED (with a server URL still
+/// configured, so the disable is the only gate) must attempt no
+/// transport, leave the pending item pending and the anchor
+/// untouched, and say WHY it idled — a status indistinguishable from
+/// a drained clean cycle would tell the operator the backlog synced.
+#[tokio::test]
+async fn http_harness_disabled_sync_idles_without_touching_transport() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+    Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+    Store::new(&conn)
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    enqueue_local(&db, "local-idle-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "disabled: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "disabled: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "disabled: no snapshot attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason,
+        Some(SyncIdleReason::SyncDisabled),
+        "the idle reason is explicit, distinct from drained and from error"
+    );
+    assert!(
+        s.last_error.is_none(),
+        "disabled is not an error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the backlog is still there, not drained"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "an idle tick must not move the durable anchor"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-idle-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        local_status, "pending",
+        "nothing is marked synced or failed"
+    );
+}
+
+/// Misconfigured state, HTTP lane: sync ENABLED but no server URL
+/// (absent, then explicitly empty) is not an idle cycle and not a
+/// drained one — the operator asked for sync and it cannot run, so
+/// the tick reports an error naming the missing setting, exactly as
+/// the PG lane refuses a clean idle cycle for a missing target.
+/// No transport is attempted either way.
+#[tokio::test]
+async fn http_harness_enabled_without_server_url_reports_missing_setting() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Store::new(&conn)
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    enqueue_local(&db, "local-nourl-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    // Absent URL, explicitly empty URL, then whitespace-only URL:
+    // the same refusal. Whitespace is the empty value one spelling
+    // over (the PG lane trims its target fields the same way); it
+    // must not build a config aimed at a blank target.
+    for url in [None, Some(""), Some("   ")] {
+        if let Some(url) = url {
+            let conn = db.lock().await;
+            Settings::set_sync_server_url(&conn, url).unwrap();
+        }
+        run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-unconfigured is not idle");
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("sync_server_url")),
+            "the error names the missing setting: {:?}",
+            s.last_error
+        );
+        assert_eq!(s.last_pushed, 0);
+        assert_eq!(s.last_pulled, 0);
+        assert_eq!(
+            s.pending_count, 1,
+            "the backlog is still there, not drained"
+        );
+    }
+
+    assert!(script.pushed_ids().is_empty(), "no URL: no push attempted");
+    assert!(script.pull_calls().is_empty(), "no URL: no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no URL: no snapshot attempted");
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a refused tick must not move the durable anchor"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-nourl-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        local_status, "pending",
+        "nothing is marked synced or failed"
+    );
 }
 
 #[tokio::test]
@@ -657,4 +833,1797 @@ async fn http_harness_short_push_results_leave_trailing_item_pending_and_surface
             ("local-2".to_string(), "pending".to_string()),
         ]
     );
+}
+
+// ── Licence ride-along (injected source seam) ─────────────────
+//
+// The ride-along's origin resolves through the process environment
+// (OZ_LICENSE_SERVER_URL), so driving it through a tick in-process
+// would race every parallel test. The seam injects the licence
+// source instead: production passes the real HTTP source, tests a
+// script. Everything else — credential read, decrypt fallback,
+// verdict cache write, CRL TTL gate — runs for real.
+
+fn licence_status(
+    status: &str,
+    device_revoked: bool,
+) -> kasirmu_core::license_verification::LicenseStatusResponse {
+    kasirmu_core::license_verification::LicenseStatusResponse {
+        tenant_id: "test-tenant".into(),
+        status: status.into(),
+        tier: "pro".into(),
+        active: status.eq_ignore_ascii_case("active"),
+        device_revoked,
+        hardware_verified: None,
+        hardware_token: None,
+        expires_at: Some("2027-01-01T00:00:00Z".into()),
+        grace_until: None,
+        max_locations: None,
+        max_stores: None,
+    }
+}
+
+fn licence_db() -> DbConnection {
+    use kasirmu_core::settings::keys;
+    seed_db(|conn| {
+        Settings::set(conn, "license.api_key", "test-licence-key").unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        // Fresh CRL stamp: this scenario is the verdict path, not CRL.
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO tenant_subscription
+             (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+              allowed_types_json, signature, signed_payload, updated_at)
+             VALUES ('default', 'pro', 'active', '2027-01-01T00:00:00Z', 2, 1, '[]', 'SIG', '{}',
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    })
+}
+
+#[tokio::test]
+async fn licence_ride_along_records_a_revoked_verdict() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("revoked", true))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(source.crl_calls(), 0, "fresh CRL stamp skips the poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("true"),
+        "the device verdict must reach the cache the session gate reads"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "revoked",
+        "the tenant verdict must refresh the cached row"
+    );
+}
+
+#[tokio::test]
+async fn licence_ride_along_fails_open_when_server_unreachable() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Err(kasirmu_core::CoreError::Internal(
+            "license server unreachable".into(),
+        ))],
+        vec![],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(
+        source.crl_calls(),
+        0,
+        "a failed status check returns before the CRL poll"
+    );
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "fail-open: the cached verdict stands when the server is unreachable"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "active", "fail-open: subscription row untouched");
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let stale = "2026-01-01T00:00:00+00:00";
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::CRL_CHECKED_AT, stale).unwrap();
+        Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: "{\"revoked\":[]}".into(),
+            signature: "unused-when-unchanged".into(),
+        })],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    let checked = Settings::get(&conn, keys::CRL_CHECKED_AT)
+        .unwrap()
+        .expect("checked-at stamp present");
+    assert_ne!(
+        checked, stale,
+        "an unchanged CRL payload re-stamps the TTL window"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "unchanged payload leaves the cached CRL alone"
+    );
+}
+
+/// CRL fetch error: the status verdict stands, but a failed CRL
+/// download must not restamp the TTL window — restamping would
+/// suppress the revocation list for a full poll interval after a
+/// transient network failure, exactly when a revocation may be
+/// waiting. Cache and stamp stay as seeded, so the next tick
+/// polls again.
+#[tokio::test]
+async fn licence_ride_along_crl_fetch_error_restamps_nothing() {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let stale = "2026-01-01T00:00:00+00:00";
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, keys::CRL_CHECKED_AT, stale).unwrap();
+        Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+        Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    }
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Err(kasirmu_core::CoreError::Internal(
+            "crl download failed".into(),
+        ))],
+    );
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some(stale),
+        "a failed CRL fetch must not restamp: the poll stays due"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "a failed CRL fetch leaves the cached list alone"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "the active status verdict stands"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "active", "the subscription row is untouched");
+}
+
+// ── CRL changed payload (fixture-signed, test-only key) ───────
+//
+// The unchanged-payload restamp above never reaches signature
+// verification. A changed payload must verify, then
+// `apply_crl_to_cache` writes the cache, restamps, and enforces
+// revocation for this tenant/device; a bad signature must refuse
+// and restamp nothing (the stale stamp keeps the poll due, so a
+// forged list cannot suppress the real one for a TTL window).
+//
+// Fixture: payload below signed RS256 (PKCS1v15/SHA-256) with a
+// throwaway test-only RSA keypair; only the public key and
+// signature are embedded, the private key was discarded. To
+// regenerate after a payload change: `openssl genrsa 2048`,
+// `openssl rsa -pubout`, `openssl dgst -sha256 -sign`, base64 the
+// signature, and replace all three constants together.
+
+const CRL_FIXTURE_PAYLOAD: &str = r#"{"issuer":"kasir.mu","issued_at":"2026-12-25T00:00:00Z","entries":[],"revoked_tenants":["test-tenant"],"revoked_devices":["machine-1"]}"#;
+const CRL_FIXTURE_SIGNATURE: &str = "ZMua5c7XcWnisyp6AauRbiKu8572avMn6IuLwo7vEaDBic2aPC45zKXKdph4zB+kCmjp9dAen5yMoqTC0UZV0mBjA9Mw+SLy8ySw81nXtb3APOJwswpflzytChGROlXwtscd3uR2G4ZTTL2HRkvNn6QXWJmLde5NQIH66eB5onP8sndERX5SD8eNfD1QRDJoHY4zJEtlIuxiHZtxELmeUUbAoRvxQpdk8lLuFPZvGSPAobvF+xGSGwlacOjSQzNZdc5HAaOIm8u+DsC4f+veMdG8EFWZe8dC1v4J7IoCmZCj+rzKW1i0GTsHbHNRbJATsFkTPRFE4v+qda/XGClfzg==";
+const CRL_FIXTURE_PUBLIC_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArtX6muGAzOa61aRoe52q
+h7AsQpFzWkM/N6zEdmwbq9VMxdoujlzMyHDbLZAjxlRGROSIIx2FObc3TQwkbZsJ
+jP/7rgVx2A6FInaFv48Yme+tNeVWeQEaMxjzfxHeMZQ3+4yYXyV90hCNJX1FbUId
+WZyCFWsjWRwsRgM5xiUa0UJ2L3lIJW1GNilQ+AvI/HNTYwfm29PgQP/RxpMdINXc
+CCK7LBF5l/dMZGP9CPP4556H2ZHNPRozPs0emGEg1zqt8uqXDDD1szCc94b4hEfZ
+qmZiqb9r6J0xJIsC9WC/NCbWsYlVDxrn0NVsUNwFJOFC07gTbjifh6rhv133aQ0S
+eQIDAQAB
+-----END PUBLIC KEY-----";
+
+fn crl_changed_db() -> DbConnection {
+    use kasirmu_core::settings::keys;
+    let db = licence_db();
+    let conn = db.try_lock().expect("seed lock");
+    Settings::set(&conn, keys::CRL_CHECKED_AT, "2026-01-01T00:00:00+00:00").unwrap();
+    Settings::set(&conn, keys::CRL_CACHE_JSON, "{\"revoked\":[]}").unwrap();
+    Settings::set(&conn, keys::DEVICE_REVOKED, "false").unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+          allowed_types_json, signature, signed_payload, updated_at)
+         VALUES ('test-tenant', 'pro', 'active', '2027-01-01T00:00:00Z', 2, 1, '[]', 'SIG', '{}',
+                 strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    db
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_changed_payload_applies_and_revokes() {
+    use kasirmu_core::settings::keys;
+    let db = crl_changed_db();
+    // The fixture revokes this install's tenant (test-tenant, from
+    // the status verdict) and device (machine-1, from licence_db).
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: CRL_FIXTURE_PAYLOAD.into(),
+            signature: CRL_FIXTURE_SIGNATURE.into(),
+        })],
+    )
+    .with_crl_public_key_pem(CRL_FIXTURE_PUBLIC_KEY_PEM);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    let cache = Settings::get(&conn, keys::CRL_CACHE_JSON)
+        .unwrap()
+        .expect("CRL cache present");
+    assert!(
+        cache.contains("\"test-tenant\"") && cache.contains("\"machine-1\""),
+        "the verified changed payload replaces the cached CRL: {cache}"
+    );
+    assert_ne!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-01T00:00:00+00:00"),
+        "applying a changed CRL restamps the TTL window"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("true"),
+        "a CRL revoking this device must reach the session gate cache"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'test-tenant'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "revoked",
+        "a CRL revoking this tenant refreshes its row"
+    );
+}
+
+#[tokio::test]
+async fn licence_ride_along_crl_bad_signature_refuses_and_restamps_nothing() {
+    use kasirmu_core::settings::keys;
+    let db = crl_changed_db();
+    // Same revocations, tampered after signing: verification must
+    // refuse, leaving cache, stamp, and verdict exactly as seeded.
+    let tampered = CRL_FIXTURE_PAYLOAD.replace("2026-12-25", "2026-12-26");
+    assert_ne!(tampered, CRL_FIXTURE_PAYLOAD);
+    let source = ScriptedLicenceSource::new(
+        vec![Ok(licence_status("active", false))],
+        vec![Ok(kasirmu_core::license_verification::CrlResponse {
+            payload: tampered,
+            signature: CRL_FIXTURE_SIGNATURE.into(),
+        })],
+    )
+    .with_crl_public_key_pem(CRL_FIXTURE_PUBLIC_KEY_PEM);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.crl_calls(), 1, "a stale CRL stamp is due a poll");
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CACHE_JSON)
+            .unwrap()
+            .as_deref(),
+        Some("{\"revoked\":[]}"),
+        "an unverifiable CRL must not replace the cached list"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-01T00:00:00+00:00"),
+        "an unverifiable CRL must not restamp: the poll stays due"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::DEVICE_REVOKED)
+            .unwrap()
+            .as_deref(),
+        Some("false"),
+        "a forged revocation must not revoke this device"
+    );
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM tenant_subscription WHERE tenant_id = 'test-tenant'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "active",
+        "a forged revocation must not revoke this tenant"
+    );
+}
+
+// ── Auth refresh through a tick (mock token server) ───────────
+//
+// The refresh path needs no new seam: `refresh_persisted_api_key`
+// takes the server URL from config, so seeding config at a local
+// mock makes the token mint and the retry push real HTTP against
+// the mock, while the first (rejected) push and the pull stay
+// scripted. No real credentials: the mock mints a test key.
+
+#[derive(Default)]
+struct AuthMockState {
+    token_hits: std::sync::atomic::AtomicUsize,
+    token_bodies: std::sync::Mutex<Vec<serde_json::Value>>,
+    token_admin_keys: std::sync::Mutex<Vec<Option<String>>>,
+    token_reject: std::sync::atomic::AtomicBool,
+    push_auth: std::sync::Mutex<Vec<Option<String>>>,
+    snapshot_auth: std::sync::Mutex<Vec<Option<String>>>,
+    snapshot_migrate: std::sync::atomic::AtomicBool,
+}
+
+async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let state = Arc::new(AuthMockState::default());
+
+    async fn handle_tokens(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+        Json(body): Json<serde_json::Value>,
+    ) -> impl IntoResponse {
+        state
+            .token_hits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        state.token_bodies.lock().unwrap().push(body);
+        state.token_admin_keys.lock().unwrap().push(
+            headers
+                .get("x-admin-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        if state.token_reject.load(std::sync::atomic::Ordering::SeqCst) {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": "invalid_client" })),
+            )
+        } else {
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "token": { "token": "fresh-test-key" } })),
+            )
+        }
+    }
+    async fn handle_push(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        state.push_auth.lock().unwrap().push(
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_snapshot(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+    ) -> axum::response::Response {
+        state.snapshot_auth.lock().unwrap().push(
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        if state
+            .snapshot_migrate
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            (
+                StatusCode::MISDIRECTED_REQUEST,
+                Json(serde_json::json!({
+                    "error": "server_migrated",
+                    "new_url": "https://migrated.example.test",
+                })),
+            )
+                .into_response()
+        } else {
+            Json(snapshot_fixture()).into_response()
+        }
+    }
+
+    let app = Router::new()
+        .route("/api/v1/tokens", post(handle_tokens))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/snapshot", get(handle_snapshot))
+        .with_state(state.clone());
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://localhost:{port}"), state)
+}
+
+fn auth_harness_db(server_url: &str) -> DbConnection {
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Settings::set_sync_server_url(&conn, server_url).unwrap();
+    Settings::set_sync_api_key(&conn, "stale-test-key").unwrap();
+    Arc::new(Mutex::new(conn))
+}
+
+#[tokio::test]
+async fn http_harness_push_auth_expired_refreshes_key_and_retries_once() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired push"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retry push carries the refreshed key, not the stale one"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1, "the retried batch counts once");
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+#[tokio::test]
+async fn http_harness_push_auth_invalid_never_refreshes() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    // invalid_token is a configuration problem (P4): refreshing would
+    // mask it by minting over a broken config. The tick must surface
+    // it and leave the item queued, with no mint attempted.
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthInvalid)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "invalid_token must not trigger a refresh mint"
+    );
+    assert!(
+        mock.push_auth.lock().unwrap().is_empty(),
+        "no retry push may be attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.pending_count, 1, "the item stays queued for the operator");
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("invalid token")),
+        "the config problem surfaces: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("stale-test-key"),
+        "the stored key is untouched"
+    );
+}
+
+#[tokio::test]
+async fn http_harness_pull_auth_expired_refreshes_key_for_next_cycle() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    // Pull-side 401 has no in-tick retry (the apply block is
+    // anchor-sensitive): the key refreshes so the NEXT cycle pulls
+    // with fresh credentials, and the anchor does not move.
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![
+            Err(crate::SyncError::AuthExpired),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the pull 401 mints exactly one refreshed key"
+    );
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("will retry next cycle")),
+            "status explains the deferred recovery: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(store.get_stock("prod-coffee").unwrap(), 50);
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "a rejected pull must not move the durable anchor"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("fresh-test-key"),
+            "the refreshed key is persisted before the next cycle"
+        );
+    }
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        script.pull_calls().len(),
+        2,
+        "the next cycle pulls again from the retained anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    assert!(
+        s.last_error.is_none(),
+        "recovery clears the error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(Store::new(&conn).get_stock("prod-coffee").unwrap(), 60);
+}
+
+// ── Terminal client-credentials refresh (ADR P3) ───────────────
+//
+// The auth tests above seed no terminal identity, so their refresh
+// takes the admin-key / open-mint fallback. A paired terminal must
+// refresh with its OWN client credentials instead: the token
+// request carries client_id + client_secret and no admin key, so
+// revoking the terminal actually revokes its ability to mint. If
+// that mint is refused, the tick must surface the refresh failure
+// and keep the item queued on the stale key — never retry the push
+// unauthenticated, never report a clean cycle. Test credentials
+// only; the mock records the request body to pin the grant shape.
+
+fn terminal_auth_harness_db(server_url: &str) -> DbConnection {
+    let db = auth_harness_db(server_url);
+    let conn = db.try_lock().expect("seed lock");
+    Settings::set_sync_terminal_id(&conn, "terminal-test-1").unwrap();
+    Settings::set_sync_terminal_secret(&conn, "terminal-test-secret").unwrap();
+    drop(conn);
+    db
+}
+
+#[tokio::test]
+async fn http_harness_push_auth_expired_refreshes_with_terminal_credentials() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = terminal_auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired push"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({
+            "label": "pos-terminal",
+            "client_id": "terminal-test-1",
+            "client_secret": "terminal-test-secret",
+        })],
+        "a paired terminal mints with its client credentials, not the open fallback"
+    );
+    assert_eq!(
+        mock.token_admin_keys.lock().unwrap().as_slice(),
+        [None],
+        "the client-credentials grant sends no admin key"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retry push carries the freshly minted key"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(None, None)],
+        "the pull phase still runs and does not move the anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("terminal-test-1"),
+        "refresh does not disturb the terminal identity"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+#[tokio::test]
+async fn http_harness_terminal_credential_refresh_failure_keeps_item_queued() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.token_reject
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = terminal_auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the refused mint is attempted exactly once, never looped"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({
+            "label": "pos-terminal",
+            "client_id": "terminal-test-1",
+            "client_secret": "terminal-test-secret",
+        })],
+        "the refused mint still used the terminal credentials"
+    );
+    assert!(
+        mock.push_auth.lock().unwrap().is_empty(),
+        "no retry push may be attempted without a fresh key"
+    );
+    assert_eq!(
+        script.pull_calls(),
+        vec![(None, None)],
+        "the pull phase still runs after the push refresh fails"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the item stays queued for the next cycle"
+    );
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("token refresh failed")),
+        "the refresh failure surfaces in daemon status: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("stale-test-key"),
+        "a refused mint leaves the stored key untouched"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "pending");
+}
+
+/// Terminal-secret decrypt demotion: a paired terminal whose stored
+/// secret is ciphertext-shaped but undecryptable (corrupted/tampered
+/// row) must NOT be presented as a client credential, and must not
+/// wedge refresh either — refresh demotes to the admin-key/open
+/// fallback grant (label only, no client_id/client_secret), the
+/// retry push carries the fresh key, and the item syncs. The
+/// demotion is logged at error in production so the operator can
+/// tell an integrity failure from an unpaired install.
+#[tokio::test]
+async fn http_harness_undecryptable_terminal_secret_demotes_to_fallback_grant() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = terminal_auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        // 64 URL-safe base64 chars decoding to 48 zero bytes: exact
+        // ciphertext shape, tag check always fails (same fixture
+        // shape platform-core pins for the fail-closed getter).
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                "sync_terminal_secret",
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            ],
+        )
+        .unwrap();
+        assert!(
+            Settings::get_sync_terminal_secret(&conn).is_err(),
+            "precondition: the seeded secret must fail closed on read"
+        );
+    }
+    enqueue_local(&db, "local-1");
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthExpired)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint despite the undecryptable secret"
+    );
+    assert_eq!(
+        mock.token_bodies.lock().unwrap().as_slice(),
+        [serde_json::json!({ "label": "pos-terminal" })],
+        "an undecryptable secret demotes to the fallback grant:          no client credentials may be presented"
+    );
+    assert_eq!(
+        mock.push_auth.lock().unwrap().len(),
+        1,
+        "the retry push runs once with the freshly minted key"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 1);
+    assert_eq!(s.pending_count, 0);
+    assert!(
+        s.last_error.is_none(),
+        "demotion + refresh is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("terminal-test-1"),
+        "demotion does not disturb the terminal identity"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(local_status, "synced");
+}
+
+// ── Anchor-expiry snapshot recovery (HTTP lane) ────────────────
+//
+// Mirror of the pg harness scenario (870903a99): the pull answers
+// AnchorExpired, the daemon fetches the snapshot through the same
+// transport, imports it, and only then moves the durable anchor to
+// the oldest retained boundary. Recovery is the designed path, not
+// a failed cycle, and the tick must not pull again after recovering.
+
+fn snapshot_fixture() -> crate::transport::SyncSnapshotResponse {
+    crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "http-snapshot-product".into(),
+            sku: "HTTP-SNAPSHOT".into(),
+            name: "HTTP Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }
+}
+
+#[tokio::test]
+async fn http_harness_tick_recovers_from_anchor_expiry_via_snapshot() {
+    use crate::transport::SyncTransport;
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(snapshot_fixture()));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; recovery does not re-pull in the same tick"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error.is_none(),
+        "snapshot recovery is a clean cycle, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(
+        name.as_deref(),
+        Some("HTTP Snapshot Product"),
+        "the snapshot product is imported"
+    );
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after import"
+    );
+    assert_eq!(anchor.cursor, None);
+}
+
+/// Anchor and stored key expired together: the scripted snapshot
+/// fetch answers AuthExpired, so recovery must mint a fresh key
+/// through the mock token endpoint and retry the snapshot in-tick
+/// over real HTTP with the refreshed bearer — otherwise every tick
+/// repeats the same 401 and the device wedges offline.
+#[tokio::test]
+async fn http_harness_snapshot_auth_expired_refreshes_key_and_retries_once() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Err(crate::SyncError::AuthExpired));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.snapshot_calls(),
+        1,
+        "the scripted snapshot is attempted once before the refresh"
+    );
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired snapshot fetch"
+    );
+    assert_eq!(
+        mock.snapshot_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retried snapshot carries the refreshed key, not the stale one"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry recovery is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(
+        name.as_deref(),
+        Some("HTTP Snapshot Product"),
+        "the retried snapshot is imported in the same tick"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after the retry import"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
+}
+
+/// ServerMigrated on the post-401 snapshot-retry branch: the
+/// scripted snapshot answers AuthExpired, the refresh mints, and
+/// the retried snapshot over real HTTP answers 421 server_migrated.
+/// The redirect must persist from THIS branch too (it is a separate
+/// persist site from the first-attempt migration pin), the stale
+/// anchor must not move, and the refreshed key stays persisted so
+/// the next cycle connects to the new server authenticated.
+#[tokio::test]
+async fn http_harness_snapshot_retry_server_migrated_persists_url_and_retains_anchor() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    mock.snapshot_migrate
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Err(crate::SyncError::AuthExpired));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.snapshot_calls(),
+        1,
+        "scripted snapshot attempted once"
+    );
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint before the retry"
+    );
+    assert_eq!(
+        mock.snapshot_auth.lock().unwrap().len(),
+        1,
+        "the retry snapshot runs once over real HTTP"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+        "migration on the retry surfaces as a failed recovery: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://migrated.example.test"),
+        "the redirect from the post-401 retry is persisted"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "no snapshot was imported, so the stale anchor must not move"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key survives the migration for the next cycle"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a migrated retry imports nothing");
+}
+
+/// Snapshot-import failure on the HTTP lane (mirror of the PG
+/// harness pin): the pull answers AnchorExpired and the fetched
+/// snapshot is unimportable (schema version from the future). The
+/// durable anchor must stay at the stale value — moving it to the
+/// oldest retained boundary would claim the gap was repaired when
+/// nothing was imported — and the cycle error must say recovery
+/// failed, so the next tick retries instead of skipping the gap.
+#[tokio::test]
+async fn http_harness_snapshot_import_failure_retains_stale_anchor() {
+    use crate::transport::SyncTransport;
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    let mut snapshot = snapshot_fixture();
+    snapshot.version = 999;
+    script.set_snapshot(Ok(snapshot));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; a failed recovery does not re-pull"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery failed")),
+        "the cycle error must report the failed recovery, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a refused snapshot imports nothing");
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "a failed import must not move the anchor to the retained boundary"
+    );
+    assert_eq!(anchor.cursor, None);
+}
+
+/// ADR #11 during snapshot recovery: the pull answers AnchorExpired
+/// and the snapshot fetch itself answers ServerMigrated. The redirect
+/// must be persisted (next cycle connects to the new server), the
+/// stale anchor must NOT move (nothing was imported, so the gap is
+/// not repaired), already-pushed local work stays synced, and the
+/// cycle error must surface the failed recovery. The next tick then
+/// retries recovery from the same stale anchor and completes it —
+/// migration mid-recovery loses nothing.
+#[tokio::test]
+async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor() {
+    use crate::transport::{PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    enqueue_local(&db, "local-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![
+            Err(crate::SyncError::AnchorExpired {
+                oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+            }),
+            Err(crate::SyncError::AnchorExpired {
+                oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+            }),
+        ],
+    );
+    script.set_snapshot(Err(crate::SyncError::ServerMigrated {
+        new_url: "https://migrated.example.test".into(),
+    }));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pushed, 1, "the push before recovery still counts");
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+            "migration during recovery surfaces as a failed recovery: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+            Some("https://migrated.example.test"),
+            "the migration redirect from the snapshot fetch is persisted"
+        );
+        let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "no snapshot was imported, so the stale anchor must not move"
+        );
+        let local_status: String = conn
+            .query_row(
+                "SELECT status FROM offline_queue WHERE id = 'local-1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(local_status, "synced", "pushed work is not lost");
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "a migrated snapshot fetch imports nothing");
+    }
+
+    // Next tick (now configured for the migrated server): recovery
+    // retries from the retained stale anchor and completes.
+    script.set_snapshot(Ok(snapshot_fixture()));
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 2);
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+        ],
+        "both ticks pull from the stale anchor until recovery imports"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "completed recovery is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://migrated.example.test"),
+        "the migrated URL survives the completing tick"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves only once the snapshot actually imports"
+    );
+}
+
+/// Read-phase failure through a whole tick: the offline queue table
+/// is unreadable, so `read_config_and_pending` fails. The tick must
+/// NOT look like a clean idle cycle — no push or pull may be
+/// attempted against a config/queue state that could not be read,
+/// the read error must surface on daemon status, and the pending
+/// count must report unknown rather than a drained-looking 0. The
+/// durable anchor and configured server are untouched, so the next
+/// healthy tick resumes from exactly this state.
+#[tokio::test]
+async fn http_harness_read_phase_failure_surfaces_and_attempts_nothing() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    enqueue_local(&db, "local-1");
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    // Answers that WOULD succeed: any call into them is the failure.
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "a failed read phase must not push"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "a failed read phase must not pull"
+    );
+    assert_eq!(script.snapshot_calls(), 0);
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, PENDING_COUNT_UNKNOWN,
+        "an unreadable queue reports unknown depth, never a drained 0"
+    );
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("could not read the offline queue")),
+        "the read failure surfaces on daemon status: {:?}",
+        s.last_error
+    );
+    assert!(s.last_sync_at.is_some(), "the failed cycle still stamps");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("http://scripted.invalid"),
+        "config is untouched by a failed read"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the durable anchor is untouched by a failed read"
+    );
+}
+
+/// Decrypt-failure demotion in the licence ride-along: a stored key
+/// that does not decrypt (a pre-encryption legacy plaintext install)
+/// must still be presented as-is, so the terminal is not silently
+/// denied its revocation notice. The scripted source now records
+/// the presented credential — before that, every licence test ran
+/// this fallback arm without asserting which key was sent.
+#[tokio::test]
+async fn licence_ride_along_decrypt_failure_falls_back_to_legacy_plaintext() {
+    use kasirmu_core::settings::keys;
+    let db = seed_db(|conn| {
+        // Not valid ciphertext shape: decryption must fail.
+        Settings::set(conn, "license.api_key", "legacy-plaintext-key!!!").unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+    });
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("active", false))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(
+        source.status_credentials(),
+        vec![(
+            "legacy-plaintext-key!!!".to_string(),
+            "machine-1".to_string()
+        )],
+        "an undecryptable stored key is presented as legacy plaintext, not dropped or blanked"
+    );
+    assert_eq!(source.crl_calls(), 0, "fresh CRL stamp skips the poll");
+}
+
+/// Positive control for the demotion pin: a properly encrypted
+/// stored key is decrypted before presentation — the ciphertext
+/// itself must never be sent as the credential.
+#[tokio::test]
+async fn licence_ride_along_decrypts_stored_key_before_presenting() {
+    use kasirmu_core::settings::keys;
+    let encrypted = kasirmu_core::crypto::encrypt_api_key("real-key-123", "machine-1").unwrap();
+    assert_ne!(encrypted, "real-key-123", "fixture is actually encrypted");
+    let db = seed_db(|conn| {
+        Settings::set(conn, "license.api_key", &encrypted).unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+    });
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("active", false))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(
+        source.status_credentials(),
+        vec![("real-key-123".to_string(), "machine-1".to_string())],
+        "the decrypted key is presented, never the stored ciphertext"
+    );
+}
+
+/// A whitespace-only licence tenant is no tenant (the empty-value
+/// rule, one spelling over): it used to become the expected pull
+/// tenant verbatim, so every pulled row "mismatched" and was
+/// quarantined while the anchor advanced past it. The chain must
+/// fall through to the queued work's tenant, a whitespace queued
+/// tenant is likewise no signal, and a padded licence tenant means
+/// the tenant it names.
+#[test]
+fn expected_tenant_whitespace_is_no_tenant() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    conn.execute(
+        "INSERT INTO offline_queue (id, action, payload, status, tenant_id, created_at)
+         VALUES ('q1', 'test', '{}', 'pending', 'tenant-pending', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('license.tenant_id', '   ')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-pending"),
+        "a whitespace licence tenant falls through to the queue"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = ' tenant-licensed ' WHERE key = 'license.tenant_id'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-licensed"),
+        "a padded licence tenant means the tenant it names"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = '  ' WHERE key = 'license.tenant_id'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE offline_queue SET tenant_id = ' \t ' WHERE id = 'q1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store),
+        None,
+        "no usable signal anywhere is None, never a blank tenant"
+    );
+}
+
+/// An empty pull page carrying a next_cursor is a garbled page (the
+/// producer only emits a cursor when a full page overflowed). The
+/// tick used to skip the apply/anchor block for empty pages, so the
+/// anchor never moved, every cycle re-pulled the same empty page,
+/// and the cycle reported clean — a silent pull livelock. It must
+/// surface as an error with the anchor retained.
+#[tokio::test]
+async fn http_harness_empty_pull_page_with_cursor_surfaces_stall() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    let (transport, _script) = SyncTransport::scripted(
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: Some("2026-01-02T00:00:00.000Z|remote-9".into()),
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    let err = s
+        .last_error
+        .as_deref()
+        .expect("empty page with a cursor must surface, not report clean");
+    assert!(
+        err.contains("empty pull page"),
+        "error names the stall: {err}"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "anchor retained for retry"
+    );
+}
+
+/// Fail-closed transport construction, both phases: a configured API
+/// key carrying whitespace is not a credential, so `try_new` refuses
+/// and the tick must surface that as the cycle error — never fall
+/// back to an unauthenticated client, never report a clean cycle,
+/// and leave the backlog and the pull anchor exactly where they
+/// were. Runs WITHOUT the scripted override: the production
+/// construction path is the subject. The server URL is unroutable,
+/// so any attempted request would surface as a transport error
+/// instead and fail the error-shape assertion.
+#[tokio::test]
+async fn http_tick_with_unusable_api_key_fails_closed_in_both_phases() {
+    // Push phase (pending item present) and pull-only phase (empty
+    // queue): each constructs its own transport, each must refuse.
+    for with_pending in [true, false] {
+        let conn = seeded_store();
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+        Settings::set_sync_api_key(&conn, "bad key with spaces").unwrap();
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+            .unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        if with_pending {
+            enqueue_local(&db, "local-bad-key-1");
+        }
+        let status = harness_status().await;
+
+        run_tick_with_transport_override(&db, &status, &noop_sink(), None).await;
+
+        let s = status.read().await;
+        let err = s
+            .last_error
+            .as_deref()
+            .expect("construction failure must surface, not report clean");
+        assert!(
+            err.contains("transport construction failed") && err.contains("api_key"),
+            "error names the construction refusal (pending={with_pending}): {err}"
+        );
+        assert_eq!(s.last_pushed, 0, "nothing pushed (pending={with_pending})");
+        assert_eq!(s.last_pulled, 0, "nothing pulled (pending={with_pending})");
+        assert_eq!(
+            s.pending_count,
+            i64::from(with_pending),
+            "backlog untouched (pending={with_pending})"
+        );
+        drop(s);
+        let conn = db.lock().await;
+        assert_eq!(
+            Store::new(&conn)
+                .get_sync_pull_state()
+                .unwrap()
+                .since
+                .as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "anchor retained (pending={with_pending})"
+        );
+        if with_pending {
+            let local_status: String = conn
+                .query_row(
+                    "SELECT status FROM offline_queue WHERE id = 'local-bad-key-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(local_status, "pending", "item stays queued for a fixed key");
+        }
+    }
+}
+
+/// Push-outcome arms on the HTTP lane (the PG lane pins its mirror):
+/// Accepted and duplicate-id replay both land `synced` — the server
+/// already holds the duplicate, so marking it failed would strand a
+/// landed mutation in a terminal state — while a genuine rejection
+/// lands `failed`. One tick, three items, outcomes in queue order.
+#[tokio::test]
+async fn http_harness_push_outcomes_duplicate_replay_syncs_genuine_rejection_fails() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(None);
+    enqueue_local(&db, "local-a-accepted");
+    enqueue_local(&db, "local-b-duplicate");
+    enqueue_local(&db, "local-c-rejected");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![
+            PushOutcome::Accepted,
+            PushOutcome::Rejected {
+                reason: format!(
+                    "{}local-b-duplicate",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX
+                ),
+            },
+            PushOutcome::Rejected {
+                reason: "validation: total_minor must be positive".into(),
+            },
+        ])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.pushed_ids(),
+        vec![
+            "local-a-accepted".to_string(),
+            "local-b-duplicate".to_string(),
+            "local-c-rejected".to_string()
+        ],
+        "outcomes apply in queue order"
+    );
+    let s = status.read().await;
+    assert_eq!(s.pending_count, 0, "every outcome is terminal for its row");
+    assert!(
+        s.last_error.is_none(),
+        "rejections are outcomes, not a cycle error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    for (id, expected) in [
+        ("local-a-accepted", "synced"),
+        ("local-b-duplicate", "synced"),
+        ("local-c-rejected", "failed"),
+    ] {
+        let row_status: String = conn
+            .query_row(
+                "SELECT status FROM offline_queue WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(row_status, expected, "{id} must land {expected}");
+    }
+}
+
+/// ADR #6 on the HTTP lane: a page carrying a stock movement whose
+/// summary rebuild fails must retain the pull anchor and surface
+/// the failure — advancing would strand a stale `stock_summary`
+/// behind an anchor that never re-fetches the movement. The ledger
+/// row itself landed (receipted, so the retry replay is a no-op);
+/// only the derived cache and the anchor wait for the retry. The
+/// PG mirror is pinned in pg_daemon_tests; this is the SQLite
+/// `apply_pulled_page` arm.
+#[test]
+fn apply_pulled_page_rebuild_failure_retains_anchor_and_surfaces() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    store
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    conn.execute_batch("DROP TABLE stock_summary").unwrap();
+    let mut movement = OfflineQueueItem::new(
+        "stock.movement",
+        r#"{"id":"sm-rebuild-1","item_id":"prod-coffee","delta":5,"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"store-b","created_at":"2026-01-03T00:00:00.000Z"}"#,
+    );
+    movement.id = "remote-rebuild-1".into();
+    movement.created_at = "2026-01-03T00:00:00.000Z".into();
+    let page = [movement];
+    let mut events = Vec::new();
+
+    let err = apply_pulled_page(
+        &store,
+        &page,
+        Some("2026-01-01T00:00:00.000Z"),
+        None,
+        None,
+        None,
+        &mut events,
+    );
+
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("rebuild stock summary")),
+        "the rebuild failure must surface as the page error, got {err:?}"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed rebuild retains the anchor for the retry"
+    );
+    let movements: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(movements, 1, "the movement ledger row landed exactly once");
+    assert!(events.is_empty());
+}
+
+/// SYNC-01: when the page applies but persisting the new anchor
+/// fails, the failure must surface as the page error — reporting a
+/// clean cycle would tell the operator the pull position is durable
+/// when the next cycle will re-fetch (and receipt-skip) the page.
+/// The applied mutation stays; only the anchor write is owed.
+#[test]
+fn apply_pulled_page_anchor_persist_failure_surfaces() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    conn.execute_batch("DROP TABLE sync_pull_state").unwrap();
+    let page = [stock_adjustment("remote-persist-1", 10, "default")];
+    let mut events = Vec::new();
+
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("persist sync pull anchor")),
+        "the anchor-persist failure must surface, got {err:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        60,
+        "the page mutation itself applied"
+    );
+    assert!(events.is_empty());
 }

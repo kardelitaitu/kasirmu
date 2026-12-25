@@ -13,8 +13,10 @@
 > unsigned, submits them to SignPath via
 > `signpath/github-action-submit-signing-request@v3.0` (pinned to the commit SHA in the
 > workflow; earlier text here said `@v2`), and uploads the signed
-> result. Every step is a **no-op until** `SIGNPATH_API_TOKEN` (secret) plus
-> the three `SIGNPATH_*` variables are configured. This guide covers that
+> result. On a `v*` tag these steps are one of the two Windows routes the G7.2 pilot
+> signing gate accepts: configure all four values, or configure `UPDATER_CERT`
+> instead and leave every `SIGNPATH_*` value unset — a partial SignPath config
+> fails the tag in `release-validate`. This guide covers that
 > one-time configuration end to end.
 >
 > **Time:** ~1–2 h of portal/application work, mostly waiting on the
@@ -42,8 +44,9 @@ drives two hard requirements:
 
 The workflow's Windows job (`.github/workflows/release.yml`, steps in the
 `desktop-windows` matrix row) does the upload → sign → re-upload dance with
-`continue-on-error: true`, so a SignPath outage degrades to the unsigned
-fallback rather than failing the release.
+`continue-on-error: true` lets the next step decide: with `UPDATER_CERT` also
+configured an outage degrades to that signed fallback; with SignPath as the
+only route the Windows leg **fails** rather than uploading unsigned installers (G7.2).
 
 SignPath rewrites the bytes of the .exe/.msi when it adds the Authenticode
 signature, which invalidates the updater `.sig` tauri produced over the
@@ -68,7 +71,7 @@ downloads only the `desktop-*` target artifacts (never the unsigned candidate).
 >   (OV/EV Authenticode) route documented in the first-release runbook
 >   §6 instead — same end-user result (real publisher, no SmartScreen),
 >   at certificate cost.
-> - Ship unsigned (default) until one of the above is chosen.
+> - **Do not ship a pilot/release tag** until one route is chosen — since the G7.2 gate a `v*` tag refuses to build unsigned; unsigned builds exist only in non-release CI.
 > The mechanics below stay valid verbatim if/when the project relicenses.
 
 1. Open <https://signpath.org/> and click **Apply for Free Code Signing**
@@ -208,7 +211,7 @@ GitHub secret store — never commit it.
 These names **must match exactly** — `release.yml` reads
 `secrets.SIGNPATH_API_TOKEN` and the three `vars.SIGNPATH_*` names. The
 SignPath step is gated on the job-level env `SIGNPATH_API_TOKEN != ''`, so
-the workflow only starts signing once the token exists.
+the SignPath step runs only when the token exists; on a tag that means either the full SignPath route is configured or `UPDATER_CERT` is the chosen route — anything in between fails `release-validate` before the build.
 
 ---
 
@@ -252,12 +255,13 @@ The release workflow is tag-triggered, so the first verification is a real
 | Step fails with `403` / `forbidden` | API token lacks **submitter** rights, or the GitHub App is not installed/linked (§5–§6). |
 | "No files matched" / nothing signed | Artifact Configuration root isn't `<zip-file>`, or `path` glob doesn't match the `.exe`/`.msi` names (§4). MSI needs the `<msi-file>` element (it isn't a PE file), and wildcards need `max-matches="unbounded"` to sign more than one file. |
 | Signing approved manually every time | Set the signing policy to auto-sign builds that pass trusted-build-system checks (§5). |
-| Job succeeded but installers unsigned | `continue-on-error: true` degraded to the unsigned fallback; check the step log + portal for the actual error. |
+| Windows leg failed after a SignPath error | SignPath was the only Windows route and the G7.2 fail-closed step refused the unsigned fallback; fix SignPath or configure `UPDATER_CERT` |
 
 ## 10. Teardown / revocation
 
-- **Stop signing:** delete the `SIGNPATH_API_TOKEN` secret (the step becomes
-  a no-op) or revoke the token in app.signpath.io.
+- **Stop using SignPath:** delete the `SIGNPATH_API_TOKEN` secret **and** all
+  three `SIGNPATH_*` variables, and configure `UPDATER_CERT` — deleting the
+  token alone leaves a partial config that fails every `v*` tag at the G7.2 gate.
 - **Rotate the token:** mint a new API token and update the secret; no
   workflow change needed.
 - **Cancel the OSS subscription:** contact the SignPath Foundation; the

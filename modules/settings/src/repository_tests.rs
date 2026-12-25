@@ -65,86 +65,71 @@ fn authoritative_deny_list() -> &'static [&'static str] {
     kasirmu_core::settings::keys::SECRET_KEY_DENY_LIST
 }
 
-/// ACTIVATION — when this pin flips, and what it drags along with it.
-///
-/// This case asserts TODAY'S TRUTH, which is that the door is open. The day
-/// anyone adds a guard to `SettingsRepository::set` — a credential refusal, a
-/// permission check, an ingest policy, or a reroute through the tracked funnel —
-/// the first assertion below goes red for the right reason, and at that point:
-///
-/// 1. this case must be inverted into a REFUSAL assertion (`is_err()`, plus
-///    `setting_updated` staying empty only if the reroute is what refused it),
-///    and
-/// 2. the "Known hazard" doc comments on `SettingsRepository::set` and
-///    `SettingsService::set` — which claim the opposite of what a guarded
-///    setter does — must be updated in the same commit, along with the MSL-5
-///    header record that logs this guard as DECLINED.
-///
-/// A red pin here is the alarm, not the bug. If it goes red and nobody did
-/// either of those two things, the guard was added silently and this test is
-/// the only thing in the tree that noticed.
+/// MSL-5 closed for the credential arm: the mirror refuses deny-listed
+/// keys on write AND read, asking the authoritative predicate through the
+/// existing kasirmu-core dependency (no copied deny list). The remaining
+/// hazard is narrower: no permission check, no ingest policy, no delta
+/// ledger — see the doc comments on both setters.
 #[test]
-fn known_hazard_set_writes_a_deny_listed_credential_in_cleartext() {
+fn set_refuses_every_deny_listed_credential_key() {
     let conn = fresh();
     let repo = SettingsRepository::new(&conn);
     let deny_list = authoritative_deny_list();
-
-    // Vacuity guard: an empty list would let the loop below pass while
-    // pinning nothing at all.
     assert!(
         !deny_list.is_empty(),
         "premise broken: SECRET_KEY_DENY_LIST is empty, so this case pins nothing"
     );
-
-    let cleartext = "sk_live_cleartext_value_written_verbatim";
-    let mut walked = 0usize;
-
     for key in deny_list {
-        walked += 1;
-
-        // The door is open: the write is accepted.
-        repo.set(key, cleartext).unwrap_or_else(|err| {
-            panic!(
-                "DENY-LISTED KEY {key} WAS REFUSED — the guard this \
-                 case says is absent has landed. ACTIVATION applies: flip this \
-                 case into a refusal assertion and update the Known hazard \
-                 doc on both setters. (error: {err})"
-            )
-        });
-
-        // And what landed is the cleartext itself, byte for byte: this write
-        // path neither refuses the key nor encrypts the value.
-        assert_eq!(
-            repo.get(key).unwrap().as_deref(),
-            Some(cleartext),
-            "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: {key} is a credential \
-             on platform-core's own deny list and this repository stored it \
-             in cleartext, because every guard in the tree keys on the settings \
-             funnel and not on this door"
+        let err = repo
+            .set(key, "sk_live_cleartext_value")
+            .expect_err("deny-listed credential key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {key}, got {err:?}"
         );
-
-        // The other half of the same hazard: no delta row, because this
-        // signature carries no terminal_id with which to write one.
-        let deltas: i64 = conn
+        // Nothing landed: no row, no delta.
+        let rows: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM setting_updated WHERE key = ?1",
+                "SELECT COUNT(*) FROM settings WHERE key = ?1",
                 rusqlite::params![key],
                 |row| row.get(0),
             )
-            .expect("setting_updated exists in the migrated schema");
-        assert_eq!(
-            deltas, 0,
-            "PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT: {key} should have been \
-             silent on the DB-08 delta ledger; a non-zero count means this \
-             door now writes deltas, which is a change this comment and the \
-             MSL-5 header record must both be updated to match"
+            .unwrap();
+        assert_eq!(rows, 0, "{key} must not be stored");
+    }
+    // Near-miss spellings fold onto the deny list and refuse too.
+    let first = deny_list[0];
+    for variant in [first.to_ascii_uppercase(), format!(" {first} ")] {
+        assert!(
+            repo.set(&variant, "sk_live_cleartext_value").is_err(),
+            "near-miss spelling {variant:?} must refuse"
         );
     }
+    // An ordinary key still writes.
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
 
-    assert_eq!(
-        walked,
-        deny_list.len(),
-        "every key on the authoritative deny list must be walked, not a prefix of it"
+#[test]
+fn get_refuses_deny_listed_credential_key_even_if_row_exists() {
+    let conn = fresh();
+    let key = authoritative_deny_list()[0];
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params![key, "sk_live_seeded_elsewhere"],
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .get(key)
+        .expect_err("secret read-back through the mirror must refuse");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "key", .. }),
+        "expected validation refusal, got {err:?}"
+    );
+    assert!(
+        !format!("{err}").contains("sk_live_seeded_elsewhere"),
+        "refusal must never echo the value"
     );
 }
 
@@ -226,4 +211,31 @@ fn the_repository_is_scoped_to_its_own_namespace() {
         matches!(err, NamespaceError::Foreign { ref table, .. } if table == "sales"),
         "expected Foreign on sales, got {err:?}"
     );
+}
+
+#[test]
+fn set_and_get_refuse_empty_or_padded_key() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // A padded/empty key writes a row no canonical reader reads; the
+    // tracked funnel refuses these shapes, so the mirror must too.
+    for key in ["", "   ", " store.name", "store.name ", "\tstore.name"] {
+        let err = repo
+            .set(key, "Toko")
+            .expect_err("empty/padded key must refuse on write");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {key:?}, got {err:?}"
+        );
+        assert!(
+            repo.get(key).is_err(),
+            "empty/padded key {key:?} must refuse on read"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no malformed-key row may land");
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
 }

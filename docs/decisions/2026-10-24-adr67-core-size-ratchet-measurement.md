@@ -2,13 +2,14 @@
 num: 67
 area: architecture
 title: "ADR-67: The core-size ratchet — what it can and cannot measure, and the ruling it needs"
-status: D2 Implemented (2026-10-24, 4054871f9) — the two-budget split is live and graded on both halves; D1 and D3 await an owner ruling
+status: D2 Implemented (2026-10-24); D3 executed 2026-12-25 (64f788535); D1 superseded by core-ceiling policy E (b6dfee7d8)
 ---
 
 # ADR-67: The core-size ratchet
 
-**Status:** D2 **implemented** 2026-10-24 (`4054871f9`) — see §8. D1 and D3 remain proposals
-awaiting an owner ruling; nothing in the code depends on them.
+**Status:** D2 **implemented** 2026-10-24 (`4054871f9`) — see §8. D3 **executed**
+2026-12-25 (`64f788535`, topology → foundation); D1 superseded by core-ceiling
+policy E (`b6dfee7d8`) — see §10.
 **Date:** 2026-10-24
 **Recorded against:** branch `0.0.41` at `3002ac2db`
 **Related:** Phase 3 P3.4 / plan section 11.1 (which introduced the ratchet), ADR-21 (modular scaffolding), ADR-61 / C26 (loyalty + inventory types moved to `foundation`), ADR-66 (centralized topology authoring), `docs/records/findings/2026-10-24-kasirmu-core-over-size-ceiling.md`.
@@ -74,9 +75,9 @@ once — the same position the topology validator needs.
 
 But the move is **five artefacts, not one**:
 
-1. `crates/kasirmu-core/src/topology.rs` → `foundation/src/topology.rs`;
+1. `foundation/src/topology.rs` → `foundation/src/topology.rs`;
 2. `topologySemantics.json` (the vendored contract, 2,515 bytes) and its `.matrix.json` sibling;
-3. `scripts/verify-topology-parity.py`, which names a `kasirmu-core` path in **14 places** — but
+3. `scripts/verify/verify-topology-parity.py`, which names a `kasirmu-core` path in **14 places** — but
    only **two are executable** (`VENDORED` and `MATRIX`, the two `Path(...)` constants at :91 and
    :98); the other twelve are prose in the docstring and in two operator-facing message strings.
    Re-verified 2026-10-24: every one of those paths resolves, and the gate is wired in BOTH
@@ -240,7 +241,7 @@ and **none of it landed in any of the five files this ADR proposed extracting** 
 total is still 684 lines and still 1.7%. §1's other structural claims hold too: `modules/` carries
 **fourteen** modules and `crates/kasirmu-core/src/modules/` does not exist.
 
-**D3 was not executed, and that is not a defect:** `crates/kasirmu-core/src/topology.rs` and
+**D3 was not executed, and that is not a defect:** `foundation/src/topology.rs` and
 `workspace_type.rs` are still where they were, and `foundation/src/topology.rs` does not exist.
 D3 approved the move "in principle but NOT URGENT", to happen "when `topology.rs` is next edited
 for its own reasons" — and §3's own measurement shows it has not been edited. The decision and the
@@ -248,7 +249,7 @@ tree agree.
 
 **Two citations in §3.1 have drifted, and one of them would send a reader to the wrong code:**
 
-- The two executable constants are `VENDORED` at `scripts/verify-topology-parity.py:104` and
+- The two executable constants are `VENDORED` at `scripts/verify/verify-topology-parity.py:104` and
   `MATRIX` at `:111` — not `:91` and `:98`. The **shape** of the claim is intact and still the
   point: of the places that name a `kasirmu-core` path, only those two are executable, and the rest
   are prose in the docstring and in two operator-facing messages.
@@ -268,7 +269,7 @@ topology_matrix` lane. The gate's own `--self-test` was not run either.
      §9 above carries that table so a reader does not have to reconstruct it from a 7,000-character
      JSON `description`.
      THE TWO REAL DEFECTS, both in §3.1: `VENDORED` and `MATRIX` are at
-     `scripts/verify-topology-parity.py:104` and `:111` (recorded `:91`/`:98`), and the wiring is
+     `scripts/verify/verify-topology-parity.py:104` and `:111` (recorded `:91`/`:98`), and the wiring is
      `.github/workflows/dev-ci.yml:1572` and the `topology contract parity` step in
      `scripts/check.sh` at line 1128 (recorded `:1429`/`:967`).
      A reader following either coordinate lands somewhere unrelated.
@@ -289,3 +290,15 @@ topology_matrix` lane. The gate's own `--self-test` was not run either.
      NOT MEASURED: the byte-plant DRIFT behaviour §3.1 describes, the `topology_matrix` cargo lane,
      and the gate's `--self-test`. -->
 > last audited 08-12-26 by docs-auditor
+
+## 10. Implementation record (2026-12-25)
+
+D3 executed: topology + workspace_type moved to `foundation/` (`64f788535`,
+`315cd72c4`); licence verification extracted to new crate `kasirmu-license`.
+Non-db ceiling ratcheted 13358 → 11859 by those extractions; db ceiling 30323
+with named attribution; derived ceiling 42182 across 176 files
+(`scripts/core-size-baseline.json`). Policy E: non-db raises only
+extraction-paired, db raises only with named attribution. Shell/bridge ratchet
+landed beside it (`102fa8d76`, `scripts/shell-size-baseline.json`: bridge 26714,
+desktop 8456, mobile 12281; shell raises extraction-paired). §9's dated text
+above is retained as record; its "D3 was not executed" no longer holds.

@@ -293,7 +293,7 @@ func TestAdminWebSessionDrivesAdminRoutesWithoutAdminKey(t *testing.T) {
 // FINDING (the session branch ignores email verification): adminAuth never reads
 // email_verified, so a tenant record seeded - or imported - with the admin
 // address and a FALSE verification flag authenticates as admin today. The login
-// paths DO gate on it (verify-otp flips it at web_otp.go:769), and the
+// paths DO gate on it (verify-otp flips it at web_otp.go:863), and the
 // reserved-address createTenant gate that landed in 3be794945 closed the
 // signup half: the admin address can no longer be self-registered, which leaves
 // exactly the population this case seeds by hand - imported or migrated rows -
@@ -404,7 +404,7 @@ func TestAdminWebSessionNegativeNonAdminTenantSessionIsRefused(t *testing.T) {
 // FINDING (the gate normalizes only one side): admin_dashboard.go:87 trims the
 // ENV value and then compares with strings.EqualFold, so the env side gets both
 // TrimSpace and case-folding while the STORED side gets case-folding only. The
-// account-identity path normalizes both sides - normalizeEmail (web_otp.go:856)
+// account-identity path normalizes both sides - normalizeEmail (web_otp.go:948)
 // lowercases AND trims, and every web login / register / reset handler runs its
 // input through it before looking the tenant up. Two readers of the same
 // address, two notions of identity. password_rotation.go:176 is a third notion:

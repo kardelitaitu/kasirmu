@@ -17,7 +17,7 @@ fn fresh() -> rusqlite::Connection {
 /// `schema_migrations` rows, same stored checksums, which is exactly what the
 /// drift assertions read — so replaying it 68 times bought nothing. A SQLite
 /// `Backup` page copy of one apply reproduces it for ~3 ms instead of ~305 ms
-/// (both measured; see docs/plans/_active/todo-optimize-crates.md §11F).
+/// (both measured; see docs/plans/_done/done-todo-optimize-crates.md §11F).
 ///
 /// Behind a `Mutex` because `rusqlite::Connection` is `Send` but not `Sync`,
 /// and `Backup::new` takes a `RefCell` borrow on its source — a `RwLock` would

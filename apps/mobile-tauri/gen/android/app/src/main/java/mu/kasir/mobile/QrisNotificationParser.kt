@@ -6,35 +6,71 @@ data class ParsedQrisPayment(
     val amountFormatted: String,
     val rawText: String,
     val packageName: String,
-    val timestamp: Long
+    val timestamp: Long,
+    // Extracted sender / customer name or phone number, if present
+    // (Rust BankNotification.sender_name).
+    val senderName: String? = null
 )
 
 /**
  * Parses push notification content from Indonesian banking and e-wallet apps
  * to extract settled QRIS payments with zero payment gateway MDR fees.
+ *
+ * Kotlin twin of the Rust parser in `crates/qris-core/src/notification.rs`:
+ * same package allowlist, same keywords, same amount and sender
+ * semantics, same test vectors. Keep the two in sync — this listener
+ * path is the live auto-confirm surface, so a laxer twin here reopens
+ * every hole the Rust side closed.
  */
 object QrisNotificationParser {
-    // Regex matching IDR amounts:
-    // Rp 50.000, Rp. 50.000,00, Rp50000, IDR 1,500,000.00, Rp 1.500.000
-    private val IDR_AMOUNT_REGEX = Regex(
-        """(?:Rp\.?|IDR)\s*([0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)""",
+    // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
+    // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
+    // `-50.000 Rp`, unicode minus included) marks money leaving, not
+    // arriving: such a candidate is flagged signed and poisons the
+    // extraction in extractAmount unless it is a labelled balance/fee
+    // figure. A spaced dash (`- Rp 50.000`) is punctuation, not a sign.
+    private val IDR_PREFIX_REGEX = Regex(
+        """\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)""",
         RegexOption.IGNORE_CASE
     )
-
+    private val IDR_SIGNED_PREFIX_REGEX = Regex(
+        """\b(?:rp\.?|idr)\s*[-\u2212]\s*([0-9](?:[0-9.,]*[0-9])?)""",
+        RegexOption.IGNORE_CASE
+    )
     private val IDR_SUFFIX_REGEX = Regex(
-        """([0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{2})?|[0-9]+(?:[.,][0-9]{2})?)\s*(?:Rp|IDR)""",
+        """([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SENDER_REGEX = Regex(
+        """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
         RegexOption.IGNORE_CASE
     )
 
-    // Known package prefixes
-    private val BCA_PACKAGES = listOf("com.bca", "id.co.bca")
-    private val MANDIRI_PACKAGES = listOf("id.bmri.livin")
-    private val BRI_PACKAGES = listOf("id.co.bri")
-    private val BANK_JATIM_PACKAGES = listOf("id.co.bankjatim")
-    private val GOPAY_PACKAGES = listOf("com.gojek.merchant", "com.gojek.gobiz", "com.gojek.app")
-    private val SHOPEE_PACKAGES = listOf("com.shopee.id", "com.shopeepay.id")
+    // First tokens after "dari" that are amount/payment phrasing, not a
+    // person ("dari Rp 50.000", "dari pembayaran QRIS"): recording that
+    // as the payer pollutes receipts and dedupe.
+    private val NON_SENDER_FIRST_TOKENS = setOf(
+        "rp", "idr", "qris", "pembayaran", "transfer",
+        "saldo", "dana", "uang", "pelanggan"
+    )
+
+    // Exact package names of Indonesian banks and e-wallets. Matching is
+    // exact, never prefix: Android package names are attacker-controlled
+    // (anyone can publish `com.bca.evil`), so a prefix match would let a
+    // spoofed app inherit a bank's trust and auto-confirm a sale. New
+    // legitimate packages are added here explicitly (and in the Rust twin).
+    private val BCA_PACKAGES = listOf("com.bca", "id.co.bca", "id.co.bca.mybca")
+    private val MANDIRI_PACKAGES = listOf("id.bmri.livin", "id.co.mandiri.livin")
+    private val BRI_PACKAGES = listOf("id.co.bri.brimo", "id.co.bri")
+    private val BANK_JATIM_PACKAGES = listOf(
+        "com.bankjatim.jatimmobile", "id.co.bankjatim", "id.co.bankjatim.mobile"
+    )
+    private val GOPAY_PACKAGES = listOf("com.gojek.gobiz", "com.gojek.merchant", "com.gojek.app")
+    private val SHOPEE_PACKAGES = listOf("com.shopeepay.merchant", "com.shopeepay.id", "com.shopee.id")
     private val DANA_PACKAGES = listOf("id.dana")
     private val OVO_PACKAGES = listOf("ovo.id")
+    private val BNI_PACKAGES = listOf("id.co.bni", "com.bni")
+    private val BSI_PACKAGES = listOf("id.co.bankbsi", "com.bsi")
 
     // Keywords that indicate incoming credit / payment success
     private val PAYMENT_KEYWORDS = listOf(
@@ -43,6 +79,29 @@ object QrisNotificationParser {
         "incoming transfer", "transaksi berhasil", "terima uang"
     )
 
+    // Keywords indicating outward debits, bill payments, or security OTPs.
+    private val REJECT_KEYWORDS = listOf(
+        "transfer keluar", "pembelian", "beli pulsa", "pulsa", "tagihan",
+        "anda telah membayar", "kamu telah bayar", "saldo terpotong",
+        "kamu telah kirim", "debet", "debit", "otp", "kode rahasia",
+        "jangan berikan", "pin anda", "kode verifikasi"
+    )
+
+    // Labels marking an Rp figure as something other than the paid amount:
+    // account balance, fees, deductions, cashback.
+    private val NON_PAYMENT_LABELS = listOf(
+        "saldo", "balance", "sisa", "biaya", "fee", "admin", "potongan", "cashback"
+    )
+
+    /**
+     * Returns null if the package is not an exact known bank/e-wallet
+     * package (payment keywords alone are never sufficient: any app can
+     * post "QRIS masuk Rp 50.000"), if the text lacks an incoming-payment
+     * keyword (promos from a real bank app are not payments), if it
+     * contains debit/OTP keywords, or if no unambiguous valid amount can
+     * be extracted. [title] is accepted for call-site symmetry; the
+     * listener already folds it into [content].
+     */
     fun parse(
         packageName: String,
         title: String?,
@@ -52,102 +111,189 @@ object QrisNotificationParser {
         val lowerContent = content.lowercase()
         val lowerPkg = packageName.lowercase()
 
-        // 1. Check if package is a known payment app OR content has payment keywords
-        val isKnownApp = isKnownPaymentApp(lowerPkg)
-        val hasKeyword = PAYMENT_KEYWORDS.any { lowerContent.contains(it) }
+        if (!isKnownPaymentApp(lowerPkg)) return null
+        if (PAYMENT_KEYWORDS.none { lowerContent.contains(it) }) return null
+        if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
 
-        if (!isKnownApp && !hasKeyword) {
-            return null
-        }
-
-        // Filter out debits / outward transfers / OTPs
-        if (isDebitOrOutward(lowerContent)) {
-            return null
-        }
-
-        // 2. Extract IDR amount
         val amountMinor = extractAmount(content) ?: return null
-
-        // 3. Determine provider name
-        val provider = resolveProvider(lowerPkg, lowerContent)
-        val formatted = formatIdr(amountMinor)
+        if (amountMinor <= 0) return null
 
         return ParsedQrisPayment(
-            provider = provider,
+            provider = resolveProvider(lowerPkg),
             amountMinor = amountMinor,
-            amountFormatted = formatted,
+            amountFormatted = formatIdr(amountMinor),
             rawText = content,
             packageName = packageName,
-            timestamp = postTime
+            timestamp = postTime,
+            senderName = extractSenderName(content)
         )
     }
 
-    private fun isKnownPaymentApp(pkg: String): Boolean {
-        return BCA_PACKAGES.any { pkg.startsWith(it) } ||
-               MANDIRI_PACKAGES.any { pkg.startsWith(it) } ||
-               BRI_PACKAGES.any { pkg.startsWith(it) } ||
-               BANK_JATIM_PACKAGES.any { pkg.startsWith(it) } ||
-               GOPAY_PACKAGES.any { pkg.startsWith(it) } ||
-               SHOPEE_PACKAGES.any { pkg.startsWith(it) } ||
-               DANA_PACKAGES.any { pkg.startsWith(it) } ||
-               OVO_PACKAGES.any { pkg.startsWith(it) }
+    private fun isKnownPaymentApp(pkg: String): Boolean =
+        pkg in BCA_PACKAGES || pkg in MANDIRI_PACKAGES || pkg in BRI_PACKAGES ||
+            pkg in BANK_JATIM_PACKAGES || pkg in GOPAY_PACKAGES ||
+            pkg in SHOPEE_PACKAGES || pkg in DANA_PACKAGES || pkg in OVO_PACKAGES ||
+            pkg in BNI_PACKAGES || pkg in BSI_PACKAGES
+
+    /**
+     * Provider identity comes from the package alone. Notification text is
+     * untrusted: it can mention another bank, and substring checks misfire
+     * (e.g. "pribadi" contains "bri").
+     */
+    private fun resolveProvider(pkg: String): String = when (pkg) {
+        in BCA_PACKAGES -> "BCA"
+        in MANDIRI_PACKAGES -> "Mandiri"
+        in BRI_PACKAGES -> "BRI"
+        in BANK_JATIM_PACKAGES -> "Bank Jatim"
+        in GOPAY_PACKAGES -> "GoPay"
+        in SHOPEE_PACKAGES -> "ShopeePay"
+        in BNI_PACKAGES -> "BNI"
+        in BSI_PACKAGES -> "BSI"
+        in OVO_PACKAGES -> "OVO"
+        in DANA_PACKAGES -> "DANA"
+        else -> "QRIS" // unreachable via parse(); kept total for safety
     }
 
-    private fun isDebitOrOutward(content: String): Boolean {
-        val debitKeywords = listOf(
-            "transfer keluar", "pembelian berhasil", "pulsa berhasil",
-            "tagihan berhasil dibayar", "anda telah membayar", "debet", "debit",
-            "saldo terpotong", "kamu telah kirim", "otp", "kode rahasia"
-        )
-        return debitKeywords.any { content.contains(it) }
-    }
-
+    /**
+     * Extract the paid Rupiah amount as whole-rupiah minor units.
+     *
+     * Every Rp/IDR figure is considered, not just the first: balance/fee
+     * figures (labelled `saldo`, `biaya`, ...) are set aside, and the
+     * remaining figures must agree on exactly one value. Distinct
+     * unlabelled figures are ambiguous — guessing either could confirm
+     * the wrong sale — so the result is null. A signed figure
+     * (`-Rp 50.000`, `Rp -50.000`, `-50.000 Rp`) is money leaving and
+     * likewise poisons the extraction, unless it is itself a labelled
+     * balance/fee figure set aside above; a spaced dash
+     * (`- Rp 50.000`) is punctuation, not a sign. A malformed or fractional
+     * (non-zero sen) payment figure also refuses: whole-rupiah minor
+     * units cannot represent it, and silently rescaling it (the old
+     * `Rp 50,50` -> 5050) inflates the amount a hundredfold.
+     */
     fun extractAmount(text: String): Long? {
-        val match = IDR_AMOUNT_REGEX.find(text) ?: IDR_SUFFIX_REGEX.find(text)
-        if (match != null) {
-            val rawNum = match.groupValues[1]
-            return parseIdrAmountString(rawNum)
+        val found = mutableListOf<AmountCandidate>()
+        for ((regex, forceSigned) in listOf(
+            IDR_PREFIX_REGEX to false,
+            IDR_SIGNED_PREFIX_REGEX to true,
+            IDR_SUFFIX_REGEX to false
+        )) {
+            for (match in regex.findAll(text)) {
+                val group = match.groups[1] ?: continue
+                val attachedSign = text.getOrNull(match.range.first - 1)
+                    ?.let { it == '-' || it == '\u2212' } ?: false
+                if (found.none { it.span == group.range }) {
+                    found.add(AmountCandidate(group.range, forceSigned || attachedSign))
+                }
+            }
         }
-        return null
+        if (found.isEmpty()) return null
+        val candidates = found.sortedWith(
+            compareBy({ it.span.first }, { it.span.last }))
+
+        val lower = text.lowercase()
+        var amount: Long? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            if (isNonPaymentFigure(lower, candidates, index)) continue
+            if (candidate.signed) {
+                // Money leaving must never read as a payment received.
+                return null
+            }
+            // A malformed/fractional payment figure poisons the extraction:
+            // falling back to another figure would be guessing.
+            val value = parseIdrAmountString(text.substring(candidate.span)) ?: return null
+            when {
+                amount == null -> amount = value
+                amount != value -> return null
+            }
+        }
+        return amount
     }
 
+    /**
+     * Whether the candidate at [index] is labelled as balance/fee/etc.
+     * A label before the figure counts only within its own clause, so
+     * `saldo Rp 1.000.000. QRIS masuk Rp 50.000` taints only the first
+     * figure. A label after the figure counts only when it immediately
+     * follows and is not merely introducing the next figure. The payment
+     * phrase `saldo masuk` is not a balance label.
+     */
+    private fun isNonPaymentFigure(
+        lower: String,
+        candidates: List<AmountCandidate>,
+        index: Int
+    ): Boolean {
+        val span = candidates[index].span
+        val segStart = if (index == 0) 0 else candidates[index - 1].span.last + 1
+        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: lower.length
+        val before = lower.substring(segStart, span.first)
+        val after = lower.substring(span.last + 1, segEnd)
+
+        val clause = before.split('.', ',', ';', '|', '\n').last()
+            .replace("saldo masuk", " ")
+        if (NON_PAYMENT_LABELS.any { clause.contains(it) }) return true
+
+        val afterTrimmed = after.trimStart(' ', ':', '-')
+        if (afterTrimmed.startsWith("saldo masuk")) return false
+        for (label in NON_PAYMENT_LABELS) {
+            if (afterTrimmed.startsWith(label)) {
+                val rest = afterTrimmed.substring(label.length)
+                val hasNext = index + 1 < candidates.size
+                if (!hasNext || rest.any { it in ".;|\n" }) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Parse a numeric IDR token into whole Rupiah minor units. Accepts
+     * plain digits, thousands grouping with a consistent `.` or `,`
+     * separator (`50.000`, `1,500,000`), and an optional two-digit
+     * fraction (`50.000,00`) only when the fraction is zero. A non-zero
+     * fraction (`50,50`), malformed grouping (`50.00.000`, `5.0000`), or
+     * overflow returns null rather than a rescaled or truncated value.
+     */
     fun parseIdrAmountString(raw: String): Long? {
-        var clean = raw.trim()
-        if (clean.isEmpty()) return null
-
-        // If it ends with ,00 or .00 (cents that don't exist in circulating rupiah):
-        if (clean.endsWith(",00") || clean.endsWith(".00")) {
-            clean = clean.substring(0, clean.length - 3)
+        val token = raw.trim()
+        if (token.isEmpty() || token.any { !it.isDigit() && it != '.' && it != ',' }) {
+            return null
         }
-
-        // Check if there is a decimal separator with 2 digits at the end like ,50 or .50
-        val decimalMatch = Regex("""[.,](\d{2})$""").find(clean)
-        if (decimalMatch != null && clean.contains(Regex("""\d{1,3}[.,]\d{3}"""))) {
-            clean = clean.substring(0, decimalMatch.range.first)
+        val lastSep = token.lastIndexOfAny(charArrayOf('.', ','))
+        val intPart: String
+        if (lastSep >= 0 && token.length - lastSep - 1 == 2) {
+            if (token.substring(lastSep + 1) != "00") return null
+            intPart = token.substring(0, lastSep)
+        } else {
+            intPart = token
         }
-
-        // Strip all periods and commas (thousands separators)
-        val digitsOnly = clean.replace(".", "").replace(",", "")
-        return digitsOnly.toLongOrNull()
+        val digits: String = if (intPart.contains('.') || intPart.contains(',')) {
+            val sep = if (intPart.contains('.')) '.' else ','
+            if (intPart.contains(if (sep == '.') ',' else '.')) return null
+            val groups = intPart.split(sep)
+            if (groups.first().isEmpty() || groups.first().length > 3) return null
+            if (groups.drop(1).any { it.length != 3 }) return null
+            groups.joinToString("")
+        } else {
+            intPart
+        }
+        return digits.toLongOrNull()
     }
 
-    private fun resolveProvider(pkg: String, content: String): String {
-        return when {
-            BCA_PACKAGES.any { pkg.startsWith(it) } || content.contains("bca") -> "BCA"
-            MANDIRI_PACKAGES.any { pkg.startsWith(it) } || content.contains("mandiri") || content.contains("livin") -> "Mandiri"
-            BRI_PACKAGES.any { pkg.startsWith(it) } || content.contains("bri") || content.contains("brimo") -> "BRI"
-            BANK_JATIM_PACKAGES.any { pkg.startsWith(it) } || content.contains("bank jatim") -> "Bank Jatim"
-            GOPAY_PACKAGES.any { pkg.startsWith(it) } || content.contains("gopay") || content.contains("gobiz") -> "GoPay"
-            SHOPEE_PACKAGES.any { pkg.startsWith(it) } || content.contains("shopeepay") || content.contains("shopee") -> "ShopeePay"
-            DANA_PACKAGES.any { pkg.startsWith(it) } || content.contains("dana") -> "DANA"
-            OVO_PACKAGES.any { pkg.startsWith(it) } || content.contains("ovo") -> "OVO"
-            content.contains("bni") -> "BNI"
-            content.contains("bsi") -> "BSI"
-            else -> "QRIS"
-        }
+    // Digit span of an Rp/IDR figure, and whether a sign is attached.
+    private data class AmountCandidate(val span: IntRange, val signed: Boolean)
+
+    /** Extract sender / payer name from notification body if present. */
+    fun extractSenderName(text: String): String? {
+        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value?.trim()
+            ?: return null
+        val tokens = candidate.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val firstToken = tokens.firstOrNull()?.lowercase() ?: ""
+        val notAName = firstToken in NON_SENDER_FIRST_TOKENS ||
+            tokens.any { it.equals("rp", ignoreCase = true) || it.equals("idr", ignoreCase = true) }
+        if (candidate.isEmpty() || candidate.length > 60 || notAName) return null
+        return candidate
     }
 
     private fun formatIdr(amount: Long): String {
-        return "Rp %,d".format(java.util.Locale.GERMAN, amount).replace(".", ".")
+        return "Rp %,d".format(java.util.Locale.GERMAN, amount)
     }
 }

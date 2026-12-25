@@ -1,0 +1,228 @@
+//! Specta IPC pilot (2026-12-25, docs/plans/_active/plan-specta-ipc-pilot.md).
+//!
+//! Owns dispatch + generated bindings for the pilot commands
+//! (currency / exchange-rates / categories / audit / customers / products). Every other command keeps
+//! dispatching through `generate_handler!` in `app_builder`.
+//!
+//! Foundation slice (2026-12-25): also collects the KDS domain events
+//! (`kds:orders-changed`, `kds:course-fired`) via `collect_events!`;
+//! payload shapes live in `kasirmu_bridge::kds`, shells own event names.
+//! `app_builder` mounts the events in setup so typed emit works.
+//!
+//! Make-or-break invariant: generated TS calls `loggedInvoke`
+//! (timing + ERR-06 + IPC timeout), never raw Tauri invoke. The exporter
+//! rewrites the generated import and refuses to write a file that still
+//! references `@tauri-apps/api/core`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::commands;
+
+/// Command names dispatched through the Specta builder in this shell.
+pub(crate) const PILOT_COMMANDS: &[&str] = &[
+    "currency_info",
+    "list_currencies_scoped",
+    "get_default_currency",
+    "get_default_currency_scoped",
+    "set_default_currency_scoped",
+    "list_exchange_rates_scoped",
+    "list_latest_exchange_rates_scoped",
+    "create_exchange_rate_scoped",
+    "delete_exchange_rate_scoped",
+    "get_latest_exchange_rate_scoped",
+    "list_categories_scoped",
+    "create_category_scoped",
+    "update_category_scoped",
+    "delete_category_scoped",
+    "list_audit_log_scoped",
+    "list_security_events_scoped",
+    "get_audit_review_status_scoped",
+    "mark_audit_reviewed_scoped",
+    "export_audit_log_scoped",
+    "export_security_events_scoped",
+    "list_customers_scoped",
+    "get_customer_scoped",
+    "create_customer_scoped",
+    "update_customer_scoped",
+    "delete_customer_scoped",
+    "search_customers_scoped",
+    "get_customer_history_scoped",
+    "adjust_stock_scoped",
+    "list_products_scoped",
+    "list_warehouse_products_scoped",
+    "lookup_by_barcode_scoped",
+    "lookup_product_by_sku_scoped",
+    "create_product_scoped",
+    "update_product_scoped",
+    "get_product_track_serial_scoped",
+    "get_product_track_serial_batch_scoped",
+    "record_product_search_scoped",
+    "delete_product_scoped",
+    "get_recipe_scoped",
+    "set_recipe_scoped",
+    "delete_recipe_scoped",
+];
+
+/// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).
+/// Transparent wrapper over the bridge payload: the bridge is tauri-free
+/// and cannot derive `tauri_specta::Event`, so the shell owns the event
+/// name while the payload shape stays shared. Foundation slice
+/// 2026-12-25; UI call sites still listen by string name this slice.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "kds:orders-changed")]
+pub struct KdsOrdersChangedEvent(pub kasirmu_bridge::kds::KdsOrdersChanged);
+
+/// `kds:course-fired` — a course was fired for an order (see bridge
+/// payload for the raw-LAN-frame caveat).
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[serde(transparent)]
+#[tauri_specta(event_name = "kds:course-fired")]
+pub struct KdsCourseFiredEvent(pub kasirmu_bridge::kds::KdsCourseFired);
+
+/// Emit `kds:orders-changed` through the typed event. Wire-identical to
+/// the legacy `emit("kds:orders-changed", Value::Null)`: the payload
+/// serializes as JSON `null`. Requires `builder().mount_events(app)` in
+/// setup (app_builder does this before `app_setup::configure`).
+pub fn emit_kds_orders_changed(handle: &tauri::AppHandle) {
+    use tauri_specta::Event as _;
+    let event = KdsOrdersChangedEvent(kasirmu_bridge::kds::KdsOrdersChanged(()));
+    let _ = event.emit(handle);
+}
+
+/// The Specta builder collecting the pilot commands.
+pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
+    tauri_specta::Builder::new()
+        .commands(tauri_specta::collect_commands![
+            commands::currencies::currency_info,
+            commands::currencies::list_currencies_scoped,
+            commands::currencies::get_default_currency,
+            commands::currencies::get_default_currency_scoped,
+            commands::currencies::set_default_currency_scoped,
+            commands::exchange_rates::list_exchange_rates_scoped,
+            commands::exchange_rates::list_latest_exchange_rates_scoped,
+            commands::exchange_rates::create_exchange_rate_scoped,
+            commands::exchange_rates::delete_exchange_rate_scoped,
+            commands::exchange_rates::get_latest_exchange_rate_scoped,
+            commands::categories::list_categories_scoped,
+            commands::categories::create_category_scoped,
+            commands::categories::update_category_scoped,
+            commands::categories::delete_category_scoped,
+            commands::audit::list_audit_log_scoped,
+            commands::audit::list_security_events_scoped,
+            commands::audit::get_audit_review_status_scoped,
+            commands::audit::mark_audit_reviewed_scoped,
+            commands::audit::export_audit_log_scoped,
+            commands::audit::export_security_events_scoped,
+            commands::customers::list_customers_scoped,
+            commands::customers::get_customer_scoped,
+            commands::customers::create_customer_scoped,
+            commands::customers::update_customer_scoped,
+            commands::customers::delete_customer_scoped,
+            commands::customers::search_customers_scoped,
+            commands::customers::get_customer_history_scoped,
+            commands::products::adjust_stock_scoped,
+            commands::products::list_products_scoped,
+            commands::products::list_warehouse_products_scoped,
+            commands::products::lookup_by_barcode_scoped,
+            commands::products::lookup_product_by_sku_scoped,
+            commands::products::create_product_scoped,
+            commands::products::update_product_scoped,
+            commands::products::get_product_track_serial_scoped,
+            commands::products::get_product_track_serial_batch_scoped,
+            commands::products::record_product_search_scoped,
+            commands::products::delete_product_scoped,
+            commands::products::get_recipe_scoped,
+            commands::products::set_recipe_scoped,
+            commands::products::delete_recipe_scoped,
+        ])
+        .events(tauri_specta::collect_events![
+            KdsOrdersChangedEvent,
+            KdsCourseFiredEvent,
+        ])
+        .error_handling(tauri_specta::ErrorHandlingMode::Throw)
+        // Money crosses IPC as TS `number`; values stay within the JS
+        // safe-integer bound (|v| <= 2^53 - 1) by POS construction.
+        .dangerously_cast_bigints_to_number()
+}
+
+/// Export generated bindings to `path`, routing calls through
+/// `loggedInvoke`. Fails rather than writing a raw-invoke file.
+pub fn export_bindings(path: &std::path::Path) -> Result<(), String> {
+    builder()
+        .export(specta_typescript::Typescript::default(), path)
+        .map_err(|e| format!("specta export failed: {e}"))?;
+    let generated = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let routed = route_through_logged_invoke(&generated)?;
+    std::fs::write(path, routed).map_err(|e| e.to_string())
+}
+
+fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
+    let mut out = String::from(
+        "// @generated by tauri-specta — DO NOT EDIT. Regenerate: scripts/dev/gen-ipc-bindings.sh\n\
+         // Specta: currency + categories + audit + customers + products (plan-specta-ipc-pilot) +\n\
+         // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.\n",
+    );
+    let mut replaced = false;
+    for line in generated.lines() {
+        if line.contains("@tauri-apps/api/core") && line.contains("invoke") {
+            out.push_str(
+                "import { loggedInvoke as __TAURI_INVOKE } from \"../../utils/logged-invoke\";\n",
+            );
+            replaced = true;
+        } else if line.starts_with("//") && out.contains("@generated") && line.contains("generated")
+        {
+            continue;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if !replaced {
+        return Err(
+            "generated bindings had no Tauri invoke import to route through loggedInvoke".into(),
+        );
+    }
+    if out.contains("@tauri-apps/api/core") {
+        return Err("generated bindings still reference raw Tauri invoke".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Regenerates this shell's committed bindings (or `$IPC_BINDINGS_OUT`).
+    /// Ignored in normal runs; scripts/dev/gen-ipc-bindings.sh drives it.
+    #[test]
+    #[ignore = "binding generator; run via scripts/dev/gen-ipc-bindings.sh"]
+    fn export_ipc_bindings() {
+        let out = std::env::var("IPC_BINDINGS_OUT").unwrap_or_else(|_| {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../ui/src/api/generated/tablet.ts"
+            )
+            .to_string()
+        });
+        super::export_bindings(std::path::Path::new(&out)).expect("export bindings");
+    }
+
+    #[test]
+    fn kds_event_names_and_null_payload_are_wire_stable() {
+        use tauri_specta::Event as _;
+        assert_eq!(super::KdsOrdersChangedEvent::NAME, "kds:orders-changed");
+        assert_eq!(super::KdsCourseFiredEvent::NAME, "kds:course-fired");
+        let event = super::KdsOrdersChangedEvent(kasirmu_bridge::kds::KdsOrdersChanged(()));
+        assert_eq!(
+            serde_json::to_value(&event).expect("serialize event"),
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn pilot_commands_are_unique() {
+        let mut names = super::PILOT_COMMANDS.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), super::PILOT_COMMANDS.len());
+    }
+}

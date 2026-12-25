@@ -47,18 +47,16 @@
 //!
 //! # Why classification has to call a decrypt function
 //!
-//! It does, and that is a finding rather than a shortcut. `settings.value` is
-//! a bare `TEXT` column (`crates/kasirmu-core/migrations/20260813_init.sql:633-637`)
-//! with no prefix, no version byte, no marker column, no discriminator of any
-//! kind. `looks_like_ciphertext`
-//! (`crates/kasirmu-crypto/src/lib.rs:939`) is PRIVATE, so it cannot be reused
-//! here and is reimplemented below. Because that predicate is a base64 length
-//! test and not a tag, a plaintext value that merely happens to be
-//! base64-shaped is indistinguishable from real ciphertext by inspection —
-//! proved by `nothing_in_the_stored_form_marks_a_row_as_ciphertext`. The only
-//! operation that separates the two forms for certain is an attempt to decrypt
-//! with the family key. That is why no detection gate exists: there is nothing
-//! to gate ON.
+//! It does for v1-shaped values, and that was the finding. `settings.value`
+//! is a bare `TEXT` column with no marker column; pre-G5.1 the value itself
+//! carried no prefix, version or key-id either, and the shape predicate was
+//! private, so this file reimplemented it. G5.1 landed envelope v2
+//! (`kasirmu.v2.<key-id>.…`) plus a public discriminator
+//! (`kasirmu_crypto::has_ciphertext_shape`) and survey
+//! (`survey_envelope`), which this file now delegates to. A plaintext value
+//! that merely happens to be v1-base64-shaped is still indistinguishable
+//! from a v1 row by inspection — only decrypting separates those — but a
+//! v2 row names its version and derivation without a key.
 //!
 //! # Round 34: this file is the FOURTH copy of that predicate, not the only one
 //!
@@ -71,21 +69,13 @@
 //! `:164` copy. All four are private to their crate, so the duplication is
 //! structural — no public discriminator exists for anyone to call.
 //!
-//! Round 34 narrowed the two LIVE copies to the one base64 dialect
-//! `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits,
-//! `URL_SAFE_NO_PAD`, because each was accepting the STANDARD `+/=` dialect
-//! too: a pre-encryption credential in that dialect read as ciphertext, failed
-//! every candidate key, and came back `Err` instead of the password the
-//! operator typed — and `rewrap` then reported the row `Unreadable` and left
-//! the plaintext in `settings.value` for the life of the install. The CLI
-//! census copy keeps the wide dialect deliberately: it publishes the refusal
-//! (`EXCLUDED_ROWS_NOTE`, `credential_settings.rs:442`) instead of acting on
-//! it, which is a disclosed under-claim rather than a defect. This file's copy
-//! has to track the narrowed dialect, because a census whose classifier
-//! disagrees with the readers it certifies is the one place a fourth copy can
-//! do harm. `a_standard_base64_value_is_not_ciphertext_shape` pins that, and it
-//! also pins the other half — real ciphertext of ours still reads as
-//! shape-shaped — so the narrowing costs no detection.
+//! Round 34 narrowed the two LIVE copies to the one base64 dialect the
+//! encoder emits, `URL_SAFE_NO_PAD`. G5.1 then deleted the copies: the
+//! platform gate, the CLI census and this file all delegate to
+//! `kasirmu_crypto::has_ciphertext_shape`, so the classifier cannot
+//! disagree with the readers it certifies. `a_standard_base64_value_is_not_ciphertext_shape`
+//! pins the dialect half, and real v2 ciphertext still reads as
+//! shape-shaped, so the narrowing costs no detection.
 //!
 //! # Verdicts
 //!
@@ -155,28 +145,13 @@ fn raw_delta_values(conn: &Connection, key: &str) -> Vec<String> {
 
 // -- Classification ---------------------------------------------------------
 
-/// Reimplementation of the PRIVATE `kasirmu_crypto::looks_like_ciphertext`
-/// (`crates/kasirmu-crypto/src/lib.rs:939`), which this test cannot call. Kept here
-/// as a deliberate duplicate: a census having to copy a private heuristic in
-/// order to classify its own database is itself the evidence that no public
-/// discriminator exists.
-///
-/// # Round 34: one engine, the one the encoder emits
-///
-/// This copy chained all four base64 engines, so it accepted the STANDARD
-/// `+/=` dialect too. Round 34 narrowed the two LIVE gates to `URL_SAFE_NO_PAD`
-/// — the only dialect `kasirmu_crypto::base64_encode` writes — because a
-/// `+/=`-carrying credential then read as ciphertext, failed every candidate
-/// key and came back `Err` instead of the password the operator typed. This
-/// copy has to track them, or the census certifies a classification the
-/// readers no longer make. `a_standard_base64_value_is_not_ciphertext_shape`
-/// pins the narrowing; the length floor is unchanged, so ciphertext this repo
-/// wrote is still detected.
+/// The crypto crate's public shape discriminator (G5.1). This file used
+/// to reimplement the then-private predicate; delegating is the point —
+/// a census whose classifier disagrees with the readers it certifies is
+/// the one place a copy can do harm, and under envelope v2 the copy
+/// would have missed every `kasirmu.v2.…` row.
 fn looks_like_ciphertext_shape(value: &str) -> bool {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value)
-        .is_ok_and(|b| b.len() >= 12 + 16)
+    kasirmu_core::crypto::has_ciphertext_shape(value)
 }
 
 /// Ask the crypto family that owns `key`. `None` when the key has no family at
@@ -655,9 +630,19 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
         .map(|r| r.unwrap())
         .collect()
     };
+    // `origin_created_at` / `origin_terminal_id` arrived with
+    // 20261225_settings_origin_stamp.sql: they stamp WHICH write produced the
+    // row, not WHAT is stored in it, so the claim this case makes still holds —
+    // no column discriminates plaintext from ciphertext.
     assert_eq!(
         cols.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
-        vec!["key", "value", "updated_at"],
+        vec![
+            "key",
+            "value",
+            "updated_at",
+            "origin_created_at",
+            "origin_terminal_id"
+        ],
         "settings has no marker column"
     );
     assert!(
@@ -677,7 +662,7 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
 
     assert!(
         looks_like_ciphertext_shape(&real) && looks_like_ciphertext_shape(fake),
-        "both rows pass this file's shape test — one of four copies, see the module doc"
+        "both rows pass the shape test: the v2 row by its envelope, the decoy by v1 shape"
     );
     assert_eq!(
         classify("sync_api_key", Some(&real)),
@@ -694,17 +679,10 @@ fn nothing_in_the_stored_form_marks_a_row_as_ciphertext() {
     );
 }
 
-/// **RED (round 34, the census's own fourth copy).** This file reimplements the
-/// PRIVATE `kasirmu_crypto::looks_like_ciphertext` below, and it copied the
-/// FOUR-ENGINE version: `URL_SAFE_NO_PAD`, `URL_SAFE`, `STANDARD_NO_PAD`,
-/// `STANDARD`. `base64_encode` (`crates/kasirmu-crypto/src/lib.rs:1006`) emits
-/// only `URL_SAFE_NO_PAD`, so a value carrying `+`, `/` or `=` is provably not
-/// this repo's ciphertext — yet the copy called it shape-shaped. Round 34
-/// narrowed both live gates on exactly that argument; left unfixed here, this
-/// test file would be a fourth predicate that still tells an operator the old
-/// story, and the census would silently disagree with the readers it is
-/// certifying. The fixture is the same one
-/// `platform/core/src/settings/tests.rs` pins its twin with.
+/// Round 34's dialect pin, kept after G5.1 deleted this file's private
+/// copy of the predicate: the delegated discriminator must still call a
+/// STANDARD-alphabet value not-ciphertext (only base64url-no-pad is ever
+/// emitted, in either envelope generation) and a real v2 row shaped.
 #[test]
 fn a_standard_base64_value_is_not_ciphertext_shape() {
     // 40 URL-safe-and-STANDARD characters: 38 alphanumeric, finishing with `+/`
@@ -733,7 +711,7 @@ fn a_standard_base64_value_is_not_ciphertext_shape() {
     let real = raw_settings_value(&conn, "sync_api_key").unwrap();
     assert!(
         looks_like_ciphertext_shape(&real),
-        "ciphertext this repo wrote is base64url-no-pad and must stay detected"
+        "ciphertext this repo wrote (envelope v2) must stay detected"
     );
     assert_eq!(
         classify("sync_api_key", Some(&real)),
@@ -967,60 +945,44 @@ const FROZEN_DOMAINS: &[&str] = &[
     "oz-pos.user-profile-at-rest.v1",
 ];
 
-/// A stored value, decomposed: base64url-nopad of nonce(12) || ciphertext ||
-/// tag(16).
+/// A stored v2 value's payload, decomposed: base64url-nopad of
+/// nonce(12) || ciphertext || tag(16), after the `kasirmu.v2.<key-id>.`
+/// header.
 fn envelope(value: &str) -> Vec<u8> {
     use base64::Engine as _;
+    let payload = value
+        .rsplit('.')
+        .next()
+        .expect("envelope has a payload segment");
     base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(value)
-        .expect("stored ciphertext is base64url-nopad")
+        .decode(payload)
+        .expect("stored payload is base64url-nopad")
 }
 
-/// # Why this is a pin and not an endorsement
+/// # G5.1: the pin activated and was replaced by this survey pin
 ///
-/// A re-encryption migration — decrypt every stored credential with the old
-/// key, re-encrypt with the new one, be done — is not merely risky here, it is
-/// UNDECIDABLE, and the reason is a fact about the envelope rather than a bug:
-///
-/// 1. the envelope records no key identifier, no family name and no version:
-///    its entire byte budget is nonce + payload + tag, so there is nowhere for
-///    that information to be;
-/// 2. `encrypt` and `decrypt` both ask `portable_key`, which calls
-///    `master_key_from_env()` on EVERY call — the key comes from live process
-///    state (`OZ_MASTER_KEY`) and never from the value in front of it;
-/// 3. so a row written by the portable static derivation and a row written
-///    under `OZ_MASTER_KEY` are the same KIND of object, and a sweep that dies
-///    half way cannot tell which rows it already converted. Every surviving
-///    row still decrypts under whichever branch the process happens to be in,
-///    and a row it cannot read fails with the same generic tag error as a
-///    corrupt row.
-///
-/// Rewrap is therefore not "hard", it is unsurveyable. This case makes that
-/// executable instead of a sentence in a doc someone has to believe.
-///
-/// # ACTIVATION — when this pin is safe to delete
-///
-/// The moment the envelope carries a key identifier INSIDE the value — a
-/// version byte, a `v2` marker, a key-id field, anything inspectable without
-/// holding a key — a sweep can tell converted rows from unconverted ones, the
-/// byte-budget and alphabet assertions below go red, and this is the case that
-/// noticed. Land such a fix as a prefix OUTSIDE the encrypted part (a leading
-/// id on the stored string, or a column), not inside the AEAD payload, or the
-/// identifier stops being readable without the key it names.
+/// This case used to pin the opposite: the envelope was exactly
+/// nonce+payload+tag with no key-id or version, so a rewrap sweep could
+/// not tell converted rows from unconverted ones and rotation was
+/// unsurveyable. Its ACTIVATION note said to delete it the moment the
+/// envelope carried an inspectable identifier. Envelope v2
+/// (`kasirmu.v2.<key-id>.<payload>`, header bound as AEAD additional
+/// data) is that identifier, so the pin now asserts the surveyable
+/// form: every family writes v2, the key-id separates families, the
+/// payload byte budget is unchanged, and a wrong-family refusal still
+/// leaks no domain name.
 #[test]
-fn decision_pin_no_stored_ciphertext_names_the_key_that_produced_it() {
-    // The accepted prefix set is v1-only. A second generation in it means
-    // somebody started versioning these envelopes.
+fn stored_ciphertext_names_its_envelope_version_and_key() {
+    use kasirmu_core::crypto::EnvelopeSurvey;
+    // Derivation domains stay frozen at .v1: envelope versioning must
+    // not change what existing ciphertext means.
     for domain in FROZEN_DOMAINS {
         assert!(
             domain.ends_with(".v1"),
-            "DECISION PIN BROKEN: {domain} is not a frozen .v1 prefix. A second generation of these domain strings means the envelope is being versioned — check whether it now records WHICH key made a row. If it does, this pin is obsolete and should be deleted; if it does not, the migration it implies still cannot tell a converted row from an unconverted one. This case pins a known limitation, it does not endorse it."
+            "{domain} is not a frozen .v1 derivation prefix"
         );
     }
 
-    /// One family: a name, the function that makes a row, and a DIFFERENT
-    /// family decrypter to try it against — its own would succeed and prove
-    /// nothing.
     type Family = (
         &'static str,
         fn(&str) -> Result<String, kasirmu_core::crypto::CryptoError>,
@@ -1058,52 +1020,56 @@ fn decision_pin_no_stored_ciphertext_names_the_key_that_produced_it() {
             kasirmu_core::crypto::decrypt_smtp_at_rest,
         ),
     ];
+    let mut key_ids = std::collections::HashSet::new();
     for (family, make, other_key) in families {
         let value = make(SENTINEL).expect("the family encrypts");
-        let bytes = envelope(&value);
-        // 1. Byte budget: every byte is accounted for. No room for a key id.
-        assert_eq!(
-            bytes.len(),
-            12 + SENTINEL.len() + 16,
-            "DECISION PIN BROKEN ({family}): the envelope is no longer exactly nonce(12)+payload+tag(16), so something extra is stored with it. If that something identifies the key or the version, a rewrap sweep can finally survey what it has converted and this pin should be deleted; if not, the format drifted without saying so. Known limitation, pinned not endorsed."
-        );
-        // 2. Nothing labels the STRING: base64url-nopad only, so no `:` or
-        //    `.v1` suffix can sit in front of a value the way `$argon2id$`
-        //    labels a password hash.
+        // 1. The stored string names its version and key-id, surveyable
+        //    without decrypting — the resumable-sweep property.
+        let EnvelopeSurvey::V2 { key_id } = kasirmu_core::crypto::survey_envelope(&value) else {
+            panic!("{family}: writer must emit envelope v2, got {value}");
+        };
+        assert_eq!(key_id.len(), 16, "{family}: key-id is 8 bytes hex");
         assert!(
-            value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-            "{family}: stored value {value} carries a character outside the base64url alphabet — something is now labelling the row"
+            key_ids.insert(key_id),
+            "{family}: key-id must separate families"
         );
-        // 3. Nothing labels the BYTES: the domain that chose the key never
-        //    appears in what the key produced.
+        // 2. Payload byte budget unchanged: nonce(12)+payload+tag(16).
+        assert_eq!(
+            envelope(&value).len(),
+            12 + SENTINEL.len() + 16,
+            "{family}: v2 payload drifted from nonce+payload+tag"
+        );
+        // 3. The domain that chose the key still never appears verbatim.
         for domain in FROZEN_DOMAINS {
             assert!(
-                !bytes.windows(domain.len()).any(|w| w == domain.as_bytes()),
-                "{family}: the domain marker {domain} was found inside a stored value; the envelope has started naming its key"
+                !value.contains(domain),
+                "{family}: domain marker {domain} found in stored value"
             );
         }
-        // 4. The failure is key-blind too: refusing the wrong key names
-        //    nothing, so an unreadable row and a corrupt row sound alike.
+        // 4. Wrong-family refusal names no domain.
         let wrong = other_key(&value)
             .expect_err("a row made by one family must not decrypt under another family key");
         let msg = wrong.to_string();
-        for leak in ["oz-pos", ".v1", "sync", "pg", "rate", "smtp", "lan"] {
+        for leak in ["oz-pos", "sync", "pg", "rate", "smtp", "lan"] {
             assert!(
                 !msg.contains(leak),
-                "{family}: the refusal {msg:?} names {leak:?} — the failure is no longer key-blind"
+                "{family}: the refusal {msg:?} names {leak:?}"
             );
         }
     }
 
-    // 5. The leading bytes are a fresh nonce, not a header: the same value
-    //    under the same key never repeats them, so a sweep cannot group rows
-    //    by a common prefix either.
-    let a = envelope(&kasirmu_core::crypto::encrypt_sync_api_key(SENTINEL).unwrap());
-    let b = envelope(&kasirmu_core::crypto::encrypt_sync_api_key(SENTINEL).unwrap());
-    assert_ne!(a[..12], b[..12], "the first 12 bytes are the nonce");
-    assert_ne!(a, b, "repeated bytes for identical input would be a header");
+    // 5. The payload's leading bytes are a fresh nonce, not a header:
+    //    the same value under the same key never repeats them, while
+    //    the v2 header (version + key-id) is stable for survey.
+    let a_raw = kasirmu_core::crypto::encrypt_sync_api_key(SENTINEL).unwrap();
+    let b_raw = kasirmu_core::crypto::encrypt_sync_api_key(SENTINEL).unwrap();
+    let (a, b) = (envelope(&a_raw), envelope(&b_raw));
+    assert_ne!(a[..12], b[..12], "the first 12 payload bytes are the nonce");
+    assert_eq!(
+        kasirmu_core::crypto::survey_envelope(&a_raw),
+        kasirmu_core::crypto::survey_envelope(&b_raw),
+        "same family + derivation must survey identically"
+    );
 }
 
 /// Spawned by the branch-tolerance pin below with `OZ_MASTER_KEY` set, so a
@@ -1193,17 +1159,22 @@ fn decision_pin_reads_are_branch_tolerant() {
         "a row written under OZ_MASTER_KEY decrypted in a process where that key is not set: {master}"
     );
 
-    // And the two rows are still indistinguishable AS OBJECTS: same budget,
-    // same alphabet, no key identifier anywhere — which is why the tolerance
-    // had to be built out of decryption attempts and not out of a marker.
+    // G5.1: the two rows are now distinguishable AS OBJECTS — both are
+    // envelope v2 with the same payload budget, but their key-ids name
+    // different derivations, which is what a survey reads. Branch
+    // tolerance above still comes from decryption attempts; the kid
+    // only labels, it does not select.
     let p = envelope(&portable);
     let m = envelope(&master);
-    assert_eq!(p.len(), m.len(), "both are nonce(12)+payload+tag(16)");
-    assert_ne!(p[..12], m[..12], "neither leading run is a header");
-    assert!(
-        master
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-        "the master-branch row {master} is not the same shape as the portable row"
+    assert_eq!(
+        p.len(),
+        m.len(),
+        "both payloads are nonce(12)+payload+tag(16)"
+    );
+    assert_ne!(p[..12], m[..12], "neither payload leading run is a header");
+    assert_ne!(
+        kasirmu_core::crypto::survey_envelope(&portable),
+        kasirmu_core::crypto::survey_envelope(&master),
+        "legacy and master rows must survey under different key-ids"
     );
 }

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
 use kasirmu_core::Settings;
-use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key};
+use kasirmu_core::crypto::{decrypt_api_key, encrypt_api_key, has_ciphertext_shape};
 use kasirmu_core::license_verification::{
     ActivateLicenseRequest, RenewLicenseRequest, SignedSubscriptionPayload,
     activate_license as core_activate_license, apply_crl_to_cache, apply_license_verdict_to_cache,
@@ -201,12 +201,26 @@ pub async fn activate_license(
 /// agreement in the less-exercised copy.
 fn sealed_api_key(conn: &Connection, machine_id: &str) -> Result<Option<String>, BridgeError> {
     let raw = Settings::get(conn, "license.api_key")?.filter(|s| !s.is_empty());
-    Ok(raw.map(|value| {
-        decrypt_api_key(&value, machine_id).unwrap_or_else(|e| {
-            tracing::warn!("license.api_key decryption failed, treating as legacy plaintext: {e}");
-            value
-        })
-    }))
+    raw.map(|value| unseal_api_key(&value, machine_id))
+        .transpose()
+}
+
+/// Unseal one stored api_key value. Legacy plaintext (no ciphertext shape)
+/// passes through for the next write to upgrade; anything ciphertext-shaped
+/// that fails decryption fails CLOSED -- sending ciphertext as a Bearer
+/// token (the old fallback) both breaks auth confusingly and leaks the
+/// sealed form to the server (G5.1 follow-up).
+fn unseal_api_key(value: &str, machine_id: &str) -> Result<String, BridgeError> {
+    match decrypt_api_key(value, machine_id) {
+        Ok(key) => Ok(key),
+        Err(e) if has_ciphertext_shape(value) => Err(BridgeError::Invalid(format!(
+            "stored license api_key cannot be decrypted on this machine ({e}); re-activate to restore it"
+        ))),
+        Err(e) => {
+            tracing::warn!("license.api_key is legacy plaintext, treating as-is: {e}");
+            Ok(value.to_string())
+        }
+    }
 }
 
 /// The device's own licence credentials: `(api_key, machine_id)`.
@@ -299,10 +313,7 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
     };
 
     let api_key = match api_key_encrypted {
-        Some(ref v) => decrypt_api_key(v, &machine_id).unwrap_or_else(|e| {
-            tracing::warn!("license.api_key decryption failed, treating as legacy plaintext: {e}");
-            v.clone()
-        }),
+        Some(ref v) => unseal_api_key(v, &machine_id)?,
         None => {
             return Err(BridgeError::Invalid(
                 "No license activated. Activate first.".into(),
@@ -441,10 +452,7 @@ pub async fn check_license_status(
     };
 
     let api_key = match api_key_encrypted {
-        Some(ref v) => decrypt_api_key(v, &machine_id).unwrap_or_else(|e| {
-            tracing::warn!("license.api_key decryption failed, treating as legacy plaintext: {e}");
-            v.clone()
-        }),
+        Some(ref v) => unseal_api_key(v, &machine_id)?,
         None => {
             return Err(BridgeError::Invalid(
                 "No license activated. Activate first.".into(),
@@ -746,7 +754,7 @@ pub async fn get_license_status(ctx: &BridgeCtx<'_>) -> Result<LicenseStatusDto,
             // reason is structural rather than an oversight: reaching it needs a
             // payload whose signature VERIFIES, and `verify_license_signature` takes
             // no key parameter — it reads a build-time `include_str!` public key at
-            // `kasirmu-core/src/license_verification.rs:53`, while the private half
+            // `kasirmu-license/src/lib.rs (LICENSE_PUBLIC_KEY_PEM)`, while the private half
             // is gitignored (`*.key`) and absent from this checkout. No fixture here
             // can mint a signature that verifies, so no seeded row reaches this arm.
             //
@@ -812,12 +820,7 @@ pub async fn pause_subscription(
         let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
         match api_key_enc {
-            Some(ref v) => decrypt_api_key(v, &mid).unwrap_or_else(|e| {
-                tracing::warn!(
-                    "license.api_key decryption failed, treating as legacy plaintext: {e}"
-                );
-                v.clone()
-            }),
+            Some(ref v) => unseal_api_key(v, &mid)?,
             None => {
                 return Err(BridgeError::Invalid(
                     "No license activated. Activate first.".into(),
@@ -847,12 +850,7 @@ pub async fn resume_subscription(ctx: &BridgeCtx<'_>) -> Result<PauseResumeDto, 
         let api_key_enc = Settings::get(&conn, "license.api_key")?.filter(|s| !s.is_empty());
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
         match api_key_enc {
-            Some(ref v) => decrypt_api_key(v, &mid).unwrap_or_else(|e| {
-                tracing::warn!(
-                    "license.api_key decryption failed, treating as legacy plaintext: {e}"
-                );
-                v.clone()
-            }),
+            Some(ref v) => unseal_api_key(v, &mid)?,
             None => {
                 return Err(BridgeError::Invalid(
                     "No license activated. Activate first.".into(),

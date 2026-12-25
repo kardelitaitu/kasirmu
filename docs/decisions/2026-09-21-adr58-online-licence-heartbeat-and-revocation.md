@@ -1,3 +1,10 @@
+---
+num: 58
+area: licensing
+title: "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State"
+status: Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — `ui/src/features/auth/RevokedScreen.tsx:54` calls `exportDataWithoutSession`, which `AppShell.tsx:579` and `TabletAppShell.tsx:449` render when the subscription state is revoked. §2.6 is reachable in the product
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr58-online-licence-heartbeat-and-revocation-audit-stamps.md -->
 
 # ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State

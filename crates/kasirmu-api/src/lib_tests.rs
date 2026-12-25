@@ -48,6 +48,7 @@ fn test_app_seeded() -> Router {
         admin_key: None,
         api_secret: String::new(),
         allow_terminal_credentials: true,
+        multi_tenant: false,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -687,6 +688,7 @@ fn test_app_with_roles() -> Router {
         admin_key: None,
         api_secret: String::new(),
         allow_terminal_credentials: true,
+        multi_tenant: false,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1033,6 +1035,7 @@ async fn memo_sync_refuses_a_terminal_token_when_device_credentials_are_disabled
         api_secret: String::new(),
         // The embedder has opted OUT of device credentials.
         allow_terminal_credentials: false,
+        multi_tenant: false,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -1619,4 +1622,172 @@ async fn a_status_flip_to_voided_is_refused_with_the_audited_path_named() {
         message.contains("audited void path"),
         "the refusal must name the path that can void, got: {message}"
     );
+}
+
+// ── ADR-75: legacy full-write is a loopback fact, not a cloud one ───
+
+/// The cloud mount: same router, `multi_tenant: true`.
+fn test_app_multi_tenant() -> Router {
+    let mut state = AppState::test(fresh_conn());
+    state.multi_tenant = true;
+    router(state)
+}
+
+/// A legacy token: no `permissions` claim (the shape every pre-read-tier
+/// mint, including the local door, produces), carrying a tenant so the
+/// tenant-claim guard is not the refusal under test.
+fn legacy_token() -> String {
+    auth::create_token("legacy", Some(1), Some("default"), None)
+        .unwrap()
+        .token
+}
+
+const ADR75_SALE_BODY: &str = r#"{
+    "lines": [{"sku": "A", "qty": 1, "unit_price": {"minor_units": 100, "currency": "USD"}}]
+}"#;
+
+/// D2+D4 (multi-tenant half): sale write, sale status flip (the void
+/// route) and topology publish are all refused for a legacy token,
+/// naming the scoped-token remedy — no route-by-route check involved.
+#[tokio::test]
+async fn adr75_multi_tenant_mount_refuses_legacy_writes() {
+    let app = test_app_multi_tenant();
+    let token = legacy_token();
+    let cases: Vec<(&str, Request<Body>)> = vec![
+        (
+            "POST /api/v1/sales",
+            auth_post_json("/api/v1/sales", &token, ADR75_SALE_BODY),
+        ),
+        (
+            "PATCH /api/v1/sales/{id}/status",
+            auth_patch_json(
+                "/api/v1/sales/00000000-0000-0000-0000-000000000000/status",
+                &token,
+                r#"{"status": "voided"}"#,
+            ),
+        ),
+        (
+            "POST /api/v1/topology/publish",
+            auth_post_json("/api/v1/topology/publish", &token, r#"{}"#),
+        ),
+    ];
+    for (label, req) in cases {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "{label} from a legacy token must be refused on a multi-tenant mount"
+        );
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "insufficient_scope", "{label}");
+        let message = json["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("scoped token"),
+            "{label} refusal must name the scoped-token remedy, got: {message}"
+        );
+    }
+}
+
+/// D1: full read stays full read on the multi-tenant mount.
+#[tokio::test]
+async fn adr75_multi_tenant_mount_keeps_legacy_full_read() {
+    let app = test_app_multi_tenant();
+    let token = legacy_token();
+    let resp = app
+        .oneshot(auth_get("/api/v1/products", &token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// D4 (loopback half): the same three writes are NOT refused by the
+/// gate on a loopback mount — pinned so D2 is not "fixed" into breaking
+/// the operator tier. Sale create + status flip succeed outright;
+/// topology publish reaches its handler (its own plan/validation rules
+/// may refuse, but never with the gate's `insufficient_scope`).
+#[tokio::test]
+async fn adr75_loopback_mount_keeps_legacy_full_write() {
+    let app = test_app();
+    let token = legacy_token();
+
+    let create = app
+        .clone()
+        .oneshot(auth_post_json("/api/v1/sales", &token, ADR75_SALE_BODY))
+        .await
+        .unwrap();
+    assert!(
+        create.status().is_success(),
+        "loopback legacy sale write must succeed, got {}",
+        create.status()
+    );
+    let sale_id = body_json(create).await["id"].as_str().unwrap().to_string();
+
+    let flip = app
+        .clone()
+        .oneshot(auth_patch_json(
+            &format!("/api/v1/sales/{sale_id}/status"),
+            &token,
+            r#"{"status": "active"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(flip.status(), StatusCode::OK);
+
+    let publish = app
+        .oneshot(auth_post_json("/api/v1/topology/publish", &token, r#"{}"#))
+        .await
+        .unwrap();
+    let status = publish.status();
+    if status == StatusCode::FORBIDDEN {
+        let json = body_json(publish).await;
+        assert_ne!(
+            json["error"], "insufficient_scope",
+            "loopback topology publish must reach its handler, not the ADR-75 gate"
+        );
+    }
+}
+
+/// The local-door token shape (`LOCALAPI-TOKEN-NO-SCOPE-01`): no
+/// permissions AND no tenant claim. On the loopback mount (which also
+/// declares itself single-tenant, as `kasirmu-local-api` does) it still
+/// writes; presented to the multi-tenant mount its write is refused
+/// `insufficient_scope` — the local mint must not become a cloud write
+/// credential.
+#[tokio::test]
+async fn adr75_local_token_writes_on_loopback_not_on_multi_tenant() {
+    let local_token = auth::create_token("local-script", Some(1), None, None)
+        .unwrap()
+        .token;
+
+    let loopback = test_app().layer(axum::middleware::from_fn(
+        |mut req: Request<Body>, next: axum::middleware::Next| async move {
+            req.extensions_mut()
+                .insert(routes::tokens::SingleTenantSurface);
+            next.run(req).await
+        },
+    ));
+    let resp = loopback
+        .oneshot(auth_post_json(
+            "/api/v1/sales",
+            &local_token,
+            ADR75_SALE_BODY,
+        ))
+        .await
+        .unwrap();
+    assert!(
+        resp.status().is_success(),
+        "local token must keep writing on the loopback mount, got {}",
+        resp.status()
+    );
+
+    let resp = test_app_multi_tenant()
+        .oneshot(auth_post_json(
+            "/api/v1/sales",
+            &local_token,
+            ADR75_SALE_BODY,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(resp).await["error"], "insufficient_scope");
 }

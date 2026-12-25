@@ -2,13 +2,13 @@
 num: 63
 area: architecture
 title: ADR-63: The EventSink Seam — grading R10 #3 with a rule that arrived at zero
-status: Implemented (2026-10-04) — rule `event-sink-seam` landed in scripts/verify-architecture-boundaries.py at zero findings with no baseline; the four remaining raw-handle broadcasts were routed through BridgeCtx::emitter; R10's other three invariants are disposed of by measurement (D6 — #1 a written convention, #2/#4 struck)
+status: Implemented (2026-10-04) — rule `event-sink-seam` landed in scripts/verify/verify-architecture-boundaries.py at zero findings with no baseline; the four remaining raw-handle broadcasts were routed through BridgeCtx::emitter; R10's other three invariants are disposed of by measurement (D6 — #1 a written convention, #2/#4 struck)
 ---
 
 # ADR-63: The EventSink Seam
 
 **Status:** Implemented (2026-10-04) — rule `event-sink-seam` landed in
-`scripts/verify-architecture-boundaries.py` at zero findings with no baseline entry; the four remaining
+`scripts/verify/verify-architecture-boundaries.py` at zero findings with no baseline entry; the four remaining
 raw-handle broadcasts in the two shells were routed through `BridgeCtx::emitter`. D6 records the
 disposition of R10's other three invariants (one convention, two struck).
 **Date:** 2026-10-04
@@ -19,7 +19,7 @@ disposition of R10's other three invariants (one convention, two struck).
 
 **1. R10 made the four Item-7 invariants a graded contract.** The ruling
 (`docs/plans/_active/todo-audit-and-analytics-deferred-index.md:1558`) is: "The four Item-7 invariants become a graded contract, and their
-home is `scripts/verify-architecture-boundaries.py`'s RULES dict." The four are: DTOs carry data never
+home is `scripts/verify/verify-architecture-boundaries.py`'s RULES dict." The four are: DTOs carry data never
 presentation; every business rule sits at a choke point; **events cross the seam through `EventSink`**; a new
 shell needs only a `BridgeCtx`, a command registration and a locale reader. R10 asks for the shape *"a rule
 that arrived at genuine zero and needed no baseline row"* — a ratchet is the fallback, not the goal.
@@ -46,7 +46,7 @@ its own name, not a wildcard.
 ## Decision
 
 **D1 — `event-sink-seam` is a named rule (severity P1).** It is added to `RULES` in
-`scripts/verify-architecture-boundaries.py` with `category: renderer`. It flags a raw-handle broadcast —
+`scripts/verify/verify-architecture-boundaries.py` with `category: renderer`. It flags a raw-handle broadcast —
 `app.emit(`, `app_handle.emit(` or `handle.emit(` — in `apps/**/*.rs`. `sink.emit(`,
 `emitter.emit(` and `self.emit(` are the seam and never match. Severity is P1, not P2: a forked event path
 is a second shell's problem to discover at runtime, not a stylistic drift.
@@ -119,7 +119,7 @@ the failure this repository has already named — a rule that arrives with a bas
   exemption walkers. Both are derived from the source; neither is a baseline file.
 - **Not done:** invariants #1, #2 and #4 are not graded — D6 disposes of each by measurement (#1 a written
   convention, #2/#4 struck), so this is a recorded limit of R10, not an outstanding ticket.
-- **Verification:** `python scripts/verify-architecture-boundaries.py --strict` → exit 0, 0 tracked / 0
+- **Verification:** `python scripts/verify/verify-architecture-boundaries.py --strict` → exit 0, 0 tracked / 0
   blocking / 0 stale, population line "286 shell .rs file(s) scanned for the event seam";
   `cargo check` clean for `kasirmu-app` and `kasirmu-mobile`;
   `cargo clippy -p kasirmu-app -p kasirmu-mobile -p kasirmu-bridge --all-targets -- -D warnings` clean;
@@ -129,7 +129,7 @@ the failure this repository has already named — a rule that arrives with a bas
 ## Re-verified 2026-10-11 (docs-auditor)
 
 Re-derived at HEAD rather than inherited. **The decision is intact and the rule is live:** `event-sink-seam`
-sits in `RULES` with `category: renderer`, `severity: P1` (`scripts/verify-architecture-boundaries.py:102`),
+sits in `RULES` with `category: renderer`, `severity: P1` (`scripts/verify/verify-architecture-boundaries.py:102`),
 its implementation is `event_sink_findings` (:829) and it is wired at :1180. `verify-architecture-boundaries.py
 --strict` exits 0 with **0 tracked / 0 blocking / 0 stale**, and the exemption walkers D2/D3 describe are
 present. The four seam trait coordinates are EXACT: `ctx.rs:57` (`pub trait EventSink`), `ctx.rs:96`
@@ -193,7 +193,7 @@ instead of being rewritten in place.
   recorded `:385/:419/:476/:644`, which was right for its date; **this is the reading to use now.**
   The *decision* does not depend on the number — it depends on the payload matching, and it does.
 - **The rule's own coordinates grew.** The `event-sink-seam` entry in `RULES` is at
-  `scripts/verify-architecture-boundaries.py:103` (2026-10-11 recorded `:102`), its implementation
+  `scripts/verify/verify-architecture-boundaries.py:103` (2026-10-11 recorded `:102`), its implementation
   is `event_sink_findings` at `:906` (recorded `:829`), and it is wired into the run at `:1595`
   (recorded `:1180`). A ~750-line insertion above the wiring is what moved the last one.
 - **The population line reads 301.** "301 shell .rs file(s) scanned for the event seam" at HEAD,
@@ -211,7 +211,7 @@ toolchain today, and the runtime behaviour of the seam. The gate result above is
 
 ## References
 
-- `scripts/verify-architecture-boundaries.py` — `RULES`, `event_sink_findings`,
+- `scripts/verify/verify-architecture-boundaries.py` — `RULES`, `event_sink_findings`,
   `exempt_event_impl_lines`, `neutralize_lifetimes`, `EVENT_SINK_HOOK_PATTERN`
 - `crates/kasirmu-bridge/src/ctx.rs` — `trait EventSink` (:57), `BridgeCtx::emitter` (:96)
 - `apps/desktop-tauri/src/commands/authz.rs` — `struct TauriEventSink` (:31)

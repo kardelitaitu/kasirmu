@@ -33,7 +33,11 @@ namespace, and the manifest says what it is allowed to do.
   SQL through compiled regexes; the regex list is verified at CI time by
   `sql_validation_regexes_compile`.
 - **The Lua sandbox comes from `kasirmu-lua`, not from here.** No second sandbox.
-- **Signature verification is not optional for a distributed package** (C2 / D7).
+- **Signing is required for non-bundled plugins** (C2 / D7, G8.1): every
+  directory-loaded plugin must verify against `KASIRMU_PLUGIN_PUBLIC_KEY`;
+  unsigned loads only under explicit dev mode (`KASIRMU_PLUGIN_DEV_MODE=1`
+  or `SigningPolicy::AllowUnsignedDevMode`), and a present-but-bad
+  signature is refused even then. An empty plugins dir still loads.
 - `#![deny(unsafe_code)]`; there is no `#[allow(unsafe_code)]` anywhere in the
   crate.
 - All `unwrap`/`expect` calls are in tests.

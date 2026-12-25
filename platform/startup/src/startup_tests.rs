@@ -205,14 +205,26 @@ fn init_module_system_wires_event_handlers() {
         bus.has_handlers("product.created"),
         "product.created should have handlers"
     );
+    // The bridge publishes ProductDeleted on every product delete and
+    // InventorySyncEnqueuer implements its handler, but the topic was
+    // never subscribed at boot, so deletes never reached the sync
+    // outbox and a product deleted on one terminal stayed sellable on
+    // every other.
+    assert!(
+        bus.has_handlers("product.deleted"),
+        "product.deleted should have handlers"
+    );
     assert!(
         bus.has_handlers("stock.adjusted"),
         "stock.adjusted should have handlers"
     );
-    // 5 handlers on sale.completed, 2 on product.created, 2 on stock.adjusted
+    // 3 handlers on sale.completed, 2 on product.created, 1 on
+    // product.deleted, 2 on stock.adjusted, 1 on settings.updated
+    // (WhatsApp handlers, when compiled in and configured, add more).
     assert!(
-        bus.handler_count() >= 5,
-        "expected at least 5 handlers total"
+        bus.handler_count() >= 9,
+        "expected at least 9 handlers total, got {}",
+        bus.handler_count()
     );
 }
 
@@ -270,7 +282,7 @@ fn event_bus_has_correct_handler_topics() {
 
     let k = kernel.blocking_lock();
     let bus = k.event_bus();
-    assert_eq!(bus.topic_count(), 4, "should have 4 event topics");
+    assert_eq!(bus.topic_count(), 5, "should have 5 event topics");
 }
 
 // ── init_pending_sale_reaper / open_reaper_connection ────────────
@@ -619,7 +631,7 @@ fn report_sales_projection_stays_removed() {
         let norm = p.replace('\\', "/");
         (p.contains("modules") && p.contains("reporting"))
             || norm.ends_with("platform/startup/src/startup_tests.rs")
-            || norm.ends_with("kasirmu-core/src/export/mod_tests.rs")
+            || norm.ends_with("kasirmu-core/src/export_tests.rs")
     };
     let offenders: Vec<String> = hits.into_iter().filter(|p| !permitted(p)).collect();
     assert!(
@@ -645,6 +657,7 @@ fn startup_wiring_capabilities_cover_every_subscribed_topic() {
         caps,
         vec![
             "subscribe:product.created",
+            "subscribe:product.deleted",
             "subscribe:sale.completed",
             "subscribe:settings.updated",
             "subscribe:stock.adjusted",
@@ -747,4 +760,335 @@ fn a_module_with_no_declared_capabilities_may_still_subscribe() {
     )
     .expect("a module with no capability declaration must be allowed (legacy path)");
     assert!(k.event_bus().has_handlers("sale.completed"));
+}
+
+// ── WhatsApp wiring env matrix (feature whatsapp-notifications) ──────────
+//
+// The handlers are opt-in twice over: the feature must be compiled in AND
+// the env must configure them. The recipient phones are fail-closed
+// (NOT-B): an unset or blank WHATSAPP_RECEIPT_PHONE /
+// WHATSAPP_MANAGER_PHONE skips that handler instead of addressing a
+// placeholder number, and missing client credentials skip all three
+// without failing boot. These tests pin that matrix by exact handler
+// count: the non-WhatsApp wiring is 9 handlers over 5 topics, and each
+// WhatsApp handler adds exactly one (order confirmation and payment
+// receipt on sale.completed, low-stock alert on stock.adjusted).
+//
+// Dummy credentials only: constructing the client does no network I/O
+// and no event is ever published here, so nothing can be sent.
+
+/// Every env var the WhatsApp wiring reads.
+#[cfg(feature = "whatsapp-notifications")]
+const WHATSAPP_ENV_VARS: &[&str] = &[
+    "WHATSAPP_PHONE_NUMBER_ID",
+    "WHATSAPP_ACCESS_TOKEN",
+    "WHATSAPP_APP_SECRET",
+    "WHATSAPP_STORE_PHONE",
+    "WHATSAPP_RECEIPT_PHONE",
+    "WHATSAPP_MANAGER_PHONE",
+    "WHATSAPP_STOCK_ALERT_THRESHOLD",
+];
+
+/// Sets the WhatsApp env for one test and restores the previous values
+/// on drop, including on panic, so no test leaks configuration into the
+/// next boot in the same process.
+#[cfg(feature = "whatsapp-notifications")]
+struct WhatsAppEnvGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+impl WhatsAppEnvGuard {
+    /// Start from a fully cleared WhatsApp env, then apply `vars`
+    /// (`None` leaves the var unset).
+    #[allow(unsafe_code)]
+    fn set(vars: &[(&str, Option<&str>)]) -> Self {
+        let saved = WHATSAPP_ENV_VARS
+            .iter()
+            .map(|name| (*name, std::env::var(name).ok()))
+            .collect();
+        // SAFETY: every test using this guard is #[serial_test::serial],
+        // so no other test in this process touches the env concurrently.
+        unsafe {
+            for name in WHATSAPP_ENV_VARS {
+                std::env::remove_var(name);
+            }
+            for (name, value) in vars {
+                if let Some(value) = value {
+                    std::env::set_var(name, value);
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+impl Drop for WhatsAppEnvGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        // SAFETY: same serialisation as `set`; restoring the exact
+        // previous state (set value or unset) for every var.
+        unsafe {
+            for (name, value) in &self.saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+}
+
+/// Dummy client credentials plus every recipient phone configured.
+#[cfg(feature = "whatsapp-notifications")]
+fn whatsapp_full_env() -> Vec<(&'static str, Option<&'static str>)> {
+    vec![
+        ("WHATSAPP_PHONE_NUMBER_ID", Some("1234567890")),
+        ("WHATSAPP_ACCESS_TOKEN", Some("dummy-token-for-wiring-test")),
+        ("WHATSAPP_STORE_PHONE", Some("+6281200000001")),
+        ("WHATSAPP_RECEIPT_PHONE", Some("+6281200000002")),
+        ("WHATSAPP_MANAGER_PHONE", Some("+6281200000003")),
+        ("WHATSAPP_STOCK_ALERT_THRESHOLD", Some("3")),
+    ]
+}
+
+/// Boot with the current env and return (topic_count, handler_count).
+/// Boot must succeed in every cell of the matrix: WhatsApp is opt-in
+/// decoration, never a reason a POS cannot start.
+#[cfg(feature = "whatsapp-notifications")]
+fn boot_handler_counts() -> (usize, usize) {
+    let kernel = AsyncMutex::new(Kernel::new());
+    let (_dir, db_path) = create_temp_db();
+    init_module_system(&kernel, &db_path).expect("boot must succeed in every env cell");
+    let k = kernel.blocking_lock();
+    let bus = k.event_bus();
+    assert!(bus.has_handlers("sale.completed"));
+    assert!(bus.has_handlers("stock.adjusted"));
+    assert!(bus.has_handlers("product.deleted"));
+    (bus.topic_count(), bus.handler_count())
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_all_phones_set_subscribes_every_handler() {
+    let _env = WhatsAppEnvGuard::set(&whatsapp_full_env());
+    // 9 base + order confirmation + payment receipt + low-stock alert.
+    assert_eq!(boot_handler_counts(), (5, 12));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_store_phone_unset_still_subscribes_order_handler() {
+    let mut vars = whatsapp_full_env();
+    vars.retain(|(name, _)| *name != "WHATSAPP_STORE_PHONE");
+    let _env = WhatsAppEnvGuard::set(&vars);
+    // The store phone is an Option inside the order handler, not a
+    // wiring gate: all three handlers still subscribe.
+    assert_eq!(boot_handler_counts(), (5, 12));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_receipt_phone_unset_skips_receipt_handler() {
+    let mut vars = whatsapp_full_env();
+    vars.retain(|(name, _)| *name != "WHATSAPP_RECEIPT_PHONE");
+    let _env = WhatsAppEnvGuard::set(&vars);
+    assert_eq!(boot_handler_counts(), (5, 11));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_receipt_phone_blank_skips_receipt_handler() {
+    let mut vars = whatsapp_full_env();
+    for var in &mut vars {
+        if var.0 == "WHATSAPP_RECEIPT_PHONE" {
+            var.1 = Some("   ");
+        }
+    }
+    let _env = WhatsAppEnvGuard::set(&vars);
+    // Fail-closed: a blank recipient is "not configured", never an
+    // address to send to.
+    assert_eq!(boot_handler_counts(), (5, 11));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_manager_phone_unset_skips_stock_alert_handler() {
+    let mut vars = whatsapp_full_env();
+    vars.retain(|(name, _)| *name != "WHATSAPP_MANAGER_PHONE");
+    let _env = WhatsAppEnvGuard::set(&vars);
+    assert_eq!(boot_handler_counts(), (5, 11));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_manager_phone_blank_skips_stock_alert_handler() {
+    let mut vars = whatsapp_full_env();
+    for var in &mut vars {
+        if var.0 == "WHATSAPP_MANAGER_PHONE" {
+            var.1 = Some("  ");
+        }
+    }
+    let _env = WhatsAppEnvGuard::set(&vars);
+    assert_eq!(boot_handler_counts(), (5, 11));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_no_recipient_phones_keeps_only_order_handler() {
+    let mut vars = whatsapp_full_env();
+    vars.retain(|(name, _)| *name != "WHATSAPP_RECEIPT_PHONE" && *name != "WHATSAPP_MANAGER_PHONE");
+    let _env = WhatsAppEnvGuard::set(&vars);
+    assert_eq!(boot_handler_counts(), (5, 10));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_garbage_threshold_defaults_and_still_wires() {
+    let mut vars = whatsapp_full_env();
+    for var in &mut vars {
+        if var.0 == "WHATSAPP_STOCK_ALERT_THRESHOLD" {
+            var.1 = Some("soon");
+        }
+    }
+    let _env = WhatsAppEnvGuard::set(&vars);
+    // An unparsable threshold falls back to the default instead of
+    // dropping the low-stock handler.
+    assert_eq!(boot_handler_counts(), (5, 12));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_missing_client_env_boots_without_handlers() {
+    // Recipient phones configured but no client credentials: from_env
+    // fails, every WhatsApp handler is skipped, boot still succeeds.
+    let _env = WhatsAppEnvGuard::set(&[
+        ("WHATSAPP_STORE_PHONE", Some("+6281200000001")),
+        ("WHATSAPP_RECEIPT_PHONE", Some("+6281200000002")),
+        ("WHATSAPP_MANAGER_PHONE", Some("+6281200000003")),
+    ]);
+    assert_eq!(boot_handler_counts(), (5, 9));
+}
+
+#[cfg(feature = "whatsapp-notifications")]
+#[test]
+#[serial_test::serial]
+fn whatsapp_wiring_blank_phone_number_id_boots_without_handlers() {
+    let mut vars = whatsapp_full_env();
+    for var in &mut vars {
+        if var.0 == "WHATSAPP_PHONE_NUMBER_ID" {
+            var.1 = Some(" ");
+        }
+    }
+    let _env = WhatsAppEnvGuard::set(&vars);
+    // A set-but-blank credential is a misconfiguration, not a client:
+    // same fail-closed skip as missing env.
+    assert_eq!(boot_handler_counts(), (5, 9));
+}
+
+// ── init_rate_sync / init_rate_sync_at entry points ─────────────────────
+//
+// The shells call init_rate_sync_at from their synchronous setup hook;
+// init_rate_sync is the handle-returning half it delegates to. Both are
+// exercised here with rate sync DISABLED (the migrated default), so the
+// daemon ticks once, reads the setting, and returns before any network
+// call — no fetch can leak out of these tests.
+
+#[tokio::test]
+async fn init_rate_sync_starts_a_disabled_daemon_that_stops_cleanly() {
+    let (_dir, db_path) = create_temp_db();
+    let conn = open_handler_connection(&db_path).unwrap();
+
+    let daemon = init_rate_sync(conn).await;
+    assert!(
+        daemon.is_running().await,
+        "init_rate_sync must return a started daemon"
+    );
+
+    // The first tick runs immediately: it records the base currency,
+    // sees rate_sync.enabled is off, and returns without fetching.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let status = daemon.status().await;
+        if !status.base_currency.is_empty() {
+            assert!(status.running);
+            assert_eq!(status.rates_updated, 0, "a disabled tick updates nothing");
+            assert!(
+                status.last_error.is_none(),
+                "a disabled tick must not error, got {:?}",
+                status.last_error
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the disabled daemon never ticked"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    daemon.stop().await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while daemon.is_running().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon never reported stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!daemon.status().await.running);
+}
+
+/// The valid-path half of the shell entry point: opening the app DB and
+/// starting the (disabled) daemon is a one-shot that completes, recorded
+/// as Completed in the process-global registry — not a dead daemon.
+#[test]
+#[serial_test::serial]
+fn init_rate_sync_at_on_a_valid_db_completes() {
+    let (_dir, db_path) = create_temp_db();
+    init_rate_sync_at(&db_path);
+
+    let state = wait_for_state(daemon_registry(), "rate-sync", |s| {
+        s == DaemonState::Completed
+    });
+    assert_eq!(state, DaemonState::Completed);
+    assert!(
+        !daemon_registry().dead().contains(&"rate-sync".to_string()),
+        "a completed rate-sync start must not be filed as dead"
+    );
+}
+
+/// The refusal half: an unopenable DB path skips the daemon with an
+/// error log instead of crashing boot — a missing rate feed must never
+/// stop a POS from starting. The one-shot still completes (it does not
+/// panic), so the registry must show Completed, never Panicked.
+#[test]
+#[serial_test::serial]
+fn init_rate_sync_at_on_an_unopenable_db_skips_without_panicking() {
+    let dir = kasirmu_test_support::tempdir();
+    let bad_path = dir.path().join("nonexistent_subdir").join("db.sqlite");
+    init_rate_sync_at(&bad_path);
+
+    let state = wait_for_state(daemon_registry(), "rate-sync", |s| {
+        s == DaemonState::Completed
+    });
+    assert_eq!(
+        state,
+        DaemonState::Completed,
+        "an unopenable DB must be a logged skip, not a panic"
+    );
+    assert!(
+        !daemon_registry().dead().contains(&"rate-sync".to_string()),
+        "a skipped rate-sync start must not be filed as dead"
+    );
 }

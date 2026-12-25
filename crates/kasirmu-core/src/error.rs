@@ -17,7 +17,7 @@ use thiserror::Error;
 ///
 /// Mirrored on the front-end as `AppError.subKind` so UI code can branch
 /// on the specific flavour of core error without parsing the message string.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CoreErrorKind {
     /// A database operation failed.
@@ -67,7 +67,7 @@ pub enum CoreError {
 
     /// A platform infrastructure error.
     #[error("platform error: {0}")]
-    Platform(#[from] platform_core::PlatformError),
+    Platform(platform_core::PlatformError),
 
     /// Adding two [`crate::Money`] values overflowed `i64`.
     #[error("money overflow: {left} {currency} + {right}")]
@@ -191,6 +191,50 @@ pub enum CoreError {
     RateLimited(String),
 }
 
+impl From<kasirmu_export::ExportError> for CoreError {
+    fn from(e: kasirmu_export::ExportError) -> Self {
+        match e {
+            kasirmu_export::ExportError::Internal(msg) => Self::Internal(msg),
+            kasirmu_export::ExportError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
+            // ExportError is non_exhaustive; future variants land as
+            // Internal with their wire-identical Display preserved.
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<kasirmu_license::LicenseError> for CoreError {
+    fn from(e: kasirmu_license::LicenseError) -> Self {
+        match e {
+            kasirmu_license::LicenseError::Internal(msg) => Self::Internal(msg),
+            kasirmu_license::LicenseError::InvalidSubscriptionSignature(msg) => {
+                Self::InvalidSubscriptionSignature(msg)
+            }
+            // LicenseError is non_exhaustive; future variants land as
+            // Internal with their wire-identical Display preserved.
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<platform_core::PlatformError> for CoreError {
+    fn from(e: platform_core::PlatformError) -> Self {
+        match e {
+            // A validation refusal at a platform door (the tracked
+            // settings funnel's typed-value gate) is the caller's
+            // invalid input, not a platform fault: keep the field and
+            // the Validation kind the sync receiving door has always
+            // raised for the same rule.
+            platform_core::PlatformError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
+            other => Self::Platform(other),
+        }
+    }
+}
+
 impl From<platform_core::CurrencyError> for CoreError {
     fn from(e: platform_core::CurrencyError) -> Self {
         match e {
@@ -200,6 +244,18 @@ impl From<platform_core::CurrencyError> for CoreError {
                 Self::Validation { field, message }
             }
             platform_core::CurrencyError::NotFound { entity, id } => Self::NotFound { entity, id },
+        }
+    }
+}
+
+impl From<foundation::TopologyValidationError> for CoreError {
+    fn from(e: foundation::TopologyValidationError) -> Self {
+        Self::TopologyValidation {
+            code: e.code,
+            node_id: e.node_id,
+            wire_id: e.wire_id,
+            port_id: e.port_id,
+            message: e.message,
         }
     }
 }

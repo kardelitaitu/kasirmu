@@ -105,6 +105,17 @@ pub struct AppState {
     /// the operator never minted (review MED-5).
     pub allow_terminal_credentials: bool,
 
+    /// Whether this mount serves many tenants (ADR-75, option A).
+    ///
+    /// The mount declares its tenancy: the cloud server sets this true,
+    /// the desktop local API (loopback-only bind, "the operator is the
+    /// tenant") sets it false. A legacy token — no `permissions` claim —
+    /// is full-write only when this is false; on a multi-tenant mount it
+    /// keeps full read but every non-GET is refused
+    /// `403 insufficient_scope` (see `read_tiers::read_gate_middleware`).
+    /// Scoped tokens are unaffected either way.
+    pub multi_tenant: bool,
+
     /// Database path (default: `kasir.db`).
     pub db_path: String,
 
@@ -247,6 +258,9 @@ impl AppState {
             admin_key: None,
             api_secret: String::new(),
             allow_terminal_credentials: true,
+            // Loopback-equivalent fixture: legacy tokens keep full write,
+            // matching the local API mount the existing tests exercise.
+            multi_tenant: false,
             db_path: ":memory:".into(),
             port: 3099,
             cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),
@@ -289,6 +303,7 @@ pub fn router_with_openapi(
     audit: Option<std::sync::Arc<dyn api_audit::AuditSink>>,
 ) -> Router {
     let cors = build_cors(&state.cors_origins);
+    let multi_tenant = state.multi_tenant;
     // Slim middleware state: one Arc clone per protected request instead
     // of a full AppState clone (the original moves into `.with_state`
     // at the end).
@@ -407,7 +422,10 @@ pub fn router_with_openapi(
         // silently promoted to `"default"`, unless the surface is single-tenant
         // (CLOUD-TENANT-MISSING-BECOMES-DEFAULT-01). Inside auth, like the read gate.
         .layer(middleware::from_fn(auth::require_tenant_claim_middleware))
-        .layer(middleware::from_fn(read_tiers::read_gate_middleware));
+        .layer(middleware::from_fn_with_state(
+            multi_tenant,
+            read_tiers::read_gate_middleware,
+        ));
 
     // Write-audit runs INSIDE auth (added before the auth layer, so auth
     // stays outermost and 401s never reach it) and needs the validated
@@ -501,6 +519,9 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         admin_key,
         api_secret: api_secret_env.unwrap_or_default(),
         allow_terminal_credentials: true,
+        // serve() binds 0.0.0.0, so the loopback premise does not hold:
+        // legacy tokens are read-only here (ADR-75).
+        multi_tenant: true,
         db_path: db_path.clone(),
         port: std::env::var("OZ_API_PORT")
             .ok()

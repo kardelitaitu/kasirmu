@@ -67,8 +67,10 @@ const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 /// Mirrors `kasirmu-core`'s TAX-04 `MAX_TAX_RATE_BPS` bound on authored
 /// tax rates. Duplicated here rather than imported because this crate
 /// must not depend on the core store; the parse site is the only door a
-/// plugin rate passes through, so the bound is enforced there.
-const MAX_TAX_RATE_BPS: i64 = 1_000_000;
+/// plugin rate passes through, so the bound is enforced there. Public
+/// so `kasirmu-plugin`'s cross-crate pin test can assert the mirror
+/// still equals the authoritative constant.
+pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -272,14 +274,27 @@ impl LuaRuntime {
         self.load_str(&code)
     }
 
-    /// Load a Lua script from a string.
+    /// Load a Lua script from a string into the shared globals.
+    ///
+    /// Atomic w.r.t. top-level definitions: if the script errors
+    /// (runtime, instruction limit, syntax), globals are restored to
+    /// exactly their pre-load state — keys the script added are
+    /// removed, keys it overwrote or deleted are restored. Without
+    /// this, a script that defined `validate_order` and then errored
+    /// returned `Err` yet left the hook live. The boundary is
+    /// top-level keys (plus the globals metatable): mutating a
+    /// pre-existing nested table, closure upvalue state, or an
+    /// external registration made during the failed load is NOT
+    /// rolled back.
     pub fn load_str(&self, code: &str) -> Result<(), LuaError> {
+        let globals = self.lua.globals();
         let sandbox_code = wrap_sandbox(code);
-        self.lua
-            .load(&sandbox_code)
-            .exec()
-            .map_err(|e| LuaError::Script(e.to_string()))?;
-        Ok(())
+        run_atomic(&globals, || {
+            self.lua
+                .load(&sandbox_code)
+                .exec()
+                .map_err(|e| LuaError::Script(e.to_string()))
+        })
     }
 
     /// Load a Lua script from a string into a caller-provided environment.
@@ -298,6 +313,20 @@ impl LuaRuntime {
     /// globals table itself, and `setmetatable(_ENV, ...)` can break
     /// the chain later loads in the same env rely on). Both were
     /// measured escapes before this hardening.
+    ///
+    /// Atomic w.r.t. top-level definitions, as [`load_str`]: a
+    /// failed load (including a failed reload over a working plugin)
+    /// leaves `env` exactly as it was — no hook or helper defined
+    /// before the error stays live, prior definitions are restored,
+    /// and `_G`/the protected env metatable survive a script that
+    /// overwrote them before erroring. Nested-table mutation,
+    /// closure upvalue state, and external registrations (e.g.
+    /// `oz.on` / `oz.register_hook`) made during the failed load are
+    /// NOT rolled back; the plugin manager already aborts
+    /// construction on a load error, so those never go live through
+    /// it.
+    ///
+    /// [`load_str`]: LuaRuntime::load_str
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
         env.set("_G", env.clone())
             .map_err(|e| LuaError::Script(e.to_string()))?;
@@ -307,12 +336,13 @@ impl LuaRuntime {
                 .map_err(|e| LuaError::Script(e.to_string()))?;
         }
         let sandbox_code = wrap_sandbox(code);
-        self.lua
-            .load(&sandbox_code)
-            .set_environment(env.clone())
-            .exec()
-            .map_err(|e| LuaError::Script(e.to_string()))?;
-        Ok(())
+        run_atomic(env, || {
+            self.lua
+                .load(&sandbox_code)
+                .set_environment(env.clone())
+                .exec()
+                .map_err(|e| LuaError::Script(e.to_string()))
+        })
     }
 
     /// Load a Lua script from a file into a caller-provided environment.
@@ -334,6 +364,17 @@ impl LuaRuntime {
     }
 
     /// Load all `.lua` files from a directory (non-recursive).
+    ///
+    /// All-or-nothing w.r.t. top-level definitions: if any file
+    /// fails, globals are restored to their pre-`load_dir` state,
+    /// so an earlier file's hooks do not stay live behind an `Err`.
+    /// (The old shape stopped at the failing file and kept whatever
+    /// alphabetically-earlier files had defined — partial state
+    /// behind an error, with no production caller relying on it;
+    /// the plugin manager loads per-plugin via
+    /// [`load_file_in_env`](LuaRuntime::load_file_in_env) and aborts
+    /// on error.) Same rollback boundary as
+    /// [`load_str`](LuaRuntime::load_str).
     pub fn load_dir(&self, dir: impl AsRef<Path>) -> Result<(), LuaError> {
         let dir = dir.as_ref();
         if !dir.exists() {
@@ -346,11 +387,13 @@ impl LuaRuntime {
             .collect();
         entries.sort_by_key(|e| e.file_name());
 
-        for entry in &entries {
-            let path = entry.path();
-            self.load_file(&path)?;
-        }
-        Ok(())
+        let globals = self.lua.globals();
+        run_atomic(&globals, || {
+            for entry in &entries {
+                self.load_file(entry.path())?;
+            }
+            Ok(())
+        })
     }
 
     /// Legacy hook names that new plugins should avoid (use `oz.register_hook` instead).
@@ -585,10 +628,13 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             if !(0..=100).contains(&percent) {
                 return None;
             }
-            // `label` is genuinely optional, so `.ok().and_then(..)` is the right
-            // shape here: an unreadable label degrades the LABEL, not the discount.
-            // Contrast `percent` above and `rate_bps`/`is_inclusive` below, where
-            // the field is required and its absence must drop the whole result.
+            // `label` is optional, but when present it must be a
+            // string: mlua coerces `label = 42` to `"42"`, and a
+            // bool/table label previously degraded to no label while
+            // the discount still priced. A mistyped field means the
+            // plugin's result is half-formed, so — as with `percent`
+            // above — the whole result drops fail-safe. Absent and
+            // explicit nil both read as nil and stay legitimate.
             //
             // ⚠️ A required BOOL cannot be guarded by `.ok()?` the way a required
             // number can: a missing Lua key reads as `nil`, `nil -> i64` FAILS
@@ -596,7 +642,11 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             // (measured), so `.ok()?` silently yields the wrong answer. A required
             // bool must be tested with `Table::contains_key` — see
             // `parse_tax_override`.
-            let label: Option<String> = tbl.get("label").ok().and_then(|v: Option<String>| v);
+            let label: Option<String> = match tbl.get::<_, mlua::Value>("label").ok()? {
+                mlua::Value::Nil => None,
+                mlua::Value::String(s) => Some(s.to_str().ok()?.to_string()),
+                _ => return None,
+            };
             Some(DiscountResult { percent, label })
         }
         _ => None,
@@ -694,6 +744,73 @@ fn build_lines_table<'lua>(
             .map_err(|e| LuaError::Script(e.to_string()))?;
     }
     Ok(table)
+}
+
+/// Snapshot of a table's own top-level entries plus its metatable,
+/// taken before a load so a failed load can be rolled back.
+///
+/// Snapshot-and-restore, not a staging env merged on success:
+/// functions defined by the script capture their `_ENV` as an
+/// upvalue, so merging definitions out of a staging table would
+/// leave every hook resolving globals/helpers in the staging table
+/// instead of the real env/globals. Running in the real target and
+/// restoring its top level on error keeps `_ENV` identity intact.
+struct TopLevelSnapshot<'lua> {
+    entries: Vec<(mlua::Value<'lua>, mlua::Value<'lua>)>,
+    metatable: Option<mlua::Table<'lua>>,
+}
+
+fn snapshot_top_level<'lua>(table: &mlua::Table<'lua>) -> Result<TopLevelSnapshot<'lua>, LuaError> {
+    let mut entries = Vec::new();
+    // `for_each` is raw `lua_next`: own keys only, never the
+    // `__index` chain a plugin env resolves libraries through.
+    table
+        .for_each(|key: mlua::Value, value: mlua::Value| {
+            entries.push((key, value));
+            Ok(())
+        })
+        .map_err(|e| LuaError::Script(e.to_string()))?;
+    Ok(TopLevelSnapshot {
+        entries,
+        metatable: table.get_metatable(),
+    })
+}
+
+fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot<'_>) {
+    // Remove keys added since the snapshot. Collect first: mutating
+    // a table while iterating it is undefined in Lua.
+    let mut current_keys = Vec::new();
+    let _ = table.for_each(|key: mlua::Value, _: mlua::Value| {
+        current_keys.push(key);
+        Ok(())
+    });
+    for key in current_keys {
+        if !snapshot.entries.iter().any(|(saved, _)| *saved == key) {
+            let _ = table.raw_set(key, mlua::Value::Nil);
+        }
+    }
+    // Restore overwritten/deleted keys. `raw_set` bypasses any
+    // `__newindex` the failed script installed; best-effort — the
+    // load error being reported is the primary failure.
+    for (key, value) in snapshot.entries {
+        let _ = table.raw_set(key, value);
+    }
+    table.set_metatable(snapshot.metatable);
+}
+
+/// Run `load` against `target`, restoring its top level on error.
+fn run_atomic<F: FnOnce() -> Result<(), LuaError>>(
+    target: &mlua::Table,
+    load: F,
+) -> Result<(), LuaError> {
+    let snapshot = snapshot_top_level(target)?;
+    match load() {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            restore_top_level(target, snapshot);
+            Err(e)
+        }
+    }
 }
 
 /// Wrap user code inside a sandboxed chunk.

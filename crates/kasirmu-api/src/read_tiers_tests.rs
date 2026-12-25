@@ -107,8 +107,13 @@ fn path_matches_rejects_wrong_segments() {
 
 // ── Read-gate middleware ────────────────────────────────────────────
 
-/// Build a tiny router exercising the read gate directly.
+/// Build a tiny router exercising the read gate directly (loopback mount).
 fn gate_app() -> Router {
+    gate_app_mount(false)
+}
+
+/// [`gate_app`] on a mount declaring the given tenancy (ADR-75).
+fn gate_app_mount(multi_tenant: bool) -> Router {
     async fn ok_handler() -> StatusCode {
         StatusCode::OK
     }
@@ -122,7 +127,10 @@ fn gate_app() -> Router {
         .route("/api/v1/memos/sync", any.clone())
         .route("/api/v1/memos/{memo_id}/ack", any)
         .route("/api/sync/status", handler) // not in map → always passes
-        .layer(middleware::from_fn(read_gate_middleware))
+        .layer(middleware::from_fn_with_state(
+            multi_tenant,
+            read_gate_middleware,
+        ))
 }
 
 fn claims(permissions: Option<Vec<String>>) -> ApiTokenClaims {
@@ -407,7 +415,7 @@ fn matrix_app() -> Router {
     for entry in READ_KEY_MAP {
         router = router.route(entry.path, handler.clone());
     }
-    router.layer(middleware::from_fn(read_gate_middleware))
+    router.layer(middleware::from_fn_with_state(false, read_gate_middleware))
 }
 
 /// Concrete URL for a READ_KEY_MAP path template.
@@ -694,4 +702,94 @@ async fn a_legacy_token_can_still_write() {
     req.extensions_mut().insert(claims(None));
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+}
+
+// ── ADR-75: legacy full-write is loopback-only ──────────────────────
+
+fn method_req(method: &str, uri: &str, claims: ApiTokenClaims) -> Request<Body> {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(claims);
+    req
+}
+
+/// D2 at the gate: every non-GET from a legacy token is refused on a
+/// multi-tenant mount, including the terminal memo channel — that
+/// exception belongs to scoped terminal tokens, not to unscoped ones.
+#[tokio::test]
+async fn adr75_legacy_write_refused_on_multi_tenant_mount() {
+    let app = gate_app_mount(true);
+    for (method, uri) in [
+        ("POST", "/api/v1/sales"),
+        (
+            "PATCH",
+            "/api/v1/sales/00000000-0000-0000-0000-000000000000/status",
+        ),
+        ("POST", "/api/v1/memos/sync"),
+        ("DELETE", "/api/v1/products"),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(method_req(method, uri, claims(None)))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "legacy {method} {uri} must be refused on a multi-tenant mount"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "insufficient_scope");
+        assert!(
+            json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("scoped token"),
+            "refusal must name the scoped-token remedy: {json}"
+        );
+    }
+}
+
+/// D1 at the gate: legacy reads pass on the multi-tenant mount too.
+#[tokio::test]
+async fn adr75_legacy_read_passes_on_multi_tenant_mount() {
+    let app = gate_app_mount(true);
+    let resp = app
+        .oneshot(req_with_claims("/api/v1/products", claims(None)))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// D3: scoped tokens are unchanged on the multi-tenant mount — mapped
+/// reads still gate on their key, unmapped writes still refuse, and
+/// the terminal memo channel still passes.
+#[tokio::test]
+async fn adr75_scoped_token_unchanged_on_multi_tenant_mount() {
+    let app = gate_app_mount(true);
+    let scoped = || claims(Some(vec!["products:read".into()]));
+
+    let read = app
+        .clone()
+        .oneshot(req_with_claims("/api/v1/products", scoped()))
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK);
+
+    let write = app
+        .clone()
+        .oneshot(method_req("POST", "/api/v1/sales", scoped()))
+        .await
+        .unwrap();
+    assert_eq!(write.status(), StatusCode::FORBIDDEN);
+
+    let memo = app
+        .oneshot(method_req("POST", "/api/v1/memos/sync", scoped()))
+        .await
+        .unwrap();
+    assert_eq!(memo.status(), StatusCode::OK);
 }

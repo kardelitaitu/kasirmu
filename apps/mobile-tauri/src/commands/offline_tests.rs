@@ -85,9 +85,32 @@ fn delete_offline_item() {
 fn enqueue_offline_validation() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
-    let item = store.enqueue_offline("", "{}").unwrap();
-    // Empty action is stored as-is (no front-end validation at store level).
-    assert_eq!(item.action, "");
+
+    // The store door refuses a non-bare action name: an empty (or
+    // whitespace-padded) action would ride to the server, be rejected
+    // there, and strand in push-side failed with no requeue path, so
+    // the refusal belongs at enqueue. This used to assert the opposite
+    // (empty stored as-is); the core door now validates, and
+    // enqueue_doors_refuse_garbage_action_and_payload in kasirmu-core
+    // covers every door — this pins the same refusal at the tablet
+    // call site with the exact error.
+    for action in ["", " complete_sale", "complete sale"] {
+        match store.enqueue_offline(action, "{}") {
+            Err(kasirmu_core::CoreError::Validation { field, message }) => {
+                assert_eq!(field, "action");
+                assert_eq!(message, format!("not a bare sync action name: {action:?}"));
+            }
+            other => panic!("action {action:?} must be refused, got {other:?}"),
+        }
+    }
+    assert!(
+        store.list_all_offline().unwrap().is_empty(),
+        "a refused enqueue queues nothing"
+    );
+
+    // A valid bare sync action name is stored as-is.
+    let item = store.enqueue_offline("complete_sale", "{}").unwrap();
+    assert_eq!(item.action, "complete_sale");
     let loaded = store.list_all_offline().unwrap();
     assert_eq!(loaded.len(), 1);
 }

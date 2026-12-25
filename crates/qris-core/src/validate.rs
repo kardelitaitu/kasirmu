@@ -2,6 +2,47 @@
 
 use crate::{error::QrisError, payload::QrisPayload, tag::*};
 
+/// MCC (tag 52) wire format: exactly four decimal digits.
+pub(crate) fn is_valid_mcc(s: &str) -> bool {
+    s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Currency (tag 53) wire format: ISO 4217 numeric, exactly three digits.
+pub(crate) fn is_valid_currency(s: &str) -> bool {
+    s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Country (tag 58) wire format: ISO 3166-1 alpha-2, uppercase.
+pub(crate) fn is_valid_country(s: &str) -> bool {
+    s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// Merchant Name (tag 59) EMVCo cap, in characters (not bytes).
+pub(crate) const MERCHANT_NAME_MAX_CHARS: usize = 25;
+/// Merchant City (tag 60) EMVCo cap, in characters (not bytes).
+pub(crate) const MERCHANT_CITY_MAX_CHARS: usize = 15;
+
+/// Merchant name/city wire format: carries real text (not empty, not
+/// whitespace-only — spaces identify no merchant to the payer) and
+/// within the EMVCo character cap. Overlong values are refused, never
+/// truncated — the name a payer app shows is merchant identity, and
+/// readers disagree on whether/how to cut it.
+pub(crate) fn is_valid_merchant_name(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
+}
+pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
+    !s.trim().is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
+}
+
+/// Postal Code (tag 61) EMVCo cap, in characters (not bytes).
+pub(crate) const POSTAL_CODE_MAX_CHARS: usize = 10;
+
+/// Postal code wire format: non-empty and within the EMVCo cap.
+/// Readers disagree on truncating overlong values, so refuse.
+pub(crate) fn is_valid_postal_code(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -16,47 +57,154 @@ pub fn validate(payload: &QrisPayload) -> Result<(), QrisError> {
 pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     let mut errors = Vec::new();
 
-    // Merchant accounts
+    // Merchant accounts: every slot's NMID must be a real NMID
+    // (ID + 4-digit acquirer + digit merchant number), not any string.
     if payload.merchant_accounts.is_empty() {
         errors.push(QrisError::NoMerchantAccount);
-    } else if payload.merchant_accounts[0].nmid.is_empty() {
-        errors.push(QrisError::MissingNmid);
+    }
+    for slot in &payload.merchant_accounts {
+        if slot.nmid.is_empty() {
+            errors.push(QrisError::MissingNmid);
+        } else if let Err(e) = crate::nmid::NmidInfo::parse(&slot.nmid) {
+            errors.push(e);
+        }
     }
 
     // Mandatory string fields
     if payload.merchant_name.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_NAME));
+    } else if !is_valid_merchant_name(&payload.merchant_name) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MERCHANT_NAME,
+            value: payload.merchant_name.clone(),
+            reason: "merchant name must carry text and be at most 25 characters",
+        });
     }
     if payload.merchant_city.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_CITY));
+    } else if !is_valid_merchant_city(&payload.merchant_city) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MERCHANT_CITY,
+            value: payload.merchant_city.clone(),
+            reason: "merchant city must carry text and be at most 15 characters",
+        });
     }
     if payload.merchant_category_code.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MCC));
+    } else if !is_valid_mcc(&payload.merchant_category_code) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MCC,
+            value: payload.merchant_category_code.clone(),
+            reason: "merchant category code must be four decimal digits",
+        });
     }
     if payload.currency.is_empty() {
         errors.push(QrisError::MissingTag(TAG_CURRENCY));
+    } else if !is_valid_currency(&payload.currency) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_CURRENCY,
+            value: payload.currency.clone(),
+            reason: "currency must be the three-digit ISO 4217 numeric code",
+        });
     }
     if payload.country_code.is_empty() {
         errors.push(QrisError::MissingTag(TAG_COUNTRY));
+    } else if !is_valid_country(&payload.country_code) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_COUNTRY,
+            value: payload.country_code.clone(),
+            reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+        });
+    }
+    let mut seen_slot_tags: Vec<u8> = Vec::new();
+    for slot in &payload.merchant_accounts {
+        if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&slot.tag) {
+            errors.push(QrisError::InvalidTagValue {
+                tag: slot.tag,
+                value: slot.nmid.clone(),
+                reason: "merchant account slot tag must be within 26-51",
+            });
+        }
+        if seen_slot_tags.contains(&slot.tag) {
+            errors.push(QrisError::DuplicateTag(slot.tag));
+        }
+        seen_slot_tags.push(slot.tag);
+        for optional in [&slot.merchant_pan, &slot.criteria] {
+            if optional.as_deref() == Some("") {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: slot.tag,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
+        }
+        if slot.guid.is_empty() {
+            errors.push(QrisError::InvalidTagValue {
+                tag: slot.tag,
+                value: String::new(),
+                reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+            });
+        }
     }
 
-    // Amount must be a valid decimal if present
-    if let Some(ref a) = payload.amount
-        && crate::amount::parse_amount(a).is_err()
+    if let Some(pc) = &payload.postal_code
+        && !is_valid_postal_code(pc)
     {
-        errors.push(QrisError::InvalidAmount(a.clone()));
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_POSTAL_CODE,
+            value: pc.clone(),
+            reason: "postal code must be 1-10 characters",
+        });
+    }
+    if let Some(ad) = &payload.additional_data {
+        for field in [
+            &ad.bill_number,
+            &ad.mobile_number,
+            &ad.store_label,
+            &ad.loyalty_number,
+            &ad.reference_label,
+            &ad.customer_label,
+            &ad.terminal_label,
+            &ad.purpose,
+        ] {
+            if field.as_deref() == Some("") {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: TAG_ADDITIONAL_DATA,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
+        }
+    }
+
+    // Amount must be a positive wire decimal if present, and a static
+    // payload must not carry one (same rules as the parser).
+    if let Some(ref a) = payload.amount {
+        if payload.is_static() {
+            errors.push(QrisError::InvalidTagValue {
+                tag: TAG_AMOUNT,
+                value: a.clone(),
+                reason: "static payload must not carry a transaction amount",
+            });
+        }
+        if !crate::amount::is_valid_wire_amount(a)
+            || crate::amount::parse_amount(a).is_ok_and(|v| v == 0)
+        {
+            errors.push(QrisError::InvalidAmount(a.clone()));
+        }
     }
 
     // Tip consistency
     if let Some(ref tip) = payload.tip {
         match tip {
+            crate::payload::Tip::Prompted => {}
             crate::payload::Tip::Fixed { amount } => {
-                if crate::amount::parse_amount(amount).is_err() {
+                if !crate::amount::is_valid_wire_amount(amount) {
                     errors.push(QrisError::InvalidAmount(amount.clone()));
                 }
             }
             crate::payload::Tip::Percentage { percent } => {
-                if !crate::amount::is_valid_percent_str(percent) {
+                if !crate::amount::is_valid_wire_percent(percent) {
                     errors.push(QrisError::InvalidAmount(percent.clone()));
                 }
             }

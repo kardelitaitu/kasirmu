@@ -84,7 +84,7 @@ function pageItems(locale: string): SearchItem[] {
   return [
     { id: 'home', title: id ? 'Beranda' : 'Home', category: 'pages', url: `/${locale}` },
     { id: 'pricing', title: id ? 'Harga & Paket' : 'Pricing & Plans', category: 'pages', url: `/${locale}/pricing`, keywords: 'plans subscription pro plus free enterprise cost gratis murah harga' },
-    { id: 'download', title: id ? 'Unduh Aplikasi' : 'Download Application', category: 'pages', url: `/${locale}/download`, keywords: 'windows macos linux android ios tablet pos terminal installer hp gampang mudah gratis ringan' },
+    { id: 'download', title: id ? 'Unduh Aplikasi' : 'Download Application', category: 'pages', url: `/${locale}/download`, keywords: 'windows macos linux android tablet pos terminal installer hp gampang mudah gratis ringan' },
     { id: 'features', title: id ? 'Fitur Lengkap' : 'Features & Architecture', category: 'pages', url: `/${locale}/features`, keywords: 'offline kds multi store shifts inventory payments kasir mudah ringan gampang' },
     { id: 'account', title: id ? 'Dashboard Akun & Lisensi' : 'Account & License Dashboard', category: 'pages', url: `/${locale}/account`, keywords: 'profile subscription license terminals' },
     { id: 'support', title: id ? 'Bantuan & Kontak' : 'Support & Contact', category: 'pages', url: `/${locale}/support`, keywords: 'faq contact discord email help' },

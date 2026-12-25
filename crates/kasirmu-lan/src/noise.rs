@@ -13,17 +13,17 @@ use tokio::net::TcpStream;
 use sha2::{Digest, Sha256};
 
 /// Noise-PSK-v1 protocol selector byte. A peer whose first stream byte
-/// is this value negotiates the encrypted transport; any other byte is
-/// treated as the start of a legacy JSON hello.
+/// is this value negotiates the encrypted transport; any other byte —
+/// including the '{' that opened the removed legacy cleartext hello —
+/// is refused.
 pub(crate) const NOISE_MAGIC_BYTE: u8 = 0x01;
 
 /// Noise handshake pattern for the `noise-psk-v1` LAN transport.
 ///
 /// `XXpsk3` = mutual ephemeral key exchange with the pre-shared key
 /// mixed into message 3: the PSK never crosses the wire, and a peer
-/// without it cannot complete the handshake (unlike the legacy hello,
-/// which sends the PSK in cleartext JSON — see the DC-1 note on
-/// `psk_matches` in `peer.rs`).
+/// without it cannot complete the handshake. This is the only PSK
+/// transport (G2 removed the legacy cleartext hello).
 pub(crate) const NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_SHA256";
 
 /// Maximum frame (ciphertext) size — the Noise protocol hard cap
@@ -303,7 +303,7 @@ where
 /// Both variants own the connection-level `BufReader` rather than the
 /// raw socket: the reader is created once in `handle_peer` before the
 /// first byte is read and serves every read on the connection (phase-0
-/// selector/hello, phase-1 discovery), so bytes buffered past a newline
+/// selector, phase-1 discovery), so bytes buffered past a newline
 /// survive the phase handoff instead of being dropped with a transient
 /// reader. Writes go straight to the inner socket via `get_mut()` (tokio
 /// `BufReader` does not buffer writes; `get_mut()` just makes the

@@ -1,70 +1,118 @@
 # Security headers for Cloudflare Pages (website-plan.md §11).
-  #
-  # NOTE: no leading `/*` block here. It used to open the file, contain only
-  # comments, and declare no headers — Cloudflare rejected it (wrangler:
-  # "Found 1 invalid header rule ... No headers specified") while still parsing
-  # the real rules below it. The global headers live on the final `/*` rule.
-  #
-  # CSP notes:
-  # - 'unsafe-inline' for script-src is required by the two tiny inline
-  #   scripts in the layouts (theme pre-paint, root locale redirect).
-  #   Hardening path: move them to external hashed files, then drop
-  #   'unsafe-inline'. Do NOT remove it now — the theme toggle and the
-  #   root "/" redirect will stop working.
-  # - style-src covers the Paddle.js overlay stylesheet (injected into the
-  #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
-  # - frame-src/connect-src cover the Paddle.js checkout overlay and the
-  #   license-server web API (OTP auth, contact form, account page). The
-  #   API host is resolved at RUNTIME via worker.ts [vars] LICENSE_API_URL
-  #   (runbook §8); connect-src allows any *.code.run host so a Northflank
-  #   URL change needs no rebuild.
-  # - fonts.googleapis.com (style-src) + fonts.gstatic.com (font-src) cover
-  #   the Google Fonts <link> tags in website/public/admin/*.html — standalone
-  #   pages with their own CDN stylesheet. The public site does NOT use them:
-  #   Base.astro self-hosts Inter/JetBrains Mono via fontsource (global.css),
-  #   so its faces are fetched from 'self' only.
-  # - static.cloudflareinsights.com (script-src) covers the Cloudflare Web
-  #   Analytics beacon auto-injected on the account/dashboard pages.
-  #
-  # ── Caching (Lighthouse "use efficient cache lifetimes") ─────────
-  # /_astro/* filenames are content-hashed by Astro's build (e.g.
-  # client.D9VvwaQT.js) — safe to cache for a year, immutable. Everything
-  # else static (logos, og-image, favicon) is NOT fingerprinted: 7 days is
-  # a safe upper bound for repeat-visit benefit while keeping redeploys
-  # fresh without manual busting. HTML must never be cached: deploys must
-  # be visible immediately and the /en/account page is session-gated.
-  /_astro/*
-    Cache-Control: public, max-age=31536000, immutable
-  /videos/*
-    Cache-Control: public, max-age=31536000, immutable
-  /admin/*
-    Cache-Control: no-store, max-age=0
-    X-Robots-Tag: noindex
-  # Internal design-language + KDS prototype pages. These ARE deliberately
-  # published (scripts/sync-dev-files.mjs copies repo-root prototypes/ into
-  # public/dev/ at prebuild, so they are served at kasir.mu/dev/) — but they
-  # are internal references, not acquisition pages. noindex keeps direct links
-  # working while keeping them out of search results. Do NOT "fix" this with a
-  # robots.txt Disallow: that would hide the tag and defeat the de-index.
-  # See docs/records/seo-robots-llms-review-19-09-26.md §1.3 R1.
-  /dev/*
-    X-Robots-Tag: noindex
-  # llms.txt is a machine-facing summary of the whole site, consumed by
-  # fetching it directly — indexing it adds nothing to search and would put a
-  # text/plain duplicate of the real pages in the results. Google's own
-  # guidance (J. Mueller, Jan 2026) is to keep the file if you want but
-  # noindex it. X-Robots-Tag is the ONLY correct mechanism here: a robots.txt
-  # Disallow would stop the crawler from ever seeing this header and would
-  # therefore defeat the de-index. See
-  # docs/records/seo-robots-llms-review-19-09-26.md §2.2 L8.
-  /llms.txt
-    X-Robots-Tag: noindex
-  /og-image.png
-    Cache-Control: public, max-age=604800
-  /favicon.svg
-    Cache-Control: public, max-age=604800
-  /*
-    Cache-Control: public, max-age=0, must-revalidate
+#
+# NOTE: no leading `/*` block here. It used to open the file, contain only
+# comments, and declare no headers — Cloudflare rejected it (wrangler:
+# "Found 1 invalid header rule ... No headers specified") while still parsing
+# the real rules below it. The global headers live on the final `/*` rule.
+#
+# CSP notes:
+# - 'unsafe-inline' for script-src is now required only by the
+#   pre-paint survivors + Astro island bootstrap. Externalised
+#   2026-12-25 (H1): download trial/platform, root + /pair locale
+#   redirects, enterprise-trial form, SW registration, docs
+#   copy/TOC/sidebar, carousel, theme-toggle sync — bundled scripts
+#   with data-* copy, plus vite assetsInlineLimit: 0 in
+#   astro.config.mjs (Astro otherwise inlines small processed
+#   scripts back into the HTML). Measured 2026-12-25 in dist after:
+#   8 distinct executable inline bodies (was 23; 890 -> 422 total
+#   occurrences), of which 1 is the /dev/ prototype page. The 7
+#   production bodies: theme pre-paint, header signed-in hint,
+#   region pre-paint x2 locale variants, Astro island bootstrap x3
+#   variants. (JSON-LD / application-json are data blocks, exempt
+#   from script-src.)
+# - HASH ALLOWLIST ASSESSMENT (2026-12-25): promotion is now
+#   feasible — 7 sha256 hashes cover production. What breaks it:
+#   the 3 island-bootstrap hashes change on any Astro/bundler
+#   upgrade, and region/theme/header hashes change on any edit to
+#   those pre-paint bodies (locale variants double the region
+#   count). A hand-maintained static list would silently block
+#   scripts after such a change, so promotion should generate the
+#   hashes at build time into dist/_headers and assert them in
+#   verify-deploy, staged through report-only first. Until then
+#   'unsafe-inline' stays in the enforcing policy.
+# - HASH INJECTION (2026-12-25): scripts/csp-hashes.mjs now runs at
+#   postbuild — sha256 over the exact inline bodies in dist HTML
+#   (dev/ prototype excluded), injected into the Report-Only
+#   script-src below in dist/_headers only; this source file stays
+#   hash-free. Distinct production body count is pinned in the
+#   script; a new inline script fails the build. verify-deploy
+#   asserts hash sources are present live. PROMOTION STEP (after
+#   report data shows zero violations): move the injected hashes
+#   into the enforcing script-src and drop its 'unsafe-inline',
+#   keeping report-only as the next-stricter trial or removing it.
+# - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
+#   the enforcing policy minus script 'unsafe-inline', reporting to
+#   worker /__oz/csp-report (minimal log: directive/blocked/doc
+#   path, capped). It breaks nothing; it measures what enforcing
+#   the stricter policy would block. Promotion path: collect,
+#   then externalise or hash the survivors, then enforce.
+#   Do NOT remove 'unsafe-inline' from the ENFORCING policy yet.
+# - style-src covers the Paddle.js overlay stylesheet (injected into the
+#   page from cdn.paddle.com / sandbox-cdn.paddle.com).
+# - frame-src/connect-src cover the Paddle.js checkout overlay and the
+#   license-server web API (OTP auth, contact form, account page). The
+#   API host is resolved at RUNTIME via worker.ts [vars] LICENSE_API_URL
+#   (runbook §8); connect-src allows any *.code.run host so a Northflank
+#   URL change needs no rebuild.
+# - fonts.googleapis.com (style-src) + fonts.gstatic.com (font-src) cover
+#   the Google Fonts <link> tags in website/public/admin/*.html — standalone
+#   pages with their own CDN stylesheet. The public site does NOT use them:
+#   Base.astro self-hosts Inter/JetBrains Mono via fontsource (global.css),
+#   so its faces are fetched from 'self' only.
+# - static.cloudflareinsights.com (script-src) covers the Cloudflare Web
+#   Analytics beacon auto-injected on the account/dashboard pages.
+#
+# ── Caching (Lighthouse "use efficient cache lifetimes") ─────────
+# /_astro/* filenames are content-hashed by Astro's build (e.g.
+# client.D9VvwaQT.js) — safe to cache for a year, immutable. Everything
+# else static (logos, og-image, favicon) is NOT fingerprinted: 7 days is
+# a safe upper bound for repeat-visit benefit while keeping redeploys
+# fresh without manual busting. HTML must never be cached: deploys must
+# be visible immediately and the /en/account page is session-gated.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+/admin/*
+  Cache-Control: no-store, max-age=0
+  X-Robots-Tag: noindex
+# Internal design-language + KDS prototype pages. These ARE deliberately
+# published (scripts/sync-dev-files.mjs copies repo-root prototypes/ into
+# public/dev/ at prebuild, so they are served at kasir.mu/dev/) — but they
+# are internal references, not acquisition pages. noindex keeps direct links
+# working while keeping them out of search results. Do NOT "fix" this with a
+# robots.txt Disallow: that would hide the tag and defeat the de-index.
+# See docs/records/seo-robots-llms-review-19-09-26.md §1.3 R1.
+/dev/*
+  X-Robots-Tag: noindex
+# llms.txt is a machine-facing summary of the whole site, consumed by
+# fetching it directly — indexing it adds nothing to search and would put a
+# text/plain duplicate of the real pages in the results. Google's own
+# guidance (J. Mueller, Jan 2026) is to keep the file if you want but
+# noindex it. X-Robots-Tag is the ONLY correct mechanism here: a robots.txt
+# Disallow would stop the crawler from ever seeing this header and would
+# therefore defeat the de-index. See
+# docs/records/seo-robots-llms-review-19-09-26.md §2.2 L8.
+/llms.txt
+  X-Robots-Tag: noindex
+/og-image.png
+  Cache-Control: public, max-age=604800
+# Per-article OG cards (dist/og/, generated in postbuild by
+# scripts/og-images.mjs). URLs are slug-based, NOT fingerprinted, so the
+# same 7-day bound as og-image.png applies — never immutable: a retitled
+# article must refresh its card within the week without a manual bust.
+# Must sit before the final /* rule, whose max-age=0 would otherwise win.
+/og/*
+  Cache-Control: public, max-age=604800
+/favicon.svg
+  Cache-Control: public, max-age=604800
+# The offline docs worker must never be HTTP-cached: a stale sw.js
+# would pin readers to old cache versions. no-cache (revalidate every
+# update check) rather than no-store, so unchanged workers stay cheap.
+/sw.js
+  Cache-Control: no-cache
+/*
+  Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
+  Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"

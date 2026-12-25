@@ -121,7 +121,16 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # (a PG-gated settings case that prints its skip and returns). Membership unchanged --
 # the arm sits in a crate the census already walks -- so this is population size, not
 # scope, and the floor stays put.
-ARM_BASELINE = 109  # measured 2026-12-24 -- see the census history above for the +5 and the +1
+# +1 measured 2026-12-25: one new arm in apps/cloud-server/src/email_pg_tests.rs
+# (13 -> 14, the scheduled-report dedupe loop), added by 486463c1b. Membership is
+# unchanged -- the arm sits in a crate the census already walks -- so this is
+# population size, not scope; the floor stays put.
+# +1 measured 2026-12-25: one new arm in apps/cloud-server/src/sync_store_tests.rs
+# (pg_integration_location_materialize_quota_axis, the locations-quota
+# materialize PG case). Membership unchanged -- the arm sits in a crate the
+# census already walks -- so this is population size, not scope, and the
+# floor stays put.
+ARM_BASELINE = 111  # measured 2026-12-25 -- see the census history above for the +5, the +1 and the +1s
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

@@ -430,7 +430,7 @@ fn default_true() -> bool {
 
 /// Args for `create_product_scoped` — identical to [`CreateProductArgs`]
 /// but without `user_id` (read from the session token instead).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProductScopedArgs {
     /// Stock-keeping unit identifier.
@@ -484,7 +484,7 @@ fn default_product_type() -> String {
 }
 
 /// Result of creating a product.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CreateProductResult {
     /// Stock-keeping unit identifier.
     pub sku: String,
@@ -655,7 +655,7 @@ pub struct UpdateProductArgs {
 
 /// Args for `update_product_scoped` — identical to [`UpdateProductArgs`]
 /// but without `user_id` (read from the session token instead).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateProductScopedArgs {
     /// Stock-keeping unit identifier.
@@ -719,7 +719,7 @@ impl UpdateProductScopedArgs {
 }
 
 /// Result of updating a product.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct UpdateProductResult {
     /// Stock-keeping unit identifier.
     pub sku: String,
@@ -840,7 +840,7 @@ pub struct DeleteProductArgs {
 }
 
 /// Args for `delete_product_scoped` — no `user_id`; read from session.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteProductScopedArgs {
     /// Stock-keeping unit identifier.

@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: From download to a working counter in about 15 minutes.
+description: "From download to a working kasir.mu counter in about 15 minutes: install, provision your shop, add products, and ring a first test sale."
 category: gettingStarted
 order: 2
 updated: "2026-12-08"
@@ -16,7 +16,7 @@ full explanation instead.
 
 ## 1. Install (3 min)
 
-Download and install kasir.mu for Windows. The free plan starts on first
+[Download kasir.mu for Windows](../../download/) and install it. The free plan starts on first
 launch; you can run it offline without an account, or link one to use cloud
 sync. **Hardware does not need an account either** — printers, cash drawers
 and scanners talk to the register over USB, serial, Bluetooth or LAN, so they
@@ -48,8 +48,8 @@ screen-by-screen version.
 
 ## 5. After the test sale
 
-- **Sell for real** — activate a license to unlock more locations, QRIS
-  payments, and cloud sync: [License Activation](../activation/).
+- **Sell for real** — activate a license to unlock more locations and
+  cloud sync: [License Activation](../activation/).
 - **Bind your hardware** — receipt printer, cash drawer, scanner:
   [Terminals](../terminals/).
 - **Add staff and shifts** — so the day's takings reconcile:
@@ -59,6 +59,9 @@ screen-by-screen version.
 
 Keep reading · **Previous:** [Welcome](../welcome/) · **Next:** [Installation](../installation/)
 
+<!--
+
+<!--
 ### Re-verified 2026-12-08 — one shorthand that cost a merchant a sign-up
 
 Every step count and control this page names still holds. The wizard really is one form with a
@@ -81,3 +84,4 @@ mode the 2026-10-11 pass corrected; "offline only" as a real setup choice; the r
 the catalog and first-sale pointers.
 
 > last audited 08-12-26 by docs-auditor
+-->

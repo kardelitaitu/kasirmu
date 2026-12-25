@@ -964,6 +964,71 @@ impl Store<'_> {
         Ok((items, total, has_more))
     }
 
+    /// List audit entries with the operator filters and explicit offset paging.
+    ///
+    /// [`Self::list_audit_entries_filtered`] pages by `(created_at, id)` keyset
+    /// and has no time window; this lane needs `--since`/`--until` plus an
+    /// offset the CLI can resume from, so it shares the same WHERE builder (the
+    /// filters cannot drift from the app's page) and clamps the page to
+    /// `[1, 200]` like that page. Ordering is the same newest-first
+    /// `created_at DESC, id DESC`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the query or row mapping fails.
+    // Eight parameters: the six filters the CLI exposes, plus limit and offset.
+    // A filter struct would be the alternative, and it would move the same eight
+    // values one level out for a call site that is a single `--since/--until`
+    // lane; the repo's precedent for this shape is a scoped allow
+    // (`crates/kasirmu-bridge/src/topology/persistence.rs:289`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_audit_entries_window(
+        &self,
+        outcome: Option<&str>,
+        query: Option<&str>,
+        actor_user_id: Option<&str>,
+        created_after: Option<&str>,
+        created_before: Option<&str>,
+        limit: u64,
+        offset: u64,
+    ) -> Result<Vec<AuditEntry>, CoreError> {
+        let bounded = limit.clamp(1, 200);
+        let (where_sql, mut params, idx) = build_audit_where(
+            outcome,
+            query,
+            None,
+            actor_user_id,
+            created_after,
+            created_before,
+            None,
+        );
+        params.push(Box::new(bounded as i64));
+        params.push(Box::new(offset as i64));
+        let sql = format!(
+            "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
+             FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx} OFFSET ?{}",
+            idx + 1
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(
+            params.iter().map(std::convert::AsRef::as_ref),
+        ))?;
+        let mut items = Vec::new();
+        while let Some(row) = rows.next()? {
+            items.push(AuditEntry {
+                id: row.get("id")?,
+                user_id: row.get("user_id")?,
+                action: row.get("action")?,
+                target_type: row.get("target_type")?,
+                target_id: row.get("target_id")?,
+                details: row.get("details")?,
+                outcome: row.get("outcome")?,
+                created_at: row.get("created_at")?,
+            });
+        }
+        Ok(items)
+    }
+
     /// Return ALL audit entries matching the optional filters (AUD-09).
     ///
     /// Unlike [`Self::list_audit_entries_filtered`] (which clamps pages to

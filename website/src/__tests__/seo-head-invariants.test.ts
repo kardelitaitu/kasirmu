@@ -36,6 +36,22 @@ describe('social cards describe their image', () => {
     expect(BASE).not.toContain('og:image:alt');
     expect(BASE).not.toContain('twitter:image:alt');
   });
+
+  it('per-article og:image plumbing agrees with the generator paths', () => {
+    // Templates name /og/{guides,docs}/{locale}-{slug}.png and
+    // scripts/og-images.mjs writes exactly those files in postbuild;
+    // if either side renames alone, shared articles 404 their card.
+    expect(SITE_HEAD).toContain('ogImage');
+    expect(BASE).toContain('ogImage={ogImage}');
+    expect(DOCS_LAYOUT).toContain('ogImage={ogImage}');
+    const guide = read('pages', '[locale]', '[guideSegment]', '[...slug].astro');
+    const doc = read('pages', '[locale]', 'docs', '[...slug].astro');
+    expect(guide).toContain('/og/guides/${locale}-${slug}.png');
+    expect(doc).toContain('/og/docs/${locale}-');
+    const generator = readFileSync(join(SRC, '..', 'scripts', 'og-images.mjs'), 'utf8');
+    expect(generator).toContain("'og', kind");
+    expect(generator).toContain('`${locale}-${slug}.png`');
+  });
 });
 
 describe('llms.txt discovery is on every layout', () => {
@@ -62,7 +78,7 @@ describe('Organization structured data', () => {
 
 describe('heading hierarchy', () => {
   it('pricing plan cards are h2, so the page never jumps h1 → h3', () => {
-    expect(PRICING_GRID).toContain('<h2 className="text-lg font-semibold">{tier.name}</h2>');
+    expect(PRICING_GRID).toContain('<h2 id={`${tier.id}-name`} className="text-lg font-semibold">{tier.name}</h2>');
     expect(PRICING_GRID).not.toContain('<h3');
   });
 

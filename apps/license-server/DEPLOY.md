@@ -49,7 +49,7 @@ Before starting, ensure you have:
 - [ ] A **Northflank account** — [Sign up at northflank.com](https://northflank.com/)
 - [ ] **Docker** installed locally — [Get Docker](https://docs.docker.com/get-docker/)
 - [ ] A **GitHub account** (or any container registry) to store the Docker image
-- [ ] A **domain** (optional, e.g., `license.ozpos.my.id`) for a custom URL
+- [ ] A **domain** (optional, e.g., `license.kasir.mu`) for a custom URL
 - [ ] **Go 1.25+** and **OpenSSL** installed locally (for key generation and testing)
 
 ---
@@ -281,9 +281,9 @@ The license server requires the RSA private key as an environment variable. **Ne
       Credentials → the Web-application OAuth client. Redirect URIs match exactly, so a
       host (or a path) that is live but unregistered fails that flow with `redirect_uri_mismatch`:
       - `https://license.kasir.mu/api/v1/web/oauth/google/callback`
-      - `https://license.ozpos.my.id/api/v1/web/oauth/google/callback`
+      - `https://license.ozpos.my.id/api/v1/web/oauth/google/callback` (alias host)
       - `https://license.kasir.mu/api/v1/desktop/link/google/callback`
-      - `https://license.ozpos.my.id/api/v1/desktop/link/google/callback`
+      - `https://license.ozpos.my.id/api/v1/desktop/link/google/callback` (alias host)
       
       **Four, not two.** The web flow and the desktop/tablet device link are different paths on the
       SAME Web-application client, so both callback paths need registering on both hosts. The device
@@ -294,7 +294,7 @@ The license server requires the RSA private key as an environment variable. **Ne
       the device link *rewrites the path* of whatever value it finds (`desktop_link_google.go:119-123`,
       "this flow's callback shares its host"), so one value covers both callbacks:
       `OZ_GOOGLE_REDIRECT_URI=https://license.kasir.mu/api/v1/web/oauth/google/callback` registers
-      only the two `license.kasir.mu` URIs above. The two `license.ozpos.my.id` URIs are then not
+      only the two `license.kasir.mu` URIs above. The two `license.ozpos.my.id` (alias) URIs are then not
       needed: the device link keeps its own state server-side (no host cookie) so a link started on
       the alias still completes on the canonical host, and the web flow cannot start on the alias at
       all because the `LICENSE_API_URL` binding (`website/wrangler.toml:67`) pins it to `https://license.kasir.mu`.
@@ -344,37 +344,44 @@ The license server requires the RSA private key as an environment variable. **Ne
     - **Without it:** the link still succeeds and answers `terminal.issued: false` with a
       reason, which the server also logs. The account is linked — the device just holds no sync
       credential, so its sync will not work until this is set and the device links again.
-8. Add the **billing webhook** secrets (required for the checkout → provisioning flow — Paddle for global, Midtrans for Indonesia, ADR #39):
-   - **Key:** `PADDLE_WEBHOOK_SECRET` — the endpoint secret key from Paddle → Developer tools → Notifications → Edit destination. Without it the webhook answers `503 not configured`. **Boot gate:** the server fails fast at startup if this (or `PADDLE_PRICE_TIERS`) is missing or malformed, so a misconfigured deploy can never silently answer 503/500 on every event.
-   - **Key:** `PADDLE_PRICE_TIERS` — comma-separated `price_id:tier_key:period[:bundle_id]` pairs mapping every Paddle price to a tier, e.g. `pri_01h7abc123:pro,pri_01h7def456:premium` (the `:period` segment is "month" or "year" — the webhook cross-checks it against billing_cycle.interval; the optional `:bundle_id` segment marks a vertical-bundle price, C3.2 — see below). **The six sandbox prices are catalogued (2026-08-31)** — the website carries the real ids for Plus/Pro/Premium × monthly/yearly; only the bundle and the Pro A/B variant still use `pri_placeholder_*` ids (degrading those checkouts to the mailto fallback). Current sandbox map (see also `docs/operations/go-live-checklist.md`):
+8. Add the **billing webhook** secrets (Midtrans required for the ID beta; Paddle only at enablement — `PADDLE_ENABLED=false` declared disabled mode needs none. ADR #39):
+   - **Key:** `PADDLE_WEBHOOK_SECRET` — the endpoint secret key from Paddle → Developer tools → Notifications → Edit destination. Without it the webhook answers `503 not configured`. **Boot gate:** when Paddle is enabled (default), the server fails fast at startup if this (or `PADDLE_PRICE_TIERS`) is missing or malformed, so a misconfigured deploy can never silently answer 503/500 on every event. **Declared disabled mode:** set `PADDLE_ENABLED=false` for the ID-only beta — boot then succeeds with no Paddle secret/tiers, the webhook answers `503 paddle is disabled`, `/api/health` reports `paddle.enabled=false` with no error, and Midtrans is unaffected. A `PADDLE_PRICE_TIERS` value that is set must still parse even when disabled, and an unparseable `PADDLE_ENABLED` fails boot.
+   - **Key:** `PADDLE_PRICE_TIERS` — comma-separated `price_id:tier_key:period[:bundle_id]` pairs mapping every Paddle price to a tier, e.g. `pri_01h7abc123:pro,pri_01h7def456:premium` (the `:period` segment is "month" or "year" — the webhook cross-checks it against billing_cycle.interval; the optional `:bundle_id` segment marks a vertical-bundle price, C3.2 — see below). **Paddle is NOT enabled yet.** Six sandbox *products* are catalogued, but the `pro_…` ids are product ids, not price ids — the website priceIds are all `pri_placeholder_*` and checkout fails safe. Do NOT paste `pro_…` values into this map: the parser now rejects non-`pri_` keys at boot (a `pro_…`-keyed map previously booted green and provisioned nothing, because webhooks report `pri_…` ids). At enablement, copy the real price ids from Paddle Catalog → Products → Prices and fill the template (see also `docs/operations/go-live-checklist.md`):
 
      ```
-     PADDLE_PRICE_TIERS=pro_01m1amcb41qkbr7zzd1kxa3qnd:plus:month,pro_01m1amdj2swb3q21r2mwcy3krh:plus:year,pro_01m1amdwp700jp6183k9zjsgaz:pro:month,pro_01m1ame8ckw8vzjnf8y4q15mww:pro:year,pro_01m1amema8yj6w5mfm8wx8jwhm:premium:month,pro_01m1amf0vpbyfndg5rkvxvyqj4:premium:year
+     PADDLE_PRICE_TIERS=pri_<plus-monthly>:plus:month,pri_<plus-yearly>:plus:year,pri_<pro-monthly>:pro:month,pri_<pro-yearly>:pro:year,pri_<premium-monthly>:premium:month,pri_<premium-yearly>:premium:year
      ```
 
-     Do NOT ship the two legacy sandbox prices (`pri_01m05gdnqp30xze6db73qcracp` = old $19/mo Pro, `pri_01m05gdpk4hmnm0k8e6vxm8cec` = old $49/mo Premium) — they charge the superseded amounts. Unmapped prices make provisioning fail with 500 (Paddle retries) until this is fixed. For the Restaurant Starter bundle (C3.2), add a Plus+ bundle price: `pri_<plus_bundle_yearly>:plus:year:restaurant_starter` — the webhook cross-checks `custom_data.bundle` against the price's bundle segment and mints the kds-widened quota block; adding the entry makes the bundle purchasable.
+     Do NOT ship the two legacy sandbox prices (`pri_01m05gdnqp30xze6db73qcracp` = old $19/mo Pro, `pri_01m05gdpk4hmnm0k8e6vxm8cec` = old $49/mo Premium) — they charge the superseded amounts. Unmapped prices make provisioning fail with 500 (Paddle retries) until this is fixed. For the Restaurant Starter bundle (C3.2), add both Plus+ bundle prices: `pri_<plus_bundle_monthly>:plus:month:restaurant_starter` and `pri_<plus_bundle_yearly>:plus:year:restaurant_starter` (Rp 75.000/mo, Rp 750.000/yr, $79.90/yr) — the webhook cross-checks `custom_data.bundle` against the price's bundle segment and mints the kds-widened quota block; adding the entry makes the bundle purchasable.
    - **Key:** `PADDLE_API_KEY` (optional) — server-side Paddle API key. Only needed when the customer email isn't passed in `custom_data` at checkout; the webhook falls back to fetching it via `GET /customers/{id}`.
    - **Key:** `PADDLE_API_URL` (optional) — defaults to `https://api.paddle.com`.
    - **Key:** `MIDTRANS_SERVER_KEY` — the **server key** from Midtrans → Settings → Access Keys (production keys start `Mid-server-…`, sandbox `SB-Mid-server-…`). The key must belong to the **same account that owns the webhook URL** — sandbox notifications are signed with the sandbox key and production with the production key, so a mismatched key answers **401** on every notification (never 503). When the key is **unset**, the webhook answers `503 not configured` and Midtrans retries forever. **Boot gate:** the server fails fast at startup if this (or `MIDTRANS_PRICE_TIERS`) is missing or malformed.
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
      ```
 
      The webhook normalizes Midtrans's `gross_amount` formatting (`"49000.00"` → `49000`) before lookup; an unmapped amount answers 500 so Midtrans retries until the operator fixes the map. **Restaurant Starter bundle (C3.2, optional — add ONLY when the bundle goes live, and the amounts must match the pricing-page display, which is Rp 75.000/mo + Rp 750.000/yr):**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
      ```
 
-     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
+     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
    - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
 9. Click **Save**.
 
 ### 7.2 CORS for the website
 
-The website is served from `https://kasir.mu` — with the account portal at `https://kasir.mu/en/account/` and the admin panel at `https://admin.kasir.mu` — and calls the web endpoints (`/api/v1/web/contact`, `request-otp`, `verify-otp`, `/me`, `logout`) cross-origin.
+The website is served from `https://kasir.mu` — with the account portal at `https://kasir.mu/en/account/` and the admin panel at `https://admin.kasir.mu` — and calls the web endpoints cross-origin (including `/api/v1/web/contact`, `request-otp`, `verify-otp`, `/me`, `logout`, `usage`, `devices`, `identities`, `subscription/pause`, `subscription/resume`, plus login/register/password-reset/exchange).
+
+**Web subscription pause/resume** (web-session auth; tenant is session-derived, body tenant ids are ignored):
+
+| Route | Body | Idempotency / errors |
+|---|---|---|
+| `POST /api/v1/web/subscription/pause` | `pause_months` 1–3 | 5/hr/tenant; already paused → 200 `paused:false`; none/revoked/expired/other → 409 machine codes; invalid months → 400 `invalid_pause_months`. Pause longer than the remaining period is allowed; resume credits actual elapsed pause. |
+| `POST /api/v1/web/subscription/resume` | not read | Latest subscription by `starts_at`; already active → 200 `resumed:false`; 409 `no_subscription`/`subscription_revoked`/`subscription_expired`/`subscription_not_paused`. Signed payload is deliberately not returned. |
 
 - **Web OTP endpoints** enforce an **in-handler CORS allowlist** read from `OZ_WEB_ALLOWED_ORIGINS` (Step 6 above); `OZ_CORS_ORIGINS` is merged in, so one value covers the Go and Rust services. Its default already includes `kasir.mu`, `dashboard.kasir.mu`, `admin.kasir.mu` and `http://localhost:4321`, so **no configuration is needed** — just don't set the variable to an empty string, or the allowlist falls back to the default.
 - **A stale override is worse than no override.** Every origin the allowlist omits gets `403 {"error":"origin not allowed"}` on login, signup, OTP, password reset and the exchange handoff. A rebrand that leaves these vars naming the **old** domain breaks the entire web login surface while every page still renders — the outage is silent, because the pages themselves are static. Never leave a *blank* value either: on the Rust side a blank `OZ_CORS_ORIGINS` means *deny every cross-origin request* (fail closed), not "use the defaults".
@@ -393,11 +400,11 @@ The website is served from `https://kasir.mu` — with the account portal at `ht
 
 Click **Redeploy** on the service. After deployment, the service should start without errors.
 
-### 7.5 Configure the Paddle webhook
+### 7.5 Configure the Paddle webhook (enablement only — skip in declared disabled mode)
 
 In the Paddle dashboard (**Developer tools → Notifications**):
 
-1. Create a notification destination of type **URL (webhook)** pointing at `https://license.ozpos.my.id/api/v1/paddle/webhook`.
+1. Create a notification destination of type **URL (webhook)** pointing at `https://license.kasir.mu/api/v1/paddle/webhook`.
 2. Subscribe to the **Subscription** events: `subscription.created`, `subscription.activated`, `subscription.trialing`, `subscription.updated`, `subscription.canceled`, `subscription.paused`, `subscription.resumed`, `subscription.past_due` — plus `transaction.completed` / `transaction.payment_failed` (currently acknowledged and logged; one-time purchases only provision once a lifetime tier ships).
 3. Copy the **endpoint secret key** into the `PADDLE_WEBHOOK_SECRET` secret (Step 8 in §7.1).
 4. **Signature verification:** every request carries a `Paddle-Signature` header (`ts=<unix>;h1=<hex>`). The server verifies HMAC-SHA256 over `ts:rawBody` with the endpoint secret and rejects timestamps older than 5 minutes. Nothing else is trusted.
@@ -408,7 +415,7 @@ In the Paddle dashboard (**Developer tools → Notifications**):
 
 In the Midtrans dashboard (**Settings → Configuration → Webhook Notification URL**):
 
-1. Set the payment notification URL to `https://license.ozpos.my.id/api/v1/midtrans/webhook` (or your service's public URL — the same host as the Paddle webhook).
+1. Set the payment notification URL to `https://license.kasir.mu/api/v1/midtrans/webhook` (or your service's public URL — the same host as the Paddle webhook).
 2. Enable the **Payment** notification type (`payment.status`/transaction notifications). Midtrans subscription (`subscription.status`) notifications are acknowledged but provisioning is keyed on settled transaction charges — see `midtrans_webhook.go`.
 3. **Signature verification:** every notification carries `signature_key`; the server recomputes `SHA512(order_id + status_code + gross_amount + serverkey)` with the `MIDTRANS_SERVER_KEY` secret and compares constant-time. Nothing else is trusted — an unsigned or mismatched request answers **401** and provisions nothing.
 4. **Idempotency:** Midtrans retries non-2xx responses; the server dedups by `transaction_id` (in-memory) and upserts on `midtrans_sub_id` / `midtrans_order_id`, so replays are no-ops.
@@ -452,7 +459,8 @@ Read from the rate limiter and the Paddle webhook:
 | Variable | Default | Effect |
 |---|---|---|
 | `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Unset or unparseable → the production default, so a typo never weakens the limit implicitly. |
-| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:184`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
+| `PADDLE_ENABLED` | enabled (unset) | `false`/`0`/`no` = declared disabled mode (ID-only beta): boot without Paddle secret/tiers, webhook `503 paddle is disabled`, health `paddle.enabled=false`. Unparseable value fails boot |
+| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
 
 Read from the admin surface:
 
@@ -475,7 +483,7 @@ Read from the admin surface:
   holding the admin identity, and the contact-edit path is not gated by the signup
   reservation. Nothing in the deploy flow says any of this, which is why it is here.
 
-- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`admin_stats.go:702`) and, when it
+- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`admin_stats.go:867`) and, when it
   parses and is greater than zero, replaces `TierPriceUSD["enterprise"]`, so enterprise
   MRR thresholds can be re-priced without a rebuild.
 
@@ -540,7 +548,7 @@ guard semantics changed twice in one day:
 Steps, in order, before deploying (unchanged — this is still how you prove the deployment is healthy):
 
 ```bash
-B=https://license.ozpos.my.id; E='<admin-email>'   # must equal OZ_ADMIN_EMAIL in Northflank
+B=https://license.kasir.mu; E='<admin-email>'   # must equal OZ_ADMIN_EMAIL in Northflank
 # 1. the secret is set AND its email has a tenants row with status=active — admin self-signup is refused, so the row must already exist (warnAdminTenantState warns on a boot that finds none):
 sqlite3 /data/pb_data/data.db "SELECT id,email,status,email_verified FROM tenants WHERE email='$E'"
 # 2. prove the owner reads that mailbox — email_verified is false by migration default (main.go:467-484) and false for webhook-created rows (paddle_webhook.go:1188), and admin login never reads it:
@@ -622,7 +630,7 @@ Northflank provides a free `*.code.run` subdomain with auto-provisioned TLS. For
 
 1. Go to your service → **Networking**.
 2. Under **Custom Domains**, click **Add**.
-3. Enter your domain: `license.ozpos.my.id`.
+3. Enter your domain: `license.kasir.mu`.
 4. Northflank provides the DNS target (a `code.run` subdomain).
 
 ### 10.2 Configure DNS
@@ -655,7 +663,7 @@ Northflank automatically provisions a Let's Encrypt TLS certificate within a few
 ### 11.2 Test the activation endpoint
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/license/activate \
+curl -X POST https://license.kasir.mu/api/v1/license/activate \
   -H "Content-Type: application/json" \
   -d '{
     "key": "OZ-PRO-TEST-ABCD-EFGH-IJKL",
@@ -682,7 +690,7 @@ curl -X POST https://license.ozpos.my.id/api/v1/license/activate \
 `/status` is a **POST** endpoint authenticated with `Authorization: Bearer <api_key>` (the credential never appears in URLs, so it can't leak to access logs or Referer headers). Use the `api_key` returned by the activation call in §11.2:
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/license/status \
+curl -X POST https://license.kasir.mu/api/v1/license/status \
   -H "Authorization: Bearer <api_key_from_activation>" \
   -H "Content-Type: application/json" \
   -d '{"tenant_id": "test-tenant-001"}'
@@ -716,12 +724,12 @@ Send 6 activation requests in quick succession. The 6th should return **429 Too 
 
 Send 3 invalid key attempts. The 4th should return **429 Too Many Requests** with a "too many attempts for this key" message.
 
-### 11.6 Test the Paddle webhook
+### 11.6 Test the Paddle webhook (enablement only; in disabled mode expect `503 paddle is disabled`)
 
 Send a **signed** `subscription.created` event (compute `Paddle-Signature: ts=<now>;h1=<hex HMAC-SHA256 of "ts:body" with the endpoint secret>`):
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/paddle/webhook \
+curl -X POST https://license.kasir.mu/api/v1/paddle/webhook \
   -H "Paddle-Signature: ts=$(date +%s);h1=..." \
   -H "Content-Type: application/json" \
   -d '{"event_id":"evt_test_1","event_type":"subscription.created","data":{"id":"sub_test_1","status":"active","customer_id":"cus_test_1","custom_data":{"email":"buyer@test.com"},"items":[{"price":{"id":"<your_price_id>","product_id":"pro_1"},"quantity":1}],"current_billing_period":{"starts_at":"2026-08-16T00:00:00Z","ends_at":"2027-08-16T00:00:00Z"}}}'
@@ -736,8 +744,8 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 **Pre-flight (sandbox):**
 
 - [ ] `MIDTRANS_SERVER_KEY` = `SB-Mid-server-…` from the sandbox dashboard (Settings → Access Keys) and `MIDTRANS_SNAP_URL=https://app.sandbox.midtrans.com` in the secret group (§7.1 step 8).
-- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year`).
-- [ ] Redeploy and confirm the boot log line: `Midtrans webhook config verified: 6 amount→tier mapping(s)`. The server fails fast (no boot) if the map is malformed or the key is missing.
+- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year`).
+- [ ] Redeploy and confirm the boot log line: `Midtrans webhook config verified: 8 amount→tier mapping(s)` (6 without the bundle pair). The server fails fast (no boot) if the map is malformed or the key is missing.
 - [ ] Sandbox webhook URL set in the Midtrans dashboard (§7.6).
 - [ ] Website Worker: `LICENSE_API_URL` [vars] binding points at the license server (`window.__OZ_CONFIG__.licenseApiUrl` is what the id-locale `CheckoutButton` calls for the snap token).
 
@@ -745,7 +753,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 
 1. [ ] Open `https://<site>/id/pricing`, keep the **yearly** default, click **Choose Plus**.
 2. [ ] No session → redirected to `/id/login` (register-first — the webhook needs a tenant email). Verify a throwaway email + OTP; then click **Choose Plus** again.
-3. [ ] In DevTools → Network, the button POSTs `…/api/v1/midtrans/snap` with `{tier_key:"plus", period:"yearly"}` and answers `{token, redirect_url, order_id, amount:"500000"}` — **the amount must equal the price map**. Any other amount (or a 400 `not mapped`) means the map is wrong — stop. (Prefer shell? The same calls, with the exact expected JSON, are in §11.8.)
+3. [ ] In DevTools → Network, the button POSTs `…/api/v1/midtrans/snap` with `{tier_key:"plus", period:"yearly"}` and answers `{token, redirect_url, order_id, amount:"490000"}` — **the amount must equal the price map**. Any other amount (or a 400 `not mapped`) means the map is wrong — stop. (Prefer shell? The same calls, with the exact expected JSON, are in §11.8.)
 4. [ ] The Snap overlay opens (QRIS / VA / e-wallet / card). Pay with the sandbox QRIS — scan the QRIS image with the Midtrans sandbox mobile app, or use the sandbox dashboard's simulate-payment flow; the transaction settles within seconds.
 5. [ ] `snap.pay`'s `onSuccess` fires; the webhook answers **200**. In the admin UI (`/_/`): a **tenant** was upserted by the checkout email, and a **license_keys** record exists with `key` = `OZ-PLUS-…`, `payment_provider=midtrans`, `midtrans_sub_id` set, and the plus quota block (max_stores=1, max_pos_instances=2, allowed_types without `kds`).
 6. [ ] The **receipt email** with the license key lands at the buyer address (requires SMTP from §7.1 step 5; failure is non-fatal and logged).
@@ -756,7 +764,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 
 - [ ] **Tampered amount** — a settled notification whose `gross_amount` is not in the map → **500** and no key minted (Midtrans retries until the map is fixed).
 - [ ] **Bundle claim on a plain amount** — `custom_field4=restaurant_starter` with a plain Plus `gross_amount` → **500**, no key (the price map is authoritative).
-- [ ] **Tampered custom_field3** — `1490000` (plus:year) with `custom_field3="month"` → **500**, no key (the period must match the price-map period).
+- [ ] **Tampered custom_field3** — `490000` (plus:year) with `custom_field3="month"` → **500**, no key (the period must match the price-map period).
 - [ ] **Invalid signature** — wrong `signature_key` → **401**, nothing created.
 - [ ] **Replay** — resend the same `transaction_id` → **200** with `{"status":"duplicate"}`, still exactly one license key.
 - [ ] **Renewal** — a second settled charge with the same `subscription_id` but a new `order_id` → the **same** key is refreshed (no second key) and `expires_at` extends +1 year.
@@ -774,7 +782,7 @@ The browser walk in §11.7 step 3 is the happy path; this section reproduces the
 **Step 1 — session token (register-or-login).** The 6-digit code arrives by email; the response is the same whether the account existed or not (no enumeration):
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/web/request-otp \
+curl -X POST https://license.kasir.mu/api/v1/web/request-otp \
   -H "Content-Type: application/json" \
   -d '{"email":"buyer@test.com"}'
 ```
@@ -783,7 +791,7 @@ curl -X POST https://license.ozpos.my.id/api/v1/web/request-otp \
 
 ```bash
 # 1b. Exchange the emailed code for a session token
-curl -X POST https://license.ozpos.my.id/api/v1/web/verify-otp \
+curl -X POST https://license.kasir.mu/api/v1/web/verify-otp \
   -H "Content-Type: application/json" \
   -d '{"email":"buyer@test.com","code":"123456"}'
 ```
@@ -793,7 +801,7 @@ curl -X POST https://license.ozpos.my.id/api/v1/web/verify-otp \
 **Step 2 — create the Snap charge (the checkout leg):**
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/midtrans/snap \
+curl -X POST https://license.kasir.mu/api/v1/midtrans/snap \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token from step 1b>" \
   -d '{"tier_key":"plus","period":"yearly"}'
@@ -806,16 +814,16 @@ curl -X POST https://license.ozpos.my.id/api/v1/midtrans/snap \
   "token": "6f9d2c11-…-snap-token",
   "redirect_url": "https://app.midtrans.com/snap/v2/vtweb/…",
   "order_id": "OZ-PLUS-1755486000-1a2b3c",
-  "amount": "500000"
+  "amount": "490000"
 }
 ```
 
-**Cross-check every run:** `order_id` matches `OZ-<TIER>-<unix>-<hex>`; `amount` equals the §2/§7.1 price-map entry (Rp 500.000 for `plus:year`). Any other amount — or a `400 {"error":"tier … is not mapped in MIDTRANS_PRICE_TIERS"}` — means the map is wrong: **stop** (the endpoint refuses to mint an unbilled tier).
+**Cross-check every run:** `order_id` matches `OZ-<TIER>-<unix>-<hex>`; `amount` equals the §2/§7.1 price-map entry (Rp 490.000 for `plus:year`). Any other amount — or a `400 {"error":"tier … is not mapped in MIDTRANS_PRICE_TIERS"}` — means the map is wrong: **stop** (the endpoint refuses to mint an unbilled tier).
 
 **Bundle variant** (only if the bundle entry is in the map, C3.2):
 
 ```bash
-curl -X POST https://license.ozpos.my.id/api/v1/midtrans/snap \
+curl -X POST https://license.kasir.mu/api/v1/midtrans/snap \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <token>" \
   -d '{"tier_key":"plus","period":"yearly","bundle":"restaurant_starter"}'
@@ -841,8 +849,8 @@ curl -X POST https://app.sandbox.midtrans.com/snap/v1/transactions \
   -H "Accept: application/json" \
   -u "SB-Mid-server-…:" \
   -d '{
-    "transaction_details": {"order_id": "OZ-PLUS-1755486000-1a2b3c", "gross_amount": "500000"},
-    "item_details": [{"id": "plus-year", "price": "500000", "quantity": 1, "name": "kasir.mu PLUS (year)"}],
+    "transaction_details": {"order_id": "OZ-PLUS-1755486000-1a2b3c", "gross_amount": "490000"},
+    "item_details": [{"id": "plus-year", "price": "490000", "quantity": 1, "name": "kasir.mu PLUS (year)"}],
     "customer_details": {"email": "buyer@test.com"},
     "custom_field1": "plus",
     "custom_field2": "buyer@test.com",
@@ -885,8 +893,8 @@ Alternatively, export manually from the admin UI (`/_/` → **Settings** → **E
 
 - **Northflank Dashboard:** CPU, memory, and request logs are available in the service overview.
 - **PocketBase Logs:** Viewable via the Shell (`less /pb/pb_data/logs.db`) or the admin UI.
-- **Uptime Monitoring:** Add a health check endpoint monitor (e.g., UptimeRobot on `https://license.ozpos.my.id/api/health`, which returns `{"status":"ok"}`). The payload also includes per-gate status objects: `smtp` (`configured`/`verified`/`error` — runtime sender-identity probe, re-run at most every 60s so monitors don't hammer the relay), `paddle` (`secret_configured`/`price_tiers_configured`/`price_tiers_mappings`/`error`), `rsa` (`configured`), and `discord` (`configured`). These are status, not liveness — only a DB outage fails the check. **Copy-paste monitor config (including the keyword monitor that alerts when `smtp.verified` flips to false): see [`uptime-monitor.md`](./uptime-monitor.md).**
-- **Midtrans (C3.1):** `/api/health` now exposes a `midtrans` gate object — `server_key_configured` / `price_tiers_configured` / `price_tiers_mappings` / `error` — mirroring the boot-time `verifyMidtransConfig` (a missing or rotated `MIDTRANS_SERVER_KEY` flips `server_key_configured` to false; a dropped/malformed `MIDTRANS_PRICE_TIERS` flips `price_tiers_configured` to false and surfaces the parse error). **Keyword monitor:** alert on `"server_key_configured":false` or `"price_tiers_configured":false` (copy-paste row in [`uptime-monitor.md`](./uptime-monitor.md)). These are status, not liveness — a broken Midtrans config never fails the HTTP check, so the keyword monitor is what catches it. Also still watch the service logs for `Midtrans webhook config verified: 6 amount→tier mapping(s)` after every deploy, and alert on webhook **5xx** (a 500 on a settled charge means provisioning failed and Midtrans is retrying — the payload says which `order_id`).
+- **Uptime Monitoring:** Add a health check endpoint monitor (e.g., UptimeRobot on `https://license.kasir.mu/api/health`, which returns `{"status":"ok"}`). The payload also includes per-gate status objects: `smtp` (`configured`/`verified`/`error` — runtime sender-identity probe, re-run at most every 60s so monitors don't hammer the relay), `paddle` (`enabled`/`secret_configured`/`price_tiers_configured`/`price_tiers_mappings`/`error`; `enabled:false` + empty error is the healthy ID-beta state), `rsa` (`configured`), and `discord` (`configured`). These are status, not liveness — only a DB outage fails the check. **Copy-paste monitor config (including the keyword monitor that alerts when `smtp.verified` flips to false): see [`uptime-monitor.md`](./uptime-monitor.md).**
+- **Midtrans (C3.1):** `/api/health` now exposes a `midtrans` gate object — `server_key_configured` / `price_tiers_configured` / `price_tiers_mappings` / `error` — mirroring the boot-time `verifyMidtransConfig` (a missing or rotated `MIDTRANS_SERVER_KEY` flips `server_key_configured` to false; a dropped/malformed `MIDTRANS_PRICE_TIERS` flips `price_tiers_configured` to false and surfaces the parse error). **Keyword monitor:** alert on `"server_key_configured":false` or `"price_tiers_configured":false` (copy-paste row in [`uptime-monitor.md`](./uptime-monitor.md)). These are status, not liveness — a broken Midtrans config never fails the HTTP check, so the keyword monitor is what catches it. Also still watch the service logs for `Midtrans webhook config verified: 8 amount→tier mapping(s)` (6 without the bundle pair) after every deploy, and alert on webhook **5xx** (a 500 on a settled charge means provisioning failed and Midtrans is retrying — the payload says which `order_id`).
 
 ### Updating the service
 

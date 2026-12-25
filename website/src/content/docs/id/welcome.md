@@ -1,6 +1,6 @@
 ---
 title: Selamat Datang di kasir.mu
-description: Apa itu kasir.mu dan bagaimana dokumentasi ini disusun.
+description: Apa itu kasir.mu, apa yang membuatnya berbeda, dan bagaimana dokumentasi ini disusun — perangkat keras, paket, dan titik awal tiap pembaca.
 category: gettingStarted
 order: 1
 updated: "2026-10-01"
@@ -32,7 +32,7 @@ ritel. Semua fitur tetap berjalan tanpa koneksi internet — transaksi, shift,
 stok, dan pengaturan ditulis ke database lokal lebih dulu, lalu tersinkron ke
 cloud begitu koneksi kembali.
 
-Tersedia untuk Windows saat ini, dengan macOS, Linux, Android, dan iOS dalam
+Tersedia untuk Windows saat ini, dengan macOS, Linux, dan Android dalam
 perjalanan, dan langsung mendukung bahasa Inggris dan Bahasa Indonesia.
 
 ## Apa yang membuatnya berbeda
@@ -150,15 +150,20 @@ sekali per 24 jam. Lihat [Instal ulang atau pemulihan lisensi](../activation/#in
 - **Panduan** — alur kerja harian: pembayaran, shift, inventaris, lokasi,
   terminal, dan cara mode offline serta sinkron cloud menjaga Anda tetap
   berjalan.
-- **Referensi** — lisensi, paket, dan pengaturan.
+- **Referensi** — lisensi, paket, pengaturan, dan [Glosarium](../glossary/) istilah POS.
 
 ## Mendapatkan bantuan
 
 Buntu? Halaman [dukungan](../../support/) menghubungkan Anda ke tim, dan
 dokumentasi lainnya mencakup aktivasi, pembayaran, sinkron, dan lainnya.
 
+Setelah konter berjalan, [Pengaturan & Data](../settings/) adalah peta semua
+layar konfigurasi dalam satu tempat.
+
 ---
 
 Lanjut membaca · **Berikutnya:** [Mulai Cepat](../quickstart/) — jalur 15 menit menuju konter siap pakai.
 
+<!--
 > last audited 09-12-26 by docs-auditor
+-->

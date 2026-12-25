@@ -1,6 +1,6 @@
 ---
 title: Workspaces
-description: Choose what each screen does — retail checkout, restaurant service, kitchen, or back office.
+description: Choose what each kasir.mu screen does — retail checkout, restaurant service, kitchen, or back office — with assignment, pinning, and settings.
 category: gettingStarted
 order: 7
 updated: "2026-12-08"
@@ -80,6 +80,9 @@ screen.
 
 Keep reading · **Previous:** [Your First Sale](../first-sale/) · **Next:** [First Day Live](../first-day/)
 
+<!--
+
+<!--
 ### Re-verified 2026-12-08 — the table holds, two details did not
 
 The six seeded types are exact. The seed is the `workspace_types` block
@@ -107,3 +110,4 @@ contents it names were re-read from the cards themselves: `WorkspaceRestaurantPo
 display density" (`:44-45`).
 
 > last audited 08-12-26 by docs-auditor
+-->

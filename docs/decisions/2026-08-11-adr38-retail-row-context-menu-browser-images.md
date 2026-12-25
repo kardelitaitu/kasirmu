@@ -1,3 +1,10 @@
+---
+num: 38
+area: products
+title: ADR #38: Retail POS Row Context Menu — View Product Images in Browser
+status: Implemented (2026-08-12)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-08-11-adr38-retail-row-context-menu-browser-images-audit-stamps.md -->
 
 # ADR #38: Retail POS Row Context Menu — View Product Images in Browser

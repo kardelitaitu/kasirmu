@@ -546,7 +546,21 @@ if should_run crates; then
             esac
           done | sort -u
     )"
-    skill_crates="$(cat .agents/skills/*/SKILL.md | grep -oE 'kasirmu-[a-z-]+' | sort -u)"
+    # A version-placeholder artifact filename is not a crate claim: the
+    # android skill names the Gradle-renamed APK with a `-v` version marker
+    # and a `<v>` placeholder before `-universal-release.apk`. The bare
+    # `kasirmu-[a-z-]+` extraction stopped at the `<` and reported the
+    # truncated token ending in `-v` as a crate missing in workspace.
+    # Capture an optional `<...>` placeholder with the token, drop ONLY a
+    # `-v<...>` version template, and strip any other placeholder suffix so
+    # the crate part is still checked: a missing crate carrying a
+    # placeholder suffix still fires, and a standalone token ending in `-v`
+    # still fires. Pinned by tests/check2-version-placeholder.bats.
+    skill_crates="$(cat .agents/skills/*/SKILL.md \
+      | grep -oE 'kasirmu-[a-z-]+(<[^>]*>)?' \
+      | grep -vE '^kasirmu-([a-z]+-)*v<' \
+      | sed -e 's/-<.*//' -e 's/<.*//' \
+      | sort -u)"
 
     while read -r c; do
       [ -z "$c" ] && continue

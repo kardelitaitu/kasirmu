@@ -85,6 +85,71 @@ pub struct LoyaltyAccountWithDetails {
     pub points_to_next_tier: i64,
 }
 
+/// Points to deduct for a refund, rounding the CUMULATIVE refunded
+/// share of the award (half-up, i128 — points never touch a float) and
+/// returning the delta over `already_reversed`. Per-refund rounding
+/// undershoots a full refund paid in pieces (award 3, refunds
+/// 10%+10%+80% reverse 0+0+2); the cumulative target reverses exactly.
+/// `None` when the target does not fit `i64`. A non-positive sale total
+/// or cumulative refund reverses nothing.
+#[must_use]
+pub fn loyalty_reversal_delta(
+    earned_points: i64,
+    cumulative_refunded_minor: i64,
+    sale_total_minor: i64,
+    already_reversed: i64,
+) -> Option<i64> {
+    if sale_total_minor <= 0 || cumulative_refunded_minor <= 0 {
+        return Some(0);
+    }
+    let num = i128::from(earned_points) * i128::from(cumulative_refunded_minor);
+    let den = i128::from(sale_total_minor);
+    i64::try_from((num * 2 + den) / (den * 2))
+        .ok()
+        .map(|target| target.saturating_sub(already_reversed))
+}
+
+/// Base-currency lifetime spend to deduct for a refund, rounding the
+/// CUMULATIVE refunded share of the accrued base total (half-up, i128 —
+/// money never touches a float) and returning the delta over the share
+/// already reversed at `prior_cumulative_refunded_minor`. Per-refund
+/// rounding drifts both ways (base 10_000 on a 100_000_000 sale: thirds
+/// reverse 9_999, sevenths 10_003); the cumulative target telescopes to
+/// exactly the base total on a full refund in pieces, and clamping the
+/// cumulative share to the sale total caps it there — never under, never
+/// over. A missing or non-positive base mirrors the accrual basis
+/// (`apply_customer_stats_on_completion`): the sale total itself. A
+/// non-positive sale total has no share to take and reverses the raw
+/// delta, as the legacy conversion did.
+#[must_use]
+pub fn lifetime_spend_reversal_delta(
+    sale_base_total_minor: Option<i64>,
+    cumulative_refunded_minor: i64,
+    sale_total_minor: i64,
+    prior_cumulative_refunded_minor: i64,
+) -> i64 {
+    if sale_total_minor <= 0 {
+        return cumulative_refunded_minor
+            .saturating_sub(prior_cumulative_refunded_minor)
+            .max(0);
+    }
+    let base = match sale_base_total_minor {
+        Some(base) if base > 0 => base,
+        _ => sale_total_minor,
+    };
+    let target = |cumulative: i64| {
+        let share = cumulative.clamp(0, sale_total_minor);
+        let num = i128::from(base) * i128::from(share);
+        let den = i128::from(sale_total_minor);
+        // `(num + den / 2) / den` is round-half-up; the doubled form
+        // overflows i128 at base/sale extremes, this cannot (num < 2^126).
+        i64::try_from((num + den / 2) / den).unwrap_or(i64::MAX)
+    };
+    target(cumulative_refunded_minor)
+        .saturating_sub(target(prior_cumulative_refunded_minor))
+        .max(0)
+}
+
 /// A gift card with current balance and status.
 ///
 /// A `pin` field lived here until 2026-09-29. It was removed rather than

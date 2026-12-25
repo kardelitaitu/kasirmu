@@ -1,0 +1,28 @@
+---
+/**
+ * The one owner of service-worker registration + update prompt markup.
+ * Was a ~55-line inline script duplicated in DocsLayout, the docs hub,
+ * the guides hub, and the guide article; now an external bundled script
+ * (src/scripts/service-worker-register.ts) with the localized prompt
+ * strings carried as data attributes. Rendered only on docs/guide pages.
+ */
+import { t } from '../i18n';
+
+interface Props {
+  locale: string;
+}
+
+const { locale } = Astro.props;
+---
+
+<div
+  hidden
+  data-sw-register
+  data-update-available={t(locale, 'docs.updateAvailable')}
+  data-update-reload={t(locale, 'docs.updateReload')}
+  data-update-dismiss={t(locale, 'docs.updateDismiss')}
+>
+</div>
+<script>
+  import '../scripts/service-worker-register.ts';
+</script>

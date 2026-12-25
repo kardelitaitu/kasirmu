@@ -4,6 +4,8 @@
 <!-- Superseded audit marker (2026-09-09 · DSH, body kept verbatim) · DSH · status: ACCURATE AFTER REPAIR (2 findings) · Both were the same retirement: "Option D — Via CI" asserted that .github/workflows/ios.yml builds a signed IPA on tag or manual trigger, and the Related links pointed at the live blob URL for that file. Reality verified from the files: GitHub only executes *.yml, ios.yml has been .github/workflows/ios.yml.bak since 23c963303 on 2026-09-02 (git log --name-status shows the R100 rename), and the sole tag-triggered live workflow is release.yml, which is desktop-only by its own admission at .github/workflows/release.yml:24 · Repaired by marking Option D unavailable, keeping the secret manifest as revival documentation (cited at .github/workflows/ios.yml.bak:13-19) and retargeting the link to the .bak path, which is the only one that resolves · NOT WEAKENED: no claim here was upgraded — the guide's own 08-09-26 prerequisite note at the top still stands (no gen/apple/ scaffold is committed), and that is the deeper reason this option cannot work: even restoring the workflow needs the scaffold first · LEFT ALONE: Options A–C, TestFlight and provisioning steps — third-party Xcode/Apple behaviour, unverifiable from this Windows workstation, so they were not re-checked and must not be read as verified. -->
 <!-- dead-ref-prefix-ok: apps/mobile-tauri/gen/ -->
 
+> **Out for beta (ADR-79, 2026-12-25).** iOS/iPad is not part of the beta or pilot: no build, no TestFlight track, no support promise. This guide is retained as revival documentation only and describes no current pipeline.
+>
 > **Prerequisite — the iOS scaffold is not in this repository.** Verified 08-09-26:
 > `apps/mobile-tauri/gen/` contains only `android/` (50 tracked files) and `schemas/` — 57 tracked files across `gen/` (50 + 7, corrected 2026-12-08 from 49). Re-derive with `git ls-files apps/mobile-tauri/gen/android | wc -l` (50) and `git ls-files apps/mobile-tauri/gen | wc -l` (57).
 > There is no `apple/` directory, committed or on disk. `.gitignore` states the policy
@@ -16,7 +18,7 @@
 > verified until the scaffold exists. Prefer discovery over a hardcoded name:
 > `find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj"`.
 
-> **Status:** Implemented (2026-07-21)
+> **Status:** Not implemented - iOS out for beta (ADR-79, 2026-12-25); revival documentation only
 > **Target audience:** QA / developers testing on iPadOS 16+ physical iPads
 > **Related:** [Mobile Build Guide](https://github.com/kardelitaitu/kasirmu/tree/main/ops/packaging/mobile) · [Tauri Tablet Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/mobile-tauri/tauri.conf.json) · [Android Install Test](./android-install-test.md) · [Windows Launch Test](./windows-launch-test.md)
 

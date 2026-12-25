@@ -3,8 +3,11 @@
 //! Wave F: extracted byte-for-byte from
 //! `apps/desktop-tauri/src/commands/email.rs`. Only the mechanical
 //! `state.*` → `ctx.*` receiver swaps and `AppError::` → `BridgeError::`
-//! renames were applied; lock scopes, message building and error strings
-//! are unchanged.
+//! renames were applied; lock scopes and message building are unchanged.
+//! One later deviation: `send_test_report` parses every recipient
+//! before the first send and names recipients by position in errors,
+//! never by address (recipient PII must not land in logs/errors —
+//! the f43aacc9d policy).
 //!
 //! Gate-hazard note: `get_report_schedule_scoped` gates with
 //! REPORTS_SCHEDULE BEFORE delegating to the GATE-FREE unscoped
@@ -14,6 +17,31 @@
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+/// Parse every recipient BEFORE any send, naming failures by
+/// position only — recipient addresses are PII and must not land in
+/// errors or logs (the f43aacc9d policy, mirroring the cloud
+/// `send_email_with_transport` and notification `parse_recipients`).
+/// The old loop parsed inside the send loop, so an invalid later
+/// address stranded earlier deliveries and echoed the address.
+fn parse_recipients(to: &[String]) -> Result<Vec<lettre::message::Mailbox>, BridgeError> {
+    let mut mailboxes = Vec::with_capacity(to.len());
+    for (idx, recipient) in to.iter().enumerate() {
+        let trimmed = recipient.trim();
+        if trimmed.is_empty() {
+            return Err(BridgeError::Internal(format!(
+                "Invalid recipient #{}: empty address",
+                idx + 1
+            )));
+        }
+        mailboxes.push(
+            trimmed.parse::<lettre::message::Mailbox>().map_err(|e| {
+                BridgeError::Internal(format!("Invalid recipient #{}: {e}", idx + 1))
+            })?,
+        );
+    }
+    Ok(mailboxes)
+}
 
 /// Send a test report email using the currently configured SMTP
 /// settings and report schedule.
@@ -77,45 +105,47 @@ pub async fn send_test_report(
     let transport = kasirmu_core::export::email_sender::build_smtp_transport(&smtp_config)
         .map_err(|e| BridgeError::Internal(format!("SMTP transport failed: {e}")))?;
 
-    for recipient in &recipients {
+    // Parse the sender and EVERY recipient before the first send, so
+    // an invalid later address cannot strand earlier deliveries.
+    // Errors name recipients by position, never by address (PII).
+    let from: lettre::message::Mailbox = smtp_config
+        .from
+        .trim()
+        .parse()
+        .map_err(|e| BridgeError::Internal(format!("Invalid from address: {e}")))?;
+    let mailboxes = parse_recipients(&recipients)?;
+
+    // Build the multipart body once above the recipient loop so large
+    // HTML/text bodies are not re-cloned per recipient.
+    let multipart = lettre::message::MultiPart::alternative()
+        .singlepart(
+            lettre::message::SinglePart::builder()
+                .header(lettre::message::header::ContentType::TEXT_PLAIN)
+                .body(report_email.text_body.clone()),
+        )
+        .singlepart(
+            lettre::message::SinglePart::builder()
+                .header(lettre::message::header::ContentType::TEXT_HTML)
+                .body(report_email.html_body.clone()),
+        );
+
+    let total = mailboxes.len();
+    for (idx, mailbox) in mailboxes.into_iter().enumerate() {
         use lettre::AsyncTransport;
 
         let msg = lettre::Message::builder()
-            .from(
-                smtp_config
-                    .from
-                    .parse()
-                    .map_err(|e| BridgeError::Internal(format!("Invalid from address: {e}")))?,
-            )
-            .to(recipient.parse().map_err(|e| {
-                BridgeError::Internal(format!("Invalid recipient '{recipient}': {e}"))
-            })?)
+            .from(from.clone())
+            .to(mailbox)
             .subject(&report_email.subject)
-            .multipart(
-                lettre::message::MultiPart::alternative()
-                    .singlepart(
-                        lettre::message::SinglePart::builder()
-                            .header(lettre::message::header::ContentType::TEXT_PLAIN)
-                            .body(report_email.text_body.clone()),
-                    )
-                    .singlepart(
-                        lettre::message::SinglePart::builder()
-                            .header(lettre::message::header::ContentType::TEXT_HTML)
-                            .body(report_email.html_body.clone()),
-                    ),
-            )
+            .multipart(multipart.clone())
             .map_err(|e| BridgeError::Internal(format!("Failed to build email: {e}")))?;
 
-        transport
-            .send(msg)
-            .await
-            .map_err(|e| BridgeError::Internal(format!("SMTP send failed: {e}")))?;
+        transport.send(msg).await.map_err(|e| {
+            BridgeError::Internal(format!("SMTP send to recipient #{}: {e}", idx + 1))
+        })?;
     }
 
-    Ok(format!(
-        "Test report sent to {} recipient(s)",
-        recipients.len()
-    ))
+    Ok(format!("Test report sent to {total} recipient(s)"))
 }
 
 /// Get the current report schedule configuration.

@@ -11,8 +11,8 @@ next: none | perf: N/A
 //!
 //! | Action prefix           | Strategy                | Key field   |
 //! |-------------------------|-------------------------|-------------|
-//! | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | `version`   |
-//! | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`   | Sale LWW    | `status`    |
+//! | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`, `location.*` | Version LWW | `version`   |
+//! | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | `status` |
 //! | `stock.*`               | CRDT merge              | —           |
 //! | `*` (fallback)          | Created-at LWW          | `created_at`|
 
@@ -86,7 +86,9 @@ pub fn resolve_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> Resol
 ///
 /// If either payload lacks a `version` field, falls back to `created_at` LWW.
 ///
-/// **Used for:** `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`
+/// **Used for:** `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`,
+/// `location.*` (whose producer emits no `version` today, so the
+/// missing-field fallback — created-at LWW — is the live rule)
 pub fn resolve_version_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
     let local_ver = extract_version(&local.payload);
     let remote_ver = extract_version(&remote.payload);
@@ -124,7 +126,8 @@ pub fn resolve_version_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) 
 ///
 /// If both items have the same status rank, falls back to version LWW.
 ///
-/// **Used for:** `sale.*`, `complete_sale`, `void_sale`, `refund_sale`
+/// **Used for:** `sale.*`, `complete_sale`, `void_sale`, `refund_sale`,
+/// `finalize_sale`
 pub fn resolve_sale_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
     let local_status = extract_status(&local.payload).unwrap_or_default();
     let remote_status = extract_status(&remote.payload).unwrap_or_default();
@@ -149,50 +152,40 @@ pub fn resolve_sale_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
     }
 }
 
-/// Flatten one payload into the ordered list of leaf stock deltas it carries.
-///
-/// A plain delta (or any value that is not a `crdt_delta` envelope) yields a
-/// one-element list containing itself. An envelope yields its `local` followed
-/// by its `remote`, and — so a re-merge of an already-flattened envelope never
-/// drops a delta — everything in its `extra` array (the shape this module's own
-/// `resolve_stock_crdt` writes for surplus deltas) plus any legacy
-/// `local_extra` / `remote_extra` keys. The returned flag says whether a
-/// flattening actually happened, which is what the caller logs.
-///
-/// Recursion is bounded: the envelope form this function produces is exactly
-/// one level deep, so a decoded envelope contributes leaf deltas, never another
-/// envelope.
-fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
-    let Ok(value) = serde_json::from_str::<Value>(payload) else {
-        // Unparseable: hand it through verbatim; the applier reports it.
-        return (vec![Value::Null], false);
-    };
+/// Whether a value is a `crdt_delta` envelope (the shape
+/// `resolve_stock_crdt` writes), as opposed to a leaf delta.
+fn is_crdt_envelope(value: &Value) -> bool {
+    value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta")
+}
 
-    let is_envelope = value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
-    if !is_envelope {
-        return (vec![value], false);
+/// Push one envelope side onto `deltas`, flattening it first if it is
+/// itself an envelope. The walk is over references: an earlier form
+/// re-serialised and re-parsed every nested side, so a deeply nested
+/// envelope cost time and memory proportional to depth × payload
+/// (measured 2026-12-25: a 3.6 KB, 100-level nest took ~15 ms to
+/// merge). Recursion depth is bounded by the JSON parser, which
+/// refuses nesting past its own limit (~127 levels) before this
+/// code runs — such a payload is unparseable and arrives here as
+/// the null side, never as unbounded recursion.
+fn push_stock_side(side: &Value, deltas: &mut Vec<Value>) {
+    if is_crdt_envelope(side) {
+        collect_envelope_deltas(side, deltas);
+    } else {
+        deltas.push(side.clone());
     }
+}
 
-    let mut deltas = Vec::with_capacity(4);
-    // Ordered so the first two deltas stay the envelope's `local` and `remote`
-    // (stable for the four `queue.rs` consumers); the REST — the surplus a prior
-    // flatten parked in `extra`, plus the legacy `local_extra`/`remote_extra`
-    // keys — follow, so a re-merge of an already-flattened envelope loses none.
-    let push_side = |side: &Value, deltas: &mut Vec<Value>| {
-        // A side that is itself still an envelope (should not happen once this
-        // guard is in place, but old rows exist) is flattened here too, so the
-        // result is always leaf deltas.
-        if side.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta") {
-            let nested = serde_json::to_string(side).unwrap_or_default();
-            let (mut inner, _) = flatten_stock_deltas(&nested);
-            deltas.append(&mut inner);
-        } else {
-            deltas.push(side.clone());
-        }
-    };
+/// Collect every leaf delta an envelope carries, in slot order:
+/// `local`, `remote`, then the surplus in `extra` (the shape this
+/// module's own `resolve_stock_crdt` writes), then any legacy
+/// `local_extra` / `remote_extra` keys. Ordered so the first two
+/// deltas stay the envelope's `local` and `remote` (stable for the
+/// four `queue.rs` consumers); the rest follow, so a re-merge of an
+/// already-flattened envelope loses none.
+fn collect_envelope_deltas(envelope: &Value, deltas: &mut Vec<Value>) {
     for key in ["local", "remote"] {
-        if let Some(side) = value.get(key) {
-            push_side(side, &mut deltas);
+        if let Some(side) = envelope.get(key) {
+            push_stock_side(side, deltas);
         }
     }
     // The surplus deltas a prior flatten carried, in their original order.
@@ -202,22 +195,43 @@ fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
     // on the pull path, and its deserialiser refuses a preserved side
     // that is not a delta). Dropping it here lost the fact silently,
     // before any authority saw it (measured 2026-12-25).
-    if let Some(extra) = value.get("extra") {
+    if let Some(extra) = envelope.get("extra") {
         match extra.as_array() {
             Some(extras) => {
                 for extra in extras {
-                    push_side(extra, &mut deltas);
+                    push_stock_side(extra, deltas);
                 }
             }
-            None => push_side(extra, &mut deltas),
+            None => push_stock_side(extra, deltas),
         }
     }
     // Legacy keys, kept for rows written before `extra` existed.
     for key in ["local_extra", "remote_extra"] {
-        if let Some(side) = value.get(key) {
-            push_side(side, &mut deltas);
+        if let Some(side) = envelope.get(key) {
+            push_stock_side(side, deltas);
         }
     }
+}
+
+/// Flatten one payload into the ordered list of leaf stock deltas it carries.
+///
+/// A plain delta (or any value that is not a `crdt_delta` envelope) yields a
+/// one-element list containing itself. An envelope yields its leaf deltas in
+/// slot order (see `collect_envelope_deltas`). The returned flag says
+/// whether a flattening actually happened, which is what the caller logs.
+fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        // Unparseable: one null side ("no fact to offer"), which the
+        // appliers skip; the payload itself is not invented into a delta.
+        return (vec![Value::Null], false);
+    };
+
+    if !is_crdt_envelope(&value) {
+        return (vec![value], false);
+    }
+
+    let mut deltas = Vec::with_capacity(4);
+    collect_envelope_deltas(&value, &mut deltas);
     (deltas, true)
 }
 
@@ -264,10 +278,20 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
     // the only identity it has). Applying the repeats would double-count:
     // adjust_stock is not idempotent by design, so a +10/-3 self-merge landed
     // +14 instead of +7. Collapse exact duplicates, keeping first occurrence so
-    // the local/remote ordering stays stable. A NULL side passes through — the
-    // applier owns that error.
+    // the local/remote ordering stays stable. Null sides collapse like any
+    // other duplicate: ONE null is the whole "no fact" signal the appliers
+    // skip, and exempting nulls from the dedupe made every self-merge of a
+    // malformed envelope double its null count without bound (measured
+    // 2026-12-25: 1 → 3 → 7 → 15 → 31).
+    //
+    // A stock.movement delta whose `id` repeats with DIFFERENT content is
+    // deliberately NOT collapsed here: the same ledger primary key carrying
+    // a different delta is divergence, not a replay, and the applier is the
+    // authority that refuses it as a conflict (dead-lettered, first
+    // movement standing). Collapsing first-wins in the resolver would hide
+    // that divergence silently. Exact duplicates still collapse above.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    deltas.retain(|delta| delta.is_null() || seen.insert(delta.to_string()));
+    deltas.retain(|delta| seen.insert(delta.to_string()));
 
     // The envelope shape is fixed by its four consumers in `queue.rs`: they read
     // `local` and `remote`. Keep those two keys for the first two deltas and
@@ -321,6 +345,10 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
         // origin; C3 reads it to recognise a terminal's own push.
         origin_terminal_id: local.origin_terminal_id.clone(),
         sale_id: local.sale_id.clone(),
+        // Never launder a newer envelope down to this build's version:
+        // the merged winner carries the newest `v` of its inputs, so a
+        // receiver that cannot speak it still refuses (G3.1).
+        v: local.v.max(remote.v),
     };
 
     ResolvedItem {
@@ -332,6 +360,70 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 
 // ── Dispatch ─────────────────────────────────────────────────────────
 
+/// Whether this build knows an action well enough to let it win a
+/// conflict (G3.2): the ADR-21 dispatched families plus the exact
+/// actions the pull appliers implement (`payment.recorded` has an
+/// applier but no dispatch family and keeps created-at LWW; the
+/// sale transitions, `finalize_sale` included, dispatch to the sale
+/// status DAG). Anything else is unknown — from a newer client, a
+/// rename, or corruption — and must quarantine, never win.
+pub fn is_known_sync_action(action: &str) -> bool {
+    action.starts_with("sale.")
+        || action.starts_with("stock.")
+        || action.starts_with("product.")
+        || action.starts_with("category.")
+        || action.starts_with("tax.")
+        || action.starts_with("user.")
+        || action.starts_with("staff.")
+        || action.starts_with("location.")
+        || action.starts_with("setting.")
+        || action.starts_with("settings.")
+        || action.starts_with("preference.")
+        || matches!(
+            action,
+            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale" | "payment.recorded"
+        )
+}
+
+/// The entity family a conflict dispatch can resolve within.
+/// Cross-action conflicts INSIDE one family are legitimate (a
+/// versioned `product.deleted` against `product.updated`, a
+/// `void_sale` against `complete_sale`); across families there is
+/// no strategy that means anything — dispatch keys on the local
+/// action, so a stock local would CRDT-merge a sale payload as a
+/// delta. `apply_push_conflict` preserve-and-quarantines those.
+pub fn conflict_entity(action: &str) -> &str {
+    if action.starts_with("sale.")
+        || matches!(
+            action,
+            "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale"
+        )
+    {
+        "sale"
+    } else if action.starts_with("stock.") {
+        "stock"
+    } else if action.starts_with("product.") {
+        "product"
+    } else if action.starts_with("category.") {
+        "category"
+    } else if action.starts_with("tax.") {
+        "tax"
+    } else if action.starts_with("user.") {
+        "user"
+    } else if action.starts_with("staff.") {
+        "staff"
+    } else if action.starts_with("location.") {
+        "location"
+    } else if action.starts_with("setting.")
+        || action.starts_with("settings.")
+        || action.starts_with("preference.")
+    {
+        "settings"
+    } else {
+        action
+    }
+}
+
 /// Resolve a conflict between a local and remote offline queue item.
 ///
 /// Dispatches to the appropriate strategy based on the action prefix
@@ -339,17 +431,42 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 ///
 /// | Action prefix | Strategy | Behaviour |
 /// |---|---|---|
-/// | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | Higher `version` wins |
-/// | `sale.*`, `complete_sale`, `void_sale`, `refund_sale` | Sale LWW | Higher `status` rank wins |
+/// | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`, `location.*` | Version LWW | Higher `version` wins |
+/// | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | Higher `status` rank wins |
 /// | `stock.*` | CRDT merge | Both deltas preserved |
 /// | `*` (fallback) | Created-at LWW | Later `created_at` wins |
 pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
+    // G3.2: an unknown action never wins. Whichever side carries it,
+    // the local item is the winner on paper — `apply_push_conflict`
+    // turns that into preserve-and-quarantine (local stays pending,
+    // the unknown remote dead-letters) rather than marking anything
+    // resolved behind an action this build does not implement.
+    // Mismatched actions likewise never resolve: dispatch below
+    // keys on the local action, so a stock local would merge a sale
+    // payload as a delta. `apply_push_conflict` quarantines this
+    // before resolving; the resolver refuses on its own too.
+    if conflict_entity(&local.action) != conflict_entity(&remote.action)
+        || !is_known_sync_action(&local.action)
+        || !is_known_sync_action(&remote.action)
+    {
+        return ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote.clone()),
+            winner: local.clone(),
+        };
+    }
     let action = local.action.as_str();
 
+    // Every sale-family transition dispatches here, finalize_sale
+    // included: it is the pending -> completed transition the cloud
+    // webhook enqueues, so leaving it to the created-at fallback made
+    // a finalize/complete pair resolve by the DAG in one direction
+    // and by the clock in the other.
     if action.starts_with("sale.")
         || action == "complete_sale"
         || action == "void_sale"
         || action == "refund_sale"
+        || action == "finalize_sale"
     {
         resolve_sale_lww(local, remote)
     } else if action.starts_with("stock.") {
@@ -359,6 +476,7 @@ pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
         || action.starts_with("tax.")
         || action.starts_with("user.")
         || action.starts_with("staff.")
+        || action.starts_with("location.")
         || action.starts_with("setting.")
         || action.starts_with("settings.")
         || action.starts_with("preference.")

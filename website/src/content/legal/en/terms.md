@@ -1,7 +1,7 @@
 ---
 title: Terms of Service
-version: "1.1"
-effective: "September 29, 2026"
+version: "1.2"
+effective: "December 25, 2026"
 ---
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (1 major) · First audit stamp this page has carried. It is LEGAL prose, so this pass verified only the FACTUAL and TECHNICAL claims and changed no legal wording. · MAJOR: §3 said the Service is offered "in tiers (for example Free, Pro, and Premium)". The canonical lineup is Free / Plus / Pro / Premium / Enterprise — five tiers, per crates/kasirmu-core/src/subscription/tier.rs:22-38 (the enum itself carries the comment "the canonical lineup is Free / Plus / Pro / Premium / Enterprise") and the pricing page. The word "for example" softened it without making it right: a reader on a Plus or Enterprise plan would not find their own tier named in the agreement that governs it. Now lists all five. The Indonesian twin carried the identical omission and was corrected in the same pass, so the pair stays in parity. · VERIFIED, NOT CHANGED: Paddle named as the payment processor (and the "we never receive or store your card details" claim) matches the product's own billing path; support@kasir.mu is a live contact address used elsewhere on the site (28 occurrences); the 14-day refund window, the USD/IDR billing split, the "you own your data" clause and the cloud-sync licence grant describe the shipped free/paid split. · NOT verified, deliberately: the legal effect of any clause, its enforceability in any jurisdiction, and the adequacy of the retention or rights sections. Those are questions for a lawyer, not a documentation audit. · NOT re-measured: the live checkout, the current Paddle merchant configuration. -->
@@ -35,7 +35,7 @@ We may add, change, or remove features over time. We will try to give reasonable
 
 1. **Payment processors.** Payments in Indonesian rupiah are processed by Midtrans (midtrans.com); international card payments, when enabled, are processed by Paddle (paddle.com). When you pay, you are entering into a separate agreement with the applicable processor for the payment itself (including that processor's terms and privacy policy). We never receive or store your payment card details.
 2. **Currency and price.** Prices are displayed on the pricing page and at checkout. International customers are billed in US Dollars (USD); customers in Indonesia may be billed in Indonesian Rupiah (IDR). Prices may change over time; changes apply to future billing periods, and we will give notice where required.
-3. **Auto-renewal.** Paid subscriptions renew automatically at the end of each billing period until canceled. You can cancel at any time through your account or by contacting support@kasir.mu; access continues until the end of the period you have paid for.
+3. **Renewal and cancellation.** How renewal works depends on the payment processor. Subscriptions paid through Paddle renew automatically at the end of each billing period until canceled. Payments through Midtrans cover the billing period you selected and do not renew automatically; to continue after that period, you pay again. You can cancel at any time through your account or by contacting support@kasir.mu; canceling stops future renewal, and access continues until the end of the period you have paid for.
 4. **Taxes.** Applicable taxes (for example VAT/GST/PPN) are added at checkout where required by law, and are collected and remitted by the payment processor or by us as applicable.
 5. **Refunds.** If you are not satisfied, you may request a refund within 14 days of your first payment for a plan. Refunds are processed through the original payment processor's refund mechanism and are subject to that processor's processes. Beyond the initial 14-day window, refunds are at our sole discretion unless local law requires otherwise.
 6. **Failed or disputed payments.** If a payment fails, is reversed, or is disputed, we may suspend or downgrade access to paid features until the matter is resolved, and unpaid amounts remain due.
@@ -131,6 +131,7 @@ Questions about these Terms: **support@kasir.mu**. To purchase or upgrade a plan
 
 | Version | Effective date | Summary of changes |
 | --- | --- | --- |
+| 1.2 | December 25, 2026 | Renewal terms scoped by payment processor (Paddle auto-renews; Midtrans covers the selected period). |
 | 1.1 | September 29, 2026 | Refund window changed from 30 days to 14 days. |
 | 1.0 | August 17, 2026 | Initial publication. |
 

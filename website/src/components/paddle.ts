@@ -29,8 +29,11 @@
  * result (callers use it to refresh the dashboard, see AccountView).
  */
 
-import { licenseApiUrl } from '../lib/runtime-config';
-import { EMAIL_STORAGE_KEY, getSessionToken, SESSION_STORAGE_KEY } from '../lib/session';
+import { createSingleFlight } from '../lib/checkout';
+import { PADDLE_CLIENT_TOKEN as TOKEN } from '../lib/checkout-config';
+
+export { isPaddleConfigured, isPlaceholderPriceId } from '../lib/checkout-config';
+export { clearSession, getSessionEmail } from '../lib/session';
 
 /** Event payload handed to Paddle.Initialize's eventCallback (v2). */
 export interface PaddleEvent {
@@ -76,14 +79,13 @@ function paddleEventCallback(event: PaddleEvent): void {
     checkoutCompleted = true;
     return;
   }
-  if (event.name === 'checkout.closed') {
+  if (event.name === 'checkout.closed' || event.name === 'checkout.error') {
     const listener = checkoutClosedListener;
     checkoutClosedListener = null;
     if (listener) listener(checkoutCompleted);
   }
 }
 
-const TOKEN = import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN as string | undefined;
 const ENVIRONMENT =
   (import.meta.env.PUBLIC_PADDLE_ENVIRONMENT as string | undefined) === 'sandbox' ? 'sandbox' : 'production';
 
@@ -92,22 +94,6 @@ const ENVIRONMENT =
 // state — and this module imports them like every other call site, so the key a
 // logout clears cannot drift from the key a login wrote.
 
-/**
- * Only a real Paddle price id (`pri_` + 26 lowercase alphanumerics) can open
- * checkout. Everything else — `pri_placeholder_…`, a product id (`pro_…`)
- * pasted into the price field, a made-up variant id — is "no checkout": a
- * real client token + a non-price id would open the overlay and fail with a
- * Paddle error instead of the graceful unavailable/mailto path. Paddle is
- * not enabled yet (design phase), so today every pricing id lands here.
- */
-export function isPlaceholderPriceId(priceId: string | undefined): boolean {
-  return Boolean(priceId && !/^pri_[a-z0-9]{26}$/.test(priceId));
-}
-
-/** True when a client token is configured at build time (checkout can open). */
-export function isPaddleConfigured(): boolean {
-  return Boolean(TOKEN);
-}
 
 /**
  * Load the v2 SDK script once, resolving when window.Paddle is ready.
@@ -155,7 +141,21 @@ export function loadPaddle(): Promise<void> {
  * When the overlay closes, `onClosed` is called with whether the purchase
  * completed (checkout.completed fired before checkout.closed).
  */
-export async function openPaddleCheckout(
+const paddleGate = createSingleFlight();
+
+export function openPaddleCheckout(
+  priceId: string,
+  email: string,
+  onClosed?: OnCheckoutClosed,
+  bundle?: string,
+): Promise<void> {
+  // One intent, one overlay (see lib/checkout): concurrent calls join
+  // the in-flight checkout; resolves on checkout.closed so callers stay
+  // busy/disabled while the overlay is open.
+  return paddleGate.run(() => openOverlay(priceId, email, onClosed, bundle));
+}
+
+async function openOverlay(
   priceId: string,
   email: string,
   onClosed?: OnCheckoutClosed,
@@ -169,32 +169,32 @@ export async function openPaddleCheckout(
   // price fail the checkout with "Something went wrong".
   window.Paddle.Environment.set(ENVIRONMENT);
   checkoutCompleted = false;
-  checkoutClosedListener = onClosed ?? null;
+  // Settle on close (or error) AFTER the caller's listener runs, so the
+  // outcome landing/poll is never raced by the busy-state clearing.
+  let settle: () => void = () => {};
+  const closed = new Promise<void>((resolve) => { settle = resolve; });
+  checkoutClosedListener = (completed) => {
+    try {
+      onClosed?.(completed);
+    } finally {
+      settle();
+    }
+  };
   if (!initialized) {
     window.Paddle.Initialize({ token: TOKEN, eventCallback: paddleEventCallback });
     initialized = true;
   }
-  window.Paddle.Checkout.open({
-    items: [{ priceId, quantity: 1 }],
-    customer: { email },
-    customData: bundle ? { email, bundle } : { email },
-  });
-}
-
-/**
- * Clear the full local session: the token AND the cached email. The
- * email cache must die with the token — otherwise the next account on
- * the same browser would get the previous user's email prefilled in
- * checkout, attaching the subscription to the wrong tenant (the
- * webhook reads customData.email).
- */
-export function clearSession(): void {
   try {
-    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    window.sessionStorage.removeItem(EMAIL_STORAGE_KEY);
-  } catch {
-    // Storage unavailable (private mode) — nothing to clear.
+    window.Paddle.Checkout.open({
+      items: [{ priceId, quantity: 1 }],
+      customer: { email },
+      customData: bundle ? { email, bundle } : { email },
+    });
+  } catch (err) {
+    checkoutClosedListener = null;
+    throw err;
   }
+  await closed;
 }
 
 /**
@@ -207,38 +207,3 @@ export function clearSession(): void {
  * signed out.
  */
 export { hasSession } from '../lib/session';
-
-/**
- * The signed-in user's email: cached in sessionStorage (set by AuthForm
- * after verify), else fetched from /me. Returns null when not signed in
- * or the API is unreachable.
- *
- * R1: the token is resolved cookie-first via getSessionToken (the Worker's
- * /__oz/session httpOnly cookie, falling back to sessionStorage for
- * no-Worker dev), so a cookie-signed-in session — where sessionStorage may
- * have been cleared — still resolves the email for checkout prefill.
- */
-export async function getSessionEmail(): Promise<string | null> {
-  try {
-    const cached = window.sessionStorage.getItem(EMAIL_STORAGE_KEY);
-    if (cached) return cached;
-    const token = await getSessionToken();
-    // Resolved per call, NOT at module scope: `licenseApiUrl()` reads
-    // window.__OZ_CONFIG__, which /__oz/runtime-config.js can assign after this
-    // module is evaluated (the script is deferred). A module-scope capture would
-    // freeze the pre-config undefined and silently skip the fetch, prefilling
-    // checkout with no email — the same late-config failure midtrans.ts had.
-    const api = licenseApiUrl();
-    if (!token || !api) return null;
-    const res = await fetch(`${api}/api/v1/web/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { tenant?: { email?: string } };
-    const email = data.tenant?.email ?? null;
-    if (email) window.sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
-    return email;
-  } catch {
-    return null;
-  }
-}

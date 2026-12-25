@@ -43,6 +43,62 @@ const AUTO_POLL_SCHEDULE = [2, 3, 5, 8];
 const AUTO_POLL_CAP_SECS = 10;
 
 /**
+ * Auto-confirm window for bank push notifications. Amount match alone
+ * must never confirm: a stale or replayed notification for the same
+ * amount (previous sale, re-delivered push) would otherwise settle a
+ * sale nobody paid. A notification may auto-confirm only when its
+ * device timestamp is at/after this dialog opened (same-device clock:
+ * Android `postTime` vs `Date.now()`), no older than the max age at
+ * receipt, and not beyond the future-skew allowance.
+ * - Max age 300s aligns with the gateway QR validity (`expiresInSecs`
+ *   is 300, see props above): a notification older than a QR could
+ *   live cannot belong to the sale on screen.
+ * - Future skew 120s mirrors the Rust QrisMatchEngine guard.
+ * Notifications failing the window leave the manual cashier-assert
+ * path untouched.
+ */
+const NOTIFICATION_MAX_AGE_MS = 300_000;
+const NOTIFICATION_FUTURE_SKEW_MS = 120_000;
+
+/**
+ * Fingerprints of notifications that already auto-confirmed a sale
+ * this session. Module-level so a replayed/re-delivered notification
+ * cannot confirm a second same-amount sale across remounts. Capped
+ * FIFO; the window checks above bound how long a replay stays
+ * plausible anyway.
+ */
+const confirmedNotificationFingerprints = new Set<string>();
+const MAX_CONFIRMED_FINGERPRINTS = 100;
+
+interface QrisPaymentNotification {
+  provider?: string;
+  amountMinor?: number;
+  amount?: number;
+  rawText?: string;
+  packageName?: string;
+  senderName?: string | null;
+  /** Android producer field name (epoch ms, `StatusBarNotification.postTime`). */
+  timestamp?: number;
+  /** Rust/dev-mock producer field name (epoch ms). */
+  timestampMs?: number;
+}
+
+function notificationFingerprint(
+  data: QrisPaymentNotification,
+  amount: number,
+  timestampMs: number,
+): string {
+  return JSON.stringify([
+    data.provider ?? '',
+    data.packageName ?? '',
+    amount,
+    timestampMs,
+    data.rawText ?? '',
+    data.senderName ?? '',
+  ]);
+}
+
+/**
  * Full-screen QRIS QR code payment modal.
  * Manual mode: deterministic pseudo-QR + demo polling, confirmed by the
  * cashier's out-of-band check. Auto mode (props above): real QR payload,
@@ -89,48 +145,68 @@ export default function QrisQrDisplay({
     }
   }, [isOpen]);
 
+  // When this dialog (re)opened for the current reference — the
+  // auto-confirm window's lower bound. A re-issued reference restarts
+  // the window, mirroring the settlement-poll restart below.
+  const openedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    openedAtRef.current = isOpen ? Date.now() : null;
+  }, [isOpen, reference]);
+
   // ── Zero-MDR QRIS Notification Listener ────────────────────────
   // When an incoming push notification from an Indonesian bank/e-wallet
-  // arrives on the tablet/desktop, verify if the parsed amount matches this invoice.
+  // arrives on the tablet/desktop, auto-confirm only if the parsed
+  // amount matches this invoice AND the notification is fresh,
+  // in-window, and not one that already confirmed a sale (see
+  // NOTIFICATION_MAX_AGE_MS). Anything else leaves the dialog waiting
+  // for the manual cashier assert.
   useEffect(() => {
     if (!isOpen || status !== 'waiting') return;
     let unlistenTauri: (() => void) | undefined;
     let cancelled = false;
     let confirmed = false;
 
-    const onPaymentReceived = (data?: {
-      provider?: string;
-      amountMinor?: number;
-      amount?: number;
-      rawText?: string;
-    }) => {
+    const onPaymentReceived = (data?: QrisPaymentNotification) => {
       if (!data || confirmed) return;
       const receivedAmount = data.amountMinor ?? data.amount;
-      if (receivedAmount === amount) {
-        confirmed = true;
-        setVerifiedProvider(data.provider ?? 'QRIS');
-        setStatus('confirmed');
+      if (receivedAmount !== amount) return;
+      const timestampMs = data.timestampMs ?? data.timestamp;
+      const openedAt = openedAtRef.current;
+      if (
+        openedAt === null ||
+        timestampMs === undefined ||
+        !Number.isFinite(timestampMs) ||
+        timestampMs < openedAt
+      ) {
+        return;
       }
+      const now = Date.now();
+      if (
+        timestampMs > now + NOTIFICATION_FUTURE_SKEW_MS ||
+        now - timestampMs > NOTIFICATION_MAX_AGE_MS
+      ) {
+        return;
+      }
+      const fingerprint = notificationFingerprint(data, amount, timestampMs);
+      if (confirmedNotificationFingerprints.has(fingerprint)) return;
+      confirmedNotificationFingerprints.add(fingerprint);
+      if (confirmedNotificationFingerprints.size > MAX_CONFIRMED_FINGERPRINTS) {
+        const oldest = confirmedNotificationFingerprints.values().next().value;
+        if (oldest !== undefined) confirmedNotificationFingerprints.delete(oldest);
+      }
+      confirmed = true;
+      setVerifiedProvider(data.provider ?? 'QRIS');
+      setStatus('confirmed');
     };
 
     const handleQrisPayment = (e: Event) => {
-      const customEvent = e as CustomEvent<{
-        provider?: string;
-        amountMinor?: number;
-        amount?: number;
-        rawText?: string;
-      }>;
+      const customEvent = e as CustomEvent<QrisPaymentNotification>;
       onPaymentReceived(customEvent.detail);
     };
 
     window.addEventListener('kasirmu:qrisPaymentNotification', handleQrisPayment);
 
-    listen<{
-      provider?: string;
-      amountMinor?: number;
-      amount?: number;
-      rawText?: string;
-    }>('kasirmu:qrisPaymentNotification', (event) => {
+    listen<QrisPaymentNotification>('kasirmu:qrisPaymentNotification', (event) => {
       onPaymentReceived(event.payload);
     })
       .then((fn) => {

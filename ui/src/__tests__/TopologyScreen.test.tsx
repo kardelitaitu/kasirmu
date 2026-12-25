@@ -639,7 +639,7 @@ describe('TopologyScreen', () => {
 
   it('renames a branch profile through the card callback and syncs the selector + card seed', async () => {
     // The editor card drives the rename via the onRenameBranch prop; the
-    // screen persists it through update_store_profile preserving the other
+    // screen persists it through updateLocationProfileScoped preserving the other
     // fields, reports success so the card can close its inline form, and —
     // because both the header selector labels and the editor's branch seed
     // derive from the SAME stores state — the new name is live everywhere

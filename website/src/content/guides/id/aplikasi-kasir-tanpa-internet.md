@@ -93,4 +93,8 @@ Jika aplikasi menolak masuk, menampilkan pesan kesalahan jaringan, atau gagal me
 
 Menjalankan warung kelontong membutuhkan ketelitian mengelola modal dan ketenangan saat melayani pelanggan. Mengandalkan [aplikasi kasir warung](/id/warung/) yang dirancang dengan prinsip local-first menjamin toko Anda tidak pernah berhenti melayani, bagaimanapun kondisi cuaca dan kualitas sinyal internet di sekitar Anda.
 
+Koneksi hanyalah separuh cerita ketahanan; separuh lainnya adalah apa yang
+terjadi pada transaksi yang mengantre saat listrik padam, dibahas di
+[sinkronisasi data kasir saat listrik padam](/id/panduan/kasir-offline-sinkronisasi-data/).
+
 > last audited 08-12-26 by docs-auditor

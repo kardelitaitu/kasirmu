@@ -20,6 +20,21 @@ Enforced, per the log:
     prove, and an entry without one is a claim pretending to be a record;
   - the file ends with a newline.
 
+Status census (2026-12-25, Doc Auditor item 2): the register header claims
+"source of truth for still-open findings" but carried no derivable open
+count -- the audit census that said "382 statusless headings" had counted
+only CLOSED/PARTIAL/OPEN and missed FIXED, the dominant word. Measured
+with the classifier below: 581 H2 (17 open, 5 partial, 431 closed, 29
+other, 99 unmarked) and 124 H3 (10/1/33/2/78) after one stale OPEN heading
+(ANALYTICS-STAFF, closed by co-change 2026-12-24) was corrected. Heading
+count is not finding count (containers hold several), so the published
+number is labelled a heading census. The census line in the register
+header is checker-verified, and the unmarked counts are a ratchet:
+UNMARKED_*_BASELINE must equal the derived count, so a new statusless
+heading fails and normalization must lower the baseline in the same
+commit. Full normalization was rejected: containers and narrative H3s
+have no single status and forcing one manufactures precision.
+
 Exit 0 = the round log is well-formed. Exit 1 = at least one finding.
 Exit 2 = REFUSED (the register file itself is missing). Exit 2 is also the
 refusal an unreadable register produces: a file that exists but cannot be
@@ -56,6 +71,93 @@ LIMITS_FLOOR = 114
 #: every write into a TemporaryDirectory is EPERM) can point this at a directory
 #: it does allow; unset leaves tempfile's own default in force.
 TMP_ENV = ("TMPDIR", "TMP", "TEMP")
+
+
+#: Grandfathered unmarked-heading counts, measured 2026-12-25. The ratchet
+#: only tightens: growth means a new statusless heading, shrinkage means
+#: normalization happened and the baseline drops in the same commit.
+UNMARKED_H2_BASELINE = 5
+UNMARKED_H3_BASELINE = 38
+
+_STATUS_VOCAB = ("REOPENED", "PARTIALLY REMEDIATED", "REMEDIATED IN PART",
+                 "PARTLY MITIGATED", "PARTIAL", "OPEN", "FIXED", "CLOSED",
+                 "RESOLVED", "OBSERVATION", "VERIFIED", "REFUTED",
+                 "NO FINDING", "QUEUED", "SUSPECT", "AUDITED", "MEASURED",
+                 "PINNED", "PRESERVED", "SUPERSEDED", "DEFERRED")
+
+
+def _heading_status(heading: str) -> str:
+    """Caps status token, not embedded in an ID (OPEN-BILL-01 is a name,
+    not a status; lowercase prose "still open" is not a verdict)."""
+    found = [w for w in _STATUS_VOCAB
+             if re.search(r"(?<![A-Z0-9-])" + re.escape(w) + r"(?![A-Z0-9-])", heading)]
+    if "REOPENED" in found:
+        return "open"
+    if "OPEN" in found and any(w in found for w in ("FIXED", "CLOSED", "RESOLVED")):
+        return "partial"
+    if any(w in found for w in ("PARTIAL", "PARTIALLY REMEDIATED",
+                                 "REMEDIATED IN PART", "PARTLY MITIGATED")):
+        return "partial"
+    if "OPEN" in found:
+        return "open"
+    if any(w in found for w in ("FIXED", "CLOSED", "RESOLVED")):
+        return "closed"
+    return "other" if found else "unmarked"
+
+
+def status_census(text: str) -> dict:
+    """Heading census of the register proper (not the round-log parts)."""
+    out = {}
+    for level in (2, 3):
+        heads = re.findall(r"^#{%d} (.*)$" % level, text, re.M)
+        for key in ("open", "partial", "closed", "other", "unmarked"):
+            out["h%d-%s" % (level, key)] = sum(
+                1 for h in heads if _heading_status(h) == key)
+    return out
+
+
+_CENSUS_RE = re.compile(r"<!-- register-census: ([^>]*) -->")
+_SENTENCE_RE = re.compile(
+    r"Heading census \(checker-derived[^)]*\): (\d+) open \+ (\d+) partial H2, "
+    r"(\d+) open \+ (\d+) partial H3; (\d+) H2 / (\d+) H3 grandfathered unmarked")
+
+
+def census_findings(text: str) -> list[tuple[str, str]]:
+    """The published census must equal the derived one. Round-only
+    fixtures (no H2) carry no census and are exempt; a register with H2s
+    and no census line is a finding, not a pass."""
+    if not re.search(r"^## ", text, re.M):
+        return []
+    derived = status_census(text)
+    out: list[tuple[str, str]] = []
+    m = _CENSUS_RE.search(text)
+    if not m:
+        out.append(("census", "register has H2 headings but no register-census line; "
+                    "derived: " + " ".join("%s=%d" % kv for kv in sorted(derived.items()))))
+    else:
+        published = dict(re.findall(r"(h[23]-\w+)=(\d+)", m.group(1)))
+        for key in sorted(derived):
+            if published.get(key) != str(derived[key]):
+                out.append(("census", "%s published %s, derived %d -- update the "
+                            "register-census line and heading-census sentence"
+                            % (key, published.get(key, "absent"), derived[key])))
+    s = _SENTENCE_RE.search(text)
+    if not s:
+        out.append(("census", "heading-census sentence missing or unparsable"))
+    else:
+        want = (derived["h2-open"], derived["h2-partial"], derived["h3-open"],
+                derived["h3-partial"], derived["h2-unmarked"], derived["h3-unmarked"])
+        if tuple(int(x) for x in s.groups()) != want:
+            out.append(("census", "heading-census sentence numbers %s, derived %s"
+                        % (s.groups(), want)))
+    for level, baseline in ((2, UNMARKED_H2_BASELINE), (3, UNMARKED_H3_BASELINE)):
+        got = derived["h%d-unmarked" % level]
+        if got != baseline:
+            out.append(("census", "unmarked H%d headings %d, baseline %d -- new "
+                        "headings carry a caps status token; normalization "
+                        "lowers UNMARKED_H%d_BASELINE in the same commit"
+                        % (level, got, baseline, level)))
+    return out
 
 
 def register_findings(text: str) -> list[tuple[str, str]]:
@@ -176,7 +278,8 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
     # reads the register PLUS the swept parts, in name order, as one log.
     parts: list[Path] = [] if register_path is not REGISTER else list(ROUND_PARTS)
     try:
-        text = register_path.read_text(encoding="utf-8")
+        register_text = register_path.read_text(encoding="utf-8")
+        text = register_text
         for part in parts:
             text += "\n" + part.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -187,7 +290,7 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
         print("REFUSED: register unreadable at %s (%s)" % (register_path, exc),
               file=sys.stderr)
         return 2
-    findings = register_findings(text)
+    findings = register_findings(text) + census_findings(register_text)
     if findings:
         print("%d register hygiene finding(s):" % len(findings))
         for tag, msg in findings:
@@ -196,9 +299,13 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
     if not any(a == "--quiet" for a in argv):
         entries = HEAD.findall(text)
         addenda = len(ADDENDUM.findall(text))
+        census = status_census(register_text)
         print("register hygiene OK: %d round-log entries (%s-%s), consecutive,"
-              " honest-limits from r%d on, %d addendum(s)"
-              % (len(entries), entries[0][0], entries[-1][0], LIMITS_FLOOR, addenda))
+              " honest-limits from r%d on, %d addendum(s); heading census "
+              "H2 %d open/%d partial/%d unmarked, H3 %d open/%d partial/%d unmarked"
+              % (len(entries), entries[0][0], entries[-1][0], LIMITS_FLOOR, addenda,
+                 census["h2-open"], census["h2-partial"], census["h2-unmarked"],
+                 census["h3-open"], census["h3-partial"], census["h3-unmarked"]))
     return 0
 
 
@@ -225,6 +332,24 @@ def build_cases():
         ("an empty body is a finding",
          one(clean + "### Round 146 (2026-11-09) -- t\n"),
          [("body", "round 146 has an empty body")]),
+        ("ID-embedded OPEN is a name, not a status",
+         census_findings("## OPEN-BILL-01 — FIXED\n\nbody\n"),
+         [("census", "register has H2 headings but no register-census line; derived: "
+           "h2-closed=1 h2-open=0 h2-other=0 h2-partial=0 h2-unmarked=0 "
+           "h3-closed=0 h3-open=0 h3-other=0 h3-partial=0 h3-unmarked=0"),
+          ("census", "heading-census sentence missing or unparsable"),
+          ("census", f"unmarked H2 headings 0, baseline {UNMARKED_H2_BASELINE} -- "
+           "new headings carry a caps status token; normalization lowers "
+           "UNMARKED_H2_BASELINE in the same commit"),
+          ("census", f"unmarked H3 headings 0, baseline {UNMARKED_H3_BASELINE} -- "
+           "new headings carry a caps status token; normalization lowers "
+           "UNMARKED_H3_BASELINE in the same commit")]),
+        ("OPEN plus FIXED is partial; lowercase prose is unmarked",
+         [status_census("## A — OPEN, partly FIXED\n## B — still open in prose\n")["h2-partial"],
+          status_census("## A — OPEN, partly FIXED\n## B — still open in prose\n")["h2-unmarked"]],
+         [1, 1]),
+        ("round-only fixture carries no census duty",
+         census_findings("### Round 144 (2026-11-08) -- t\nbody\n"), []),
         ("a malformed heading is a finding (and empty-log co-finding)",
          one("### Round 144 no date\n"),
          [("shape", "heading is neither a full round entry nor the named"

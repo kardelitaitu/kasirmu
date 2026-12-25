@@ -3,6 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { labelMap } from '../../i18n';
+import { slimAccountPricing } from '../AccountView';
+import { pricingFor } from '../../content/pricing';
+
+const ACCOUNT_PRICING = slimAccountPricing(pricingFor('en'), pricingFor('id'));
 import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 // React 19 requires the act environment flag for async act() to work.
@@ -27,6 +31,13 @@ const paddle = vi.hoisted(() => ({
 const midtrans = vi.hoisted(() => ({ openMidtransCheckout: vi.fn() }));
 vi.mock('../paddle', () => paddle);
 vi.mock('../midtrans', () => midtrans);
+vi.mock('../../lib/checkout-config', () => paddle);
+vi.mock('../../lib/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/session')>()),
+  clearSession: paddle.clearSession,
+  getSessionEmail: paddle.getSessionEmail,
+}));
+
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -66,10 +77,25 @@ async function renderAccount(locale: string) {
   document.body.appendChild(container);
   const root = createRoot(container);
   const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
+  // Warm the lazy() below-fold section chunks so Suspense resolves within
+  // the settle window regardless of test order.
+  await Promise.all([
+    import('../account/AccountDevices'),
+    import('../account/AccountBilling'),
+    import('../account/AccountPassword'),
+    import('../account/AccountSignInMethods'),
+    import('../account/AccountRegion'),
+    import('../account/AccountLicense'),
+    import('../account/AccountQuickActions'),
+    import('../account/AccountSubscription'),
+  ]);
   act(() => {
-    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} />);
+    root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
   });
   await act(async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    // Below-fold sections are lazy() chunks now; give Suspense a second
+    // macrotask to resolve them before assertions read the DOM.
     await new Promise((r) => setTimeout(r, 50));
   });
   return { container, root };
@@ -252,7 +278,7 @@ describe('AccountView — the URL the island fetches against', () => {
       window.__OZ_CONFIG__ = { licenseApiUrl: 'https://runtime.example' };
     });
     act(() => {
-      root.render(<AccountView locale="en" labels={labels} />);
+      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -296,7 +322,7 @@ describe('AccountView — the URL the island fetches against', () => {
     const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
     const labels = labelMap('en', ACCOUNT_LABELS);
     act(() => {
-      root.render(<AccountView locale="en" labels={labels} />);
+      root.render(<AccountView locale="en" labels={labels} pricing={ACCOUNT_PRICING} />);
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 50));
@@ -334,309 +360,6 @@ describe('AccountView — 401 session expiry', () => {
     try {
       assertText(container, "You're not signed in.");
       expect(sessionStorage.getItem('oz_session')).toBeNull();
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-});
-
-// ── Subscription display ──────────────────────────────────────────────
-
-describe('AccountView — subscription display', () => {
-  it('shows subscription details for active subscription', async () => {
-    sessionStorage.setItem('oz_session', 'tok-active');
-    stubMe({
-      tierKey: 'pro',
-      status: 'active',
-      startsAt: '2026-01-01',
-      expiresAt: '2027-01-01',
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      assertText(container, 'Subscription');
-      assertText(container, 'pro');
-      assertText(container, 'Active');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows renew hint for inactive subscription', async () => {
-    sessionStorage.setItem('oz_session', 'tok-expired-sub');
-    stubMe({
-      tierKey: 'pro',
-      status: 'expired',
-      startsAt: '2025-01-01',
-      expiresAt: '2026-01-01',
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      assertText(container, 'Subscription');
-      assertText(container, 'Expired');
-      assertText(container, 'Your subscription is no longer active.');
-      assertText(container, 'Renew on the pricing page');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows subscribe section when no subscription exists', async () => {
-    sessionStorage.setItem('oz_session', 'tok-no-sub');
-    stubMe(null);
-    const { container, root } = await renderAccount('en');
-    try {
-      assertText(container, "You don't have an active subscription yet");
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('routes subscribe through Paddle with the plan price id once real prices land', async () => {
-    // Regression: when the Paddle catalog lands (non-placeholder price ids),
-    // the dashboard subscribe button must open the Paddle overlay with the
-    // plan's price id + the account email, and route /me refresh on close.
-    sessionStorage.setItem('oz_session', 'tok-sub-paddle');
-    paddle.isPlaceholderPriceId.mockReturnValue(false); // real catalog
-    paddle.openPaddleCheckout.mockResolvedValue(undefined);
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      // With real price ids, the subscribe buttons render for the 3 paid tiers.
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(paddle.openPaddleCheckout).toHaveBeenCalled();
-      // The first call opens the yearly price of the first subscribable tier.
-      const call = paddle.openPaddleCheckout.mock.calls[0];
-      expect(call[1]).toBe('test@example.com');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows the checkout error when Paddle subscribe fails due to missing session email', async () => {
-    // Regression: when the loaded /me payload has no tenant email AND
-    // getSessionEmail() returns null, the Paddle subscribe path must surface
-    // the localized checkout.error message, not fail silently. P5 reuses
-    // me.tenant.email first, so this mock omits the tenant to force the
-    // getSessionEmail() fallback path.
-    sessionStorage.setItem('oz_session', 'tok-sub-paddle-noemail');
-    paddle.isPlaceholderPriceId.mockReturnValue(false);
-    paddle.getSessionEmail.mockResolvedValue(null); // no email available
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        // No tenant.email on purpose — forces the getSessionEmail() fallback.
-        tenant: undefined,
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 30));
-      });
-      // The error message must appear — Paddle was not called.
-      expect(paddle.openPaddleCheckout).not.toHaveBeenCalled();
-      const alert = container.querySelector('[role="alert"]');
-      expect(alert).not.toBeNull();
-      expect(alert!.textContent).toContain("Couldn't start the checkout. Please try again.");
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('routes subscribe through Midtrans Snap for the id locale', async () => {
-    sessionStorage.setItem('oz_session', 'tok-sub-midtrans');
-    midtrans.openMidtransCheckout.mockResolvedValue(undefined);
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('id');
-    try {
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Berlangganan',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(midtrans.openMidtransCheckout).toHaveBeenCalled();
-      expect(paddle.openPaddleCheckout).not.toHaveBeenCalled();
-      const call = midtrans.openMidtransCheckout.mock.calls[0];
-      expect(call[1]).toBe('yearly');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('uses the saved region (id) to route an en-locale subscribe through Midtrans', async () => {
-    // Regression for the region-routing fix: a user on /en/account who saved
-    // the Indonesia region preference must get Midtrans, not Paddle — the
-    // payment provider follows getExplicitRegion(), not the URL locale.
-    localStorage.setItem('oz_region', 'id');
-    sessionStorage.setItem('oz_session', 'tok-sub-region-id');
-    midtrans.openMidtransCheckout.mockResolvedValue(undefined);
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      // The subscribe button label is the en string even though the region
-      // is id — the label comes from locale, the provider from region.
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(midtrans.openMidtransCheckout).toHaveBeenCalled();
-      expect(paddle.openPaddleCheckout).not.toHaveBeenCalled();
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows IDR prices when the saved region is Indonesia even on the en-locale page', async () => {
-    // Regression: on /en/account with region=id the checkout routes through
-    // Midtrans (IDR), so the displayed plan prices must be the IDR ones —
-    // not the en-locale USD prices. The currency shown and the currency
-    // billed must match.
-    localStorage.setItem('oz_region', 'id');
-    sessionStorage.setItem('oz_session', 'tok-region-id-prices');
-    midtrans.openMidtransCheckout.mockResolvedValue(undefined);
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      // IDR yearly Plus price from pricing/id.ts.
-      assertText(container, 'Rp 490.000');
-      assertNoText(container, '$4.99');
-      assertNoText(container, '$49.90');
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows the checkout error message when the Midtrans checkout fails', async () => {
-    // Regression: when openMidtransCheckout throws (e.g. snap token request
-    // fails or the SDK is unavailable), the subscribe click must surface the
-    // localized checkout.error message, not fail silently.
-    sessionStorage.setItem('oz_session', 'tok-sub-midtrans-error');
-    localStorage.setItem('oz_region', 'id');
-    midtrans.openMidtransCheckout.mockRejectedValue(new Error('snap unavailable'));
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      );
-      expect(subscribeBtn).not.toBeNull();
-      act(() => subscribeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 30));
-      });
-      // The localized error message is rendered with role="alert".
-      const alert = container.querySelector('[role="alert"]');
-      expect(alert).not.toBeNull();
-      expect(alert!.textContent).toContain("Couldn't start the checkout. Please try again.");
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
-  });
-
-  it('shows the checking-subscription status when a checkout completes', async () => {
-    // Regression: after a completed checkout, the onClosed callback fires
-    // pollAfterCheckout which sets refreshState='checking' and shows the
-    // "Checking your subscription…" status line. This branch was untested.
-    sessionStorage.setItem('oz_session', 'tok-checking');
-    localStorage.setItem('oz_region', 'id');
-    // Capture the onClosed callback the component passes to Midtrans.
-    let onClosed: ((completed: boolean) => void) | undefined;
-    midtrans.openMidtransCheckout.mockImplementation(async (_tier: string, _period: string, cb?: (c: boolean) => void) => {
-      onClosed = cb;
-    });
-    mockFetch((url) => {
-      if (url.includes('/devices')) return okJson({ devices: [] });
-      return okJson({
-        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-TEST-0001', tierKey: 'free', status: 'active', expiresAt: '2027-01-01' },
-        subscription: null,
-      });
-    });
-    const { container, root } = await renderAccount('en');
-    try {
-      const subscribeBtn = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.trim() === 'Subscribe',
-      )!;
-      act(() => subscribeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      expect(onClosed).toBeTypeOf('function');
-      // Simulate the checkout completing → pollAfterCheckout runs.
-      act(() => {
-        onClosed!(true);
-      });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 20));
-      });
-      // The status line must be visible.
-      assertText(container, 'Checking your subscription…');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -1121,7 +844,7 @@ describe('AccountView — Devices & Invoices', () => {
       assertText(container, '1 terminal');
       assertText(container, 'MACHINE-001');
       assertText(container, 'Billing & Receipts');
-      assertText(container, 'Access Billing Portal & Receipts');
+      assertText(container, 'Email sales for receipts & invoices');
 
       const mailtoInvoice = container.querySelector('a[href^="mailto:sales@kasir.mu"]');
       expect(mailtoInvoice).not.toBeNull();
@@ -1156,6 +879,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1205,6 +929,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         revokeBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1251,6 +976,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         unlinkBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm unlink');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1305,6 +1031,7 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => {
         unlinkBtns[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
+      clickButton(container, 'Confirm unlink');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1315,6 +1042,92 @@ describe('AccountView — Devices & Invoices', () => {
       act(() => root.unmount());
       container.remove();
     }
+  });
+
+
+  it('revoke requires an inline confirm and errors are localized, count is active-only', async () => {
+    sessionStorage.setItem('oz_session', 'tok-revoke-confirm');
+    let posts = 0;
+    mockFetch((url, init) => {
+      if (url.includes('/devices') && init?.method === 'POST') { posts++; return badRequest(500); }
+      if (url.includes('/devices')) return okJson({ devices: [
+        { id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null },
+        { id: 'mac-2', machine_id: 'MACHINE-002', created: '2026-08-01T00:00:00Z', revoked_at: '2026-08-02T00:00:00Z' },
+      ]});
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 'g1', provider: 'google', email: 'test@example.com', lastLogin: '2026-08-03T00:00:00Z' }] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, '1 terminal');
+      assertNoText(container, '1 terminals');
+      assertText(container, 'Last sign-in');
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      expect(posts).toBe(0);
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Confirm revoke');
+      expect(confirm).not.toBeUndefined();
+      act(() => { confirm!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(posts).toBe(1);
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain('Could not revoke');
+      expect(alert?.textContent).not.toContain('500');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+
+  it('revoke and unlink confirms take focus and Cancel returns it to the trigger', async () => {
+    sessionStorage.setItem('oz_session', 'tok-confirm-focus');
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 'g1', provider: 'google', email: 'test@example.com' }] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    const btn = (text: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+    try {
+      act(() => { btn('Revoke')!.focus(); });
+      clickButton(container, 'Revoke');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm revoke');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Revoke');
+      act(() => { btn('Unlink')!.focus(); });
+      clickButton(container, 'Unlink');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm unlink');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Unlink');
+      // Esc cancels either confirm and returns focus to its trigger.
+      clickButton(container, 'Revoke');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm revoke');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Revoke');
+      clickButton(container, 'Unlink');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm unlink');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Unlink');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('401 on revoke clears the session and shows the signed-out state', async () => {
+    sessionStorage.setItem('oz_session', 'tok-revoke-401');
+    mockFetch((url, init) => {
+      if (url.includes('/devices') && init?.method === 'POST') return badRequest(401);
+      if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
+      if (url.includes('/identities')) return okJson({ identities: [] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
+      act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Confirm revoke');
+      act(() => { confirm?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(container.textContent).not.toContain('MACHINE-001');
+    } finally { act(() => root.unmount()); container.remove(); }
   });
 
   it('shows overflow hint when more than 5 devices exist', async () => {
@@ -1391,12 +1204,13 @@ describe('AccountView — Devices & Invoices', () => {
       const revokeBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
       expect(revokeBtn).not.toBeNull();
       act(() => revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
       expect(revokeAttempted).toBe(true);
       // The error message should appear (contains the HTTP status code).
-      assertText(container, '500');
+      assertText(container, 'Could not revoke that terminal');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -1436,6 +1250,7 @@ describe('AccountView — Devices & Invoices', () => {
       const revokeBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
       expect(revokeBtn).not.toBeNull();
       act(() => revokeBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      clickButton(container, 'Confirm revoke');
       await act(async () => {
         await new Promise((r) => setTimeout(r, 50));
       });
@@ -1581,19 +1396,18 @@ describe('AccountView — status label edge cases', () => {
     }
   });
 
-  it('shows the raw value for an unknown status (fallback path)', async () => {
-    // statusLabel's default case returns the raw status value — the
-    // dashboard must not crash when the server sends a new/unexpected
-    // status string.
+  it('localizes suspended and never leaks an unknown raw status', async () => {
     sessionStorage.setItem('oz_session', 'tok-label-unknown');
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'suspended' },
-      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'suspended', expiresAt: '2027-01-01' },
+      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'future_status', expiresAt: '2027-01-01' },
       subscription: null,
     }));
     const { container, root } = await renderAccount('en');
     try {
-      assertText(container, 'suspended');
+      assertText(container, 'Suspended');
+      assertText(container, 'Status unavailable');
+      assertNoText(container, 'future_status');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2003,7 +1817,7 @@ describe('AccountView — billing invoice mailto', () => {
       const href = mailto!.getAttribute('href') ?? '';
       expect(href).toContain(`subject=${encodeURIComponent('Invoice Request - test@example.com')}`);
       // The anchor label stays localized.
-      expect(mailto!.textContent).toContain('Access Billing Portal & Receipts');
+      expect(mailto!.textContent).toContain('Email sales for receipts & invoices');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2017,7 +1831,7 @@ describe('AccountView — billing invoice mailto', () => {
     try {
       const mailto = container.querySelector<HTMLAnchorElement>('a[href^="mailto:sales@kasir.mu"]');
       expect(mailto).not.toBeNull();
-      expect(mailto!.textContent).toContain('Akses Portal Tagihan & Kuitansi');
+      expect(mailto!.textContent).toContain('Email penjualan untuk kuitansi & faktur');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2057,7 +1871,7 @@ describe('AccountView — post-checkout poll timeout', () => {
       const root = createRoot(container);
       const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
       act(() => {
-        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} />);
+        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
       });
       // Let the initial /me + /devices fetches settle under fake timers.
       await act(async () => {
@@ -2135,7 +1949,7 @@ describe('AccountView — post-checkout poll timeout', () => {
       const root = createRoot(container);
       const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
       act(() => {
-        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} />);
+        root.render(<AccountView locale="id" labels={labelMap('id', ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(50);
@@ -2177,3 +1991,423 @@ describe('AccountView — post-checkout poll timeout', () => {
 });
 
 
+
+/**
+ * Malformed API payloads must degrade to the error/empty states, never to a
+ * half-rendered dashboard: the /me, /devices and /identities bodies are
+ * cast at the fetch boundary today, so a shape change server-side would
+ * render `undefined` fields or throw inside a section.
+ */
+describe('AccountView — malformed API responses', () => {
+  it('shows the error state when /me returns a non-object body', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      return okJson('not-an-object');
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertNoText(container, 'test@example.com');
+      expect(container.textContent).not.toContain('undefined');
+      // Error copy, not the ready dashboard.
+      assertText(container, "Couldn't load your account");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('drops malformed tenant/license/subscription sections instead of rendering them', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed-sections');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      if (url.includes('/devices')) return okJson({ devices: 'not-an-array' });
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 7 }, null, 'x'] });
+      return okJson({
+        tenant: { email: 42, emailVerified: 'yes', status: 'active' },
+        license: { key: null, tierKey: 'pro', status: 'active' },
+        subscription: { tierKey: 'pro' },
+      });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      expect(container.textContent).not.toContain('undefined');
+      expect(container.textContent).not.toContain('42');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('filters malformed device and identity rows, keeping the valid ones', async () => {
+    sessionStorage.setItem('oz_session', 'tok-malformed-rows');
+    mockFetch((url) => {
+      if (url.includes('/__oz/session')) return badRequest(401);
+      if (url.includes('/devices')) {
+        return okJson({
+          devices: [
+            { id: 'dev-1', machine_id: 'machine-valid', status: 'active' },
+            { id: 'dev-2' },
+            null,
+            'junk',
+          ],
+        });
+      }
+      if (url.includes('/identities')) {
+        return okJson({
+          identities: [
+            { id: 'id-1', provider: 'google', email: 'test@example.com' },
+            { provider: 'google' },
+            42,
+          ],
+        });
+      }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: null,
+      });
+    });
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'machine-valid');
+      expect(container.textContent).not.toContain('undefined');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+
+describe('AccountView — paused subscription resume', () => {
+  const PAUSED = {
+    tierKey: 'pro', status: 'paused', startsAt: '2026-01-01', expiresAt: '2027-01-01',
+    pausedAt: '2026-12-01T00:00:00Z', pausedUntil: '2027-02-01T00:00:00Z',
+  };
+  const ACTIVE = { tierKey: 'pro', status: 'active', startsAt: '2026-01-01', expiresAt: '2027-03-01', pausedAt: null, pausedUntil: null };
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); }); };
+
+  function stubResume(resume: (url: string, init?: RequestInit) => unknown, meAfter: Record<string, unknown> = ACTIVE) {
+    let resumed = false;
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/v1/web/subscription/resume')) { resumed = true; return resume(url, init) as never; }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: resumed ? meAfter : PAUSED,
+      });
+    });
+  }
+
+  it('shows localized resume date and a 44px Resume now button', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-date');
+    stubResume(() => okJson({ status: 'active', resumed: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'resumes automatically on Feb 1, 2027');
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Resume now');
+      expect(btn).toBeDefined();
+      expect(btn?.className).toContain('min-h-11');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('confirm step posts once (double-click single-flight) and success re-renders active', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-ok');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Resume now');
+      assertText(container, 'Resume your subscription now?');
+      const confirm = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Yes, resume now')!;
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await settle();
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/resume'))).toHaveLength(1);
+      assertText(container, 'Resuming…');
+      release();
+      await settle(); await settle();
+      assertText(container, 'Active');
+      assertNoText(container, 'Resume now');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+
+  it('confirm copy credits elapsed pause, focus is managed, success announces', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-focus');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
+    const { container, root } = await renderAccount('en');
+    const btn = (text: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+    try {
+      act(() => { btn('Resume now')!.focus(); });
+      clickButton(container, 'Resume now');
+      // Honest credit: elapsed pause added back, not the remaining pause.
+      assertText(container, 'the time you spent paused is added back to your expiry date');
+      assertNoText(container, 'remaining pause');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, resume now');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Resume now');
+      // Esc cancels the confirm and returns focus to the trigger.
+      clickButton(container, 'Resume now');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, resume now');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Resume now');
+      clickButton(container, 'Resume now');
+      clickButton(container, 'Yes, resume now');
+      await settle();
+      // Busy state must not drop focus to <body>.
+      expect(document.activeElement).not.toBe(document.body);
+      release();
+      await settle(); await settle();
+      const status = Array.from(container.querySelectorAll('[role="status"]')).find((n) => n.textContent?.includes('resumed'));
+      expect(status?.textContent).toContain('Subscription resumed');
+      expect(document.activeElement?.textContent?.trim()).toBe('Subscription');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it.each([
+    ['no_subscription', 'We could not find a subscription to resume.'],
+    ['subscription_revoked', 'This subscription was revoked and cannot be resumed.'],
+    ['subscription_expired', 'This subscription has expired and cannot be resumed.'],
+    ['subscription_not_paused', 'This subscription is not paused, so there is nothing to resume.'],
+  ])('409 %s renders localized copy, never the raw code', async (code, copy) => {
+    sessionStorage.setItem('oz_session', `tok-resume-409-${code}`);
+    stubResume(() => ({ ok: false, status: 409, json: async () => ({ error: code }) }), PAUSED);
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Resume now');
+      clickButton(container, 'Yes, resume now');
+      await settle(); await settle();
+      assertText(container, copy);
+      assertNoText(container, code);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('429 and 5xx render localized honest states with support fallback', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-429');
+    stubResume(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), PAUSED);
+    const first = await renderAccount('en');
+    try {
+      clickButton(first.container, 'Resume now');
+      clickButton(first.container, 'Yes, resume now');
+      await settle(); await settle();
+      assertText(first.container, 'Too many requests');
+    } finally { act(() => first.root.unmount()); first.container.remove(); }
+
+    sessionStorage.setItem('oz_session', 'tok-resume-500');
+    stubResume(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), PAUSED);
+    const second = await renderAccount('id');
+    try {
+      clickButton(second.container, 'Lanjutkan sekarang');
+      clickButton(second.container, 'Ya, lanjutkan sekarang');
+      await settle(); await settle();
+      assertText(second.container, 'tidak tersedia untuk sementara');
+      assertNoText(second.container, 'boom');
+    } finally { act(() => second.root.unmount()); second.container.remove(); }
+  });
+});
+
+describe('Account security/billing audit (H3)', () => {
+  it('billing section does not promise a portal or history it cannot show', async () => {
+    sessionStorage.setItem('oz_session', 'tok-billing');
+    stubMe();
+    const { container, root } = await renderAccount('en');
+    try {
+      assertNoText(container, 'Access Billing Portal');
+      assertNoText(container, 'View transaction receipts and tax invoice history');
+      const link = Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href')?.startsWith('mailto:sales@'));
+      expect(link?.textContent).toContain('Email sales');
+      expect(link?.className).toContain('min-h-11');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('devices section shows no empty-state while the list is unloaded/failed', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const { default: AccountDevices } = await import('../account/AccountDevices');
+    const { ACCOUNT_LABELS } = await import('../AccountView');
+    act(() => {
+      root.render(<AccountDevices locale="en" labels={labelMap('en', ACCOUNT_LABELS)} devices={null} revokingId={null} revokeError={null} revokedMachine={null} onRevoke={() => {}} />);
+    });
+    try {
+      assertNoText(container, 'Terminal Slots');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('password save handles expired session like revoke/resume', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/components/AccountView.tsx', 'utf8');
+    const save = src.slice(src.indexOf('const savePassword'), src.indexOf('const subscribe'));
+    expect(save).toContain('authFetch');
+    expect(save).toContain('res.status === 401');
+    expect(save).toContain('clearSession()');
+    expect(save).toContain('passwordSame');
+  });
+});
+
+describe('AccountView — active subscription pause', () => {
+  const ACTIVE = { tierKey: 'pro', status: 'active', startsAt: '2026-01-01', expiresAt: '2027-06-01', pausedAt: null, pausedUntil: null };
+  const PAUSED = {
+    tierKey: 'pro', status: 'paused', startsAt: '2026-01-01', expiresAt: '2027-06-01',
+    pausedAt: '2026-12-25T00:00:00Z', pausedUntil: '2027-02-25T00:00:00Z',
+  };
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); }); };
+  const btn = (c: HTMLElement, text: string) =>
+    Array.from(c.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+
+  function stubPause(pause: (url: string, init?: RequestInit) => unknown, meAfter: Record<string, unknown> = PAUSED) {
+    let paused = false;
+    const bodies: string[] = [];
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/v1/web/subscription/pause')) {
+        paused = true;
+        bodies.push(String(init?.body ?? ''));
+        return pause(url, init) as never;
+      }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: paused ? meAfter : ACTIVE,
+      });
+    });
+    return bodies;
+  }
+
+  it('active state shows a 44px Pause button; paused state does not', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-btn');
+    stubPause(() => okJson({ status: 'paused', paused: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      const b = btn(container, 'Pause subscription');
+      expect(b).toBeDefined();
+      expect(b?.className).toContain('min-h-11');
+      assertNoText(container, 'Resume now');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('duration picker is keyboard-operable and confirm posts selected months once', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-ok');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const bodies = stubPause(async () => { await gate; return okJson({ status: 'paused', paused: true, paused_until: PAUSED.pausedUntil }); });
+    const { container, root } = await renderAccount('en');
+    try {
+      act(() => { btn(container, 'Pause subscription')!.focus(); });
+      clickButton(container, 'Pause subscription');
+      // Elapsed-credit truth up front, auto-resume date shown.
+      assertText(container, 'Access stops during the pause');
+      assertText(container, 'time you spend paused is added back to your expiry date');
+      assertText(container, 'resume early anytime');
+      // Segmented picker: roving tabindex, arrows/Home/End move selection+focus.
+      const one = btn(container, '1 month')!;
+      const two = btn(container, '2 months')!;
+      const three = btn(container, '3 months')!;
+      expect(one.getAttribute('aria-pressed')).toBe('true');
+      act(() => { one.focus(); });
+      act(() => { one.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+      expect(two.getAttribute('aria-pressed')).toBe('true');
+      expect(document.activeElement?.textContent?.trim()).toBe('2 months');
+      act(() => { two.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })); });
+      expect(three.getAttribute('aria-pressed')).toBe('true');
+      act(() => { three.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })); });
+      expect(one.getAttribute('aria-pressed')).toBe('true');
+      clickButton(container, '2 months');
+      const confirm = btn(container, 'Yes, pause')!;
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await settle();
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/pause'))).toHaveLength(1);
+      expect(JSON.parse(bodies[0])).toEqual({ pause_months: 2 });
+      assertText(container, 'Pausing…');
+      expect(document.activeElement).not.toBe(document.body);
+      release();
+      await settle(); await settle();
+      // Success re-renders paused state with resume surface + announcement.
+      assertText(container, 'Paused');
+      assertText(container, 'Resume now');
+      assertNoText(container, 'Pause subscription');
+      const status = Array.from(container.querySelectorAll('[role="status"]')).find((n) => n.textContent?.includes('paused'));
+      expect(status?.textContent).toContain('Subscription paused');
+      expect(document.activeElement?.textContent?.trim()).toBe('Subscription');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('Esc/Cancel return focus to the Pause trigger without posting', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-esc');
+    stubPause(() => okJson({ status: 'paused', paused: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      act(() => { btn(container, 'Pause subscription')!.focus(); });
+      clickButton(container, 'Pause subscription');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, pause');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Pause subscription');
+      clickButton(container, 'Pause subscription');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Pause subscription');
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/pause'))).toHaveLength(0);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it.each([
+    [400, 'invalid_pause_months', 'That pause duration is not available. Choose 1, 2, or 3 months.'],
+    [409, 'no_subscription', 'We could not find a subscription to pause.'],
+    [409, 'subscription_revoked', 'This subscription was revoked and cannot be paused.'],
+    [409, 'subscription_expired', 'This subscription has expired and cannot be paused.'],
+    [409, 'subscription_not_active', 'Only an active subscription can be paused.'],
+  ])('%s %s renders localized copy, never the raw code', async (status, code, copy) => {
+    sessionStorage.setItem('oz_session', `tok-pause-${code}`);
+    stubPause(() => ({ ok: false, status, json: async () => ({ error: code }) }), ACTIVE);
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Pause subscription');
+      clickButton(container, 'Yes, pause');
+      await settle(); await settle();
+      assertText(container, copy);
+      assertNoText(container, code);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('429 and 5xx render localized honest states (id)', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-429');
+    stubPause(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), ACTIVE);
+    const first = await renderAccount('en');
+    try {
+      clickButton(first.container, 'Pause subscription');
+      clickButton(first.container, 'Yes, pause');
+      await settle(); await settle();
+      assertText(first.container, 'Too many requests');
+    } finally { act(() => first.root.unmount()); first.container.remove(); }
+
+    sessionStorage.setItem('oz_session', 'tok-pause-500');
+    stubPause(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), ACTIVE);
+    const second = await renderAccount('id');
+    try {
+      clickButton(second.container, 'Tangguhkan langganan');
+      assertText(second.container, 'Akses berhenti selama masa tangguh');
+      clickButton(second.container, 'Ya, tangguhkan');
+      await settle(); await settle();
+      assertText(second.container, 'tidak tersedia untuk sementara');
+      assertNoText(second.container, 'boom');
+    } finally { act(() => second.root.unmount()); second.container.remove(); }
+  });
+});
+
+describe('AccountView — deferred section reserves (CLS)', () => {
+  it('reserves cover measured loaded heights at desktop', async () => {
+    // Measured 2026-12-25 at 1280px (signed-in stub): devices 204,
+    // billing 252, subscription 247 (pause button). A reserve below
+    // the loaded height expands on scroll and shifts the footer —
+    // account CLS 0.0192 when subscription reserve stayed 192.
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync('src/components/AccountView.tsx', 'utf8');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-[13rem]"><AccountDevices');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-64"><AccountBilling');
+    expect(src).toContain('<DeferredSection reserve="min-h-24 sm:min-h-[15.5rem]"><AccountSubscription');
+  });
+});

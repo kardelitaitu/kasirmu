@@ -1,3 +1,10 @@
+---
+num: 3
+area: ui
+title: ADR #3: Frontend Restructure
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-03-01-frontend-restructure-audit-stamps.md -->
 
 # ADR #3: Frontend Restructure
@@ -30,8 +37,8 @@ rather than a hardcoded switch statement.
 > **Correction (11-10-26, docs-auditor).** Two coordinates above are stale and one claim needs reading carefully:
 > - The tablet entry point is `ui/src/main.mobile.tsx`, not `main.tablet.tsx` (it imports `@/app/tablet/TabletAppShell` and calls `registerAllFeatures()`); the old name was corrected in place.
 > - Per-module locales live in `shared-ui/locales/`, not `ui/src/locales/` (which does not exist); corrected in place in the **Deferred** paragraph too.
-> - The `frontend/shell`, `frontend/shared` and `frontend/themes` roots do **not** exist at the paths Section 1 names. The implemented homes are `ui/src/app/` (AppShell, AppLayout, `tablet/TabletAppShell`, `tablet/TabletAppLayout`), `ui/src/components/` (71 files) and `ui/src/theme/` (`tokens.css`, `components.css`, `reset.css`, `responsive.css`, plus `fonts.css`). Section 1's wording is the restructure *as decided* and is left as the record; the paths under "Migration Plan" below say `frontend/…` for the same reason.
-> - Registration is **much** larger than "30+": 115 `registerPage(` calls across 40 files, 53 `registerNavItem(` calls across 33 files, and 25 `registerWidget(` calls across 4 files, all under `ui/src`. The "30+" remains true, just heavily understated.
+> - The `frontend/shell`, `frontend/shared` and `frontend/themes` roots do **not** exist at the paths Section 1 names. The implemented homes are `ui/src/app/` (AppShell, AppLayout, `tablet/TabletAppShell`, `tablet/TabletAppLayout`), `ui/src/components/` (69 top-level / 73 recursive files, 2026-12-25) and `ui/src/theme/` (`tokens.css`, `components.css`, `reset.css`, `responsive.css`, plus `fonts.css`). Section 1's wording is the restructure *as decided* and is left as the record; the paths under "Migration Plan" below say `frontend/…` for the same reason.
+> - Registration is **much** larger than "30+": 119 `registerPage(` calls, 56 `registerNavItem(` calls, and 25 `registerWidget(` calls (re-measured 2026-12-25), all under `ui/src`. The "30+" remains true, just heavily understated.
 > - The registries live at `ui/src/registries/{page,menu,widget}-registry/index.ts` — not `ui/src/platform/ui/` as the 2026-07-22 stamp corrected it to, and not `frontend/shell/`. See the 2026-09-29 stamp for that two-move history.
 
 **Deferred:** Module-owned `ui/` directories (`modules/<name>/ui/`). Features live in
@@ -251,4 +258,4 @@ the same decoupling without reorganizing 30 feature directories.
 - ~~`RESTRUCTURING.md`~~ — Phase 4: Frontend Infrastructure \*(dead pointer: no such file exists in the repository, tracked or on disk; noted 11-10-26 by docs-auditor, kept so the reference is not silently erased)\*
 - ADR #1 — Module System Design (modules own backend AND frontend)
 
-> last audited 11-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor

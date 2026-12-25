@@ -41,9 +41,11 @@ that operators must know how to rotate safely (audit finding **L-4**).
     nothing at all. Restored, it runs `release-validate` → `release-build` →
     `release-publish`: the version gate, then **real Tauri installers**
     (`cargo tauri build`) — AppImage + deb (Linux), NSIS + MSI (Windows,
-    code-signed when `UPDATER_CERT` or the SignPath route is configured), and DMG
-    (macOS, Developer ID signed + notarized when the `APPLE_*` secrets are set,
-    otherwise ad-hoc) — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
+    code-signed via `UPDATER_CERT` or the SignPath route), and DMG
+    (macOS, Developer ID signed + notarized) — since the G7.2 pilot signing
+    gate, a tag missing any of those credentials fails in
+    `release-validate` before building, instead of shipping unsigned or
+    ad-hoc installers behind a warning — then signed `latest.json`/`beta.json`, SHA-256 checksums, provenance
     attestation covering the installers, the macOS updater payload, both manifests,
     `SHA256SUMS.txt` and the install scripts, and a draft release published only
     after the asset inventory gate
@@ -58,9 +60,13 @@ that operators must know how to rotate safely (audit finding **L-4**).
         `cargo tauri build` and refuses to emit it unsigned. That is deliberate,
         and `scripts/verify-release-workflow.py` guards it. The manifest step in
         `release-publish` only consumes the `.sig` files and never sees the key.
-      * **Windows installers are UNSIGNED unless `UPDATER_CERT` or SignPath is
-        configured**, and the build only emits a warning. Check the release page
-        for a real publisher, not just for attached assets.
+      * **Signing is a pilot entry gate (G7.2), not a warning.** A `v*` tag
+        fails in `release-validate` unless Windows has one complete route
+        (`UPDATER_CERT` or SignPath token + variables), macOS has the
+        Developer ID pair, and a complete notarization route is set;
+        `android.yml` likewise fails a tag without the keystore secrets and
+        `apksigner`-verifies the APK. Only non-release CI (dev-ci, Android
+        `workflow_dispatch`) builds unsigned.
 
     **Android is automated; iOS is manual.** `android.yml` is live (a `v*` tag or
     `workflow_dispatch`): it builds the APK, generates `latest-android.json`, and
@@ -233,7 +239,8 @@ that operators must know how to rotate safely (audit finding **L-4**).
 
    **Windows code signing — the free routes (see the first-release runbook §6):**
 
-   - `UPDATER_CERT` (paid OV/EV cert, optional) — classic signtool signing.
+   - `UPDATER_CERT` (paid OV/EV cert) — classic signtool signing; one of
+     the two Windows routes the G7.2 gate accepts (the other is SignPath).
    - **SignPath** (free public-trust signing for qualifying OSS projects) —
      the workflow uploads the Windows installers unsigned, submits them to
      `signpath/github-action-submit-signing-request@v3.0` (gated on the

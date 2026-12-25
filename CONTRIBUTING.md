@@ -309,7 +309,7 @@ Open a GitHub issue with:
 - A clear, specific title
 - Steps to reproduce (for bugs) or the user story (for features)
 - Expected vs actual behavior
-- Platform (Windows, Linux, macOS, Android, iPad) and version
+- Platform (Windows, Linux, macOS, Android) and version — iOS/iPad is out for beta (ADR-79)
 - Relevant logs or screenshots
 - A link to the relevant skill (if the issue is a skill/code mismatch)
 

@@ -30,7 +30,7 @@ ladder. A change that touches none of them and fixes a P0–P2 defect is in scop
 | Full local matrix | **green as ONE continuous process, steps 1–246** (2026-12-24 23:16: `bash scripts/check.sh` on the pristine detached worktree, exit 0, 1083 s — see the fourth-certification status below) | `bash scripts/check.sh` |
 | E2E suite | **612 passed / 0 failed / 48 skipped** (full stack); **UI-only at HEAD: 590 passed / 0 failed / 48 skipped** (2026-12-25, worktree snapshot) | `cd ui && npm run e2e` |
 | UI gates | **10 passed / 0 skipped / 0 failed** (716.9s) | `cd ui && npm run check:all` |
-| IPC parity | **OK** | `python3.12 scripts/verify-ipc-parity.py` |
+| IPC parity | **OK** | `python3.12 scripts/verify/verify-ipc-parity.py` |
 | Checker contract census | **nothing owed** | `python scripts/census-checker-contracts.py` |
 | Root policy | **clean** | `python scripts/verify-root-policy.py` |
 | Core size | **40873 vs ceiling 40873 (0 lines)** | `python scripts/verify-core-size.py` |

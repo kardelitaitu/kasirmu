@@ -30,6 +30,10 @@ rusqlite = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
+# Cross-crate TAX-04 ceiling pin only (tests/tax_ceiling_pin.rs): the
+# authoritative constant lives in kasirmu-core, which production
+# kasirmu-plugin must not depend on.
+kasirmu-core = { workspace = true }
 kasirmu-test-support = { path = "../kasirmu-test-support" }
 rand = { workspace = true }
 tempfile = { workspace = true }

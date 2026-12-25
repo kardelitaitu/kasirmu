@@ -58,12 +58,15 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
 //! - [`cart`] — [`Cart`], [`CartLine`], [`CartId`], [`CartError`]
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
+//! - [`topology`] — semantic validation for the topology graph
+//! - [`workspace_type`] — workspace vertical keys
 
 #![deny(unsafe_code)]
 
@@ -79,13 +82,16 @@ pub mod errors;
 pub mod events;
 pub mod inventory;
 pub mod loyalty;
+pub mod memo;
 pub mod money;
 pub mod percentage;
 pub mod sales;
 pub mod sku;
 pub mod tax;
 pub mod terminal;
+pub mod topology;
 pub mod validation;
+pub mod workspace_type;
 
 pub use barcode::Barcode;
 pub use cart::{Cart, CartError, CartId, CartLine, normalize_course};
@@ -105,7 +111,7 @@ pub use inventory::{
 pub use loyalty::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
     LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,
-    RedeemGiftCardResult,
+    RedeemGiftCardResult, lifetime_spend_reversal_delta, loyalty_reversal_delta,
 };
 pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;
@@ -113,6 +119,7 @@ pub use sales::{Refund, RefundLine, Sale, SaleLine, default_version};
 pub use sku::{LineId, Sku};
 pub use tax::{RoundingMode, TaxRate};
 pub use terminal::{Terminal, TerminalId};
+pub use topology::TopologyValidationError;
 pub use validation::{
     validate_alphanumeric, validate_ascii_alphanumeric, validate_email, validate_max_length,
     validate_min_length, validate_money_range, validate_non_empty_bounded, validate_not_empty,

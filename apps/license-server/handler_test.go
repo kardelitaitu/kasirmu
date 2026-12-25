@@ -330,6 +330,10 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		if err := ensureFeatureGrantsField(app); err != nil {
 			return err
 		}
+		// G4#2: Midtrans checkout-intent collection (prod boot mirror).
+		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
+			return err
+		}
 
 		se.Router.POST("/api/v1/license/activate", handleActivate(app))
 		// LSE-11 phase A: recovery-code endpoint — mirror production boot.
@@ -380,6 +384,8 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		se.Router.GET("/api/v1/web/identities", handleWebIdentities(app))
 		se.Router.DELETE("/api/v1/web/identities/{id}", handleWebUnlinkIdentity(app))
 		se.Router.POST("/api/v1/web/devices/{id}/revoke", handleWebRevokeDevice(app))
+		se.Router.POST("/api/v1/web/subscription/resume", handleWebResumeSubscription(app))
+		se.Router.POST("/api/v1/web/subscription/pause", handleWebPauseSubscription(app))
 		se.Router.GET("/api/v1/admin/tenants", handleAdminListTenants(app))
 		se.Router.GET("/api/v1/admin/tenants/{id}", handleAdminGetTenant(app))
 		se.Router.PATCH("/api/v1/admin/tenants/{id}", handleAdminUpdateTenant(app))
@@ -1187,6 +1193,12 @@ func resetLimiterBuckets() {
 	exchangeConsumeLimiter.mu.Lock()
 	exchangeConsumeLimiter.entries = make(map[string]*windowEntry)
 	exchangeConsumeLimiter.mu.Unlock()
+	webResumeLimiter.mu.Lock()
+	webResumeLimiter.entries = make(map[string]*windowEntry)
+	webResumeLimiter.mu.Unlock()
+	webPauseLimiter.mu.Lock()
+	webPauseLimiter.entries = make(map[string]*windowEntry)
+	webPauseLimiter.mu.Unlock()
 }
 
 // ── Test infrastructure: shared-app helpers ──────────────────────
@@ -1261,6 +1273,13 @@ func resetRateLimiters() {
 	exchangeConsumeLimiter.mu.Lock()
 	exchangeConsumeLimiter.entries = make(map[string]*windowEntry)
 	exchangeConsumeLimiter.mu.Unlock()
+
+	webResumeLimiter.mu.Lock()
+	webResumeLimiter.entries = make(map[string]*windowEntry)
+	webResumeLimiter.mu.Unlock()
+	webPauseLimiter.mu.Lock()
+	webPauseLimiter.entries = make(map[string]*windowEntry)
+	webPauseLimiter.mu.Unlock()
 
 	oauthStartLimiter.mu.Lock()
 	oauthStartLimiter.entries = make(map[string]*windowEntry)

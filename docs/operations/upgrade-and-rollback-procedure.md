@@ -95,12 +95,16 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
   1. Download the verified installer `kasir.mu_<version>_x64-setup.exe`.
   2. Run the installer. NSIS automatically detects existing installations, replaces executable files, and preserves `%APPDATA%\mu.kasir.app` untouched.
 
-### Step 3: First-Boot Migration & State Preservation
+### Step 3
+
+Local SQLite migrations advancing on upgrade are expected; the **cloud PostgreSQL schema is frozen for the pilot** (ADR-79 G6.1) — no cloud schema change ships to the pilot cohort until incremental PG migrations exist.
+: First-Boot Migration & State Preservation
 1. Launch the updated application.
 2. During initialization, `kasirmu-core` inspects and advances the schema:
-   - The migration runner refuses a database that records migrations newer than this
-     build knows (`check_not_forward_migrated`,
-     `platform/core/src/database/migrations.rs:410`).
+   - The migration runner refuses a database recording an unknown migration
+     dated at or after this build's newest — including a same-day newer release
+     (G6.2); known same-date and older/unparseable legacy ids are tolerated
+     (`check_not_forward_migrated`, `platform/core/src/database/migrations.rs:413`).
    - Otherwise it runs pending SQLite migrations forward inside a transaction
      (`crates/kasirmu-core/src/migrations.rs`). `OlderButAcceptable` is not a normal
      boot reading: that verdict comes from `validate_candidate`
@@ -159,7 +163,7 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
 ### Step 3: Database Compatibility Check & Restore
 1. Evaluate if new schema migrations introduced by the failed version are incompatible with v0.0.42:
    - If the database was migrated by the newer build, the migration runner refuses to
-     run (`check_not_forward_migrated` in `platform/core/src/database/migrations.rs:410`)
+     run (`check_not_forward_migrated` in `platform/core/src/database/migrations.rs:413`)
      and v0.0.42 fails to start rather than run against a schema it does not know.
      (`CandidateVerdict::NewerThanThisBuild` is the same rule for a restore CANDIDATE,
      which is a separate check.)
@@ -201,3 +205,5 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
    - Audit hash chain verifies with zero broken links.
 
 > last audited 18-12-26 by docs-auditor
+
+**Credential-envelope check (G5.1):** if the newer build wrote any `kasirmu.v2.…` credential rows (survey `settings.value` for that prefix), a pre-v2 binary cannot read them and must not be run against this database — restore the pre-upgrade snapshot or re-enter/re-activate every affected credential after downgrading. Never run a build older than the licence fail-closed fix against a database holding a v2 `license.api_key`: it would send the sealed value as a plaintext token.

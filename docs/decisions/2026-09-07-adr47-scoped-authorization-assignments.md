@@ -1,3 +1,10 @@
+---
+num: 47
+area: authorization
+title: ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes
+status: Accepted — ruled 2026-09-07 (all five recommendations adopted)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-07-adr47-scoped-authorization-assignments-audit-stamps.md -->
 
 # ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes

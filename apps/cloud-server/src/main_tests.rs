@@ -74,6 +74,7 @@ fn test_config() -> config::CloudServerConfig {
         port: 3099,
         admin_key: None,
         enforce_plans: false,
+        sync_min_app_version: None,
         production: false,
         log_format: config::LogFormat::Plain,
         redirect_only: false,

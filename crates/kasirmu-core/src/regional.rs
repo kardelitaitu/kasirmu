@@ -722,9 +722,12 @@ pub struct ActiveMarketProfile {
     pub timezone: String,
     /// Human-readable tax regime descriptor (e.g. `"PB1"`, `"PPN"`, `"NONE"`).
     pub tax_regime: String,
-    /// Statutory rounding mode from the winning tax-rate row, or `HalfUp`
-    /// when no active rate is configured.
-    pub statutory_rounding: RoundingMode,
+    // No `statutory_rounding` declaration (Phase 0 7B): no receipt total
+    // is rounded by a statutory mode, so the profile must not assert one.
+    // Tax-line rounding stays on the tax-rate rows the compute path reads
+    // directly. Re-add only when a targeted regulatory market applies a
+    // statutory rounding to totals. Legacy payloads carrying the old key
+    // still deserialize (serde ignores unknown fields).
     /// Whitelist of active local tender `rail_code` values in precedence order
     /// (e.g. `["cash", "qris", "card"]`). Built from `local_payment_methods`
     /// where `is_enabled = 1`, entity rows first then location overrides.
@@ -766,43 +769,13 @@ pub fn load_active_market_profile(
             id: location_id.to_owned(),
         })?;
 
-    // ── 2. Tax regime (name only; rounding from tax-rate row) ────────────
+    // ── 2. Tax regime (name only) ─────────────────────────────────────
     // Derive a human-readable regime tag from the country_code convention.
     // This uses regional_tax_regime_for_country to map known regional presets
     // (ADR-59 / Phase 2) or falls back to "LOCAL/<CC>" for unmapped markets.
     let tax_regime = regional_tax_regime_for_country(&country_code);
 
-    // ── 3. Statutory rounding from the active tax rate ────────────────────
-    // Query the first active rate covering this location (location-scoped
-    // wins; entity-scoped next; global last — mirrors the tax resolver).
-    let rounding: Option<String> = conn
-        .query_row(
-            "SELECT COALESCE(rounding_mode, '') FROM tax_rates
-             WHERE is_active = 1
-               AND (
-                 location_id = ?1
-                 OR (legal_entity_id = ?2 AND location_id IS NULL)
-                 OR (legal_entity_id IS NULL AND location_id IS NULL)
-               )
-             ORDER BY
-               CASE WHEN location_id = ?1 THEN 0
-                    WHEN legal_entity_id = ?2 THEN 1
-                    ELSE 2 END,
-               is_default DESC
-             LIMIT 1",
-            rusqlite::params![location_id, legal_entity_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(crate::CoreError::Db)?
-        .flatten();
-
-    let statutory_rounding = match rounding.as_deref() {
-        Some("truncate") => RoundingMode::Truncate,
-        _ => RoundingMode::HalfUp,
-    };
-
-    // ── 4. Enabled payment rails (entity → location precedence) ──────────
+    // ── 3. Enabled payment rails (entity → location precedence) ──────────
     let mut stmt = conn
         .prepare(
             "SELECT lpm.rail_code, lpm.scope_type
@@ -849,7 +822,6 @@ pub fn load_active_market_profile(
         default_locale: locale,
         timezone,
         tax_regime,
-        statutory_rounding,
         enabled_payment_rails,
     })
 }

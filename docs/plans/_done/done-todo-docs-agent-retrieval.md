@@ -1,6 +1,6 @@
 # todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents
 
-Status: DONE 2026-12-25 — all phases landed; acceptance commands below ran and passed. Owner: Muse session with Raden Mas Adikara.
+Status: DONE 2026-12-25 — all phases landed; acceptance commands below ran and passed. Owner: Muse session with the owner.
 
 ## Problem (measured 2026-12-25)
 

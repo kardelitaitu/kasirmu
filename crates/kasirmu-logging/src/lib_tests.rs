@@ -80,7 +80,7 @@ fn cleanup_retention_removes_old_files() {
     let (_scratch, dir) = scratch("kasirmu-logging-cleanup");
 
     // Create an old file (modification time in the past).
-    let old_file = dir.join("oz-pos-old.log");
+    let old_file = dir.join("oz-pos.2020-01-01-00");
     std::fs::write(&old_file, "old data").unwrap();
 
     // Set modification time to 30 days ago.
@@ -89,7 +89,7 @@ fn cleanup_retention_removes_old_files() {
     filetime::set_file_mtime(&old_file, old_time).unwrap();
 
     // Create a recent file (should NOT be removed).
-    let new_file = dir.join("oz-pos-new.log");
+    let new_file = dir.join("oz-pos.2026-01-01-00");
     std::fs::write(&new_file, "new data").unwrap();
 
     let retainer = crate::retention_retainer_for_test(
@@ -175,14 +175,8 @@ fn logging_error_log_dir_unusable_display() {
 }
 
 #[test]
-fn logging_error_invalid_level_display() {
-    let err = LoggingError::InvalidLevel("bogus".into());
-    assert_eq!(err.to_string(), "invalid log level: bogus");
-}
-
-#[test]
 fn logging_error_is_debug() {
-    let err = LoggingError::InvalidLevel("x".into());
+    let err = LoggingError::InvalidRetentionDays(9_999);
     assert!(!format!("{err:?}").is_empty());
 }
 
@@ -230,7 +224,7 @@ fn message_visitor_records_other_fields_as_pairs() {
             sku = "ABC-123"
         );
     });
-    assert!(output.contains("sku=ABC-123"));
+    assert!(output.contains("sku=\"ABC-123\""));
 }
 
 #[test]
@@ -259,7 +253,7 @@ fn message_visitor_combines_fields() {
         );
     });
     assert!(output.contains("stock adjusted"));
-    assert!(output.contains("sku=XYZ"));
+    assert!(output.contains("sku=\"XYZ\""));
 }
 
 // ── L-1: WorkerGuard retention ────────────────────────────────────
@@ -389,8 +383,7 @@ fn log_dir_is_created_when_missing() {
     let nested = base.join("a").join("b");
 
     // The helper is what try_init_with_file calls first.
-    crate::ensure_log_dir_writable(nested.to_str().unwrap())
-        .expect("a missing directory must be created");
+    crate::ensure_log_dir_writable(&nested).expect("a missing directory must be created");
     assert!(nested.is_dir(), "the directory must now exist");
 }
 
@@ -505,5 +498,337 @@ fn try_init_json_with_file_fails_fast_on_unusable_dir() {
     assert!(
         matches!(result, Err(LoggingError::LogDirUnusable(_))),
         "try_init_json_with_file must fail with LogDirUnusable on invalid dir path: {result:?}"
+    );
+}
+
+// ── File prefix validation ──────────────────────────────────────────
+//
+// The prefix becomes a filename component in the appender and the
+// sweep's match key. An empty prefix made the sweep match every file
+// in the directory; a prefix with separators or `..` made the
+// appender write outside the log directory, where the sweep could
+// never prune it. Both are refused before anything is installed.
+
+#[test]
+fn an_empty_file_prefix_is_refused() {
+    let (_scratch, dir) = scratch("kasirmu-logging-empty-prefix");
+    let result = crate::try_init_with_file(dir.to_str().unwrap(), "", 30);
+    assert!(
+        matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+        "an empty prefix must be refused as InvalidFilePrefix: {result:?}"
+    );
+}
+
+#[test]
+fn a_file_prefix_with_separators_or_dotdot_is_refused() {
+    let (_scratch, dir) = scratch("kasirmu-logging-bad-prefix");
+    for prefix in ["../evil", "..", "a/b", "a\\b", "."] {
+        let result = crate::try_init_with_file(dir.to_str().unwrap(), prefix, 30);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+            "prefix {prefix:?} must be refused as InvalidFilePrefix: {result:?}"
+        );
+        let result = crate::try_init_json_with_file(dir.to_str().unwrap(), prefix, 30);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+            "JSON prefix {prefix:?} must be refused as InvalidFilePrefix: {result:?}"
+        );
+    }
+}
+
+// ── Orderly shutdown: queued lines flush, drops are counted ────────
+//
+// Guards used to live in a never-dropped static, so buffered lines
+// were lost on exit, and the lossy non-blocking writer dropped lines
+// at capacity with the count exposed nowhere. `shutdown_file_logging`
+// drains and drops the guards (the worker flushes what is queued),
+// and `dropped_log_lines` exposes the lossy counter.
+
+#[derive(Clone, Default)]
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn shutdown_flushes_queued_lines_and_drops_are_counted() {
+    use std::io::Write as _;
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let shared = SharedWriter::default();
+    let (non_blocking, guard) = crate::build_file_writer(shared.clone());
+    crate::retain_file_log_guard(guard, non_blocking.error_counter(), None);
+
+    let mut writer = non_blocking.clone();
+    writer.write_all(b"queued before shutdown\n").unwrap();
+
+    let report = crate::shutdown_file_logging();
+    assert!(report.guards_dropped >= 1, "{report:?}");
+    let written = String::from_utf8(shared.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        written.contains("queued before shutdown"),
+        "a queued line must survive orderly shutdown; file has {written:?}"
+    );
+
+    // After shutdown the worker is gone: a further line is dropped,
+    // and the drop is counted rather than silent.
+    let before = crate::dropped_log_lines();
+    writer.write_all(b"after shutdown\n").unwrap();
+    assert_eq!(
+        crate::dropped_log_lines(),
+        before + 1,
+        "a dropped line must increment the counter"
+    );
+
+    // Idempotent: a second shutdown has nothing left to drain.
+    assert_eq!(crate::shutdown_file_logging().guards_dropped, 0);
+}
+
+// ── The log file is plain text: no ANSI escapes ─────────────────────
+//
+// The fmt subscriber defaults to ANSI colour, which is right for a
+// terminal and wrong for a file an operator opens after an incident:
+// every line carried ESC[...m codes. Both file subscribers must
+// disable ANSI.
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedWriter {
+    type Writer = SharedWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[test]
+fn text_file_output_contains_no_ansi_escapes() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::text_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("ansi check line");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("ansi check line"),
+        "the line must reach the writer"
+    );
+    assert!(
+        !bytes.contains(&0x1b),
+        "log file output must not contain ESC bytes: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+#[test]
+fn json_file_output_contains_no_ansi_escapes() {
+    let shared = SharedWriter::default();
+    let subscriber = crate::json_file_subscriber(EnvFilter::new("info"), shared.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!("ansi check line");
+    });
+    let bytes = shared.0.lock().unwrap().clone();
+    assert!(String::from_utf8_lossy(&bytes).contains("ansi check line"));
+    assert!(
+        !bytes.contains(&0x1b),
+        "JSON log file output must not contain ESC bytes: {:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+}
+
+// ── Init atomicity: a failed init has no retention side effects ─────
+//
+// Retention used to start (init-time sweep + heartbeat thread) BEFORE
+// `set_global_default`, so a duplicate init that then failed had already
+// deleted old log files and leaked a heartbeat thread writing into a
+// dead channel. A failed init must change nothing: the sweep and the
+// heartbeat belong to the subscriber that actually got installed.
+
+#[test]
+fn duplicate_file_init_does_not_sweep() {
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Ensure the global subscriber is taken, whichever test won it.
+    let _ = crate::try_init();
+
+    let (_scratch, dir) = scratch("kasirmu-logging-dup-init");
+    let old_file = dir.join("dup.2020-01-01-00");
+    std::fs::write(&old_file, "old data").unwrap();
+    let old_time =
+        filetime::FileTime::from_unix_time(chrono::Utc::now().timestamp() - 30 * 86400, 0);
+    filetime::set_file_mtime(&old_file, old_time).unwrap();
+
+    let result = crate::try_init_with_file(dir.to_str().unwrap(), "dup", 7);
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "duplicate init must fail as InitFailed: {result:?}"
+    );
+    assert!(
+        old_file.exists(),
+        "a failed init must not run the retention sweep"
+    );
+
+    let result = crate::try_init_json_with_file(dir.to_str().unwrap(), "dup", 7);
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "duplicate JSON init must fail as InitFailed: {result:?}"
+    );
+    assert!(
+        old_file.exists(),
+        "a failed JSON init must not run the retention sweep"
+    );
+}
+
+// ── Probe/path: the writability probe must not destroy anything ────
+//
+// `ensure_log_dir_writable` used a fixed probe filename with
+// `fs::write` (truncate) + `remove_file`: a pre-existing file or
+// symlink at that name was truncated/deleted, concurrent inits raced
+// on it, a non-UTF8 log dir was mangled by `to_string_lossy` into a
+// different directory, and an empty log_dir probed (and wrote) in the
+// process CWD.
+
+#[test]
+fn probe_preserves_a_pre_existing_file_at_the_probe_name() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-keep");
+    let probe = dir.join(".kasirmu-logging-write-probe");
+    std::fs::write(&probe, b"not yours").unwrap();
+
+    crate::ensure_log_dir_writable(&dir).expect("a writable dir must pass the probe");
+
+    assert_eq!(
+        std::fs::read(&probe).unwrap(),
+        b"not yours",
+        "the probe must not truncate or delete a pre-existing file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_does_not_follow_a_symlink_at_the_probe_name() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-link");
+    let target = dir.join("target.txt");
+    std::fs::write(&target, b"target contents").unwrap();
+    let probe = dir.join(".kasirmu-logging-write-probe");
+    std::os::unix::fs::symlink(&target, &probe).unwrap();
+
+    crate::ensure_log_dir_writable(&dir).expect("a writable dir must pass the probe");
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"target contents");
+    assert!(
+        probe.symlink_metadata().is_ok(),
+        "the probe must not delete a pre-existing symlink"
+    );
+}
+
+#[test]
+fn empty_log_dir_is_refused_not_the_cwd() {
+    let result = crate::ensure_log_dir_writable(std::path::Path::new(""));
+    assert!(
+        matches!(result, Err(LoggingError::LogDirUnusable(_))),
+        "an empty log dir must be refused, not resolved to the CWD: {result:?}"
+    );
+    let result = crate::try_init_with_file("", "empty-dir", 0);
+    assert!(
+        matches!(result, Err(LoggingError::LogDirUnusable(_))),
+        "try_init_with_file(\"\") must be LogDirUnusable: {result:?}"
+    );
+}
+
+#[test]
+fn concurrent_probes_on_one_dir_all_pass() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-race");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = dir.clone();
+            std::thread::spawn(move || crate::ensure_log_dir_writable(&dir))
+        })
+        .collect();
+    for handle in handles {
+        handle
+            .join()
+            .unwrap()
+            .expect("concurrent probes must not race each other into failure");
+    }
+    // No probe litter left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(leftovers.is_empty(), "probe litter left: {leftovers:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_log_dir_is_used_verbatim_not_lossy_mangled() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = crate::try_init();
+    let (_scratch, base) = scratch("kasirmu-logging-nonutf8");
+    let dir = base.join(std::ffi::OsStr::from_bytes(b"logs-\xff"));
+    let mangled = base.join("logs-\u{fffd}");
+
+    let result = crate::try_init_with_file_or_stdout(Some(&dir), "nonutf8", 0);
+
+    // The global subscriber is taken, so every path ends in InitFailed:
+    // via the file init on filesystems that allow non-UTF8 names
+    // (Linux), or via the stdout fallback where they do not (APFS
+    // rejects the name with EILSEQ, reported as LogDirUnusable inside
+    // and degraded to stdout). Either way the lossy-mangled directory
+    // must never be created, and where the exact name is legal it is
+    // the one used.
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "expected duplicate-subscriber failure, got {result:?}"
+    );
+    assert!(
+        !mangled.exists(),
+        "to_string_lossy must not create a replacement-char directory"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(dir.is_dir(), "the exact non-UTF8 directory must be used");
+}
+
+// ── Config batch: non-UTF8 RUST_LOG, retention upper bound ──────────
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_rust_log_warns_instead_of_silent_default() {
+    use std::os::unix::ffi::OsStringExt as _;
+    // `env::var` returns Err(NotUnicode) here and `.ok()` turned it
+    // into "unset": silent info fallback, unlike an unparseable value
+    // which warns. A set-but-unreadable value must warn too.
+    let raw = std::ffi::OsString::from_vec(vec![0xff, 0xfe]);
+    let (filter, warning) = filter_for_os(Some(raw));
+    let warning = warning.expect("a non-UTF8 RUST_LOG must be reported, not silently defaulted");
+    assert!(warning.contains("RUST_LOG"), "{warning}");
+    assert_eq!(
+        filter.max_level_hint(),
+        EnvFilter::new("info").max_level_hint()
+    );
+}
+
+#[test]
+fn absurd_retention_days_is_refused_before_anything_is_created() {
+    let (_scratch, base) = scratch("kasirmu-logging-retention-bound");
+    let dir = base.join("logs");
+    for days in [crate::MAX_RETENTION_DAYS + 1, u32::MAX] {
+        let result = crate::try_init_with_file(dir.to_str().unwrap(), "bound", days);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+            "retention_days={days} must be refused: {result:?}"
+        );
+        let result = crate::try_init_json_with_file(dir.to_str().unwrap(), "bound", days);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidRetentionDays(_))),
+            "JSON retention_days={days} must be refused: {result:?}"
+        );
+    }
+    assert!(
+        !dir.exists(),
+        "refusal must happen before the log directory is created"
     );
 }

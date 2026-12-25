@@ -35,7 +35,9 @@ next: none | perf: N/A
 //! );
 //! ```
 
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use foundation::contracts::{EventHandler, HandlerType, ModuleResult};
 use kasirmu_core::events::{SaleCompleted, StockAdjusted};
@@ -50,21 +52,101 @@ pub const MAX_CONCURRENT_NOTIFICATIONS: usize = 16;
 pub const MAX_RATE_LIMIT_RETRIES: usize = 3;
 /// Maximum delay in seconds for rate-limit backoff.
 pub const MAX_RETRY_DELAY_SECS: u64 = 60;
+/// Minimum delay in seconds for rate-limit backoff: `Retry-After: 0`
+/// (or a past HTTP-date) must not become an immediate retry against a
+/// provider that just rate-limited us.
+pub const MIN_RETRY_DELAY_SECS: u64 = 1;
+/// Maximum spawned notification tasks (running + waiting). Overflow
+/// is dropped and logged instead of queueing unbounded tasks behind
+/// the concurrency semaphore during an event burst.
+pub const MAX_QUEUED_NOTIFICATIONS: usize = 64;
 
 fn notification_semaphore() -> &'static Semaphore {
     static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
     SEMAPHORE.get_or_init(|| Semaphore::new(MAX_CONCURRENT_NOTIFICATIONS))
 }
 
+/// How many recent event fingerprints each handler remembers.
+pub const DEDUPE_CAPACITY: usize = 256;
+/// How long a fingerprint suppresses redelivery. Long enough to absorb
+/// at-least-once bus redelivery, short enough that a genuinely repeated
+/// identical stock adjustment later in the day still alerts.
+pub const DEDUPE_WINDOW: Duration = Duration::from_secs(600);
+
+/// Bounded FIFO fingerprint set: duplicate event delivery must not
+/// duplicate the WhatsApp message. Sale events key on `sale_id` plus
+/// the rendered content; `StockAdjusted` carries no event id, so it
+/// keys on its full content. Per-handler, so the order-confirmation
+/// and payment-receipt handlers on the same sale both still send.
+#[derive(Debug, Default)]
+struct EventDedupe {
+    seen: Mutex<VecDeque<(String, Instant)>>,
+}
+
+impl EventDedupe {
+    /// Claim `key`; `false` means this handler already claimed it
+    /// inside the window and the delivery is a duplicate.
+    fn claim(&self, key: &str) -> bool {
+        // INVARIANT: lock poison is a bug in this crate, not input.
+        let mut seen = self.seen.lock().unwrap();
+        let now = Instant::now();
+        seen.retain(|(_, at)| now.duration_since(*at) < DEDUPE_WINDOW);
+        if seen.iter().any(|(k, _)| k == key) {
+            return false;
+        }
+        seen.push_back((key.to_string(), now));
+        while seen.len() > DEDUPE_CAPACITY {
+            seen.pop_front();
+        }
+        true
+    }
+
+    /// Release a claim whose send failed or was not accepted, so a
+    /// redelivery can retry instead of being suppressed forever.
+    fn release(&self, key: &str) {
+        // INVARIANT: lock poison is a bug in this crate, not input.
+        self.seen.lock().unwrap().retain(|(k, _)| k != key);
+    }
+}
+
+fn queued_notifications() -> &'static std::sync::atomic::AtomicUsize {
+    static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    &QUEUED
+}
+
+/// Releases a queue slot when the spawned task finishes or panics.
+struct QueueSlot;
+impl Drop for QueueSlot {
+    fn drop(&mut self) {
+        queued_notifications().fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn spawn_notification<F>(future: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    // The event bus is synchronous: a publisher on a thread with no
+    // Tokio runtime would panic inside tokio::spawn and crash the
+    // publisher. Fire-and-forget degrades to a logged drop instead.
+    if tokio::runtime::Handle::try_current().is_err() {
+        error!("notification dropped: no Tokio runtime on publisher thread");
+        return;
+    }
+    let reserved = queued_notifications().fetch_update(
+        std::sync::atomic::Ordering::SeqCst,
+        std::sync::atomic::Ordering::SeqCst,
+        |queued| (queued < MAX_QUEUED_NOTIFICATIONS).then_some(queued + 1),
+    );
+    if reserved.is_err() {
+        error!(
+            cap = MAX_QUEUED_NOTIFICATIONS,
+            "notification dropped: spawn queue full"
+        );
+        return;
+    }
     tokio::spawn(async move {
-        let _permit = match notification_semaphore().acquire().await {
-            Ok(p) => p,
-            Err(_) => return,
-        };
+        let _slot = QueueSlot;
         future.await;
     });
 }
@@ -80,17 +162,31 @@ pub(crate) async fn send_template_with_retry(
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match client
-            .send_template(to, template_name, params, language)
-            .await
-        {
+        // The concurrency permit covers the send attempt only, never
+        // the backoff sleep: holding it while sleeping starved fresh
+        // notifications behind rate-limit waits.
+        let result = {
+            let _permit = match notification_semaphore().acquire().await {
+                Ok(p) => p,
+                Err(_) => {
+                    return Err(NotificationError::Api(
+                        "notification concurrency semaphore closed".into(),
+                    ));
+                }
+            };
+            client
+                .send_template(to, template_name, params, language)
+                .await
+        };
+        match result {
             Ok(status) => return Ok(status),
             Err(NotificationError::RateLimited {
                 retry_after_seconds,
                 message,
             }) => {
                 if attempts <= MAX_RATE_LIMIT_RETRIES {
-                    let delay = retry_after_seconds.min(MAX_RETRY_DELAY_SECS);
+                    let delay =
+                        retry_after_seconds.clamp(MIN_RETRY_DELAY_SECS, MAX_RETRY_DELAY_SECS);
                     warn!(
                         description,
                         retry_after_seconds,
@@ -98,9 +194,7 @@ pub(crate) async fn send_template_with_retry(
                         attempt = attempts,
                         "Rate limited by notification provider; backing off before retry: {message}"
                     );
-                    if delay > 0 {
-                        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
-                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
                 } else {
                     error!(
                         description,
@@ -114,6 +208,39 @@ pub(crate) async fn send_template_with_retry(
             }
             Err(other) => return Err(other),
         }
+    }
+}
+
+/// Collapse whitespace runs (incl. newlines/tabs) in a template text
+/// parameter: Meta refuses those characters in template parameters, so
+/// an unsanitized event field (stock reason, SKU) would lose the whole
+/// alert at the client validation added for exactly that rule.
+fn template_text(value: &str) -> TemplateParameter {
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    TemplateParameter::text(if collapsed.is_empty() {
+        "-".to_string()
+    } else {
+        collapsed
+    })
+}
+
+/// Log a completed send at the right level: an `Ok` status with
+/// `accepted == false` (e.g. a template pacing hold) is not a sent
+/// message and must not read as one in the logs.
+fn log_send_outcome(description: &str, status: &NotificationStatus) {
+    if status.accepted {
+        info!(
+            description,
+            message_id = ?status.message_id,
+            "notification accepted by WhatsApp"
+        );
+    } else {
+        warn!(
+            description,
+            message_id = ?status.message_id,
+            status = %status.status,
+            "notification NOT accepted by WhatsApp"
+        );
     }
 }
 
@@ -133,6 +260,7 @@ pub struct OrderConfirmationHandler {
     client: Arc<dyn NotificationClient>,
     /// Fallback phone number for the store (used when the customer has no phone).
     store_phone: Option<String>,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl OrderConfirmationHandler {
@@ -147,6 +275,7 @@ impl OrderConfirmationHandler {
         Self {
             client,
             store_phone: store_phone.map(|s| s.into()),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -157,8 +286,13 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
     }
 
     fn handle(&self, event: &SaleCompleted) -> ModuleResult {
-        let to = if let Some(ref phone) = self.store_phone {
-            phone.clone()
+        let to = if let Some(phone) = self
+            .store_phone
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            phone.to_string()
         } else {
             warn!(
                 sale_id = %event.sale_id,
@@ -167,6 +301,18 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             return Ok(());
         };
 
+        let key = format!(
+            "order\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sale_id,
+            event.total_minor,
+            event.currency,
+            event.line_items.len()
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sale_id = %event.sale_id, "duplicate sale event; order confirmation already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
         let total = event.total_minor;
         let currency = event.currency.clone();
@@ -175,7 +321,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
 
         spawn_notification(async move {
             let params = vec![
-                TemplateParameter::text(format!("#{sale_id}")),
+                template_text(&format!("#{sale_id}")),
                 TemplateParameter::text(format!("{line_count} item(s)")),
                 TemplateParameter::currency(&currency, total),
             ];
@@ -191,14 +337,13 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             .await
             {
                 Ok(status) => {
-                    info!(
-                        sale_id = %sale_id,
-                        accepted = status.accepted,
-                        message_id = ?status.message_id,
-                        "order confirmation sent via WhatsApp"
-                    );
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
+                    log_send_outcome(&format!("order_confirmation sale={sale_id}"), &status)
                 }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sale_id = %sale_id,
                         error = %e,
@@ -225,6 +370,7 @@ pub struct StockLowAlertHandler {
     threshold: i64,
     /// Store manager's WhatsApp phone number.
     manager_phone: String,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl StockLowAlertHandler {
@@ -243,6 +389,7 @@ impl StockLowAlertHandler {
             client,
             threshold,
             manager_phone: manager_phone.into(),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -256,24 +403,40 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
         if event.new_qty > self.threshold {
             return Ok(()); // stock is above threshold, no alert needed
         }
+        if self.manager_phone.trim().is_empty() {
+            warn!(
+                sku = %event.sku,
+                "low-stock handler: no manager phone configured — skipping"
+            );
+            return Ok(());
+        }
 
+        let to = self.manager_phone.trim().to_string();
+        let key = format!(
+            "stock\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sku, event.delta, event.new_qty, event.reason, self.threshold
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sku = %event.sku, "duplicate stock event; low-stock alert already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
-        let to = self.manager_phone.clone();
         let sku = event.sku.clone();
         let new_qty = event.new_qty;
         let reason = event.reason.clone();
         let threshold = self.threshold;
 
         spawn_notification(async move {
-            let urgency = if new_qty == 0 {
+            let urgency = if new_qty <= 0 {
                 "OUT OF STOCK"
             } else {
                 "Low Stock"
             };
             let params = vec![
-                TemplateParameter::text(sku.clone()),
+                template_text(&sku),
                 TemplateParameter::text(format!("{new_qty} remaining (threshold: {threshold})")),
-                TemplateParameter::text(reason),
+                template_text(&reason),
                 TemplateParameter::text(urgency.to_string()),
             ];
 
@@ -288,14 +451,13 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             .await
             {
                 Ok(status) => {
-                    info!(
-                        sku = %sku,
-                        new_qty = new_qty,
-                        accepted = status.accepted,
-                        "low-stock alert sent via WhatsApp"
-                    );
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
+                    log_send_outcome(&format!("low_stock_alert sku={sku} qty={new_qty}"), &status)
                 }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sku = %sku,
                         error = %e,
@@ -320,6 +482,7 @@ pub struct PaymentReceiptHandler {
     client: Arc<dyn NotificationClient>,
     /// Recipient phone number for the receipt.
     recipient_phone: String,
+    dedupe: Arc<EventDedupe>,
 }
 
 impl PaymentReceiptHandler {
@@ -328,6 +491,7 @@ impl PaymentReceiptHandler {
         Self {
             client,
             recipient_phone: recipient_phone.into(),
+            dedupe: Arc::new(EventDedupe::default()),
         }
     }
 }
@@ -338,15 +502,31 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
     }
 
     fn handle(&self, event: &SaleCompleted) -> ModuleResult {
+        if self.recipient_phone.trim().is_empty() {
+            warn!(
+                sale_id = %event.sale_id,
+                "payment receipt handler: no recipient phone configured — skipping"
+            );
+            return Ok(());
+        }
+        let to = self.recipient_phone.trim().to_string();
+        let key = format!(
+            "receipt\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}",
+            event.sale_id, event.total_minor, event.currency
+        );
+        if !self.dedupe.claim(&key) {
+            info!(sale_id = %event.sale_id, "duplicate sale event; payment receipt already sent");
+            return Ok(());
+        }
+        let dedupe = Arc::clone(&self.dedupe);
         let client = Arc::clone(&self.client);
-        let to = self.recipient_phone.clone();
         let sale_id = event.sale_id.clone();
         let total = event.total_minor;
         let currency = event.currency.clone();
 
         spawn_notification(async move {
             let params = vec![
-                TemplateParameter::text(format!("#{sale_id}")),
+                template_text(&format!("#{sale_id}")),
                 TemplateParameter::currency(&currency, total),
             ];
 
@@ -361,14 +541,13 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             .await
             {
                 Ok(status) => {
-                    info!(
-                        sale_id = %sale_id,
-                        accepted = status.accepted,
-                        message_id = ?status.message_id,
-                        "payment receipt sent via WhatsApp"
-                    );
+                    if !status.accepted {
+                        dedupe.release(&key);
+                    }
+                    log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status)
                 }
                 Err(e) => {
+                    dedupe.release(&key);
                     error!(
                         sale_id = %sale_id,
                         error = %e,

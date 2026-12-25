@@ -185,7 +185,11 @@ pub fn run_set_setting_for_user(
     } else {
         value
     };
-    Settings::set_tracked(conn, key, value, terminal_id)?;
+    // The tracked funnel applies the typed-value gate (the same rule
+    // the sync receiving door asks) and hands back the value AS
+    // WRITTEN — canonicalised for typed keys — which is what the
+    // audit row and the caller's replication enqueue must carry.
+    let value = Settings::set_tracked(conn, key, value, terminal_id)?;
 
     // Audit log (P1.3): record user-initiated setting changes.
     let details = serde_json::json!({
@@ -203,7 +207,7 @@ pub fn run_set_setting_for_user(
     );
     Store::new(conn).log_audit(&entry)?;
 
-    Ok(value.to_string())
+    Ok(value)
 }
 
 /// Business logic for the `set_settings_scoped` batch write (extracted for
@@ -295,21 +299,34 @@ pub fn run_set_settings_batch_for_user(
             return Err(BridgeError::Invalid(refusal));
         }
     }
+    // The typed-value gate, ASKED of platform-core (through the
+    // kasirmu-core facade) over the values that will actually land —
+    // the merged blob for `smtp_config` — batch-wide and BEFORE any
+    // write, like the two refusals above: one garbage typed row
+    // aborts the batch instead of writing its siblings first. This is
+    // the same rule the sync receiving door applies to a peer's
+    // `settings.update`, so a local batch can no longer write what
+    // every peer would refuse. `set_tracked_in_tx` below enforces it
+    // per row too — that is the floor under this pre-flight, not a
+    // substitute for it.
     let store = Store::new(tx);
-    let mut written = HashMap::with_capacity(entries.len());
+    let mut landed: Vec<(String, String)> = Vec::with_capacity(entries.len());
     for (key, value) in entries {
-        let merged;
         let value = if key == SMTP_CONFIG_SETTINGS_KEY {
-            merged = store.merged_smtp_password_json(value)?;
-            &merged
+            store.merged_smtp_password_json(value)?
         } else {
-            value
+            value.clone()
         };
+        Settings::validated_value(key, &value, terminal_id)?;
+        landed.push((key.clone(), value));
+    }
+    let mut written = HashMap::with_capacity(entries.len());
+    for (key, value) in &landed {
         // The tracked write, done IN the caller's transaction by the door that
         // owns it: no BEGIN here, and no restated predicate here. Mapped
         // through `CoreError` so a write failure keeps the exact error shape
         // this loop had when it called `Settings::set` itself.
-        TrackedSettings::set_tracked_in_tx(tx, key, value, terminal_id)
+        let value = TrackedSettings::set_tracked_in_tx(tx, key, value, terminal_id)
             .map_err(kasirmu_core::CoreError::from)?;
 
         // Audit log in tx (P1.3): record user-initiated setting changes.
@@ -328,7 +345,7 @@ pub fn run_set_settings_batch_for_user(
         );
         Store::log_audit_in_tx(tx, &entry)?;
 
-        written.insert(key.clone(), value.to_string());
+        written.insert(key.clone(), value);
     }
     Ok(written)
 }

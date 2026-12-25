@@ -1,6 +1,6 @@
 ---
 title: Wizard Pengaturan
-description: Apa yang ditanyakan layar provisi peluncuran pertama dan kapan tiap langkah penting.
+description: Apa yang ditanyakan wizard pengaturan kasir.mu saat peluncuran pertama — langkah akun, toko, dan owner — plus bawaan lokal dan langkah setelahnya.
 category: gettingStarted
 order: 4
 updated: "2026-09-30"
@@ -81,4 +81,6 @@ dan menjadi bagian dari rute [Mulai Cepat](../quickstart/).
 
 Lanjut membaca · **Sebelumnya:** [Instalasi](../installation/) · **Berikutnya:** [Aktivasi Lisensi](../activation/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

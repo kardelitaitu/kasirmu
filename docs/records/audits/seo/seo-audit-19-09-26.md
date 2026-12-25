@@ -184,7 +184,7 @@ Two distinct wastes, both now closed:
 ### T8 — Two different support addresses in the same page
 
 - **Impact:** **Low**.
-- **Location:** `website/src/pages/[locale]/pricing.astro` (the Enterprise “contact us” CTA renders `mailto:adikaradwiatmaja@gmail.com`) against the site-wide `ContactPoint` in `website/src/layouts/Base.astro`, `website/src/components/Footer.astro` and `website/src/pages/[locale]/support.astro` (`support@kasir.mu`).
+- **Location:** `website/src/pages/[locale]/pricing.astro` (the Enterprise “contact us” CTA renders a personal-Gmail `mailto:`) against the site-wide `ContactPoint` in `website/src/layouts/Base.astro`, `website/src/components/Footer.astro` and `website/src/pages/[locale]/support.astro` (`support@kasir.mu`).
 - **Why it hurts:** a personal Gmail address on a commercial pricing page undercuts the brand and the entity signals the rest of the site builds.
 - **Fix:** a decision rather than code — choose the canonical address (**D3**), after which it is a one-string change.
 

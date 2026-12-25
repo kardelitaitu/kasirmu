@@ -786,7 +786,7 @@ fn the_report_states_what_an_excluded_row_means() {
 
 // -- lan_server.psk is ASKED: one case per form the key can now produce ------
 
-/// A row written by the encrypting setter (platform/core/src/settings/typed.rs:645)
+/// A row written by the encrypting setter (platform/core/src/settings/typed.rs:787)
 /// must read ENCRYPTED. Before this commit it read "CLEARTEXT(no family can seal
 /// this key)" and was COUNTED in the cleartext headline: the over-count this fixes.
 #[test]
@@ -870,9 +870,12 @@ fn portable_envelopes_agree_so_only_the_key_column_separates_them() {
 }
 
 /// The one case where asking this key can still UNDER-report, disclosed rather than
-/// hidden: a GENERATED psk of 38+ base64-alphabet chars is plaintext but passes the
-/// shape test, so it reads INVALID and is excluded. The report names this case, which
-/// is what keeps the count conservative without pretending it is complete.
+/// hidden: a GENERATED psk of 38+ chars in the writer's own base64url-no-pad
+/// dialect is plaintext but passes the shape test, so it reads INVALID and is
+/// excluded. (A STANDARD-dialect value carrying `=` is provably not our
+/// ciphertext since G5.1 delegated the gate, and reads LEGACY-PLAINTEXT.)
+/// The report names this case, which is what keeps the count conservative
+/// without pretending it is complete.
 #[test]
 fn a_base64_shaped_plaintext_psk_reads_invalid_and_the_note_says_so() {
     use kasirmu_core::settings::keys::LAN_SERVER_PSK;
@@ -880,7 +883,7 @@ fn a_base64_shaped_plaintext_psk_reads_invalid_and_the_note_says_so() {
     Settings::set(
         &conn,
         LAN_SERVER_PSK,
-        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=",
+        "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY2",
     )
     .unwrap();
 

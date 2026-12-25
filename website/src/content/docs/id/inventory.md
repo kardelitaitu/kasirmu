@@ -1,6 +1,6 @@
 ---
 title: Inventaris & Gudang
-description: Pantau stok lintas gudang dengan riwayat pergerakan.
+description: "Pantau stok lintas gudang di kasir.mu: level stok, penyesuaian, stok opname, batas peringatan, transfer, pesanan pembelian, dan riwayat pergerakan."
 category: guides
 order: 3
 updated: "2026-12-08"
@@ -89,6 +89,8 @@ ke mana perginya. Log ini punya layarnya sendiri: **Log Transaksi**, di bagian
 Inventaris pada menu, di balik izin `inventory:view` yang sama dengan bagian lain
 halaman ini.
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — log-nya sudah bisa dijangkau, halaman ini masih menyembunyikannya
 
 Hampir semua klaim di halaman ini diturunkan ulang dan tetap berlaku. Enam alasan penyesuaian plus
@@ -112,4 +114,6 @@ menyebut di mana layar itu berada. Perlu dicatat bahwa giliran 2026-10-11 justru
 klaim basi ini — ia *menambahkan* tanda kurung itu ke twin ini demi paritas, dengan alasan itu
 "satu-satunya kalimat yang akan ditindaklanjuti pembaca".
 
+<!- -
 > last audited 08-12-26 by docs-auditor
+-->

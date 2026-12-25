@@ -88,6 +88,24 @@ fn print_sales_receipt_args_deserialise_camel_case() {
 }
 
 #[test]
+fn print_sales_receipt_args_accept_legacy_statutory_rounding_key() {
+    // Phase 0 7B: print args no longer declare a statutory rounding mode
+    // (no total was ever rounded by one), but a legacy client still
+    // sending `statutoryRounding` must deserialize and keep its total.
+    let json = r#"{
+        "date": "01 Jan 2026",
+        "receiptNumber": "REC-001",
+        "items": [],
+        "subtotal": { "minorUnits": 351, "currency": "USD" },
+        "total": { "minorUnits": 351, "currency": "USD" },
+        "payments": [],
+        "statutoryRounding": "truncate"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.total.minor_units, 351);
+}
+
+#[test]
 fn payment_dto_with_card_details_deserialise() {
     let json = r#"{
         "method": "CARD",
@@ -394,4 +412,27 @@ fn both_shells_order_scanners_the_same_way() {
     // picked on one terminal must be the same device on the other.
     let got = prefer_first(scanner_ids(&["x", "y", "z"]), "y");
     assert_eq!(ordered(&got), ["y", "x", "z"]);
+}
+
+#[test]
+fn print_sales_receipt_args_carry_the_reprint_stamp_and_note() {
+    // ADR-74 D2: this shell declares its own args copy, so the stamp/note
+    // must be declared here too — serde drops unknown keys silently and the
+    // tablet copy would print unstamped (the balanceDue trap, again).
+    let json = r#"{
+        "date": "2026-12-25",
+        "receiptNumber": "R-103",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": [],
+        "reprintStamp": "REPRINT",
+        "tendersUnavailableNote": "Payment details unavailable on this copy"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.reprint_stamp.as_deref(), Some("REPRINT"));
+    assert_eq!(
+        args.tenders_unavailable_note.as_deref(),
+        Some("Payment details unavailable on this copy")
+    );
 }

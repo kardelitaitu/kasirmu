@@ -24,6 +24,8 @@
  * The value is unchanged (`oz_session`): the retired v1 clients that still read
  * it in a no-Worker dev session must keep finding it in the same place.
  */
+import { licenseApiUrl } from './runtime-config';
+
 export const SESSION_STORAGE_KEY = 'oz_session';
 
 /**
@@ -58,14 +60,23 @@ async function probeSessionToken(): Promise<string | null> {
   try {
     const res = await fetch('/__oz/session');
     if (res.ok) {
-      const body = (await res.json()) as { token?: string | null };
-      if (body.token) return body.token;
+      // Validate, never cast: the body is the Worker's, and a shape change
+      // there must degrade to the storage fallback, not hand callers a
+      // non-string "token" to send as a credential.
+      const body: unknown = await res.json();
+      if (body !== null && typeof body === 'object') {
+        const token = (body as { token?: unknown }).token;
+        if (typeof token === 'string' && token.trim()) return token;
+      }
     }
   } catch {
     // No Worker / network error — fall through to sessionStorage.
   }
   try {
-    return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    // A blank stored value (another script, a half-finished logout) is not
+    // a session; returning it would make hasSession() lie.
+    const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    return stored && stored.trim() ? stored : null;
   } catch {
     return null;
   }
@@ -139,3 +150,57 @@ export function invalidateSessionCache(): void {
  * spelling reappearing.
  */
 export const EMAIL_STORAGE_KEY = 'oz_email';
+
+/**
+ * Clear the full local session: the token AND the cached email. The
+ * email cache must die with the token — otherwise the next account on
+ * the same browser would get the previous user's email prefilled in
+ * checkout, attaching the subscription to the wrong tenant (the
+ * webhook reads custom_data.email). Moved from components/paddle.ts so
+ * session cleanup does not pull the checkout wrapper into an island's
+ * initial closure; paddle.ts re-exports it.
+ */
+export function clearSession(): void {
+  try {
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    window.sessionStorage.removeItem(EMAIL_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode) — nothing to clear.
+  }
+}
+
+/**
+ * The signed-in user's email: cached in sessionStorage (set by AuthForm
+ * after verify), else fetched from /me. Returns null when not signed in
+ * or the API is unreachable.
+ *
+ * R1: the token is resolved cookie-first via getSessionToken (the Worker's
+ * /__oz/session httpOnly cookie, falling back to sessionStorage for
+ * no-Worker dev), so a cookie-signed-in session — where sessionStorage may
+ * have been cleared — still resolves the email for checkout prefill.
+ * Moved from components/paddle.ts (see clearSession); paddle.ts re-exports.
+ */
+export async function getSessionEmail(): Promise<string | null> {
+  try {
+    const cached = window.sessionStorage.getItem(EMAIL_STORAGE_KEY);
+    if (cached) return cached;
+    const token = await getSessionToken();
+    // Resolved per call, NOT at module scope: `licenseApiUrl()` reads
+    // window.__OZ_CONFIG__, which /__oz/runtime-config.js can assign after this
+    // module is evaluated (the script is deferred). A module-scope capture would
+    // freeze the pre-config undefined and silently skip the fetch, prefilling
+    // checkout with no email — the same late-config failure midtrans.ts had.
+    const api = licenseApiUrl();
+    if (!token || !api) return null;
+    const res = await fetch(`${api}/api/v1/web/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { tenant?: { email?: string } };
+    const email = data.tenant?.email ?? null;
+    if (email) window.sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+    return email;
+  } catch {
+    return null;
+  }
+}

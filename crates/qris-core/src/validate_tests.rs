@@ -55,3 +55,98 @@ fn percentage_tip_scientific_notation_or_nan_fails_validation() {
     });
     assert!(validate(&p).is_ok());
 }
+
+#[test]
+fn malformed_mandatory_formats_fail_validation() {
+    let mut p = valid();
+    p.currency = "ABC".to_string();
+    assert!(validate(&p).is_err(), "non-numeric currency");
+    p = valid();
+    p.country_code = "id".to_string();
+    assert!(validate(&p).is_err(), "lowercase country");
+    p = valid();
+    p.merchant_category_code = "581A".to_string();
+    assert!(validate(&p).is_err(), "non-numeric MCC");
+}
+
+#[test]
+fn static_with_amount_and_zero_dynamic_amount_fail_validation() {
+    let mut p = valid();
+    p.amount = Some("50000".to_string());
+    assert!(validate(&p).is_err(), "static payload carrying an amount");
+
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some("0".to_string());
+    assert!(validate(&p).is_err(), "dynamic payload with zero amount");
+
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some("+50000".to_string());
+    assert!(validate(&p).is_err(), "signed amount is not wire format");
+}
+
+#[test]
+fn invalid_nmid_and_overlong_identity_fail_validation() {
+    let mut p = valid();
+    p.merchant_accounts[0].nmid = "ID1020ABC123".to_string();
+    assert!(validate(&p).is_err(), "non-digit merchant number in NMID");
+
+    let mut p = valid();
+    p.merchant_name = "A".repeat(26);
+    assert!(validate(&p).is_err(), "name past the 25-character cap");
+
+    let mut p = valid();
+    p.merchant_city = "B".repeat(16);
+    assert!(validate(&p).is_err(), "city past the 15-character cap");
+
+    let mut p = valid();
+    p.merchant_name = "A".repeat(25);
+    p.merchant_city = "B".repeat(15);
+    assert!(validate(&p).is_ok(), "boundary lengths are legitimate");
+}
+
+#[test]
+fn duplicate_or_out_of_range_merchant_slots_fail_validation() {
+    let mut p = valid();
+    let mut dup = p.merchant_accounts[0].clone();
+    dup.nmid = "ID1023269910700".to_string();
+    p.merchant_accounts.push(dup);
+    assert!(
+        validate(&p).is_err(),
+        "two slots with tag 26 emit a duplicate top-level tag"
+    );
+
+    let mut p = valid();
+    p.merchant_accounts[0].tag = 52;
+    assert!(validate(&p).is_err(), "slot tag outside 26-51");
+
+    let mut p = valid();
+    p.postal_code = Some(String::new());
+    assert!(validate(&p).is_err(), "empty optional postal code");
+}
+
+#[test]
+fn whitespace_only_merchant_identity_fails_validation() {
+    let mut p = valid();
+    p.merchant_name = "   ".to_string();
+    assert!(validate(&p).is_err(), "spaces-only merchant name");
+
+    let mut p = valid();
+    p.merchant_city = "\t".to_string();
+    assert!(validate(&p).is_err(), "whitespace-only merchant city");
+}
+
+#[test]
+fn overlong_postal_code_fails_validation() {
+    let mut p = valid();
+    p.postal_code = Some("12345678901".to_string());
+    assert!(
+        validate(&p).is_err(),
+        "11-char postal code past the tag-61 cap"
+    );
+
+    let mut p = valid();
+    p.postal_code = Some("1234567890".to_string());
+    assert!(validate(&p).is_ok(), "10-char boundary is legitimate");
+}

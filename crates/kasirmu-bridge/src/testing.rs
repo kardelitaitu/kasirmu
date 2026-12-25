@@ -120,19 +120,19 @@ pub fn temp_conn() -> Connection {
 /// # The no-seam proof — read this before "fixing" a red licence fixture
 ///
 /// **No test in this crate can mint a signature that verifies.**
-/// `verify_license_signature` (`crates/kasirmu-core/src/license_verification/crl.rs:170`)
+/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:170`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
-/// key from the build-time `include_str!` of `crates/kasirmu-core/oz-license.key.pub`
-/// (`:53`) through `load_public_key()` (`crates/kasirmu-core/src/license_verification/crl.rs:237`) and the
-/// RSA verify at `crates/kasirmu-core/src/license_verification/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
+/// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
+/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:237`) and the
+/// RSA verify at `crates/kasirmu-license/src/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
 /// in this checkout — `*.key` is git-ignored (`.gitignore:69`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `subscription.rs:521` (`TenantSubscription::verify_signature`),
-/// `license.rs:594` (the stored settings pair), and
-/// `license_verification.rs:495` and `:538` — the two server-response
+/// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
+/// `license.rs:676` (the stored settings pair), and
+/// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
 /// re-opens the very seam the paragraph exists to close.
@@ -151,8 +151,8 @@ pub fn temp_conn() -> Connection {
 ///   free, and it is what [`seeded_row_loads`] measures.
 /// - **sentinel on a PAID row** — the same 14 bytes with any other
 ///   `tier_key`. Debug verifies it through the permissive short-circuit at
-///   `license_verification.rs:402-405`; release never reaches that arm, falls
-///   through to the standard base64 decode at `:409`, and fails on the
+///   `crates/kasirmu-license/src/crl.rs:185-188`; release never reaches that arm, falls
+///   through to the standard base64 decode at `:190-191`, and fails on the
 ///   underscore. Debug loads, release rejects — this is the fork
 ///   [`seeded_row_reaches_a_paid_tier`] measures.
 /// - **invalid** — everything else, including a well-formed base64 blob signed
@@ -219,7 +219,7 @@ pub fn temp_conn() -> Connection {
 /// 2. `TenantSubscription::load` returning `Err` — a missing or mis-shaped table
 ///    is indistinguishable from an empty one here (`subscription.rs:438-473`);
 /// 3. `load_public_key()` failing before the signature is ever looked at
-///    (`crates/kasirmu-core/src/license_verification/crl.rs:237` → the RSA verify at `:170`);
+///    (`crates/kasirmu-license/src/crl.rs:237` → the RSA verify at `:170`);
 /// 4. the base64 decode rejecting the 14 sentinel bytes — the ONE cause this
 ///    fixture vocabulary is actually about (`:398-404`);
 /// 5. a genuine RSA mismatch against the embedded key (`:406-418`).

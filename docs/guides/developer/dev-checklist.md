@@ -48,12 +48,12 @@ Features are gated by the `get_subscription_capabilities` IPC. The dev database 
 > **The mock is now a directory, not one file.** `ui/src/dev-mock/tauri-api.ts` is the
 > 369-line router; the handlers live under `ui/src/dev-mock/handlers/*.ts` and the tier
 > model under `ui/src/dev-mock/core/mockTier.ts`. The block below is quoted from
-> `handlers/system.ts:661`, where `get_subscription_capabilities` now resides
+> `handlers/system.ts:950`, where `get_subscription_capabilities` now resides
 > (it moved in the Phase 5.x handler split).
 
 - [ ] **`get_subscription_capabilities` exists** — Returns Premium-tier caps:
   ```ts
-  // verbatim from ui/src/dev-mock/handlers/system.ts:661 (identifier keys + the fields
+  // verbatim from ui/src/dev-mock/handlers/system.ts:950 (identifier keys + the fields
   // that matter to a gate; the full object also carries trial/expiry fields)
   'get_subscription_capabilities': () => {
     const caps = getMockTierCaps();          // reads core/mockTier.ts, not a literal
@@ -94,20 +94,20 @@ Features are gated by the `get_subscription_capabilities` IPC. The dev database 
 
 ### 2c. UI Feature Gates (4 screens)
 
-Re-verified 2026-10-08. The prior version listed a fifth row for `SetupWizard.tsx`, which **does not exist** in `ui/src` (the only path by that name is the plan doc `docs/plans/_done/done-mobile-setupwizard.md`), and quoted `PaymentModal.tsx`'s gate as `caps && !caps.supportsQris` when the code's own expression is the inverse, `!caps || caps.supportsQris` (`PaymentModal.tsx:2877`, a `qrisAllowed` prop). Both are corrected below; each row now names the file and line the expression is read at.
+Re-verified 2026-12-25. The prior version listed a fifth row for `SetupWizard.tsx`, which **does not exist** in `ui/src` (the only path by that name is the plan doc `docs/plans/_done/done-mobile-setupwizard.md`), and quoted `PaymentModal.tsx`'s gate as `caps && !caps.supportsQris` when the code's own expression is the inverse, `!caps || caps.supportsQris` (`PaymentModal.tsx:3056`, a `qrisAllowed` prop). Both are corrected below; each row now names the file and line the expression is read at.
 
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|
 | `analytics/AnalyticsScreen.tsx:534` | `caps && !caps.supportsAnalytics` | `supportsAnalytics: true` |
 | `loyalty/LoyaltyManagementScreen.tsx:170` | `caps && !caps.supportsLoyalty` | `supportsLoyalty: true` |
-| `sales/widgets/DailyTotalWidget.tsx:66` | `caps && !caps.supportsDailyDashboard` | `supportsDailyDashboard: true` |
-| `sales/PaymentModal.tsx:2877` | `qrisAllowed={!caps || caps.supportsQris}` | `supportsQris: true` |
+| `sales/widgets/DailyTotalWidget.tsx:100` | `caps && !caps.supportsDailyDashboard` | `supportsDailyDashboard: true` |
+| `sales/PaymentModal.tsx:3056` | `qrisAllowed={!caps || caps.supportsQris}` | `supportsQris: true` |
 
 **Key behavior**: When `caps` is `null` (loading/error), `caps && !caps.supportsX` evaluates to `false` — features render **open**, not locked. This is the correct fallback. (`PaymentModal` writes the same rule from the other side: `!caps || …` is true when caps are absent, so the tender stays available.)
 
 ### 2d. Quota Limit Checks (2 screens)
 
-Re-verified 2026-10-08. The prior version's third row named `StaffManagementScreen.tsx` with `caps.staffCount >= caps.maxStaffUsers`, but that screen does not read `maxStaffUsers` at all (the only hits are its test file and the dev-mock). The two quota checks that ARE in the tree are below, both written as `caps !== null && caps.<count> !== null && caps.<count> >= caps.max<Quota>`.
+Re-verified 2026-12-25. The prior version's third row named `StaffManagementScreen.tsx` with `caps.staffCount >= caps.maxStaffUsers`, but that screen does not read `maxStaffUsers` at all (the only hits are its test file and the dev-mock). The two quota checks that ARE in the tree are below, both written as `caps !== null && caps.<count> !== null && caps.<count> >= caps.max<Quota>`.
 
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|

@@ -1,6 +1,6 @@
 ---
 title: Transaksi Pertama Anda
-description: Lakukan transaksi dari awal hingga akhir — bahkan tanpa internet.
+description: "Lakukan transaksi pertama di kasir.mu dari awal hingga akhir: siapkan ruang kerja, tambah kategori dan produk, terima pembayaran, cetak struk."
 category: gettingStarted
 order: 6
 updated: "2026-12-08"
@@ -113,4 +113,6 @@ atau [Shift & Rekonsiliasi](../shifts/) untuk menutup hari dengan rapi.
 
 Lanjut membaca · **Sebelumnya:** [Aktivasi Lisensi](../activation/) · **Berikutnya:** [Ruang Kerja](../workspaces/)
 
+<!--
 > last audited 08-12-26 by docs-auditor
+-->

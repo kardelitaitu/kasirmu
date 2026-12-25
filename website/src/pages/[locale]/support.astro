@@ -5,6 +5,7 @@ export function getStaticPaths() {
 import Base from '../../layouts/Base.astro';
 import ContactForm, { SUPPORT_LABELS } from '../../components/ContactForm.tsx';
 import { t, dict, labelMap } from '../../i18n';
+import { faqPageSchema } from '../../lib/seo.ts';
 
 const locale = Astro.currentLocale ?? 'en';
 const pageTitle = `kasir.mu — ${t(locale, 'support.title')}`;
@@ -15,13 +16,15 @@ const formLabels = labelMap(locale, SUPPORT_LABELS);
 
 <Base title={pageTitle} description={t(locale, 'pageDesc.support')}>
   <section class="mx-auto max-w-4xl px-4 py-16">
-    <div data-reveal class="text-center">
+    <div class="text-center">
       <h1 class="text-4xl font-bold">{t(locale, 'support.title')}</h1>
       <p class="mt-3 text-muted">{t(locale, 'support.subtitle')}</p>
     </div>
 
-    <div data-reveal class="mx-auto mt-10 max-w-2xl">
-      <ContactForm client:idle labels={formLabels} />
+    <div class="mx-auto mt-10 max-w-2xl">
+      <!-- client:visible: see contact.astro — defer React until the form
+           approaches the viewport instead of paying it on idle. -->
+      <ContactForm client:visible labels={formLabels} />
       <p class="mt-4 text-center text-sm text-muted">
         {t(locale, 'support.emailLabel')}:{' '}
         <a href={`mailto:${email}`} class="footer-link relative text-link transition-colors duration-200 hover:text-primary-hover">
@@ -31,7 +34,7 @@ const formLabels = labelMap(locale, SUPPORT_LABELS);
       </p>
     </div>
 
-    <div data-reveal class="mt-14" data-i18n-key={t(locale, 'support.faq')}>
+    <div class="mt-14" data-i18n-key={t(locale, 'support.faq')}>
       <h2 class="text-2xl font-bold">{t(locale, 'support.faqTitle')}</h2>
       <div class="mt-6 space-y-3">
         {
@@ -61,13 +64,5 @@ const formLabels = labelMap(locale, SUPPORT_LABELS);
       </div>
     </div>
   </section>
-  <script type="application/ld+json" is:inline set:html={JSON.stringify({
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": faq.map((item) => ({
-      "@type": "Question",
-      "name": item.q,
-      "acceptedAnswer": { "@type": "Answer", "text": item.a },
-    })),
-  })} />
+  <script type="application/ld+json" is:inline set:html={JSON.stringify(faqPageSchema(faq))} />
 </Base>

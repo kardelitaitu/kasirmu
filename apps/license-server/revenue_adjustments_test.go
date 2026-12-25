@@ -97,6 +97,7 @@ func TestMidtransWebhook_RefundCapture(t *testing.T) {
 	email := "refund-test@test.com"
 	txnID := "txn-refund-001"
 	orderID := "OZ-REFUND-001"
+	seedMidtransCheckoutIntent(t, app, orderID, "plus", "month", "", "149000", email)
 	body := midtransSignedBody("test-midtrans-server-key", txnID, orderID, "sub_refund_001", "settlement", "200", "149000", "plus", email)
 	serveMidtrans(t, se, body)
 
@@ -138,6 +139,7 @@ func TestMidtransWebhook_PartialRefundCapture(t *testing.T) {
 	email := "partial-refund@test.com"
 	txnID := "txn-partial-001"
 	orderID := "OZ-PARTIAL-001"
+	seedMidtransCheckoutIntent(t, app, orderID, "plus", "month", "", "149000", email)
 	body := midtransSignedBody("test-midtrans-server-key", txnID, orderID, "sub_partial_001", "settlement", "200", "149000", "plus", email)
 	serveMidtrans(t, se, body)
 

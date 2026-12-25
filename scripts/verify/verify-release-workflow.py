@@ -98,7 +98,8 @@ ANDROID_WF = ROOT / ".github" / "workflows" / "android.yml"
 #: A blanket exemption would be a hole (`foo.tar.gz` is not necessarily an updater
 #: payload), so the exemption is narrow: only an archive whose name ends in
 #: `/bundle/macos/` -- the macOS bundler's own output directory, which no docker
-#: target ever wrote to.
+#: target ever wrote to -- plus the CLI archive this workflow packages itself
+#: (`$NAME.tar.gz`, `kasir-*.tar.gz`), which is not a docker artifact either.
 # The same archive is named again in the attestation step as the STAGED copy
 # under release-assets/ (`release-assets/*.app.tar.gz`). That is not a docker
 # residue either, so the exemption covers the two exact spellings.
@@ -111,7 +112,15 @@ ANDROID_WF = ROOT / ".github" / "workflows" / "android.yml"
 _UPDATER_ARCHIVE_RE = re.compile(
     r"[^\s'\"]*/bundle/macos/[^\s'\"]*\.app\.tar\.gz"
     r"|release-assets/\*\.app\.tar\.gz"
-    r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)")
+    r"|(?:\$\(|< ?\()find artifacts -type f -name '\*\.app\.tar\.gz(?:\.sig)?'[^)]*\)"
+    # The internal CLI archive is the second legitimate `.tar.gz`:
+    # cli-package builds `kasir-<version>-<target>.tar.gz` plus its sidecar
+    # SHA-256 as an internal workflow artifact (ADR-79 D-CLI: never a
+    # published release asset). Only the build/package spellings this workflow
+    # emits are exempt (the inventory names each target, e.g.
+    # `kasir-*-linux-x86_64.tar.gz`); any other `.tar` still fails the rule.
+    r"|\$NAME\.tar\.gz"
+    r"|kasir-[^\s'\"]*\.tar\.gz")
 
 
 def strip_updater_archive(line: str) -> str:
@@ -370,6 +379,45 @@ def validate(text: str, root=None) -> list[str]:
                     "the UPDATER_PRIVATE_KEY guard is not in release-build -- the "
                     "build signs the updater payload, so the key must be present "
                     "there, not only in a later job")
+
+    # ── G7.2 pilot signing gate must stay fail-closed (ADR-79) ───────
+    # A v* tag is a pilot build: signed+notarized Windows/macOS or no
+    # build. The gate lives in release-validate so a missing secret
+    # costs one job; softening its exit, dropping a route check, or
+    # moving it after the build re-opens unsigned pilot installers.
+    gate = re.search(
+        r"- name: Pilot signing gate \(G7\.2\)\n(.*?)\n      - name: Install Rust toolchain",
+        text, re.S)
+    if not gate:
+        problems.append(
+            "release-validate has no Pilot signing gate (G7.2) step -- a v* "
+            "tag could build unsigned Windows/macOS pilot installers")
+    else:
+        body = gate.group(1)
+        for need, why in (
+            ("UPDATER_CERT", "Windows Authenticode route"),
+            ("SIGNPATH_API_TOKEN", "Windows SignPath route"),
+            ("APPLE_SIGNING_IDENTITY", "macOS Developer ID identity"),
+            ("APPLE_CERTIFICATE", "macOS Developer ID certificate"),
+            ("APPLE_API_KEY", "notarization API-key route"),
+            ("APPLE_TEAM_ID: ${{", "notarization Apple-ID route"),
+        ):
+            if need not in body:
+                problems.append(
+                    f"the G7.2 pilot signing gate no longer checks {need} "
+                    f"({why}) -- that route could be absent and the tag "
+                    "would still build")
+        if "exit 1" not in body:
+            problems.append(
+                "the G7.2 pilot signing gate does not exit 1 on missing "
+                "credentials -- unsigned pilot installers would ship "
+                "behind a warning")
+        validate_at = text.find("  release-validate:")
+        build_at = text.find("  release-build:")
+        if not (validate_at <= gate.start() < build_at):
+            problems.append(
+                "the G7.2 pilot signing gate is not in release-validate -- "
+                "it must refuse the tag before any matrix build starts")
 
     # ── Every manifest URL must name an ATTACHED asset ────────────────
     #
@@ -787,6 +835,33 @@ def validate_android(text: str) -> list[str]:
                 "the Android version gate runs after Build Android APK -- a "
                 "mismatched tag would pay for the whole build first")
 
+    # G7.2: tag builds must be release-signed, dispatch stays a compile
+    # check. Both the secret gate and the apksigner proof are tag-gated
+    # and fail closed; dropping either publishes unsigned/debug APKs.
+    for step_name, needles in (
+        ("Pilot signing gate (G7.2, tag only)",
+         ("ANDROID_KEYSTORE_BASE64", "KEYSTORE_PASSWORD", "KEY_ALIAS", "exit 1")),
+        ("Verify the APK is release-signed (G7.2, tag only)",
+         ("apksigner", "verify --print-certs", "CN=Android Debug", "exit 1")),
+    ):
+        idx = names.index(step_name) if step_name in names else -1
+        if idx < 0:
+            problems.append(
+                f"android-build has no {step_name!r} step -- a v* tag "
+                "could publish an unsigned or debug-signed APK (G7.2)")
+            continue
+        step = steps[idx]
+        if "refs/tags/v" not in str(step.get("if", "")):
+            problems.append(
+                f"the {step_name!r} step is not gated to tag pushes -- "
+                "dispatch compile checks must stay unsigned-allowed")
+        run = str(step.get("run", "")) + str(step.get("env", ""))
+        for needle in needles:
+            if needle not in run:
+                problems.append(
+                    f"the {step_name!r} step no longer checks {needle} -- "
+                    "the G7.2 Android signing gate is weaker than claimed")
+
     attest_at = next((i for i, s in enumerate(steps)
                       if "attest-build-provenance" in str(s.get("uses", ""))), -1)
     if attest_at < 0:
@@ -866,6 +941,21 @@ _FIXTURE_ANDROID_GATE = (
     "          gh release edit \"$TAG\" --draft=false\n"
 )
 
+
+# G7.2 pilot signing gate as the clean fixtures must carry it: every route
+# named, missing credentials exit 1, inside release-validate.
+_FIXTURE_SIGNING_GATE = (
+    "      - name: Pilot signing gate (G7.2)\n"
+    "        run: |\n"
+    "          missing=()\n"
+    "          [ -n \"${UPDATER_CERT:-}\" ] || [ -n \"${SIGNPATH_API_TOKEN:-}\" ] || missing+=(windows)\n"
+    "          [ -n \"${APPLE_SIGNING_IDENTITY:-}\" ] || missing+=(identity)\n"
+    "          [ -n \"${APPLE_CERTIFICATE:-}\" ] || missing+=(certificate)\n"
+    "          [ -n \"${APPLE_API_KEY:-}\" ] || [ -n \"${APPLE_TEAM_ID:-}\" ] || missing+=(notarization) # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}\n"
+    "          if [ \"${#missing[@]}\" -ne 0 ]; then exit 1; fi\n"
+    "      - name: Install Rust toolchain (compat harness)\n"
+    "        run: echo toolchain\n"
+)
 
 MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     ("demand an artifact nothing builds",
@@ -990,6 +1080,12 @@ MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     ("skip the Android manifest URL cross-check",
      '            grep -qx "$name" /tmp/attached.txt || { echo "::error::latest-android.json points at $name but no such asset is attached \u2014 every tablet would get a 404"; exit 1; }',
      '            grep -qx "$name" /tmp/attached.txt || echo "::warning::latest-android.json names $name which is not attached"'),
+    ('soften the G7.2 pilot signing gate to a warning',
+     '            echo "::error::Configure them under Settings > Secrets and variables > Actions, then re-run this tag. Non-release CI does not need them."\n            exit 1',
+     '            echo "::warning::signing credentials missing -- building unsigned"\n            exit 0'),
+    ("drop the macOS notarization check from the G7.2 gate",
+     '          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}',
+     '          APPLE_TEAM: ${{ secrets.APPLE_TEAM }}'),
 ]
 
 #: Mutations for .github/workflows/android.yml's own provenance attestation
@@ -1037,6 +1133,12 @@ ANDROID_MUTATIONS: list[tuple[str, str, str]] = [
     ("drop the tag argument from the Android version gate",
      'run: node scripts/checks/check-release-version.mjs "${GITHUB_REF_NAME}"',
      'run: node scripts/checks/check-release-version.mjs --self-test'),
+    ('soften the Android G7.2 signing gate to a warning',
+     '            echo "::error::Configure them under Settings > Secrets and variables > Actions, then re-run this tag. A workflow_dispatch compile check needs none of them."\n            exit 1',
+     '            echo "::warning::keystore missing -- building unsigned"\n            exit 0'),
+    ("drop the Android debug-certificate refusal",
+     "CN=Android Debug",
+     "CN=Android Release"),
 ]
 
 
@@ -1175,6 +1277,7 @@ def self_test(*, _ladder_owner=None) -> int:
         "    runs-on: ubuntu-latest\n"
         "    steps:\n"
         "      - run: echo validate\n"
+        + _FIXTURE_SIGNING_GATE +
         "  release-build:\n"
         "    needs: release-validate\n"
         "    runs-on: ubuntu-latest\n"
@@ -1374,6 +1477,7 @@ def _shell_ladder_body() -> int:
         "    runs-on: ubuntu-latest\n"
         "    steps:\n"
         "      - run: node scripts/fx-release-probe.mjs\n"
+        + _FIXTURE_SIGNING_GATE +
         "  release-build:\n"
         "    needs: release-validate\n"
         "    run-on: ubuntu-latest\n"

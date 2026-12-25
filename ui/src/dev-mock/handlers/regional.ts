@@ -262,7 +262,6 @@ export function createRegionalHandlers(deps: RegionalDeps): Record<string, MockH
     default_locale: string;
     timezone: string;
     tax_regime: string;
-    statutory_rounding: 'half_up' | 'truncate';
     enabled_payment_rails: string[];
   } {
     const { locationId } = unwrapArgs<{ locationId?: string }>(args);
@@ -277,7 +276,6 @@ export function createRegionalHandlers(deps: RegionalDeps): Record<string, MockH
       default_locale: mockRegionalLocale.get(location.id) ?? 'id-ID',
       timezone: location.timezone || 'Asia/Jakarta',
       tax_regime: countryCode.toUpperCase() === 'ID' ? 'PB1' : (countryCode ? `LOCAL/${countryCode}` : 'NONE'),
-      statutory_rounding: 'half_up',
       enabled_payment_rails: ['cash', 'card', 'qris'],
     };
   }

@@ -42,6 +42,13 @@ impl Store<'_> {
         }
 
         // Phase 1: pre-check all deductions against current stock.
+        // VALUATION-COMPOSITION-01: duplicate (product, location) entries
+        // COMPOSE - each is checked against the running planned qty, not
+        // the same starting qty. Checking independently let -30 + -30
+        // pass against 50, after which Phase 2 wrote the first movement
+        // and failed on the second: a partial batch.
+        let mut planned: std::collections::HashMap<(String, String), i64> =
+            std::collections::HashMap::new();
         for d in deductions {
             let product_id =
                 self.product_id_by_sku(&d.sku)?
@@ -55,10 +62,24 @@ impl Store<'_> {
             // Same legacy-aware read as the canonical adjust; Phase 1 and
             // Phase 2 must agree or the pre-check green-lights a deduction the
             // writer then refuses (or vice versa).
-            let current_qty =
-                self.legacy_aware_location_qty(tx, &product_id, d.location_id.as_str())?;
+            let current_qty = match planned
+                .get(&(product_id.clone(), d.location_id.as_str().to_owned()))
+            {
+                Some(qty) => *qty,
+                None => self.legacy_aware_location_qty(tx, &product_id, d.location_id.as_str())?,
+            };
 
-            let mut allow_negative = false;
+            // Phase 1 must answer allow-negative exactly as Phase 2's
+            // canonical adjust does, including the terminal-less
+            // location opt-in (STOCK-ALLOW-NEGATIVE-IGNORED-01).
+            let mut allow_negative = if terminal_id.is_none() {
+                crate::db::inventory_seam::location_opted_into_negative_in_tx(
+                    tx,
+                    d.location_id.as_str(),
+                )?
+            } else {
+                false
+            };
             if let Some(t_id) = terminal_id
                 && let Ok(ws_id) = tx.query_row(
                     "SELECT workspace_instance_id FROM terminals WHERE id = ?1",
@@ -75,26 +96,24 @@ impl Store<'_> {
                 allow_negative = allowed == 1;
             }
 
-            if !allow_negative {
-                let sum =
-                    current_qty
-                        .checked_add(d.delta)
-                        .ok_or_else(|| CoreError::Validation {
-                            field: "delta",
-                            message: format!(
-                                "adjustment would overflow the 64-bit stock quantity (previous: {current_qty}, delta: {})",
-                                d.delta
-                            ),
-                        })?;
-                if sum < 0 {
-                    return Err(CoreError::InsufficientStockAtLocation {
-                        sku: d.sku.clone(),
-                        location_id: d.location_id.clone(),
-                        requested_delta: d.delta,
-                        available_qty: current_qty,
-                    });
-                }
+            let sum = current_qty
+                .checked_add(d.delta)
+                .ok_or_else(|| CoreError::Validation {
+                    field: "delta",
+                    message: format!(
+                        "adjustment would overflow the 64-bit stock quantity (previous: {current_qty}, delta: {})",
+                        d.delta
+                    ),
+                })?;
+            if !allow_negative && sum < 0 {
+                return Err(CoreError::InsufficientStockAtLocation {
+                    sku: d.sku.clone(),
+                    location_id: d.location_id.clone(),
+                    requested_delta: d.delta,
+                    available_qty: current_qty,
+                });
             }
+            planned.insert((product_id, d.location_id.as_str().to_owned()), sum);
         }
 
         // Phase 2: execute all deductions (all pre-checks passed).

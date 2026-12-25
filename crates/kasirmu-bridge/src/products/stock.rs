@@ -18,7 +18,7 @@ use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
 /// Arguments for a stock adjustment.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 pub struct AdjustStockArgs {
     /// SKU of the product to adjust.
     pub sku: String,

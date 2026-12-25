@@ -81,6 +81,14 @@ pub(crate) fn verify(full_payload: &str) -> Result<(), crate::error::QrisError> 
             got: full_payload.len(),
         });
     }
+    // The CRC field is a TLV like any other: tag 63, length 04, then the
+    // four hex digits. Requiring the literal "6304" prefix matters — the
+    // old verifier compared only the trailing four characters, so a
+    // payload with checksum digits but no CRC tag (or a CRC tag of the
+    // wrong length, or trailing data after it) could verify.
+    if !full_payload.as_bytes()[..full_payload.len() - 4].ends_with(b"6304") {
+        return Err(crate::error::QrisError::MissingTag(crate::tag::TAG_CRC));
+    }
     // QRIS-C: the four CRC characters are four BYTES, and slicing a `str` at a
     // byte index panics when it is not a char boundary. A payload whose last
     // four bytes land mid-codepoint (any non-ASCII text near the end) used to
@@ -96,6 +104,18 @@ pub(crate) fn verify(full_payload: &str) -> Result<(), crate::error::QrisError> 
         }
     };
 
+    // EMVCo writes the CRC as four UPPERCASE hex characters; lowercase is
+    // a different wire format than every producer emits, so refuse it
+    // rather than guess the sender meant the same checksum.
+    if !crc_hex
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+    {
+        return Err(crate::error::QrisError::CrcMismatch {
+            expected: 0,
+            computed: 0,
+        });
+    }
     let expected =
         u16::from_str_radix(crc_hex, 16).map_err(|_| crate::error::QrisError::CrcMismatch {
             expected: 0,
@@ -115,7 +135,12 @@ pub(crate) fn verify(full_payload: &str) -> Result<(), crate::error::QrisError> 
 /// This is the public-facing variant exposed via [`crate::compute_crc`].
 pub fn compute(partial: &str) -> String {
     let mut input = partial.to_string();
-    input.push_str("6304");
+    // The documented contract allows the caller to include the "6304"
+    // prefix; appending it again would checksum a different string than
+    // the one that will be scanned.
+    if !input.ends_with("6304") {
+        input.push_str("6304");
+    }
     let crc = crc16_ccitt(&input);
     format!("{crc:04X}")
 }

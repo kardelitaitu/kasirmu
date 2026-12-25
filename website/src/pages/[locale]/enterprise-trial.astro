@@ -9,9 +9,9 @@ import { isNonPublic } from '../../lib/site';
 const locale = Astro.currentLocale ?? 'en';
 const pageTitle = `kasir.mu — ${t(locale, 'enterpriseTrial.title')}`;
 const apiBase = 'https://license.kasir.mu';
-// The script below is `is:inline`, so it cannot import the dictionaries — the
+// The script below is bundled (not inline, CSP promotion path); the
 // strings a visitor reads when a submit fails, and the two labels it swaps on
-// the copy button, arrive as vars. The submit label needs no key at all: the
+// the copy button, arrive as data-* attributes on the form. The submit label needs no key at all: the
 // page already rendered it localized, and the script captures it (before this,
 // the restore path preferred a `dataset.originalText` that WAS set on load but
 // fell back to the English literal 'Request Trial', so a failed request left an
@@ -36,7 +36,18 @@ const noindex = isNonPublic(Astro.url.pathname);
 
     <!-- Enterprise trial request form -->
     <div class="mx-auto mt-10 max-w-md">
-      <form id="enterprise-trial-form" class="flex flex-col gap-4" novalidate>
+      <form
+        id="enterprise-trial-form"
+        class="flex flex-col gap-4"
+        novalidate
+        data-api-base={apiBase}
+        data-copy-label={copyLabel}
+        data-copied-label={copiedLabel}
+        data-invalid-code={invalidCode}
+        data-invalid-email={invalidEmail}
+        data-processing={processing}
+        data-request-failed={requestFailed}
+      >
         <div>
           <label for="approval-code" class="block text-sm font-medium mb-1">
             {t(locale, 'enterpriseTrial.codeLabel')}
@@ -115,44 +126,42 @@ const noindex = isNonPublic(Astro.url.pathname);
     </div>
   </section>
 
-  <script
-    is:inline
-    define:vars={{ apiBase, copyLabel, copiedLabel, invalidCode, invalidEmail, processing, requestFailed }}
-  >
+  <script>
     (() => {
-      const form = document.getElementById('enterprise-trial-form');
+      const form = document.getElementById('enterprise-trial-form') as HTMLFormElement | null;
       const errorEl = document.getElementById('form-error');
-      const submitBtn = document.getElementById('submit-btn');
+      const submitBtn = document.getElementById('submit-btn') as HTMLButtonElement | null;
+      if (!form || !errorEl || !submitBtn) return;
+      const { apiBase, copyLabel, copiedLabel, invalidCode, invalidEmail, processing, requestFailed } =
+        form.dataset;
       // Captured before anything rewrites it: the localized label the page
       // rendered, and the one string the restore path needs.
       const submitLabel = submitBtn.textContent;
       const successPanel = document.getElementById('success-panel');
       const keyDisplay = document.getElementById('license-key-display');
-      const copyBtn = document.getElementById('copy-key-btn');
-
-      if (!form) return;
+      const copyBtn = document.getElementById('copy-key-btn') as HTMLButtonElement | null;
 
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         errorEl.classList.add('hidden');
         errorEl.textContent = '';
 
-        const code = document.getElementById('approval-code').value.trim();
-        const email = document.getElementById('email').value.trim();
+        const code = (document.getElementById('approval-code') as HTMLInputElement).value.trim();
+        const email = (document.getElementById('email') as HTMLInputElement).value.trim();
 
         if (!code || code.length < 8) {
-          errorEl.textContent = invalidCode;
+          errorEl.textContent = invalidCode ?? '';
           errorEl.classList.remove('hidden');
           return;
         }
         if (!email || !email.includes('@')) {
-          errorEl.textContent = invalidEmail;
+          errorEl.textContent = invalidEmail ?? '';
           errorEl.classList.remove('hidden');
           return;
         }
 
         submitBtn.disabled = true;
-        submitBtn.textContent = processing;
+        submitBtn.textContent = processing ?? '';
 
         try {
           const res = await fetch(`${apiBase}/api/v1/license/enterprise-trial`, {
@@ -169,22 +178,28 @@ const noindex = isNonPublic(Astro.url.pathname);
 
           // Show success
           form.classList.add('hidden');
-          successPanel.classList.remove('hidden');
-          keyDisplay.textContent = data.license_key;
+          successPanel?.classList.remove('hidden');
+          if (keyDisplay) keyDisplay.textContent = data.license_key;
 
           // Copy button
-          copyBtn.addEventListener('click', async () => {
+          copyBtn?.addEventListener('click', async () => {
             try {
               await navigator.clipboard.writeText(data.license_key);
-              copyBtn.textContent = copiedLabel;
-              setTimeout(() => { copyBtn.textContent = copyLabel; }, 2000);
+              copyBtn.textContent = copiedLabel ?? '';
+              setTimeout(() => { copyBtn.textContent = copyLabel ?? ''; }, 2000);
             } catch {
-              // Fallback: select text
-              keyDisplay.select();
+              // Fallback: select the key text (a <code> has no .select())
+              if (keyDisplay) {
+                const range = document.createRange();
+                range.selectNodeContents(keyDisplay);
+                const selection = window.getSelection();
+                selection?.removeAllRanges();
+                selection?.addRange(range);
+              }
             }
           });
         } catch (err) {
-          errorEl.textContent = err.message;
+          errorEl.textContent = err instanceof Error ? err.message : (requestFailed ?? '');
           errorEl.classList.remove('hidden');
         } finally {
           submitBtn.disabled = false;
@@ -193,4 +208,5 @@ const noindex = isNonPublic(Astro.url.pathname);
       });
     })();
   </script>
+
 </Base>

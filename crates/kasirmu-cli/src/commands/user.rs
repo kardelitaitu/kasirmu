@@ -18,13 +18,14 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 
 use crate::cli::{UserAction, UserArgs};
+use crate::error::CliError;
 
 /// Dispatch a user subcommand.
 pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        UserAction::List => run_user_list(&store),
+        UserAction::List { limit, offset } => run_user_list(&store, limit, offset),
         UserAction::Get { id } => run_user_get(&store, &id),
         UserAction::Create {
             username,
@@ -32,12 +33,53 @@ pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
             display_name,
             role_id,
         } => run_user_create(&store, &username, &pin_hash, &display_name, &role_id),
+        UserAction::Update {
+            id,
+            username,
+            display_name,
+            role_id,
+            active,
+        } => run_user_update(
+            &store,
+            &id,
+            username.as_deref(),
+            display_name.as_deref(),
+            role_id.as_deref(),
+            active,
+        ),
+        UserAction::SetPin { id, pin } => run_user_set_pin(&store, &id, &pin),
     }
 }
 
 /// List users.
-pub(crate) fn run_user_list(store: &Store<'_>) -> Result<()> {
-    let users = store.list_users().context("listing users")?;
+pub(crate) fn run_user_list(
+    store: &Store<'_>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<()> {
+    let (limit, offset) = crate::commands::page_bounds(limit, offset)?;
+    // Probe one extra row so a full page can say it was cut, without a
+    // second COUNT query. `limit < 0` keeps the unpaged default.
+    let probe = if limit < 0 { -1 } else { limit + 1 };
+    let mut rows = store
+        .list_users_bounded(probe, offset)
+        .context("listing users")?;
+    let truncated = limit >= 0 && rows.len() as i64 > limit;
+    if truncated {
+        rows.truncate(limit as usize);
+        crate::output::status_line(format_args!(
+            "truncated to {limit} row(s); pass --offset {} to continue",
+            offset + limit
+        ));
+    }
+
+    let users = rows;
+
+    if crate::output::is_json() {
+        let rows: Vec<UserJson<'_>> = users.iter().map(UserJson::from).collect();
+        crate::output::json(&rows)?;
+        return Ok(());
+    }
 
     if users.is_empty() {
         println!("No users found.");
@@ -61,10 +103,45 @@ pub(crate) fn run_user_list(store: &Store<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The JSON shape of a user.
+///
+/// Deliberately NOT `serde_json::to_value(&user)`: `User` derives `Serialize`
+/// with `pin_hash` present, and a `--format json` listing must never carry the
+/// credential verifier out of the store. This DTO names every safe field and
+/// nothing else.
+#[derive(serde::Serialize)]
+pub(crate) struct UserJson<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) username: &'a str,
+    pub(crate) display_name: &'a str,
+    pub(crate) role_id: &'a str,
+    pub(crate) is_active: bool,
+    pub(crate) created_at: &'a str,
+    pub(crate) updated_at: &'a str,
+}
+
+impl<'a> From<&'a kasirmu_core::User> for UserJson<'a> {
+    fn from(user: &'a kasirmu_core::User) -> Self {
+        Self {
+            id: &user.id,
+            username: &user.username,
+            display_name: &user.display_name,
+            role_id: &user.role_id,
+            is_active: user.is_active,
+            created_at: &user.created_at,
+            updated_at: &user.updated_at,
+        }
+    }
+}
+
 /// Print one user.
 pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
     match store.get_user(id).context("looking up user")? {
         Some(u) => {
+            if crate::output::is_json() {
+                crate::output::json(&UserJson::from(&u))?;
+                return Ok(());
+            }
             println!("ID:       {}", u.id);
             println!("Username: {}", u.username);
             println!("Name:     {}", u.display_name);
@@ -74,7 +151,7 @@ pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
             println!("Updated:  {}", u.updated_at);
         }
         None => {
-            println!("User not found: {id}");
+            return Err(CliError::not_found("user", id).into());
         }
     }
     Ok(())
@@ -175,21 +252,95 @@ pub(crate) fn run_user_create(
     validate_phc_pin_hash(pin_hash)?;
     let u = store
         .create_user(username, pin_hash, display_name, role_id)
-        .map_err(|e| match &e {
+        .map_err(|e| match e {
             CoreError::Validation { message, .. } => {
-                if *message == format!("role '{role_id}' does not exist")
+                if message == format!("role '{role_id}' does not exist")
                     && let Some(refusal) = explain_empty_roles_store(store, role_id)
                 {
-                    return refusal;
+                    return CliError::Runtime(refusal);
                 }
-                anyhow::anyhow!("Validation error: {message}")
+                CliError::Validation {
+                    field: "role_id",
+                    message,
+                }
             }
-            CoreError::Conflict { entity, field } => {
-                anyhow::anyhow!("Conflict: {entity} already exists ({field})")
-            }
-            _ => anyhow::anyhow!("{e}"),
+            other => CliError::from_core(&other),
         })?;
 
     println!("Created user: {} ({})", u.display_name, u.username);
+    Ok(())
+}
+
+/// Update the fields the operator named, keeping every field they omitted.
+///
+/// `Store::update_user` takes the complete row, so the current user is read
+/// first and only the named fields are replaced. That read-then-write is not
+/// atomic; a concurrent edit between the two can lose the other editor's
+/// change to a field this command passed through. Acceptable for a
+/// single-operator CLI, and stated here so the next reader does not assume
+/// compare-and-swap semantics the store does not offer.
+pub(crate) fn run_user_update(
+    store: &Store<'_>,
+    id: &str,
+    username: Option<&str>,
+    display_name: Option<&str>,
+    role_id: Option<&str>,
+    active: Option<bool>,
+) -> Result<()> {
+    let current = store
+        .get_user(id)
+        .context("looking up user")?
+        .ok_or_else(|| CliError::not_found("user", id))?;
+
+    let username = username.unwrap_or(&current.username);
+    let display_name = display_name.unwrap_or(&current.display_name);
+    let role_id = role_id.unwrap_or(&current.role_id);
+    let is_active = active.unwrap_or(current.is_active);
+
+    let user = store
+        .update_user(id, username, display_name, role_id, is_active)
+        .map_err(|error| match error {
+            CoreError::Validation { field, message } => CliError::Validation { field, message },
+            other => CliError::from_core(&other),
+        })?;
+
+    if crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "user": UserJson::from(&user),
+    }))? {
+        return Ok(());
+    }
+    println!("Updated user: {} ({})", user.display_name, user.username);
+    Ok(())
+}
+
+/// Replace a user's PIN, hashing it with the same Argon2id parameters the
+/// desktop app verifies with (`kasirmu_core::auth::hash_pin`).
+///
+/// The plaintext never leaves this function: the stored value is the PHC
+/// string, the text result prints only the id, and the JSON result uses
+/// [`UserJson`], which has no `pin_hash` field.
+pub(crate) fn run_user_set_pin(store: &Store<'_>, id: &str, pin: &str) -> Result<()> {
+    let pin = pin.trim();
+    if !(4..=64).contains(&pin.chars().count()) {
+        return Err(CliError::Validation {
+            field: "pin",
+            message: "PIN must be 4-64 characters".into(),
+        }
+        .into());
+    }
+    let hash = kasirmu_core::auth::hash_pin(pin)
+        .map_err(|error| CliError::Runtime(anyhow::anyhow!("hashing the PIN: {error}")))?;
+    let user = store
+        .update_user_pin(id, &hash)
+        .map_err(|error| CliError::from_core(&error))?;
+
+    if crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "user": UserJson::from(&user),
+    }))? {
+        return Ok(());
+    }
+    println!("Updated PIN for user: {}", user.id);
     Ok(())
 }

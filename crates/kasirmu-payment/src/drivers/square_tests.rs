@@ -114,7 +114,8 @@ fn square_payment_result_completed() {
         },
         created_at: None,
     };
-    let (success, money) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, money) =
+        SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(success);
     assert_eq!(money.minor_units, 1000);
 }
@@ -130,7 +131,7 @@ fn square_payment_result_approved() {
         },
         created_at: None,
     };
-    let (success, _) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(success);
 }
 
@@ -145,7 +146,7 @@ fn square_payment_result_failed() {
         },
         created_at: None,
     };
-    let (success, _) = SquarePaymentProcessor::payment_result(&data).unwrap();
+    let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(!success);
 }
 
@@ -259,6 +260,7 @@ fn square_refund(status: &str) -> RefundData {
             amount: 1_250,
             currency: "usd".to_string(),
         },
+        payment_id: None,
     }
 }
 
@@ -285,4 +287,204 @@ fn a_completed_or_approved_square_refund_is_success() {
     }
     let failed = SquarePaymentProcessor::refund_result(&square_refund("FAILED")).unwrap();
     assert!(!failed.success, "a FAILED refund is not success");
+}
+
+// ── Operation-specific status mapping ─────────────────────────
+// `payment_result` used one success predicate (COMPLETED|APPROVED) for
+// authorize, capture AND void: a successful cancel (CANCELED) reported
+// success:false, and a capture still APPROVED reported success:true.
+
+async fn square_payment_op(op: &str, status: &str) -> PaymentResult {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    let body = format!(
+        r#"{{"payment":{{"id":"sq_op","status":"{status}","amount_money":{{"amount":5000,"currency":"USD"}}}}}}"#
+    );
+    Mock::given(method("POST"))
+        .and(path(format!("/payments/sq_op/{op}")))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    match op {
+        "complete" => proc.capture("sq_op").await.unwrap(),
+        "cancel" => proc.void("sq_op").await.unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn square_void_of_a_canceled_payment_is_success() {
+    let result = square_payment_op("cancel", "CANCELED").await;
+    assert!(result.success, "a CANCELED payment is a successful void");
+}
+
+#[tokio::test]
+async fn square_capture_still_approved_is_not_success() {
+    let result = square_payment_op("complete", "APPROVED").await;
+    assert!(
+        !result.success,
+        "APPROVED means authorized only — not captured"
+    );
+}
+
+#[tokio::test]
+async fn square_capture_completed_is_success_and_void_completed_is_not() {
+    assert!(square_payment_op("complete", "COMPLETED").await.success);
+    assert!(
+        !square_payment_op("cancel", "COMPLETED").await.success,
+        "voiding a COMPLETED payment did not void anything"
+    );
+}
+
+// ── Amount preflight ──────────────────────────────────────────
+
+#[tokio::test]
+async fn square_zero_and_negative_charges_are_refused_before_any_request() {
+    use wiremock::MockServer;
+    for minor in [0, -100] {
+        let server = MockServer::start().await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let mut request = charge_request(None);
+        request.amount = Money {
+            minor_units: minor,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "minor={minor}: got {err:?}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn square_refund_in_another_currency_than_the_charge_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_usd"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_usd","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"refund":{"id":"sq_re_1","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let eur = Money {
+        minor_units: 1000,
+        currency: "EUR".parse().unwrap(),
+    };
+    let err = proc.refund("sq_usd", Some(eur), None).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the original-charge lookup may run");
+    assert_eq!(reqs[0].method.as_str(), "GET");
+
+    // Zero refund refused locally; same-currency partial still goes through.
+    let zero = Money {
+        minor_units: 0,
+        currency: "USD".parse().unwrap(),
+    };
+    let err = proc.refund("sq_usd", Some(zero), None).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let usd = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("sq_usd", Some(usd), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 1000);
+}
+
+// ── Refund response cross-check ───────────────────────────────
+// The refund response was trusted on status alone: a body
+// refunding a different amount/currency, naming another payment,
+// or carrying an unrecognised status still booked as success.
+
+async fn square_refund_response_case(refund_body: &str) -> Result<PaymentResult, PaymentError> {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_refund_x"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_refund_x","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(refund_body.to_string()))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let amount = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    proc.refund("sq_refund_x", Some(amount), None).await
+}
+
+#[tokio::test]
+async fn square_refund_response_mismatches_are_invalid_response() {
+    for (label, body) in [
+        (
+            "amount",
+            r#"{"refund":{"id":"sq_re_x","status":"COMPLETED","amount_money":{"amount":999,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
+        ),
+        (
+            "currency",
+            r#"{"refund":{"id":"sq_re_x","status":"COMPLETED","amount_money":{"amount":1000,"currency":"EUR"},"payment_id":"sq_refund_x"}}"#,
+        ),
+        (
+            "other payment",
+            r#"{"refund":{"id":"sq_re_x","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_other"}}"#,
+        ),
+        (
+            "unknown status",
+            r#"{"refund":{"id":"sq_re_x","status":"MYSTERY","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
+        ),
+        (
+            "empty id",
+            r#"{"refund":{"id":"","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
+        ),
+        (
+            "zero amount",
+            r#"{"refund":{"id":"sq_re_x","status":"COMPLETED","amount_money":{"amount":0,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
+        ),
+    ] {
+        let err = square_refund_response_case(body)
+            .await
+            .expect_err(&format!("{label}: mismatched refund response must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
 }

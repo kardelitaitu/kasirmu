@@ -10,12 +10,12 @@
 > not a permission-check claim.** These classifications came from the registration-gate predicate,
 > whose marker vocabulary is four substrings (`require_permission`, `permissions::`,
 > `has_permission`, `authorize_with`) and whose bridge clause is **file-level**:
-> `text.contains("oz_bridge::") && stems.contains(&module)`, where a stem qualifies if a
+> `text.contains("kasirmu_bridge::") && stems.contains(&module)`, where a stem qualifies if a
 > permission token appears ANYWHERE in that bridge file. Re-measured: **369 of 378 desktop gated
 > names (97.6%) rest on that clause; only 9 carry a marker in the command body itself.** Of ten
 > sampled from the 68 whose forwarded bridge function has no guard even under the widened
 > 15-spelling census, **7 showed none on the first hop** — the `auth` stem qualifies on a single
-> line, `crates/oz-bridge/src/auth.rs:1234` (`OPERATOR_IMPERSONATE`), inside one impersonation
+> line, `crates/kasirmu-bridge/src/auth.rs:1234` (`OPERATOR_IMPERSONATE`), inside one impersonation
 > command. So **a desktop row marked gated here is a claim about a stem match, not a claim about
 > a permission check**, and no deregistration should be briefed off that column without an
 > owner-confirmed gate. Method and full counts: see

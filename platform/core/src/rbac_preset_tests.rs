@@ -117,14 +117,23 @@ fn staff_preset_is_checkout_only() {
     // No settings access.
     assert!(!preset.permissions.contains(&permissions::SETTINGS_READ));
     assert!(!preset.permissions.contains(&permissions::SETTINGS_EDIT));
-    // No management surfaces: voids, refunds, price overrides, products,
-    // inventory, staff, reports, audit, terminals, promotions.
+    // No management surfaces: voids, refunds, products, inventory, staff,
+    // reports, audit, terminals, promotions. The ONE deliberate exception
+    // is the price override below.
     assert!(!preset.permissions.contains(&permissions::SALES_VOID));
     assert!(!preset.permissions.contains(&permissions::SALES_REFUND));
+    // G1#9C-A (Phase 0 ruling, 2026-12-25): Staff temporarily holds
+    // SALES_OVERRIDE_PRICE so an ordinary cashier can sell a bundle —
+    // bundle expansion prices each component below its catalog price and
+    // the add-line guard (0630cd906) demands this privilege for any
+    // off-catalog price. REVOKE this grant when the dedicated bundle
+    // command (9C-B, post-freeze) lands and prices bundles server-side;
+    // this assertion flips back to a denial in that change.
     assert!(
-        !preset
+        preset
             .permissions
-            .contains(&permissions::SALES_OVERRIDE_PRICE)
+            .contains(&permissions::SALES_OVERRIDE_PRICE),
+        "Staff must hold SALES_OVERRIDE_PRICE until the bundle command (9C-B) lands"
     );
     assert!(!preset.permissions.contains(&permissions::PAYMENTS_REFUND));
     assert!(!preset.permissions.contains(&permissions::PRODUCTS_CREATE));
@@ -248,7 +257,11 @@ fn staff_preset_has_no_manager_management_surfaces() {
     // Staff is checkout-only: it must not inherit any management
     // permission from Manager (ADR #35 D4 taxonomy — settings, analytics,
     // and cost editing are manager+; the plan extends this to all
-    // management surfaces).
+    // management surfaces). Sole exception, deliberately absent from the
+    // list below: SALES_OVERRIDE_PRICE, granted temporarily by G1#9C-A
+    // (2026-12-25) so cashiers can sell bundles whose components expand
+    // below catalog price; it returns to this list when the dedicated
+    // bundle command (9C-B) lands.
     let manager = &ROLE_PRESETS[1];
     let staff = &ROLE_PRESETS[2];
     for perm in [
@@ -258,7 +271,6 @@ fn staff_preset_has_no_manager_management_surfaces() {
         permissions::PRODUCTS_EDIT_COST,
         permissions::SALES_VOID,
         permissions::SALES_REFUND,
-        permissions::SALES_OVERRIDE_PRICE,
         permissions::PAYMENTS_REFUND,
         permissions::PRODUCTS_CREATE,
         permissions::PRODUCTS_READ,

@@ -36,7 +36,7 @@ const categories: Record<string, string> = {
       type="search"
       data-doc-search
       placeholder={t(locale, 'docsSearch.placeholder')}
-      class="w-full rounded-md border border-ink/10 bg-surface px-3 py-1.5 text-sm text-ink transition"
+      class="min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm"
       aria-label={t(locale, 'docsSearch.placeholder')}
     />
   </div>
@@ -57,7 +57,7 @@ const categories: Record<string, string> = {
                   href={getRelativeLocaleUrl(locale, `docs/${doc.slug}`)}
                   aria-current={doc.slug === currentSlug ? 'page' : undefined}
                   class:list={[
-                    'block rounded-md px-2 py-1.5 text-sm transition',
+                    'flex min-h-11 items-center rounded-md px-2 py-1.5 text-sm transition',
                     doc.slug === currentSlug
                       ? 'bg-accent font-medium text-on-primary'
                       : 'text-muted hover:text-ink',

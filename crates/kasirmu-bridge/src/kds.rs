@@ -14,6 +14,7 @@ use std::sync::Arc;
 use kasirmu_core::KdsOrder;
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::ctx::{BridgeCtx, EventSink};
@@ -25,6 +26,31 @@ use crate::error::BridgeError;
 /// (private to that module; extracting it belongs to the topology slice). The
 /// literal MUST stay byte-identical to it - KDS reads the plan the compiler wrote.
 const TOPOLOGY_RUNTIME_SETTING_KEY: &str = "oz-pos/topology-runtime";
+
+/// Payload of the `kds:orders-changed` UI event: a bare refetch signal.
+/// Transparent over `()` so it serializes as JSON `null`, byte-identical
+/// to every existing `sink.emit("kds:orders-changed", Value::Null)` site;
+/// the shells wrap it in a `tauri_specta::Event` newtype (the bridge is
+/// tauri-free and cannot name that trait).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(transparent)]
+pub struct KdsOrdersChanged(pub ());
+
+/// Payload of the `kds:course-fired` UI event, as the front end reads it.
+/// The LAN frame that produces this event is forwarded raw today and may
+/// carry further fields; this type names only the two the UI consumes
+/// (`useKdsRealtime`), both optional, so a frame missing either still
+/// deserializes. `display_number` crosses as TS `number` (safe-integer
+/// bound, same rule as pilot money fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct KdsCourseFired {
+    /// Course that was fired (e.g. "main"), when the frame names one.
+    #[serde(default)]
+    pub course: Option<String>,
+    /// Display number of the order whose course fired, when present.
+    #[serde(default)]
+    pub display_number: Option<u64>,
+}
 
 /// Select every KDS workspace instance targeted by POS runtime routes.
 ///

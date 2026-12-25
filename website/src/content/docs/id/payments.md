@@ -1,6 +1,6 @@
 ---
 title: Pembayaran & QRIS
-description: Terima tunai dan QRIS di semua paket — QR statis dan QR dinamis, tanpa perangkat tambahan.
+description: Terima tunai dan QRIS di semua paket kasir.mu, QR statis dan dinamis tanpa perangkat tambahan, plus tagihan terbuka, tahan pesanan, dan refund.
 category: guides
 order: 1
 updated: "2026-12-08"
@@ -74,6 +74,8 @@ membayar.
 Refund memerlukan izin manajer dan menulis pergerakan stok yang berpasangan,
 sehingga inventaris dan log audit tetap konsisten.
 
+
+<!--
 ### Diverifikasi ulang 2026-12-08 — semua klaimnya tetap berlaku, tiga koordinatnya tidak
 
 Prosa di halaman ini masih tepat, dan tepat pada empat tempat yang paling menggoda untuk
@@ -111,3 +113,4 @@ adalah foto sebuah pohon yang terus tumbuh. Bacalah kalimatnya; gunakan koordina
 mendekati kodenya.
 
 > last audited 08-12-26 by docs-auditor
+-->

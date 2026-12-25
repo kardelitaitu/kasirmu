@@ -257,3 +257,313 @@ fn apply_snapshot_refuses_a_snapshot_from_a_newer_schema() {
     assert_eq!(legacy.version, 0, "an absent version reads as the oldest");
     apply_snapshot(&store, &legacy).unwrap();
 }
+
+// ── Snapshot import guards mirrored from platform-sync (b79b347e4) ──
+//
+// `platform/sync/src/lib.rs::import_snapshot` refuses garbage and
+// duplicate rows before its transaction opens; this applier applied
+// the same wire rows with none of those guards, so which door a
+// snapshot arrived through decided whether a corrupt payload landed.
+// These tests pin the same policy here. Two deliberate divergences
+// from the twin, both pre-existing core contracts: product/user `id`
+// is optional on this wire shape (absent generates a UUID, present
+// but blank refuses), and a negative price skips its row (pinned
+// above) instead of refusing the snapshot.
+
+fn snapshot_from_json(json: &str) -> Snapshot {
+    serde_json::from_str(json).expect("snapshot payload must deserialize")
+}
+
+fn count_rows(conn: &rusqlite::Connection, table: &str) -> i64 {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+fn seed_snapshot_role(conn: &rusqlite::Connection, role: &str) {
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions) VALUES (?1, ?1, '[]')",
+        rusqlite::params![role],
+    )
+    .unwrap();
+}
+
+#[test]
+fn apply_snapshot_rejects_invalid_currency_and_applies_nothing() {
+    let conn = crate::migrations::fresh_db();
+    seed_snapshot_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let snapshot = snapshot_from_json(
+        r#"{"version":1,
+            "products":[
+                {"id":"p-good","sku":"GOOD-1","name":"Good","price_minor":100,"currency":"USD"},
+                {"id":"p-bad","sku":"BAD-CUR","name":"Bad Currency","price_minor":100,"currency":"RP"}],
+            "tax_rates":[],
+            "users":[{"id":"u1","username":"alice","display_name":"Alice","role_id":"cashier"}]}"#,
+    );
+    let result = apply_snapshot(&store, &snapshot);
+    assert!(
+        result.is_err(),
+        "a non-ISO-4217 currency must refuse the snapshot, got {result:?}"
+    );
+    assert_eq!(
+        count_rows(&conn, "products"),
+        0,
+        "one bad row mid-snapshot: all-or-nothing, never silently partial"
+    );
+    assert_eq!(count_rows(&conn, "users"), 0);
+}
+
+#[test]
+fn apply_snapshot_canonicalizes_currency_spelling() {
+    // The queue arms store the PARSED code (trim + uppercase), so a
+    // spelling variant must land canonical here too — exact-match SQL
+    // reads would otherwise miss the row's own currency.
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let snapshot = snapshot_from_json(
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"IDR-1","name":"Rupiah Item","price_minor":15000,"currency":" idr "}],
+            "tax_rates":[],"users":[]}"#,
+    );
+    apply_snapshot(&store, &snapshot).unwrap();
+    let stored: String = conn
+        .query_row(
+            "SELECT currency FROM products WHERE sku = 'IDR-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, "IDR");
+}
+
+#[test]
+fn apply_snapshot_rejects_blank_product_and_user_ids() {
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let blank_product = snapshot_from_json(
+        r#"{"version":1,"products":[
+            {"id":"  ","sku":"NO-ID","name":"No Id","price_minor":100,"currency":"USD"}],
+            "tax_rates":[],"users":[]}"#,
+    );
+    assert!(
+        apply_snapshot(&store, &blank_product).is_err(),
+        "a present-but-blank product id must refuse"
+    );
+    assert_eq!(count_rows(&conn, "products"), 0);
+
+    // Absent id is this wire shape's documented contract (a fresh
+    // UUID is generated) and must keep working.
+    let absent_id = snapshot_from_json(
+        r#"{"version":1,"products":[
+            {"sku":"GEN-ID","name":"Generated","price_minor":100,"currency":"USD"}],
+            "tax_rates":[],"users":[]}"#,
+    );
+    apply_snapshot(&store, &absent_id).unwrap();
+    assert_eq!(count_rows(&conn, "products"), 1);
+
+    let conn = crate::migrations::fresh_db();
+    seed_snapshot_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let blank_user = snapshot_from_json(
+        r#"{"version":1,"products":[],"tax_rates":[],
+            "users":[{"id":"","username":"bob","display_name":"Bob","role_id":"cashier"}]}"#,
+    );
+    assert!(
+        apply_snapshot(&store, &blank_user).is_err(),
+        "a present-but-blank user id must refuse"
+    );
+    assert_eq!(count_rows(&conn, "users"), 0);
+}
+
+#[test]
+fn apply_snapshot_rejects_blank_required_fields() {
+    // The twin refuses blank sku/name/currency, tax id/name, and
+    // username/display_name/role_id before its transaction; a blank
+    // identity or label is corruption, not a row to land.
+    let cases = [
+        r#"{"version":1,"products":[{"id":"p1","sku":" ","name":"X","price_minor":1,"currency":"USD"}],"tax_rates":[],"users":[]}"#,
+        r#"{"version":1,"products":[{"id":"p1","sku":"S1","name":"","price_minor":1,"currency":"USD"}],"tax_rates":[],"users":[]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[{"id":" ","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false}],"users":[]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[{"id":"t1","name":" ","rate_bps":1100,"is_default":false,"is_inclusive":false}],"users":[]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":" ","display_name":"Bob","role_id":"cashier"}]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"","role_id":"cashier"}]}"#,
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":"bob","display_name":"Bob","role_id":" "}]}"#,
+    ];
+    for json in cases {
+        let conn = crate::migrations::fresh_db();
+        seed_snapshot_role(&conn, "cashier");
+        let store = Store::new(&conn);
+        assert!(
+            apply_snapshot(&store, &snapshot_from_json(json)).is_err(),
+            "blank required field must refuse: {json}"
+        );
+        assert_eq!(count_rows(&conn, "products"), 0);
+        assert_eq!(count_rows(&conn, "tax_rates"), 0);
+        assert_eq!(count_rows(&conn, "users"), 0);
+    }
+}
+
+#[test]
+fn apply_snapshot_rejects_oversize_sku_and_name() {
+    // The local door refuses sku > 50 chars and name > 255 chars; the
+    // bulk path must not smuggle in rows no other door would accept.
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let long_sku = "S".repeat(51);
+    let snapshot = snapshot_from_json(&format!(
+        r#"{{"version":1,"products":[{{"id":"p1","sku":"{long_sku}","name":"Ok","price_minor":100,"currency":"USD"}}],"tax_rates":[],"users":[]}}"#
+    ));
+    assert!(
+        apply_snapshot(&store, &snapshot).is_err(),
+        "51-char sku must refuse"
+    );
+    let long_name = "N".repeat(256);
+    let snapshot = snapshot_from_json(&format!(
+        r#"{{"version":1,"products":[{{"id":"p1","sku":"OK-SKU","name":"{long_name}","price_minor":100,"currency":"USD"}}],"tax_rates":[],"users":[]}}"#
+    ));
+    assert!(
+        apply_snapshot(&store, &snapshot).is_err(),
+        "256-char name must refuse"
+    );
+    assert_eq!(count_rows(&conn, "products"), 0);
+}
+
+#[test]
+fn apply_snapshot_rejects_duplicate_rows_within_snapshot() {
+    // A duplicate identity inside one snapshot cannot come from an
+    // honest single-tenant producer (UNIQUE(tenant_id, sku) /
+    // UNIQUE(tenant_id, username) / PK(id) server-side) — it is
+    // tenant mixing or corruption, and upsert last-wins would
+    // silently pick one row's price/role/rate.
+    let cases = [
+        // Duplicate sku, different prices.
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"DUP","name":"First","price_minor":100,"currency":"USD"},
+            {"id":"p2","sku":"DUP","name":"Second","price_minor":200,"currency":"USD"}],
+            "tax_rates":[],"users":[]}"#,
+        // Duplicate product id under different SKUs.
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"SKU-1","name":"One","price_minor":100,"currency":"USD"},
+            {"id":"p1","sku":"SKU-2","name":"Two","price_minor":100,"currency":"USD"}],
+            "tax_rates":[],"users":[]}"#,
+        // Duplicate non-blank barcode under different SKUs.
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"BC-1","name":"One","price_minor":100,"currency":"USD","barcode":"8990001"},
+            {"id":"p2","sku":"BC-2","name":"Two","price_minor":100,"currency":"USD","barcode":" 8990001 "}],
+            "tax_rates":[],"users":[]}"#,
+        // Duplicate tax-rate id, different rates.
+        r#"{"version":1,"products":[],"tax_rates":[
+            {"id":"t-dup","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false},
+            {"id":"t-dup","name":"VAT","rate_bps":500,"is_default":false,"is_inclusive":false}],
+            "users":[]}"#,
+        // Duplicate username, different roles.
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[
+            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier"},
+            {"id":"u2","username":"carol","display_name":"Carol","role_id":"admin"}]}"#,
+        // Duplicate user id under different usernames.
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[
+            {"id":"u1","username":"carol","display_name":"Carol","role_id":"cashier"},
+            {"id":"u1","username":"dave","display_name":"Dave","role_id":"cashier"}]}"#,
+    ];
+    for json in cases {
+        let conn = crate::migrations::fresh_db();
+        seed_snapshot_role(&conn, "cashier");
+        seed_snapshot_role(&conn, "admin");
+        let store = Store::new(&conn);
+        assert!(
+            apply_snapshot(&store, &snapshot_from_json(json)).is_err(),
+            "duplicate row within one snapshot must refuse: {json}"
+        );
+        assert_eq!(count_rows(&conn, "products"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "tax_rates"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "users"), 0, "{json}");
+    }
+}
+
+#[test]
+fn apply_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
+    // The local door normalises a blank barcode to NULL (MSL-45) so
+    // it cannot occupy the UNIQUE barcode slot while reading back
+    // absent; two blank-barcode rows must both land.
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let snapshot = snapshot_from_json(
+        r#"{"version":1,"products":[
+            {"id":"p1","sku":"NB-1","name":"One","price_minor":100,"currency":"USD","barcode":""},
+            {"id":"p2","sku":"NB-2","name":"Two","price_minor":100,"currency":"USD","barcode":"   "},
+            {"id":"p3","sku":"NB-3","name":"Three","price_minor":100,"currency":"USD","barcode":" 8990002 "}],
+            "tax_rates":[],"users":[]}"#,
+    );
+    let result = apply_snapshot(&store, &snapshot).unwrap();
+    assert_eq!(result.products_pulled, 3);
+    let blanks: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE barcode IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        blanks, 2,
+        "blank barcodes land as NULL, like the local door"
+    );
+    let padded: String = conn
+        .query_row("SELECT barcode FROM products WHERE sku = 'NB-3'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(padded, "8990002", "barcode is stored trimmed");
+}
+
+#[test]
+fn apply_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
+    // Authoring refuses a malformed date and an empty period
+    // (TaxRateWindow::validate); the resolver treats an unparseable
+    // window as "does not cover". Importing one over a good local
+    // row would silently disable that rate, so the row is skipped —
+    // this arm's existing convention (scope, ceiling, rounding) —
+    // while the rest of the snapshot lands.
+    let conn = crate::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let good = snapshot_from_json(
+        r#"{"version":1,"products":[],"tax_rates":[
+            {"id":"t-vat","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false,"effective_from":"2026-01-01"}],
+            "users":[]}"#,
+    );
+    apply_snapshot(&store, &good).unwrap();
+
+    let snapshot = snapshot_from_json(
+        r#"{"version":1,
+            "products":[{"id":"p1","sku":"WIN-1","name":"Window Item","price_minor":100,"currency":"USD"}],
+            "tax_rates":[
+                {"id":"t-vat","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false,"effective_from":"2026-13-01"},
+                {"id":"t-inv","name":"Inverted","rate_bps":500,"is_default":false,"is_inclusive":false,"effective_from":"2027-01-01","effective_to":"2026-01-01"},
+                {"id":"t-eq","name":"Empty","rate_bps":500,"is_default":false,"is_inclusive":false,"effective_from":"2026-06-01","effective_to":"2026-06-01"},
+                {"id":"t-ok","name":"OK","rate_bps":500,"is_default":false,"is_inclusive":false,"effective_from":"2026-01-01","effective_to":"2027-01-01"}],
+            "users":[]}"#,
+    );
+    let result = apply_snapshot(&store, &snapshot)
+        .expect("one bad window must not poison the whole snapshot");
+    assert_eq!(result.products_pulled, 1);
+    assert_eq!(
+        result.tax_rates_pulled, 1,
+        "only the usable rate lands; bad windows skip"
+    );
+    let kept: Option<String> = conn
+        .query_row(
+            "SELECT effective_from FROM tax_rates WHERE id = 't-vat'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("2026-01-01"),
+        "the local copy keeps its window"
+    );
+    assert_eq!(
+        count_rows(&conn, "tax_rates"),
+        2,
+        "t-vat (kept) + t-ok; inverted/empty rows never land"
+    );
+}

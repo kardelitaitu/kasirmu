@@ -19,7 +19,7 @@ describe('schemaPrice', () => {
     expect(schemaPrice('Rp 0', 'IDR')).toBe(0);
     expect(schemaPrice('Rp 49.000', 'IDR')).toBe(49000);
     expect(schemaPrice('Rp 1.000.000', 'IDR')).toBe(1000000);
-    expect(schemaPrice('Rp 3.999.000', 'IDR')).toBe(3999000);
+    expect(schemaPrice('Rp 3.990.000', 'IDR')).toBe(3990000);
   });
 
   it('returns undefined for non-prices so the caller omits the offer', () => {

@@ -24,13 +24,13 @@ use kasirmu_core::Customer;
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 // ── DTO for the front-end ────────────────────────────────────────────
 
 /// Customer as seen by the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CustomerDto {
     /// Unique identifier.
     pub id: String,
@@ -63,7 +63,7 @@ impl From<Customer> for CustomerDto {
 }
 
 /// Arguments for creating a customer in the session's store.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateCustomerScopedArgs {
     /// Display name.
@@ -92,7 +92,7 @@ pub struct CreateCustomerArgs {
 }
 
 /// Arguments for updating a customer in the session's store.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCustomerScopedArgs {
     /// Unique identifier.
@@ -135,7 +135,7 @@ pub struct DeleteCustomerArgs {
 
 /// Bounded page of search results (CUST-06) — server-side query with an
 /// explicit sort order and total count for pagination.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CustomerSearchPage {
     /// Matching customers on this page.
     pub items: Vec<CustomerDto>,
@@ -144,7 +144,7 @@ pub struct CustomerSearchPage {
 }
 
 /// Summary of a single sale for the history view.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CustomerSaleSummaryDto {
     /// Sale id.
     pub id: String,
@@ -161,7 +161,7 @@ pub struct CustomerSaleSummaryDto {
 }
 
 /// Loyalty summary for the history view (CUST-05).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CustomerLoyaltySummaryDto {
     /// Current redeemable points.
     pub points: i64,
@@ -172,7 +172,7 @@ pub struct CustomerLoyaltySummaryDto {
 }
 
 /// Read-only customer history: profile, loyalty summary, recent sales.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct CustomerHistoryDto {
     /// The customer profile.
     pub customer: CustomerDto,
@@ -182,21 +182,6 @@ pub struct CustomerHistoryDto {
     pub sales: Vec<CustomerSaleSummaryDto>,
     /// Total number of sales across all pages.
     pub sales_total: u64,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the customer gates
-/// use `Store::require_permission` (not the scope-aware form), so they need
-/// the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a customer permission against the global identity database.

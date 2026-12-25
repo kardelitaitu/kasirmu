@@ -5,10 +5,12 @@ package main
 // /api/v1/midtrans/snap (session-authed, register-first) to build a Snap
 // charge for a tier + billing period; the endpoint returns the snap token
 // the page hands to Snap.js. The tier's fixed IDR gross_amount comes from
-// MIDTRANS_PRICE_TIERS — the SAME map the webhook cross-checks — so a
-// tampered client amount can't mint a higher tier. The buyer email is the
-// session tenant's, embedded in custom_field2, which the webhook reads to
-// upsert the tenant (mirroring Paddle's customData.email).
+// MIDTRANS_PRICE_TIERS, so a tampered client amount can't mint a higher
+// tier. Before calling Snap the endpoint persists a checkout-intent
+// record (tier/period/bundle/amount/tenant keyed by order_id, G4#2) —
+// that record, not the amount, is what the webhook provisions from. The
+// buyer email is the session tenant's, embedded in custom_field2 as an
+// echo the webhook cross-checks against the intent tenant.
 //
 // Env vars:
 //
@@ -61,6 +63,27 @@ func midtransSnapURL() string {
 	return u
 }
 
+// midtransPublishedAmounts is the published IDR price book (website id
+// pricing content; yearly = exactly 10x monthly, owner ruling
+// 2026-12-25). Checkout charges only amounts that agree with it: a
+// stale MIDTRANS_PRICE_TIERS entry (the documented map long carried
+// 500000 for plus:year against a Rp490.000 display) must fail safe —
+// refuse the charge — rather than bill a different amount than shown.
+// This is the Midtrans analogue of Paddle's placeholder fail-safe.
+// Webhook provisioning deliberately does NOT consult this map, so
+// historical charges at superseded amounts still provision/renew.
+// Price changes update this map and the website together.
+var midtransPublishedAmounts = map[string]string{
+	"plus:month:":                   "49000",
+	"plus:year:":                    "490000",
+	"plus:month:restaurant_starter": "75000",
+	"plus:year:restaurant_starter":  "750000",
+	"pro:month:":                    "99000",
+	"pro:year:":                     "990000",
+	"premium:month:":                "399000",
+	"premium:year:":                 "3990000",
+}
+
 // midtransAmountForTier resolves the fixed IDR gross_amount for a
 // tier + period (+ optional bundle) from MIDTRANS_PRICE_TIERS (the reverse
 // of the webhook's amount→tier lookup). Returns ("", false) when the
@@ -75,10 +98,17 @@ func midtransAmountForTier(tier, period, bundle string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	published, known := midtransPublishedAmounts[tier+":"+period+":"+bundle]
+	if !known {
+		return "", false
+	}
 	for amount, entry := range m {
 		t, rest, _ := strings.Cut(entry, ":")
 		p, b, _ := strings.Cut(rest, ":")
 		if t == tier && p == period && b == bundle {
+			if amount != published {
+				return "", false
+			}
 			return amount, true
 		}
 	}
@@ -228,11 +258,21 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 		amount, ok := midtransAmountForTier(tier, period, bundle)
 		if !ok {
 			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": fmt.Sprintf("tier %q (%s, bundle=%s) is not mapped in MIDTRANS_PRICE_TIERS", tier, period, bundle),
+				"error": fmt.Sprintf("tier %q (%s, bundle=%s) is not mapped in MIDTRANS_PRICE_TIERS at the published amount", tier, period, bundle),
 			})
 		}
 
 		orderID := midtransOrderID(tier)
+		// G4#2: persist the checkout intent BEFORE Snap. If this fails,
+		// refuse the checkout — a payable order without an intent is an
+		// order the webhook will fail safe on, i.e. a buyer who paid
+		// and got no licence.
+		if err := createMidtransCheckoutIntent(app, orderID, tenant.Id, tier, period, bundle, amount); err != nil {
+			log.Printf("midtrans snap: checkout intent persistence failed for tenant %q order %s: %v", tenant.GetString("email"), orderID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "checkout could not be recorded",
+			})
+		}
 		result, err := createMidtransSnap(midtransSnapCharge{
 			OrderID:     orderID,
 			GrossAmount: amount,

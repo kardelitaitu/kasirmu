@@ -100,20 +100,32 @@ export function createParsePage({ builtUrl, dirUrl, classify, renderedHeadings, 
 }
 
 // ── _headers (the only noindex mechanism for the static trees) ──────────────
-// Cloudflare's format: a path line, then indented `Name: value` lines. The
-// paths in public/_headers are themselves indented, so indentation alone cannot
-// distinguish them — a `Name:` prefix is what marks a header line.
+// Cloudflare's format: a path line, then `Name: value` lines indented under
+// it. A `Name:` prefix marks a header line, and its indentation must exceed
+// its path line's — canonical 0/2 and the old 2/4 style both satisfy that,
+// while the 2026-12-25 audit shape (security headers at the same indentation
+// as the final /* path) is rejected instead of silently accepted: whether
+// Cloudflare honours that shape is its parser's business, and a gate that
+// cannot see the difference cannot report it.
 export function parseHeadersText(text) {
   const rules = [];
   let current = null;
+  let pathIndent = 0;
   for (const line of text.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
     if (/^[A-Za-z0-9-]+:\s/.test(trimmed)) {
+      if (current && indent <= pathIndent) {
+        throw new Error(
+          `_headers: header line "${trimmed.split(':')[0]}" is indented ${indent} under path "${current.path}" indented ${pathIndent} — header lines must be indented further than their path line`,
+        );
+      }
       if (current) current.headers.push([trimmed.split(':')[0].toLowerCase(), trimmed.slice(trimmed.indexOf(':') + 1).trim()]);
       continue;
     }
     current = { path: trimmed, headers: [] };
+    pathIndent = indent;
     rules.push(current);
   }
   return rules;
@@ -153,6 +165,19 @@ function selfTest() {
   want('pathMatches is anchored', pathMatches('/guide/*', '/other/guide/x'), false);
   want('headerValue takes the last matching rule', headerValue(headers, '/guide/a', 'cache-control'), 'max-age=60');
   want('headerValue names nothing on a miss', headerValue(headers, '/nope', 'cache-control'), undefined);
+
+  // The 2026-12-25 audit shape: the final /* rule carried its security headers
+  // at the SAME indentation as the path line. Cloudflare happened to honour
+  // them live, but the format says header lines are indented under their path,
+  // and this parser silently accepting the shape is why no gate could tell.
+  const throws = (fn) => { try { fn(); return false; } catch { return true; } };
+  want('equal-indentation header line is rejected',
+    throws(() => parseHeadersText('  /*\n  X-Content-Type-Options: nosniff')), true);
+  want('column-0 header under a column-0 path is rejected',
+    throws(() => parseHeadersText('/*\nX-Content-Type-Options: nosniff')), true);
+  want('old 2/4 indentation still parses',
+    parseHeadersText('  /*\n    X-Content-Type-Options: nosniff')[0].headers,
+    [['x-content-type-options', 'nosniff']]);
 
   const page = createParsePage({
     builtUrl: (file) => '/index.html',

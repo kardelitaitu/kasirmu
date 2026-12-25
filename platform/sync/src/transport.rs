@@ -339,6 +339,8 @@ pub(crate) struct SyncTransportScript {
     pull_pages: std::sync::Mutex<std::collections::VecDeque<crate::SyncResult<PullResponse>>>,
     pushed_ids: std::sync::Mutex<Vec<String>>,
     pull_calls: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+    snapshot: std::sync::Mutex<Option<crate::SyncResult<SyncSnapshotResponse>>>,
+    snapshot_calls: std::sync::Mutex<usize>,
 }
 
 #[cfg(test)]
@@ -349,6 +351,18 @@ impl SyncTransportScript {
 
     pub(crate) fn pull_calls(&self) -> Vec<(Option<String>, Option<String>)> {
         self.pull_calls.lock().unwrap().clone()
+    }
+
+    /// Script the answer `fetch_snapshot` returns (anchor-expiry
+    /// recovery). Unscripted, the fake refuses — a tick that fetches a
+    /// snapshot the scenario did not script must fail loudly, not
+    /// import an empty one. Mirror of the `PgTransport` harness seam.
+    pub(crate) fn set_snapshot(&self, snapshot: crate::SyncResult<SyncSnapshotResponse>) {
+        *self.snapshot.lock().unwrap() = Some(snapshot);
+    }
+
+    pub(crate) fn snapshot_calls(&self) -> usize {
+        *self.snapshot_calls.lock().unwrap()
     }
 }
 
@@ -371,9 +385,44 @@ impl SyncTransport {
     /// daemon) use this and degrade the cycle gracefully.
     pub fn try_new(server_url: &str, api_key: Option<&str>) -> Result<Self, SyncError> {
         let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(key) = api_key
-            && let Ok(val) = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
-        {
+        // G3.5: stamp the client app version and the sync envelope
+        // version on every sync request, so the server can see which
+        // builds are still talking to it. Enforcement is the server's
+        // G3.5 426 floor (blocks sync, never selling); a 426 answer
+        // classifies as SyncError::UpgradeRequired below. Both values are compile-time
+        // constants, so the header construction cannot fail.
+        headers.insert(
+            "x-kasirmu-app-version",
+            reqwest::header::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+        );
+        headers.insert(
+            "x-kasirmu-sync-version",
+            reqwest::header::HeaderValue::from_static(
+                // SYNC_ENVELOPE_VERSION as text; kept beside the constant
+                // by the transport test that pins the two together.
+                "1",
+            ),
+        );
+        if let Some(key) = api_key {
+            // A configured key that cannot be sent is a configuration
+            // error, never a reason to build an unauthenticated client:
+            // the old `if let Ok(val)` silently dropped a key carrying
+            // a control character and every request then rode without
+            // auth into a 401 loop that reads as a server problem.
+            // No producer mints a key with whitespace in it, and an
+            // empty configured key (`Bearer `) is not a credential;
+            // `None` remains the deliberate unauthenticated shape.
+            // The key itself is never echoed into the error.
+            if key.is_empty() || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(SyncError::Config(
+                    "configured sync api_key is empty or contains whitespace/control characters"
+                        .into(),
+                ));
+            }
+            let val =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+                    SyncError::Config("configured sync api_key is not a valid bearer token".into())
+                })?;
             headers.insert(reqwest::header::AUTHORIZATION, val);
         }
         let client = reqwest::Client::builder()
@@ -388,9 +437,21 @@ impl SyncTransport {
                 ))
             })?;
 
+        // The configured URL gets the same base-URL gate as a migration
+        // target (`validated_base_url`): accepting any string constructed
+        // happily and every request then failed to parse — a
+        // transport-error loop that reads as the server being down while
+        // Settings calls it configured. The URL is not echoed: it may
+        // carry credentials.
+        let base_url = validated_base_url(server_url).ok_or_else(|| {
+            SyncError::Config(
+                "configured sync_server_url is not an absolute http(s) base URL".into(),
+            )
+        })?;
+
         Ok(Self {
             client,
-            base_url: server_url.trim().trim_end_matches('/').to_owned(),
+            base_url,
             stamp: None,
             #[cfg(test)]
             script: None,
@@ -466,6 +527,8 @@ impl SyncTransport {
             pull_pages: std::sync::Mutex::new(pull_pages.into()),
             pushed_ids: std::sync::Mutex::new(Vec::new()),
             pull_calls: std::sync::Mutex::new(Vec::new()),
+            snapshot: std::sync::Mutex::new(None),
+            snapshot_calls: std::sync::Mutex::new(0),
         });
         let transport = Self::try_new("http://scripted.invalid", None)
             .expect("scripted transport client builds without connecting");
@@ -511,9 +574,19 @@ impl SyncTransport {
             Some(stamp) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
+                    // Saturating advance: fetch_add wraps the atomic
+                    // MAX -> 0 even though the stamped payload saturates,
+                    // and last_stamped_counter() would then persist a
+                    // rewound clock. At the ceiling repeated stamps share
+                    // MAX, matching LamportClock::tick.
                     let counter = stamp
                         .counter
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .fetch_update(
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                            |c| Some(c.saturating_add(1)),
+                        )
+                        .unwrap_or(u64::MAX)
                         .saturating_add(1);
                     let mut copy = item.clone();
                     copy.payload =
@@ -548,8 +621,12 @@ impl SyncTransport {
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal — no
             // refresh, no retry, no quarantine.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
+            }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
             }
 
             // ADR #11: Detect server migration redirect.
@@ -632,8 +709,12 @@ impl SyncTransport {
                 return Err(classify_auth_401(&body));
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
+            }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
             }
 
             // ADR #11: Detect server migration redirect.
@@ -699,13 +780,13 @@ impl SyncTransport {
     /// The snapshot provides a fresh baseline from which delta pulls resume.
     pub async fn fetch_snapshot(&self) -> Result<SyncSnapshotResponse, SyncError> {
         #[cfg(test)]
-        if self.script.is_some() {
-            // No snapshot scripting yet: refuse loudly rather than
-            // hitting the wire or importing an empty snapshot. Add a
-            // scripted answer here when a scenario needs recovery.
-            return Err(SyncError::Transport(
-                "scripted transport: no snapshot scripted".into(),
-            ));
+        if let Some(script) = &self.script {
+            *script.snapshot_calls.lock().unwrap() += 1;
+            return script.snapshot.lock().unwrap().take().unwrap_or_else(|| {
+                Err(SyncError::Transport(
+                    "scripted transport: no snapshot scripted".into(),
+                ))
+            });
         }
         let url = format!("{}/api/sync/snapshot", self.base_url);
         let resp = self
@@ -725,8 +806,12 @@ impl SyncTransport {
                 return Err(classify_auth_401(&body));
             }
             // ADR sync-plan-gating: a 403 plan_required is terminal.
-            if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
+            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
                 return Err(SyncError::PlanRequired);
+            }
+            // G3.5: 426 upgrade_required is terminal sync-paused.
+            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+                return Err(classify_upgrade_required(&body));
             }
 
             // ADR #11: Detect server migration redirect.
@@ -748,11 +833,64 @@ impl SyncTransport {
     }
 }
 
+/// Classify a 426 body: extract the server-stated minimum version
+/// when present; a bare 426 still means upgrade-required.
+fn classify_upgrade_required(body: &str) -> SyncError {
+    let min_app_version = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("min_app_version")
+                .and_then(|m| m.as_str())
+                .map(str::to_owned)
+        });
+    SyncError::UpgradeRequired { min_app_version }
+}
+
+/// The structured `{"error":"<code>"}` code a server sent, when the
+/// body carries one. Producers emit exactly this shape (cloud
+/// `plan_required` / `upgrade_required`, licence `invalid_admin_key`),
+/// so when it is present it — not prose elsewhere in the body —
+/// decides classification. Outer `None` means no structured shape
+/// at all (legacy substring reading applies); `Some(None)` means a
+/// structured body whose `error` value is not a string — a garbled
+/// answer that must fail closed rather than reopen the substring
+/// reading prose could flip.
+fn structured_error_code(body: &str) -> Option<Option<String>> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let code = value.get("error")?;
+    Some(code.as_str().map(str::to_owned))
+}
+
+/// Whether a 403 body is the terminal plan gate (ADR
+/// sync-plan-gating). A structured code decides; only a body with no
+/// structured code (older server / proxy prose) keeps the legacy
+/// substring reading, so a `message` mentioning plan_required can no
+/// longer make an unrelated 403 terminal.
+fn is_plan_required(body: &str) -> bool {
+    match structured_error_code(body) {
+        Some(Some(code)) => code == "plan_required",
+        Some(None) => false,
+        None => body.contains("plan_required"),
+    }
+}
+
 /// Classify a 401 response body (ADR sync-auth-hardening P4): explicit
 /// `token_expired` (or a bare 401 from an older server) maps to
 /// [`SyncError::AuthExpired`]; explicit `invalid_token` / `missing_token`
-/// maps to [`SyncError::AuthInvalid`].
+/// maps to [`SyncError::AuthInvalid`]. A structured code decides when
+/// present — any code other than `token_expired` (e.g.
+/// `invalid_admin_key`) is a credential problem a refresh must not
+/// overwrite, and prose mentioning another code cannot flip the
+/// verdict. Bodies with no structured code keep the legacy substring
+/// reading.
 fn classify_auth_401(body: &str) -> SyncError {
+    if let Some(code) = structured_error_code(body) {
+        return if code.as_deref() == Some("token_expired") {
+            SyncError::AuthExpired
+        } else {
+            SyncError::AuthInvalid
+        };
+    }
     if body.contains("token_expired") {
         SyncError::AuthExpired
     } else if body.contains("invalid_token") || body.contains("missing_token") {
@@ -760,6 +898,27 @@ fn classify_auth_401(body: &str) -> SyncError {
     } else {
         SyncError::AuthExpired
     }
+}
+
+/// Canonical form of an absolute http(s) base URL, or `None` when the
+/// string is not one: garbage, a relative path, a non-http scheme, a
+/// hostless or credential-bearing authority, or a query/fragment
+/// suffix. A path prefix stays legitimate (reverse-proxy mounts).
+/// Shared by construction (`try_new`, the configured URL), the
+/// image-push drain (same configured URL, no transport built), and the
+/// migration redirect (`parse_server_migrated`, the persisted URL) so
+/// the doors cannot drift: all end with the bearer key sent to
+/// whatever the string names.
+pub(crate) fn validated_base_url(raw: &str) -> Option<String> {
+    let target = raw.trim();
+    let url = reqwest::Url::parse(target).ok()?;
+    let is_base = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    is_base.then(|| target.trim_end_matches('/').to_owned())
 }
 
 /// Parse a `server_migrated` redirect from a JSON response body (ADR #11).
@@ -773,10 +932,17 @@ fn parse_server_migrated(body: &str) -> Option<String> {
         // the next tick treat sync as unconfigured and skip it silently while
         // the backlog grows. Reject it so the 421 falls through to the ordinary
         // transport error the operator can see.
-        v.get("new_url")?
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned)
+        //
+        // The same argument covers every target that is not an absolute
+        // http(s) BASE url: the caller persists this string as
+        // `sync_server_url` and sends the bearer key to whatever it holds,
+        // so garbage, a relative path, a non-http scheme, a hostless or
+        // credential-bearing authority, or a query/fragment suffix would
+        // overwrite a working server with an address every later request
+        // fails against (or one that smuggles credentials into the base).
+        // A path prefix stays legitimate (reverse-proxy mounts); the
+        // canonical form matches how `try_new` reads the value back.
+        validated_base_url(v.get("new_url")?.as_str()?)
     } else {
         None
     }

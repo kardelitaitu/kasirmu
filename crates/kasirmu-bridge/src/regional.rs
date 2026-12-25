@@ -25,7 +25,7 @@ use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::permissions;
 use kasirmu_core::session::SessionContext;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// The write payload for the regional-config set command. Field names match
@@ -47,21 +47,6 @@ pub struct SetRegionalConfig {
     /// entity; blank leaves the entity's anchor untouched.
     #[serde(default)]
     pub country_code: String,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the ADR #47
-/// resource gate is the one check `BridgeCtx` does not expose, so it is
-/// carried here with the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// The ADR #47 hierarchical-resource session gate, against the GLOBAL

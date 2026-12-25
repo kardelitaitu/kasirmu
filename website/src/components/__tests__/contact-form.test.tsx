@@ -613,3 +613,51 @@ describe('ContactForm — input field styling regression', () => {
     }
   });
 });
+
+// ── Notify-me platform prefill ─────────────────────────────────────────────
+// Download cards for coming-soon platforms link to /contact/?platform=<p>.
+// The form must carry that platform into the message (and the mailto
+// fallback subject), or the signup arrives unsegmented. Unknown platform
+// values are ignored — the param is visitor-controlled.
+describe('ContactForm — notify-me platform', () => {
+  it('prefills the message and shows the platform for a valid ?platform=', async () => {
+    window.history.replaceState(null, '', '/en/contact/?platform=macos');
+    const { container, root } = await renderContact('en');
+    try {
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea.value).toContain('macOS');
+      expect(container.textContent).toContain('macOS');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('ignores an unknown ?platform= value', async () => {
+    window.history.replaceState(null, '', '/en/contact/?platform=evil-platform');
+    const { container, root } = await renderContact('en');
+    try {
+      const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
+      expect(textarea.value).toBe('');
+      expect(container.textContent).not.toContain('evil-platform');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      window.history.replaceState(null, '', '/');
+    }
+  });
+});
+
+describe('ContactForm — funnel leftovers', () => {
+  it('message field carries the min-length hint, describedby-linked', async () => {
+    const { container, root } = await renderContact('id');
+    const area = container.querySelector('textarea');
+    expect(container.textContent).toContain('Minimal 10 karakter.');
+    const describedBy = area?.getAttribute('aria-describedby') ?? '';
+    expect(describedBy).not.toBe('');
+    expect(container.querySelector(`#${describedBy}`)?.textContent).toContain('Minimal 10 karakter.');
+    act(() => root.unmount());
+    container.remove();
+  });
+});

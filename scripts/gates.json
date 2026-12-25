@@ -178,7 +178,7 @@
           "website test"
         ]
       },
-      "_note": "Was website.yml#check. dev-ci.yml#website runs `cd website && npm test`; website.yml is .bak.",
+      "_note": "dev-ci.yml#website runs the website unit suite; website.yml (live deploy workflow) repeats check+build pre-deploy, and prebuild runs vitest, so a red suite blocks both PR merge and deploy.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "website"
@@ -215,7 +215,98 @@
         "workflow": "dev-ci.yml",
         "job": "website"
       },
-      "_note": "Added 2026-10-23. This row covers the SELF-TEST only, which is the half that was missing: CI runs `npm run check:links` = `node scripts/check-links.mjs` WITH NO FLAG, so the gate ran and its 19 liveness cases never did. The gate itself has no row here at all -- it is enforced by dev-ci.yml:240 and website.yml:147 and was never rostered, which is why nothing noticed that its proof was unrun. Found by widening verify-selftests-wired.py's CHECKER_DIRS to include website/scripts; that checker had reported 'every one is invoked' for three rounds while this file sat outside its scope."
+      "_note": "Added 2026-10-23. This row covers the SELF-TEST only, which is the half that was missing: CI runs `npm run check:links` = `node scripts/check-links.mjs` WITH NO FLAG, so the gate ran and its 19 liveness cases never did. The live gate itself is rostered as website-links-live (added 2026-12-25) and enforced in dev-ci.yml#website and website.yml post-build; before that row existed nothing noticed that its proof was unrun. Found by widening verify-selftests-wired.py's CHECKER_DIRS to include website/scripts; that checker had reported 'every one is invoked' for three rounds while this file sat outside its scope."
+    },
+    {
+      "id": "website-links-live",
+      "label": "Website internal link check (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Internal link check"
+        ]
+      },
+      "_note": "Added 2026-12-25 (audit F12). The live check:links leg blocks in dev-ci.yml#website and website.yml after the build; the website-links row covers only its self-test. No check.sh runner: it audits dist/, which is gitignored build output."
+    },
+    {
+      "id": "website-seo-live",
+      "label": "Website SEO/head check (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "SEO / head check"
+        ]
+      },
+      "_note": "Added 2026-12-25 (audit F12). The live check:seo leg blocks in dev-ci.yml#website and website.yml after the build; website-seo-self-test covers only the self-test. No check.sh runner: it audits dist/, which is gitignored build output."
+    },
+    {
+      "id": "website-budget-live",
+      "label": "Website budget check (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website budget check (live, post-build)"
+        ]
+      },
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home/download ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
+    },
+    {
+      "id": "website-size-live",
+      "label": "Website file-size check (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website file-size check (live, post-build)"
+        ]
+      },
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:sizes leg runs post-build in dev-ci.yml#website and website.yml; website-size-selftest covers only the self-test. Promoted advisory -> required 2026-12-25 as a ratchet, not a cliff: website/scripts/file-size-baseline.json records the 16 files already over 25 KB; the gate fails if a baselined file grows or a new file crosses, shrinking only warns stale. Scope includes worker.ts and public/admin/*.js, excluding generated public/dev."
+    },
+    {
+      "id": "website-coverage-floors",
+      "label": "Website coverage floors",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website coverage floors"
+        ]
+      },
+      "_note": "Added 2026-12-25 (gate ratchets). Floors in website/vitest.config.mjs sit ~2 points below the measured widened scope (lib + top-level components .tsx/.ts + account components); floors 89/87/88/84 in website/vitest.config.mjs; measured 2026-12-25 (widened scope) lines 90.22 / statements 87.57 / functions 88.50 / branches 84.73 — headroom under 1.3pt, functions thinnest at 0.50pt. The dev-ci step re-runs the suite under coverage because prebuild has no coverage mode; deploy workflow deliberately does not repeat the ratchet. No check.sh runner: the step is the enforcement."
+    },
+    {
+      "id": "website-admin-types",
+      "label": "Website admin type check",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website admin type check"
+        ]
+      },
+      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
+    },
+    {
+      "id": "website-e2e",
+      "label": "Website E2E + accessibility smoke (post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website E2E + accessibility smoke"
+        ]
+      },
+      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, search lazy-load, form flows (signup invalid-email hint, signed-out CTA login redirect preserving next/tier, contact validation, locale switcher), keyboard funnel (region listbox, Solutions menu, carousel), aria-labels, CLS pins (e2e/cls.spec.ts, 0.01 threshold, home/pricing/download/signup/login/docs/guide x light/dark x 390/1280), and an axe WCAG A/AA + best-practice scan gating zero violations at any impact on 7 routes (/, /en/pricing/, /en/download/, /id/panduan/, /en/docs/, a guide article, a docs article) plus pricing in the Indonesia region state and the signed-in account page (stubbed API). Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in both jobs for the Mermaid render, so the gate adds no browser download. Enforced in dev-ci.yml#website and repeated in website.yml post-build, before deploy. Visual regression (e2e/visual.spec.ts, 12 darwin baselines: hero/pricing/download x light/dark x 390/1280) runs locally on macOS only and skips in CI until Linux baselines exist — cross-platform font rendering would force a diff ratio loose enough to pass real regressions; deliberate-update workflow in the spec header. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
       "id": "rust-clippy",
@@ -585,7 +676,7 @@
       "id": "topology-parity",
       "label": "Topology contract parity",
       "status": "required",
-      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored kasirmu-core copy and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.)",
+      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored foundation copy (`foundation/src/topologySemantics.json`) and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.)",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates"
@@ -741,7 +832,7 @@
       },
       "label": "Register hygiene (the audit's own record)",
       "status": "required",
-      "_note": "Added 2026-11-08 (round 154). The round log in docs/records/findings/audit-open-findings.md is the audit's own durable record and its shape was policed by nothing: a malformed heading, a gap in the numbering, or a lost honest-limits paragraph would be invisible. Measured before wiring: 103 entries (rounds 51-153, zero gaps), an em-dash separator through r143 and ' -- ' after (both accepted -- the glyph is style, not an invariant), one dateless 'Round 123, addendum' appendix (exempt by name), and the honest-limits convention has a measured floor at 114 (51, 53-60, 99, 113 predate it; history is recorded, not rewritten). Enforces: heading shape, consecutiveness, non-empty bodies, the limits marker from the floor on, trailing newline.",
+      "_note": "Added 2026-11-08 (round 154). The round log in docs/records/findings/audit-open-findings.md is the audit's own durable record and its shape was policed by nothing: a malformed heading, a gap in the numbering, or a lost honest-limits paragraph would be invisible. Measured before wiring: 103 entries (rounds 51-153, zero gaps), an em-dash separator through r143 and ' -- ' after (both accepted -- the glyph is style, not an invariant), one dateless 'Round 123, addendum' appendix (exempt by name), and the honest-limits convention has a measured floor at 114 (51, 53-60, 99, 113 predate it; history is recorded, not rewritten). Enforces: heading shape, consecutiveness, non-empty bodies, the limits marker from the floor on, trailing newline. UPDATE 2026-12-25 (Doc Auditor, fb5143de9 + normalization 67a59d57b): the checker also grades the register proper heading-status census -- caps status tokens only (FIXED counts as closed, the dominant word the earlier statusless-headings census missed; ID-embedded OPEN and lowercase prose are not verdicts; OPEN plus FIXED/CLOSED/RESOLVED is partial), measured at wiring as H2 17 open/5 partial/431 closed/29 other/99 unmarked and H3 10/1/33/2/78. The header register-census comment and heading-census sentence must equal the derived counts (headings, not findings -- containers hold several, so the published number is labelled a heading census), and the unmarked counts are an exact ratchet: a new statusless heading fails, and normalization must lower the baseline in the same commit (99/78 at wiring, 16/38 after 123 evidence-settled headings normalized; the remaining unmarked are mixed containers and narrative headings with no single status). The same morning link relativization in the register (2b53fe885) is not enforced by this gate.",
       "runners": {
         "check.sh": [
           "register hygiene",
@@ -1089,14 +1180,23 @@
     },
     {
       "id": "audit",
-      "label": "Dependency audit (cargo-deny, advisory)",
+      "label": "Dependency audit (cargo-deny + npm audit + govulncheck, advisory)",
       "status": "advisory",
       "runners": {
         "check.sh": [
           "supply chain advisories"
         ]
       },
-      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that."
+      "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that. UPDATE 2026-12-25: dev-ci.yml#dependency-audit now runs cargo-deny, npm audit (website+ui, high+) and govulncheck (license-server) advisory on PRs touching rust/ui/website/go; Dependabot covers cargo/npm/gomod/docker weekly. Promotion to required: two consecutive weeks zero high/critical on main, Dependabot flowing, remainder allowlisted with dated reasons; then drop continue-on-error + ruleset + status flip in one commit.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "dependency-audit",
+        "steps": [
+          "cargo-deny check (advisory)",
+          "npm audit website + ui (advisory)",
+          "govulncheck license-server (advisory)"
+        ]
+      }
     },
     {
       "id": "fuzz",
@@ -1159,7 +1259,7 @@
           "debt ledger self-test"
         ]
       },
-      "_note": "Added 2026-10-21. docs/plans/_active/todo-optimize-crates.md is the source of truth for what performance and correctness debt is still open, and SIX entries were caught still ranked as open work after the code had shipped: O-H23, O-H24 and O-H26 (fixed 2026-09-27 by other lanes, never marked), O-H03/O-H04/O-H08 (their own entry text said 'Fixed:' while every tier census counted them open), O-H22 (commit 49a304b97 touched the journal but added no section), and — found while writing this gate — O-H16, whose section 49a304b97 DELETED outright, replacing the body with a bare '---' while the KDS dirty_order_id fix stayed live at kds.rs:104. That last one is the worst shape: the code is correct, the record is gone, and the next reader re-derives finished work from the entry. scripts/checks/check-debt-ledger.py reads git log and cross-checks it against the journal, honouring BOTH close conventions this file has used (a section naming the id, or an inline PAID/RESOLVED/FIXED marker in the entry body) and BOTH heading shapes (numbered-sect and the older '## 11. Round N'). It also fails an effectively-empty section body, which is exactly how the O-H16 deletion presented. Cheap: one git log and one file read."
+      "_note": "Added 2026-10-21. docs/plans/_done/done-todo-optimize-crates.md was the source of truth for performance and correctness debt (closed ledger, archived 2026-12-25), and SIX entries were caught still ranked as open work after the code had shipped: O-H23, O-H24 and O-H26 (fixed 2026-09-27 by other lanes, never marked), O-H03/O-H04/O-H08 (their own entry text said 'Fixed:' while every tier census counted them open), O-H22 (commit 49a304b97 touched the journal but added no section), and — found while writing this gate — O-H16, whose section 49a304b97 DELETED outright, replacing the body with a bare '---' while the KDS dirty_order_id fix stayed live at kds.rs:104. That last one is the worst shape: the code is correct, the record is gone, and the next reader re-derives finished work from the entry. scripts/checks/check-debt-ledger.py reads git log and cross-checks it against the journal, honouring BOTH close conventions this file has used (a section naming the id, or an inline PAID/RESOLVED/FIXED marker in the entry body) and BOTH heading shapes (numbered-sect and the older '## 11. Round N'). It also fails an effectively-empty section body, which is exactly how the O-H16 deletion presented. Cheap: one git log and one file read."
     },
     {
       "id": "state-closure-after-await",
@@ -1217,7 +1317,7 @@
           "Grade against the floors"
         ]
       },
-      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace."
+      "_note": "Added 2026-09-27 with P1-2. Coverage INSTRUMENTATION has existed for a long time (scripts/dev/coverage.sh, cargo-llvm-cov, HTML + lcov output) and coverage ENFORCEMENT did not: the script prints a percentage and exits 0 whatever the number is, and the `coverage` gate above has been `retired` since ci.yml was renamed to .bak. A report nobody reads cannot fire. This closes that, on the rule the checklist states for itself -- 'an unrecorded threshold is not a threshold' -- so the figure lives in scripts/coverage-floors.json rather than in prose. PER-CRATE, not a workspace average, because P1-2 says a global average 'hides the crates that matter' and the measurement bears it out: measured 2026-09-27, foundation 99.4%, kasirmu-core 83.8%, modules-inventory 78.4%, platform-sync 68.7%, workspace 73.9%. A single 70% floor would have passed with platform-sync -- the crate this checklist calls the highest-risk surface -- dropping a full point, because foundation's 99.4% carried it. Each floor sits 2 points BELOW its measured value: a ratchet that freezes the level reached and fires on regression, not a target that goes red on day one and teaches people to ignore it. The checker is unit-tested in both directions (`--self-test`, 13 cases, including that a 95% workspace average still fails a 60% crate and that summing cannot become averaging). Two constraints worth naming: cargo llvm-cov RUNS THE SUITE and aborts on any failing test (measured: an unrelated in-flight failure in kasirmu-bridge aborted a workspace run), so in check.sh a measurement failure is reported as 'could not measure' rather than 'coverage regressed' -- those are different problems; and the job needs the same system dependencies as cargo-nextest because it links the workspace. Re-baselined 2026-12-25: targets Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; floors foundation 97.0, core 81.0, inventory 76.0, platform-sync 56.6, payment 57.9, qris-core 68.3, crypto 91.7, sales 89.7, tax 91.5, currency 94.3, notification 48.9, plugin 60.4; security/api/lua deliberately unfloored with reasons in coverage-floors.json."
     },
     {
       "id": "flaky-quarantine",
@@ -1652,7 +1752,7 @@
           "server origins self-test"
         ]
       },
-      "_note": "Added in 0.0.39. Reads the compiled origin list in crates/kasirmu-core/src/server_origin.rs (ADR #55) and fails when a Tauri CSP, the Worker CSP, the Worker LICENSE_API_URL fallback, the settings draft, or either Rust dev fallback disagrees with it. The drift it guards was live: the compiled auth URL said license.kasir.mu while both Tauri CSPs, the desktop bootstrap, the settings draft and the runbook all said license.ozpos.my.id, so a host change silently needed a release and nothing detected the mismatch. WIRED INTO CI 2026-10-26 (static-gates, 'Server origin consistency'). It carried 'Local-only (no CI runner): needs node and nothing else' for its whole life, and that sentence was itself the evidence that leaving it local was wrong: a stdlib/node leaf with no service dependency could have run in CI the day it was written."
+      "_note": "Added in 0.0.39. Reads the compiled origin list in crates/kasirmu-license/src/server_origin.rs (ADR #55) and fails when a Tauri CSP, the Worker CSP, the Worker LICENSE_API_URL fallback, the settings draft, or either Rust dev fallback disagrees with it. The drift it guards was live: the compiled auth URL said license.kasir.mu while both Tauri CSPs, the desktop bootstrap, the settings draft and the runbook all said license.ozpos.my.id, so a host change silently needed a release and nothing detected the mismatch. WIRED INTO CI 2026-10-26 (static-gates, 'Server origin consistency'). It carried 'Local-only (no CI runner): needs node and nothing else' for its whole life, and that sentence was itself the evidence that leaving it local was wrong: a stdlib/node leaf with no service dependency could have run in CI the day it was written."
     },
     {
       "id": "env-docs",
@@ -1821,6 +1921,27 @@
         ]
       },
       "_note": "FLIPPED TO REQUIRED 2026-09-25 (C62), because the flip condition this entry wrote for itself was MET and the point of writing it down was to act on it rather than let the advisory state calcify. Original advisory reason, kept because it is still the right call at the time it was made: findings sat in docs/plans/_active/manager-codebase-review-checklist.md while a concurrent session was actively writing that file (the count grew 2 -> 7 over that session), and check.sh's step() exits 1 on first failure, so a leg red for reasons outside the runner's control would have broken every local pre-push. HOW THE CONDITION WAS MET: the audit register's 82 pre-rebrand paths were repointed to the real files (c6ebcc165), and the four remaining hits were quoted-or-illustrative paths -- a mistyped root cited as command evidence, a brief that named a directory which no longer exists, a path used as an ILLUSTRATIVE EXAMPLE of a non-test file, and my own C62/C70 prose quoting the dead names as the FINDING. Those four are not citations to fix; they are deliberate absences, and they now carry the NEGATIVE_MARKERS wording this checker documents for exactly that case ('does not exist', 'no longer exists', 'never existed'). Measured immediately before the flip: 9 unresolved references -> 0. The gate now has a check.sh runner ('docs dead refs') as the condition required, and the CI step drops continue-on-error so a future dead path fails the job rather than annotating it."
+    },
+    {
+      "id": "plan-citations",
+      "label": "Plan citations",
+      "status": "required",
+      "self_test": "python3 scripts/verify/verify-plan-citations.py --self-test",
+      "runners": {
+        "check.sh": [
+          "plan citations",
+          "plan citations self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Plan citations",
+          "Plan citations self-test"
+        ]
+      },
+      "_note": "Wired 2026-12-25 (Doc Auditor item 4). The checker lived unwired in .agents/scripts/ with its default corpus the archived refactor ledger, red by design (stale paths are historical record, journal Round 233); wiring that corpus would permanently red CI or force falsifying the archive. Moved to scripts/verify/ so roster meta-gates see it, default corpus retargeted to docs/plans/_active/*.md, plan-citation: ok pragma added (counted, dead-ref precedent), unknown flags exit 2. Baseline green day one: after the done-but-active plans were archived the same day the _active denominator was 0 citations, so this gate guards future citations -- a plan row citing a moved path fails the rename change itself, which is why CI sits in ungated static-gates, not path-routed ci-docs-drift. Coverage limits, not to be overclaimed: same-line citations in open rows only, fixed prefix list, existence only, working-tree grading."
     },
     {
       "id": "shell-syntax",
@@ -2021,23 +2142,8 @@
     {
       "id": "client-type-drift",
       "label": "Browser SDK types vs published OpenAPI",
-      "status": "required",
-      "_note": "Added 2026-09-30. ui/src/api/client/types.ts opens with a header saying every type in it is derived from the OpenAPI 3.1 specification. Nothing derived them and nothing graded them. A manual census on 2026-09-30 found 5 of the 15 interfaces present on both sides had drifted: CategoryDto carried created_at (the row has no timestamp, and the REQUIRED icon was missing instead), TokenResponse was missing token_id, SyncStatusResponse invented conflict_count and total_items (neither exists on the wire), CreateTokenRequest could not express the ADR sync-auth-hardening client-credentials path, ProductDetail lacked image_hash and images, and SaleStatus lacked pending. The worst was not a stale field but a wrong SHAPE: create_token_handler answers a token envelope and the client typed the envelope as the details, so every Authorization header built from it would have carried a stringified object. Repaired in the commit before this one, and this checker then found a SIXTH the census had missed -- HealthResponse was omitting rls_posture and portable_derivation_uses_master_key, both always sent -- because the census extractor mis-parsed the same file. Required rather than advisory so 0 findings is a baseline a flip can be measured from. Only names present on BOTH sides are compared: the document describes two servers while types.ts describes the one the browser talks to, so a two-way set comparison would be a permanent red page, and the one-sided names are reported as context instead. Exits 2 rather than 0 when an input cannot be parsed, so a checker that could not run never reads as one that found nothing.",
-      "_parser_note": "The extractors read a Rust json! literal out of a .rs file, which is not JSON. Three inputs in these two files break a naive reader, and each was found by running the checker against the live tree rather than by reasoning about it: line comments between schema entries (one contains a JSON example, whose braces a scanner counts as structure, which is how PushOutcome lost its own name), a Rust expression embedded as a value (apps/cloud-server/src/openapi/cloud.rs carries env! with CARGO_PKG_VERSION as an example), and a description string containing escaped quotes. Comments are blanked before scanning rather than removed, so every offset and line number survives; a macro invocation is skipped as one token, the way a string is. The self-test covers the scanner cases and the classify cases and touches no files, so it cannot rot when the tree is renamed.",
-      "runners": {
-        "check.sh": [
-          "client type drift",
-          "client type drift self-test"
-        ]
-      },
-      "ci": {
-        "workflow": "dev-ci.yml",
-        "job": "static-gates",
-        "steps": [
-          "Client type drift",
-          "Client type drift self-test"
-        ]
-      }
+      "status": "retired",
+      "_note": "RETIRED 2026-12-25: ui/src/api/client SDK retired by owner ruling (zero in-app usage; server contract incl ADR-66 D5 topology step_up_pin unchanged). Checker deleted with the client. Original note: Added 2026-09-30. ui/src/api/client/types.ts opens with a header saying every type in it is derived from the OpenAPI 3.1 specification. Nothing derived them and nothing graded them. A manual census on 2026-09-30 found 5 of the 15 interfaces present on both sides had drifted: CategoryDto carried created_at (the row has no timestamp, and the REQUIRED icon was missing instead), TokenResponse was missing token_id, SyncStatusResponse invented conflict_count and total_items (neither exists on the wire), CreateTokenRequest could not express the ADR sync-auth-hardening client-credentials path, ProductDetail lacked image_hash and images, and SaleStatus lacked pending. The worst was not a stale field but a wrong SHAPE: create_token_handler answers a token envelope and the client typed the envelope as the details, so every Authorization header built from it would have carried a stringified object. Repaired in the commit before this one, and this checker then found a SIXTH the census had missed -- HealthResponse was omitting rls_posture and portable_derivation_uses_master_key, both always sent -- because the census extractor mis-parsed the same file. Required rather than advisory so 0 findings is a baseline a flip can be measured from. Only names present on BOTH sides are compared: the document describes two servers while types.ts describes the one the browser talks to, so a two-way set comparison would be a permanent red page, and the one-sided names are reported as context instead. Exits 2 rather than 0 when an input cannot be parsed, so a checker that could not run never reads as one that found nothing."
     },
     {
       "id": "query-plan-gate",
@@ -2188,7 +2294,49 @@
           "Core size ratchet"
         ]
       },
-      "_note": "Added 2026-10-03 (Phase 3 P3.4 of the modular-scaffolding plan, section 11.1). The plan's boundary rule for extraction has a number: crates/kasirmu-core must not grow as modules move out. Without a measured ceiling the extraction is reversible by accident -- new logic lands back in core and nothing notices, because a codebase that is 'smaller than yesterday' has no yesterday. scripts/verify/verify-core-size.py counts NON-BLANK production lines under crates/kasirmu-core/src, excluding whole test files (*_tests.rs, tests.rs, any tests/ directory) and inline #[cfg(test)] mod blocks, with comments and string bodies masked first; scripts/core-size-baseline.json records the ceiling (36590 across 176 files). The checker FAILS when the count rises above the ceiling and reports the headroom when it falls, so LOWERING the ceiling is a deliberate edit in a commit that says why -- exactly how a retired namespace edge leaves scripts/namespace-governance-baseline.json. Mutation-proven: adding three production lines to crates/kasirmu-core/src/audit.rs fails with +3, removing them passes. The self-test is a separate step because verify-selftests-wired.py is what keeps that pairing true. ADR-67 SPLIT (2026-10-24): the crate is now graded on TWO budgets as well as the whole-crate ceiling. `db_ceiling` covers crates/kasirmu-core/src/db/, the crate own `impl Store` surface, which cannot move out of the crate without moving the crate and measured 67.7% of the whole -- a rise there is SQL debt, not a modularity regression, and the failure message says so. `non_db_ceiling` covers everything else, and that IS the population this row original Phase-3 rule describes: logic that could live in a module landing back in core. Both are OPTIONAL keys, so a baseline written before the split still grades exactly as it did. Both branches were proven by construction: planting each ceiling one line below its measured value produces the matching message and exit 1, and perturbing non_db_ceiling initially PASSED before its branch existed -- which is why the split grades both halves rather than reporting one. The two new ceilings partition today tree (27481 + 13135 = 40616), while the whole-crate `ceiling` is left at its historical value so every earlier raise keeps its meaning. MERGED 2026-11-08: the separate core-size row (added 2026-10-05 with the premise that this step had NO gates.json record -- false, this row predates it by two days; its real trigger was a CI-coverage census) is folded in here; its ci step claim \"Core size ratchet\" and its enforced self_test field move with it, leaving one row for one gate."
+      "_note": "Added 2026-10-03 (Phase 3 P3.4 of the modular-scaffolding plan, section 11.1). The plan's boundary rule for extraction has a number: crates/kasirmu-core must not grow as modules move out. Without a measured ceiling the extraction is reversible by accident -- new logic lands back in core and nothing notices, because a codebase that is 'smaller than yesterday' has no yesterday. scripts/verify/verify-core-size.py counts NON-BLANK production lines under crates/kasirmu-core/src, excluding whole test files (*_tests.rs, tests.rs, any tests/ directory) and inline #[cfg(test)] mod blocks, with comments and string bodies masked first; scripts/core-size-baseline.json records the ceiling (36590 across 176 files). The checker FAILS when the count rises above the ceiling and reports the headroom when it falls, so LOWERING the ceiling is a deliberate edit in a commit that says why -- exactly how a retired namespace edge leaves scripts/namespace-governance-baseline.json. Mutation-proven: adding three production lines to crates/kasirmu-core/src/audit.rs fails with +3, removing them passes. The self-test is a separate step because verify-selftests-wired.py is what keeps that pairing true. ADR-67 SPLIT (2026-10-24): the crate is now graded on TWO budgets as well as the whole-crate ceiling. `db_ceiling` covers crates/kasirmu-core/src/db/, the crate own `impl Store` surface, which cannot move out of the crate without moving the crate and measured 67.7% of the whole -- a rise there is SQL debt, not a modularity regression, and the failure message says so. `non_db_ceiling` covers everything else, and that IS the population this row original Phase-3 rule describes: logic that could live in a module landing back in core. Both are OPTIONAL keys, so a baseline written before the split still grades exactly as it did. Both branches were proven by construction: planting each ceiling one line below its measured value produces the matching message and exit 1, and perturbing non_db_ceiling initially PASSED before its branch existed -- which is why the split grades both halves rather than reporting one. The two new ceilings partition today tree (27481 + 13135 = 40616), while the whole-crate `ceiling` is left at its historical value so every earlier raise keeps its meaning. MERGED 2026-11-08: the separate core-size row (added 2026-10-05 with the premise that this step had NO gates.json record -- false, this row predates it by two days; its real trigger was a CI-coverage census) is folded in here; its ci step claim \"Core size ratchet\" and its enforced self_test field move with it, leaving one row for one gate. Policy E (2026-12-25): ceiling 42182 = db 30323 + non-db 11859; non-db raises only extraction-paired, db raises only with named attribution."
+    },
+    {
+      "id": "shell-size-ratchet",
+      "label": "Shell size ratchet",
+      "status": "required",
+      "self_test": "python3 scripts/verify/verify-shell-size.py --self-test",
+      "runners": {
+        "check.sh": [
+          "shell size ratchet",
+          "shell size ratchet self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Shell size ratchet",
+          "Shell size ratchet self-test"
+        ]
+      },
+      "_note": "Wired 2026-12-25 (coordinated gate-add, Adikara approved). Verifier landed unwired in 102fa8d76; this row replaces that ad-hoc/unwired status -- gate-budget: no gate retired, because both new rows grade ratchets that previously ran nowhere and retiring an unrelated required gate to pay for them would trade real coverage for arithmetic. Ceilings bridge 26714 / desktop commands 8456 / mobile commands 12281 (scripts/shell-size-baseline.json, policy E): shell raises only paired with bridge extraction, bridge raise names why not core/module. Required: runtime ~0.4s, advisory in static-gates would itself drift (job-level continue-on-error check). Ceilings raised at wiring bridge +1 / mobile +3 with attribution in shell-size-baseline.json for Phase 0 mandated fixes; extraction-pairing debt recorded there. Note the working tree can read +1 over on mobile commands from another lane in-flight edit -- CI grades the committed tree, and the owning lane offsets or raises with attribution in its own commit."
+    },
+    {
+      "id": "sync-serde-default-budget",
+      "label": "Sync serde-default budget",
+      "status": "required",
+      "self_test": "python3 scripts/verify/verify-sync-serde-default-budget.py --self-test",
+      "runners": {
+        "check.sh": [
+          "sync serde-default budget",
+          "sync serde-default budget self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Sync serde-default budget",
+          "Sync serde-default budget self-test"
+        ]
+      },
+      "_note": "Wired 2026-12-25 (coordinated gate-add, Adikara approved). Verifier landed unwired in d025c90ba; this row replaces that ad-hoc/unwired status -- gate-budget: see shell-size-ratchet note, no unrelated gate retired. Per-file ceilings on #[serde(default)] in non-test platform/sync/src (baseline total 34: queue/appliers_payloads.rs 9, transport.rs 25), the silent-success bug class fixed arm-by-arm 2026-12-25: a producer-always-sent field that defaults receipts plausible wrong data. Increase or new file fails, decrease passes with re-baseline note, --update explicit. Required: ~0.1s, and advisory would let the count regrow unnoticed between audits."
     },
     {
       "id": "merged-lines",
@@ -2211,7 +2359,7 @@
     },
     {
       "id": "docs-orphans",
-      "label": "Docs orphans (unreachable documents)",
+      "label": "Docs orphans (structural: wrappers, heading skips, stale version headers)",
       "status": "required",
       "runners": {
         "check.sh": [
@@ -2753,7 +2901,7 @@
         "workflow": "dev-ci.yml",
         "job": "website"
       },
-      "_note": "The budgets checker is warning-only over dist/, so its verdict function needs a graded case; CI runs it in the website job's 'Website checker self-tests' step."
+      "_note": "The budgets checker is a failing gate over dist/ (exit 1 on breach or missing dist/, promoted 2026-12-25), so its verdict functions need graded cases; the self-test pins evaluate/evaluatePageJs including the JS chunk and per-page JS rows. CI runs it in the website job's 'Website checker self-tests' step; the live leg is website-budget-live."
     },
     {
       "id": "website-size-selftest",
@@ -2784,6 +2932,49 @@
         "job": "website"
       },
       "_note": "The parser split out of check-seo.mjs; its cases need no build. CI runs it in 'Website checker self-tests'."
+    },
+    {
+      "id": "ipc-bindings",
+      "label": "IPC Specta bindings drift",
+      "status": "required",
+      "budget_note": "net-new: the Specta pilot (8adefc812) introduces committed generated IPC bindings under ui/src/api/generated/ that no existing gate grades; ipc-parity covers command registration, not the generated TypeScript surface or its regeneration drift",
+      "_note": "Added 2026-12-25 (Specta pilot, plan-specta-ipc-pilot). scripts/verify/verify-ipc-bindings.py grades committed ui/src/api/generated/{desktop,tablet}.ts: loggedInvoke routing (never raw Tauri invoke), pilot command presence, per-shell subset, money as TS number. --regen byte-diffs against regeneration via scripts/dev/gen-ipc-bindings.sh and runs in dev-ci cargo-check job (needs Rust); invariants + planted-drift self-test run in static-gates and check.sh.",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "IPC Specta bindings",
+          "IPC Specta bindings self-test"
+        ]
+      },
+      "runners": {
+        "check.sh": [
+          "ipc bindings",
+          "ipc bindings self-test"
+        ]
+      }
+    },
+    {
+      "id": "ci-gate-matrix",
+      "label": "CI gate matrix freshness",
+      "status": "required",
+      "_note": "Added 2026-12-25. The Pre-Merge Validation Gates table in docs/operations/ci-pipeline.md was a hand-maintained subset of this manifest, and no checker compared it cell-for-cell against gates.json: a gate could be added here and absent there, or quote a renamed runner, indefinitely. scripts/dev/generate-ci-gate-matrix.py now renders the whole table (every gate, manifest order) between GENERATED markers; --check is the drift guard and --self-test plants doc-side and manifest-side drift and requires both to go red. Generating it exposed cargo-nextest-gate as a live job documented only in the hand table (no gate maps to that aggregator), which gained a Job Matrix row in the same change. Wired blocking in check.sh and dev-ci.yml#ci-docs-drift from day one because the table was regenerated in the same change, so the baseline is green.",
+      "budget_note": "net-new: no existing gate compares the Pre-Merge Validation Gates table against gates.json -- verify-ci-docs-drift grades the Job Matrix narrative and manifest-vs-workflow claims, so the hand mirror could rot in the one direction nothing checked; this gate makes the table a generated artifact with a drift guard, the same shape as records-index and docs-index for their generated files",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "ci-docs-drift",
+        "steps": [
+          "CI gate matrix freshness",
+          "CI gate matrix self-test"
+        ]
+      },
+      "runners": {
+        "check.sh": [
+          "ci gate matrix freshness",
+          "ci gate matrix self-test"
+        ]
+      },
+      "self_test": "python3 scripts/dev/generate-ci-gate-matrix.py --self-test"
     }
   ],
   "classified_check_sh_steps": {

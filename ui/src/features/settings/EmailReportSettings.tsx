@@ -41,7 +41,7 @@ const SMTP_CONFIG_KEY = 'smtp_config';
 /**
  * What the card persists. `password` is OPTIONAL and present only when the
  * operator actually typed into the field — an absent key is the keep signal the
- * backend merge in `crates/kasirmu-core/src/export/email_report.rs` reads, exactly
+ * backend merge in `crates/kasirmu-export/src/email_report.rs` reads, exactly
  * as `UpdateSyncSettingsArgs::api_key` is for the sync credential
  * (crates/kasirmu-bridge/src/sync.rs:72-74). Sending `password: null` used to mean
  * "clear it" to the whole-blob write, which is how saving this card destroyed a

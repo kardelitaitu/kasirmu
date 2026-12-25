@@ -130,7 +130,7 @@ writes an intentionally BROKEN script (unterminated quote) and leaves it on disk
 Two consequences, and only one needs concurrency to bite:
 
 1. `scripts/check.sh` runs the plain checker and its self-test as ADJACENT STEPS (the
-   `verify-shell-syntax.py` pair: the `shell syntax` step at `scripts/check.sh:1258-1259`,
+   `verify-shell-syntax.py` pair: the `shell syntax` step at `scripts/check.sh:1280-1281`,
    `:1266-1267` for the `powershell syntax` variant; re-derive the pair rather than trusting a
    hand-copied line number). A
    concurrent rewrite would schedule them together, and the plain run could read the

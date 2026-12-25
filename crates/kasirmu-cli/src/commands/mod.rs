@@ -4,36 +4,43 @@ crate: kasirmu-cli | status: SAFE | lint: CLEAN
 findings: CLI-1 FIXED — run_import_kasirpkg sale imports now use the new tx-aware Store::create_sale_in_tx (the previous store.create_sale opened a nested transaction inside the import transaction and failed with cannot-start-a-transaction-within-a-transaction, rolling back sale imports). CLI-2 FIXED — init-db seeds the admin user with a real argon2 hash of the documented default PIN 1234 (never-verifying hashed_pin_placeholder locked the first-run admin out) and prints a change-it-now warning. CLI-3 FIXED — run_user_create validates the --pin-hash argument as an argon2 PHC string (argon2 PHC parse + algorithm check, new argon2 workspace dep; placeholder/garbage/foreign-algorithm values are rejected up front). CLI-4 FIXED — run_restore checkpoints the WAL (TRUNCATE) then deletes stale -wal/-shm sidecars before the backup copy (simulated-crash test; hot sidecars would otherwise win the next open and resurrect pre-restore data). CLI-5 FIXED — the 1,290-line commands.rs is split into per-command-family modules under commands/ (db, backup, catalog, product, sale, customer, user, kasirpkg), each well under the 600-line guideline; behavior is unchanged and commands_tests.rs keeps exercising every family through the mod.rs re-exports. Otherwise clean: parameterized SQL, single-tx import for other types, recoverable currency UTF-8 handling per RUST-07, Argon2id + AES-256-GCM export path, dry-run support
 next: none | perf: N/A
 */
-//! Command implementations for the `oz` CLI.
+//! Command implementations for the `kasir` CLI.
 //!
 //! Subcommand handlers live in per-family modules (`db`, `backup`,
 //! `catalog`, `product`, `sale`, `customer`, `user`, `kasirpkg`,
 //! `credential_deltas`, `credential_settings`, `stock_variance`, `rekey`); this
 //! module owns database opening, the clap dispatch entry point, and the
-//! re-exports that keep the sibling `commands_tests.rs` family-wide.
+//! re-exports that keep the sibling `commands/tests/` tree family-wide.
 
 #![allow(clippy::items_after_test_module)]
 
 use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser};
+use rusqlite::OpenFlags;
 
 use crate::cli::*;
+use crate::error::CliError;
 use crate::seed_demo::run_seed_demo;
 
+pub(crate) mod audit;
 pub(crate) mod backup;
 pub(crate) mod catalog;
+pub(crate) mod completions;
 pub(crate) mod credential_deltas;
 pub(crate) mod credential_settings;
 pub(crate) mod customer;
 pub(crate) mod db;
+pub(crate) mod db_health;
 pub(crate) mod kasirpkg;
 pub(crate) mod product;
 pub(crate) mod rekey;
+pub(crate) mod report;
 pub(crate) mod sale;
+pub(crate) mod settings;
 pub(crate) mod stock_variance;
 pub(crate) mod user;
 
-// Family re-exports: the dispatch below and `commands_tests.rs` (which
+// Family re-exports: the dispatch below and `commands/tests/` (which
 // uses `use super::*`) address handlers through this module. Globs keep
 // every family handler visible without enumerating them here.
 //
@@ -55,7 +62,7 @@ pub(crate) use sale::*;
 pub(crate) use stock_variance::*;
 pub(crate) use user::*;
 
-// Re-exported in turn by the `use super::*` in `commands_tests.rs`.
+// Re-exported in turn by the `use super::*` in `commands/tests/`.
 use kasirmu_core::Currency;
 #[cfg(test)]
 use kasirmu_core::db::Store;
@@ -344,7 +351,7 @@ pub(crate) fn open_store_existing(path: &str, lane: &str) -> Result<Connection> 
 /// only reads the package, never the target schema) can pass the path guard
 /// without the schema check — the README promises dry-run stays available on
 /// an unmigrated file.
-fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
+fn require_existing_path(path: &str, lane: &str) -> Result<()> {
     if !std::path::Path::new(path).is_file() {
         let hint = if lane == "backup" {
             "Point --db at the live database file."
@@ -355,7 +362,28 @@ fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
             "kasir {lane} reads an existing store and never creates one: no database exists at {path}. --db defaults to var/kasir.db; opening a missing path would create an empty database, and the command would then report on a file it had just made. {hint} Nothing was created, read, or written."
         );
     }
+    Ok(())
+}
+
+/// Open an existing store through [`require_existing_path`], then writable.
+fn open_existing_path(path: &str, lane: &str) -> Result<Connection> {
+    require_existing_path(path, lane)?;
     open_db(path)
+}
+
+/// Open an existing store read-only for diagnostics that must not mutate it.
+///
+/// `db status` and `db check` only read; a writable open sets WAL and would
+/// fail outright on a damaged file, turning a diagnosable finding into
+/// `database disk image is malformed` with no report. Unreadable pages still
+/// surface as findings (see `integrity_findings`), never as a silent pass.
+fn open_existing_read_only(path: &str, lane: &str) -> Result<Connection> {
+    require_existing_path(path, lane)?;
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {path} read-only"))
 }
 
 /// Core tables every migrated kasir.mu store carries (all created by the
@@ -435,7 +463,8 @@ pub(crate) fn require_migrated_schema(conn: &Connection, lane: &str, path: &str)
 /// The lane name used in the refusal message of [`open_store_existing`].
 fn lane_name(command: &Command) -> &'static str {
     match command {
-        Command::Migrate => "migrate",
+        Command::Migrate(_) => "migrate",
+        Command::Db(_) => "db",
         Command::InitDb(_) => "init-db",
         Command::Product(_) => "product",
         Command::Backup { .. } => "backup",
@@ -445,6 +474,8 @@ fn lane_name(command: &Command) -> &'static str {
         Command::Sale(_) => "sale",
         Command::Customer(_) => "customer",
         Command::User(_) => "user",
+        Command::Settings(_) => "settings",
+        Command::Audit(_) => "audit",
         Command::Restore { .. } => "restore",
         Command::Export { .. } => "export",
         Command::Import { .. } => "import",
@@ -452,6 +483,9 @@ fn lane_name(command: &Command) -> &'static str {
         Command::CredentialDeltas(_) => "credential-deltas",
         Command::StockVariance(_) => "stock-variance",
         Command::Rekey(_) => "rekey",
+        Command::Report(_) => "report",
+        Command::Completions { .. } => "completions",
+        Command::Man => "man",
     }
 }
 
@@ -469,9 +503,11 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
         // WAL sidecars. `run_seed_demo` keeps the same check as a second line
         // of defence for direct callers.
         Command::SeedDemo(args) if !args.all && !args.retail && !args.restaurant => {
-            anyhow::bail!(
-                "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
-            );
+            Err(crate::error::CliError::Validation {
+                field: "slice",
+                message: "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written.".to_string(),
+            }
+            .into())
         }
         // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
         // the history window BEFORE opening so `--days 0` or a huge `--days`
@@ -502,12 +538,25 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
         Command::InitDb(args)
             if kasirmu_core::features::preset_registry(&args.preset).is_none() =>
         {
-            anyhow::bail!(
-                "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
-                args.preset
-            );
+            Err(crate::error::CliError::Validation {
+                field: "preset",
+                message: format!(
+                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
+                    args.preset
+                ),
+            }
+            .into())
         }
-        Command::Migrate | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
+        Command::Migrate(_) | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
+        // Diagnostics split: vacuum writes, status/check must not. A corrupt
+        // file cannot be opened read-write at all (setting WAL fails), so a
+        // writable open hid the very findings `db check` exists to report.
+        Command::Db(args) => match &args.action {
+            DbAction::Vacuum { .. } => open_existing_path(path, lane_name(command)),
+            DbAction::Status | DbAction::Check { .. } => {
+                open_existing_read_only(path, lane_name(command))
+            }
+        },
         Command::CredentialDeltas(_) => open_store_for_credential_deltas(path),
         // A variance report over a file the command just created would read as a
         // clean ledger. Same footgun, same guard — see open_store_for_stock_variance.
@@ -527,35 +576,128 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
     }
 }
 
+/// Validate and normalize the `--limit`/`--offset` pair shared by the list lanes.
+///
+/// `limit = -1` means "every row" (SQLite's own spelling). An explicit limit
+/// outside `1..=1000` or a negative offset is a validation error (exit 4), not
+/// a silent clamp.
+pub(crate) fn page_bounds(
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> std::result::Result<(i64, i64), CliError> {
+    let offset = offset.unwrap_or(0);
+    if offset < 0 {
+        return Err(CliError::Validation {
+            field: "offset",
+            message: format!("--offset must be >= 0; got {offset}"),
+        });
+    }
+    match limit {
+        None => Ok((-1, offset)),
+        Some(limit) if (1..=1000).contains(&limit) => Ok((limit, offset)),
+        Some(limit) => Err(CliError::Validation {
+            field: "limit",
+            message: format!("--limit must be in 1..=1000; got {limit}"),
+        }),
+    }
+}
+
 /// Parse CLI arguments and dispatch to the matching subcommand.
-pub fn run() -> Result<()> {
-    let cli = Cli::parse();
+pub fn run() -> std::result::Result<(), CliError> {
+    // Parse with `try_parse_from` rather than `parse`: clap's own error path
+    // prints human text and exits, which would leave `--format json` consumers
+    // without the single JSON error document every other failure emits. Help
+    // and version keep clap's rendering on stdout and exit 0.
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let wants_json = argv.iter().enumerate().any(|(index, arg)| {
+        arg == "--format=json"
+            || (arg == "--format" && argv.get(index + 1).is_some_and(|v| v == "json"))
+    });
+    let cli = match Cli::try_parse_from(&argv) {
+        Ok(cli) => cli,
+        Err(error) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+            ) {
+                let _ = error.print();
+                return Ok(());
+            }
+            // The parsed `Cli` never existed, so record the output mode from
+            // argv: `report` must know a JSON consumer is waiting.
+            if wants_json {
+                crate::output::set(crate::output::OutputFormat::Json, false);
+            }
+            let message = error.to_string().trim_end().to_string();
+            return Err(CliError::Usage(message));
+        }
+    };
+    crate::output::set(cli.format, cli.quiet);
 
     // No subcommand means "show usage". Do it BEFORE opening anything: the
     // old order opened the database first, so a bare `kasir` created
     // var/kasir.db just to print help.
     let Some(command) = cli.command else {
         let mut cmd = Cli::command();
-        cmd.print_help()?;
+        cmd.print_help().context("printing help")?;
         println!();
         return Ok(());
     };
 
+    // Renderers never open a database: completions and the man page must
+    // work on a machine that has never run the store.
+    match &command {
+        Command::Completions { shell } => {
+            return completions::run_completions(shell).map_err(CliError::classify);
+        }
+        Command::Man => return completions::run_man().map_err(CliError::classify),
+        _ => {}
+    }
+
+    // `migrate --check` must not create the file it inspects, so it runs
+    // before any lane opens (and therefore before `open_db` could create it).
+    if let Command::Migrate(args) = &command
+        && args.check
+    {
+        return crate::commands::db::run_migrate_check(&cli.db).map_err(CliError::classify);
+    }
+
     // Each lane opens through the helper that applies its path guard, WAL
     // pragma and all. See open_for_command.
-    let mut conn = open_for_command(&command, &cli.db)?;
+    // `?` here would run `From<anyhow::Error> for CliError`, which maps to
+    // Runtime and erases a typed refusal raised by the pre-open guards (for
+    // example an unknown `init-db --preset`, exit 4). Classify the chain
+    // instead, the same way handler errors are classified below.
+    let mut conn = open_for_command(&command, &cli.db).map_err(CliError::classify)?;
 
-    match command {
-        Command::Migrate => run_migrate(conn),
+    let result: Result<()> = match command {
+        Command::Migrate(_) => run_migrate(conn),
+        Command::Db(args) => crate::commands::db_health::run_db(&conn, &args),
         Command::InitDb(args) => run_init_db(&mut conn, &args),
         Command::Product(args) => run_product(&conn, args),
-        Command::Backup { output } => run_backup(&conn, &output),
-        Command::ExportCsv { kind } => run_export(&conn, &kind),
+        Command::Backup { output, verify } => run_backup(&conn, &output, verify),
+        Command::ExportCsv {
+            kind,
+            from,
+            to,
+            output,
+        } => backup::run_export_window(
+            &conn,
+            &kind,
+            from.as_deref(),
+            to.as_deref(),
+            output.as_deref(),
+        ),
         Command::Category(args) => run_category(&conn, args),
         Command::Inventory(args) => run_inventory(&conn, args),
         Command::Sale(args) => run_sale(&conn, args),
         Command::Customer(args) => run_customer(&conn, args),
         Command::User(args) => run_user(&conn, args),
+        Command::Settings(args) => {
+            settings::run_settings(&kasirmu_core::db::Store::new(&conn), args)
+        }
+        Command::Audit(args) => audit::run_audit(&kasirmu_core::db::Store::new(&conn), args),
         Command::Restore { input } => run_restore(conn, &input),
         Command::Export {
             output,
@@ -571,9 +713,14 @@ pub fn run() -> Result<()> {
         Command::CredentialDeltas(args) => run_credential_deltas(&conn, &args),
         Command::StockVariance(args) => run_stock_variance(&conn, &args),
         Command::Rekey(args) => run_rekey(&conn, &args),
-    }
+        Command::Report(args) => report::run_report(&conn, &args),
+        // Handled before any store is opened, above.
+        Command::Completions { .. } | Command::Man => {
+            unreachable!("completions and man render without a database")
+        }
+    };
+    result.map_err(CliError::classify)
 }
 
 #[cfg(test)]
-#[path = "../commands_tests.rs"]
 mod tests;

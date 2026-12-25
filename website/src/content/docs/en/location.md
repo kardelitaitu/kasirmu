@@ -1,6 +1,6 @@
 ---
 title: Locations & Topology
-description: Model locations, registers, and warehouses in one visual editor.
+description: "Model locations, registers, and warehouses in one visual topology editor: nodes, connections, validation, deploy history, and plan limits."
 category: guides
 order: 4
 updated: "2026-12-08"
@@ -93,6 +93,8 @@ every screen without manual setup.
 > 2026-09-30 · Customer rename sweep: **Store → Location**. Page renamed
 > stores.md → location.md; node name, builder name, and plan-limit copy
 > updated. Slugs of inbound cross-links updated the same day.
+
+<!--
 ### Re-verified 2026-12-08 — three node/port/limit details a stamp had passed
 
 The visual editor, its wire model and the whole deploy-history section re-derived and held. Wire
@@ -127,4 +129,6 @@ warehouse first. Either Pro is meant to have one warehouse or the capacity check
 unreachable; that is a product decision, so this audit records the behaviour and leaves the code
 alone.
 
+<!- -
 > last audited 08-12-26 by docs-auditor
+-->

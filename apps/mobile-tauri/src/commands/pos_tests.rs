@@ -930,6 +930,128 @@ fn per_split_keys_are_indexed_and_a_blank_attempt_stamps_nothing() {
     assert!(normalized_attempt_id(None).unwrap().is_none());
 }
 
+/// ADR-73 D1/D4 parity, tablet half: the SAME split sale the bridge test
+/// `a_split_tender_records_one_payment_row_per_method` books (header arg
+/// `cash`, legs cash+card) must land identically through the tablet door —
+/// header `split`, one `payments` row per leg, and a payment-mix breakdown
+/// with no `split` segment. The tablet used to stamp the raw header, filing
+/// the whole sale under cash.
+#[test]
+fn a_tablet_split_sale_stamps_the_split_marker_like_the_bridge() {
+    let conn = fresh_conn();
+    seed_cashier_without_override_permission(&conn, "user-cashier");
+    seed_stock(&conn, "REPLAY-COFFEE");
+    let cart_id = seed_cart_with_line(&conn, "REPLAY-COFFEE", 2, 350);
+    let session = replay_session();
+
+    let mut args = scoped_args(cart_id, Some("att-split-parity"));
+    args.payment_splits = Some(vec![
+        PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 400,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+        PaymentSplitArg {
+            method: "card".into(),
+            amount_minor: 300,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+    ]);
+    let settled =
+        run_complete_sale_scoped(&conn, &session, &args).expect("the tablet split sale settles");
+
+    let header: String = conn
+        .query_row(
+            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
+            rusqlite::params![settled.result.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(header, "split", "the header is the marker, not the raw arg");
+    let mut legs: Vec<(String, i64)> = conn
+        .prepare("SELECT method, amount_minor FROM payments WHERE sale_id = ?1")
+        .unwrap()
+        .query_map(rusqlite::params![settled.result.sale_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    legs.sort();
+    assert_eq!(
+        legs,
+        vec![("card".to_string(), 300), ("cash".to_string(), 400)],
+        "each leg keeps its own rail and amount"
+    );
+    // The UI finalizes the pending sale after settlement; the breakdown
+    // reads completed sales only.
+    Store::new(&conn)
+        .finalize_sale(&settled.result.sale_id)
+        .unwrap();
+    let rows = Store::new(&conn)
+        .payment_method_breakdown("2000-01-01", "2099-12-31")
+        .unwrap();
+    assert!(
+        rows.iter().all(|r| r.payment_method != "split"),
+        "the breakdown decomposes the marker: {rows:?}"
+    );
+    let by = |m: &str| rows.iter().find(|r| r.payment_method == m).unwrap();
+    assert_eq!(by("cash").total_minor, 400);
+    assert_eq!(by("card").total_minor, 300);
+}
+
+/// ADR-73 D1 on the tablet's shortfall-retry door: it rebuilds the sale from
+/// the request body and stamped the raw header too, so the same split sale
+/// settled after a stock resolution filed under cash.
+#[test]
+fn a_tablet_shortfall_split_sale_stamps_the_split_marker() {
+    let conn = fresh_conn();
+    seed_cashier_without_override_permission(&conn, "user-cashier");
+    seed_stock(&conn, "SF-SPLIT");
+    let session = replay_session();
+    let mut args = shortfall_args("SF-SPLIT", Some("att-sf-split"));
+    args.payment_splits = Some(vec![
+        PaymentSplitArg {
+            method: "cash".into(),
+            amount_minor: 400,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+        PaymentSplitArg {
+            method: "card".into(),
+            amount_minor: 300,
+            gateway_reference: None,
+            gateway_status: None,
+            gateway_response: None,
+            idempotency_key: None,
+        },
+    ]);
+    let settled = settle_shortfall_resolved(
+        &conn,
+        &session,
+        &args,
+        Some("att-sf-split"),
+        Some("att-sf-split"),
+    )
+    .expect("the shortfall split sale settles");
+    let header: String = conn
+        .query_row(
+            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
+            rusqlite::params![settled.result.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(header, "split", "the retry door stamps the marker too");
+}
+
 #[test]
 fn scoped_args_accept_every_field_the_shipped_ui_sends() {
     // The `deny_unknown_fields` decision, pinned: this JSON is the union of

@@ -1,3 +1,10 @@
+---
+num: 21
+area: sync
+title: ADR #21: Sync Conflict Resolution Strategy
+status: Approved — Phase 1 implemented (2026-07-20; re-audited 2026-08-08 by docs-auditor)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-20-sync-conflict-resolution-strategy-audit-stamps.md -->
 
 # ADR #21: Sync Conflict Resolution Strategy
@@ -593,7 +600,7 @@ The `next:` line now records the one genuinely open item in the crate — the `M
 
 ## The refund-with-sale sync arm trusts row existence, not sale status (C64 closing evidence, 2026-10-04)
 
-C64 (`docs/plans/_active/manager-codebase-review-checklist.md`) reported that `customers.total_spent_minor`
+C64 (`docs/plans/_done/done-manager-codebase-review-checklist.md`) reported that `customers.total_spent_minor`
 has two writers with opposite signs — `accrue_lifetime_spend_in_tx` (on sale
 completion) and `reverse_lifetime_spend_in_tx` (on refund, `MAX(..., 0)`) — and that
 the zero floor would swallow a refund that lands before its sale is counted. The item

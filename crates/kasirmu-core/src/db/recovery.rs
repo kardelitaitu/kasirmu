@@ -253,6 +253,31 @@ pub fn validate_candidate(path: &Path) -> CandidateReport {
     };
 
     let candidate = newest_dated_id(ids.iter().map(String::as_str)).map(str::to_string);
+    // G6.2 twin of the runner's downgrade guard: an unknown date-shaped id
+    // dated at or after this build's newest is forward even when its date
+    // EQUALS the build's (a same-day newer release). Comparing only the
+    // candidate's newest date against the build's read that as "matches",
+    // and restoring it would hand the boot path a schema it then refuses.
+    if let Some(build_key) = build.as_deref().and_then(date_key) {
+        let known: std::collections::HashSet<&str> = migrations::ALL.iter().map(|m| m.id).collect();
+        let mut forward: Vec<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| !known.contains(id) && date_key(id).is_some_and(|key| key >= build_key))
+            .collect();
+        forward.sort_unstable();
+        if let Some(first) = forward.first() {
+            return report(
+                CandidateVerdict::NewerThanThisBuild,
+                format!(
+                    "candidate carries migration {first}, which is newer than this build's {} \
+                     — this build cannot run it",
+                    build.as_deref().unwrap_or("?")
+                ),
+                Some((*first).to_string()),
+            );
+        }
+    }
     match (
         candidate.as_deref().and_then(date_key),
         build.as_deref().and_then(date_key),

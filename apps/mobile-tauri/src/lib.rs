@@ -20,6 +20,7 @@ mod app_builder;
 /// Setup phases: logging through hardware/attestation, then the daemons.
 #[cfg(not(test))]
 mod app_setup;
+pub mod ipc_specta;
 /// Long-lived background daemons (session, memo, audit, sync).
 #[cfg(not(test))]
 mod setup_daemons;
@@ -175,7 +176,12 @@ pub fn run() {
 
         if let Err(e) = result {
             tracing::error!(error = %e, "kasir.mu tablet exited with error");
+            // Flush buffered file-log lines before exit(1) skips destructors.
+            kasirmu_logging::shutdown_file_logging();
             std::process::exit(1);
         }
+        // Orderly exit: drain the lossy file writer so the shutdown
+        // lines above reach disk; dropped total reports on stderr.
+        kasirmu_logging::shutdown_file_logging();
     }
 }

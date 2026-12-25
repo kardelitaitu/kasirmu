@@ -27,10 +27,11 @@ afterEach(() => {
 });
 
 describe('PasswordStrength meter', () => {
-  it('shows "Too short" for an empty password', async () => {
+  it('shows a neutral requirement, not an error, for an empty password', async () => {
     const { container, root } = await renderStrength('en', '');
     try {
-      expect(container.textContent).toContain('Too short');
+      expect(container.textContent).not.toContain('Too short');
+      expect(container.textContent).toContain('at least 8 characters');
       const meter = container.querySelector('[role="meter"]');
       expect(meter).not.toBeNull();
       expect(meter?.getAttribute('aria-valuenow')).toBe('0');

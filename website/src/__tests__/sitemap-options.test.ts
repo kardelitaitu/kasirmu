@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { SITE, createSitemapOptions } from '../../scripts/sitemap-options.mjs';
@@ -110,6 +110,54 @@ describe('serialize — x-default', () => {
     // nothing to annotate, so no x-default should be invented.
     const out = opts.serialize({ url: `${SITE}/id/only-here/` });
     expect(out.links).toBeUndefined();
+  });
+});
+
+describe('serialize — guide hreflang', () => {
+  // Translated segment + translated slugs: the plugin pairs nothing, so
+  // serialize injects en/id/x-default from the `pair:` frontmatter.
+  it('gives a guide article the full alternate set, x-default at id', () => {
+    const out = opts.serialize({ url: `${SITE}/en/guides/offline-pos-app/` });
+    expect(out.links).toEqual([
+      { url: `${SITE}/en/guides/offline-pos-app/`, lang: 'en' },
+      { url: `${SITE}/id/panduan/aplikasi-kasir-offline/`, lang: 'id' },
+      { url: `${SITE}/id/panduan/aplikasi-kasir-offline/`, lang: 'x-default' },
+    ]);
+  });
+
+  it('is reciprocal from the id side', () => {
+    const out = opts.serialize({ url: `${SITE}/id/panduan/aplikasi-kasir-offline/` });
+    expect(out.links?.map((l: Link) => l.lang)).toEqual(['en', 'id', 'x-default']);
+    expect(out.links?.[0].url).toBe(`${SITE}/en/guides/offline-pos-app/`);
+  });
+
+  it('pairs the hubs across the translated segment', () => {
+    for (const url of [`${SITE}/en/guides/`, `${SITE}/id/panduan/`]) {
+      const out = opts.serialize({ url });
+      expect(out.links, url).toEqual([
+        { url: `${SITE}/en/guides/`, lang: 'en' },
+        { url: `${SITE}/id/panduan/`, lang: 'id' },
+        { url: `${SITE}/id/panduan/`, lang: 'x-default' },
+      ]);
+    }
+  });
+
+  it('covers every guide on disk — a guide without pair: fails here', () => {
+    // Enumerated from the content tree, so a new guide that forgets its
+    // `pair:` frontmatter (or whose pair file is missing) is caught
+    // instead of silently shipping without alternates.
+    const segment = { en: 'guides', id: 'panduan' } as const;
+    let checked = 0;
+    for (const locale of ['en', 'id'] as const) {
+      const dir = join(WEBSITE, 'src', 'content', 'guides', locale);
+      for (const file of readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+        const url = `${SITE}/${locale}/${segment[locale]}/${file.slice(0, -3)}/`;
+        const out = opts.serialize({ url });
+        expect(out.links?.map((l: Link) => l.lang), url).toEqual(['en', 'id', 'x-default']);
+        checked += 1;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 

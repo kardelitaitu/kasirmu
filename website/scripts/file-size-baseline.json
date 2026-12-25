@@ -1,0 +1,24 @@
+{
+  "_note": "File-size ratchet baseline: every measured source file over thresholdBytes, at its size when recorded. check-file-sizes.mjs fails if a listed file grows past its baseline or an unlisted file crosses the threshold; shrinking only warns. Regenerate: node scripts/check-file-sizes.mjs --update-baseline",
+  "thresholdBytes": 25000,
+  "files": {
+    "public/admin/admin-utils.js": 90112,
+    "public/admin/admin.js": 78736,
+    "scripts/check-seo.mjs": 48951,
+    "scripts/verify-deploy.mjs": 37952,
+    "src/__tests__/admin-utils.test.ts": 80285,
+    "src/__tests__/script-controls.test.ts": 27437,
+    "src/__tests__/worker.test.ts": 50384,
+    "src/components/__tests__/account-view.test.tsx": 114885,
+    "src/components/__tests__/auth-form.test.tsx": 38889,
+    "src/components/__tests__/contact-form.test.tsx": 28186,
+    "src/components/__tests__/pricing-content-invariants.test.ts": 31366,
+    "src/components/__tests__/pricing-grid.test.tsx": 26396,
+    "src/components/__tests__/signup-form.test.tsx": 31551,
+    "src/components/AccountView.tsx": 42704,
+    "src/components/AuthForm.tsx": 29657,
+    "src/components/Header.astro": 31257,
+    "src/components/SignupForm.tsx": 25059,
+    "worker.ts": 65188
+  }
+}

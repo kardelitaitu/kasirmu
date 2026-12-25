@@ -275,8 +275,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     }
                                 }
                             }
-                            let _ =
-                                lan_app_handle.emit("kds:orders-changed", serde_json::Value::Null);
+                            crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                         }
                         kasirmu_lan::LanEvent::Crdt(
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
@@ -331,11 +330,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                                     let _ = lan_app_handle.emit("kds:course-fired", &val);
                                 }
-                                let _ = lan_app_handle
-                                    .emit("kds:orders-changed", serde_json::Value::Null);
+                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             } else if raw.contains("sale.completed") {
-                                let _ = lan_app_handle
-                                    .emit("kds:orders-changed", serde_json::Value::Null);
+                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }
                         }
                         kasirmu_lan::LanEvent::Discovery(discovery) => {
@@ -353,8 +350,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         }
                                     }
                                 }
-                                let _ = lan_app_handle
-                                    .emit("kds:orders-changed", serde_json::Value::Null);
+                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }
                             if let Some(tables) = discovery.table_states {
                                 if let Some(state) = lan_app_handle.try_state::<AppState>() {

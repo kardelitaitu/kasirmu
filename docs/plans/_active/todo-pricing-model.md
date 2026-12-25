@@ -22,8 +22,8 @@ The current public price book is:
 
 | Plan | Indonesia / month | Global / month | Current scope |
 |---|---:|---:|---|
-| Free | Rp0 | $0 | 1 location, 1 register, offline checkout, static QRIS |
-| Plus | Rp49.000 | $4.99 | Cloud sync, 2 registers, dashboard, dynamic QRIS |
+| Free | Rp0 | $0 | 1 location, 1 register, offline checkout, static + dynamic QRIS |
+| Plus | Rp49.000 | $4.99 | Cloud sync, 2 registers, dashboard |
 | Pro | Rp99.000 | $9.99 | 2 locations, 5 registers per location, KDS, analytics |
 | Premium | Rp399.000 | $39.99 | 5 locations, unlimited registers, warehouses, loyalty, automation |
 | Enterprise | Custom | Custom | White-label, custom hardware, SLA, private cloud |

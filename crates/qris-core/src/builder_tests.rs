@@ -112,3 +112,244 @@ fn with_pan_criteria_postal() {
     assert_eq!(reparsed.criteria(), Some("UKE"));
     assert_eq!(reparsed.postal_code.as_deref(), Some("61363"));
 }
+
+#[test]
+fn empty_or_malformed_required_fields_refuse_at_build() {
+    // Builder output must satisfy the strict parser: empty required strings
+    // and malformed MCC/currency/country used to build payloads parse
+    // would now refuse (or that scanners would misread).
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().merchant_name("").build().is_err());
+    assert!(base().merchant_city("").build().is_err());
+    assert!(base().merchant_category_code("").build().is_err());
+    assert!(base().merchant_category_code("581A").build().is_err());
+    assert!(base().nmid("").build().is_err());
+    assert!(base().currency("ABC").build().is_err());
+    assert!(base().currency("").build().is_err());
+    assert!(base().country_code("id").build().is_err());
+    assert!(base().country_code("").build().is_err());
+    assert!(base().guid("").build().is_err());
+    // And the untouched base still builds and round-trips through parse.
+    let raw = base().build().unwrap().to_qris_string().unwrap();
+    assert!(QrisPayload::parse(&raw).is_ok());
+}
+
+#[test]
+fn builder_refuses_amounts_and_fees_the_parser_would_refuse() {
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().amount("0").build().is_err(), "zero dynamic amount");
+    assert!(base().amount("+50000").build().is_err(), "signed amount");
+    assert!(base().amount(" 50000").build().is_err(), "spaced amount");
+    assert!(base().amount("50000").tip_fixed("abc").build().is_err());
+    assert!(base().amount("50000").tip_percent("999").build().is_err());
+    assert!(base().amount("50000").tip_percent(".").build().is_err());
+    // Prompted tip builds and round-trips.
+    let raw = base()
+        .amount("50000")
+        .tip_prompted()
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    assert!(raw.contains("550201"));
+    assert_eq!(
+        QrisPayload::parse(&raw).unwrap().tip,
+        Some(crate::payload::Tip::Prompted)
+    );
+}
+
+#[test]
+fn builder_refuses_invalid_nmid_and_overlong_merchant_identity() {
+    // The builder is where a merchant's own details enter: an NMID that
+    // NmidInfo::parse refuses, or a name/city past the EMVCo caps
+    // (25/15 characters), must refuse here rather than emit a payload
+    // payer apps truncate or misattribute. No silent truncation: the
+    // name shown to the payer is merchant identity.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(matches!(
+        base().nmid("ID1020ABC123").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(matches!(
+        base().nmid("XX1020001234567").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(matches!(
+        base().nmid("ID1020\u{2019}1234567").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(
+        base().merchant_name("A".repeat(26)).build().is_err(),
+        "26-character merchant name exceeds the 25 cap"
+    );
+    assert!(
+        base().merchant_city("B".repeat(16)).build().is_err(),
+        "16-character merchant city exceeds the 15 cap"
+    );
+    // Boundary values build and round-trip through strict parse; the
+    // caps count characters, not bytes, so a 25-character multibyte
+    // name is legitimate.
+    let raw = base()
+        .merchant_name("\u{2019}".repeat(25))
+        .merchant_city("B".repeat(15))
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let parsed = QrisPayload::parse(&raw).unwrap();
+    assert_eq!(parsed.merchant_name.chars().count(), 25);
+    assert_eq!(parsed.merchant_city.chars().count(), 15);
+}
+
+#[test]
+fn builder_refuses_empty_optional_and_invalid_extra_accounts() {
+    // Optional fields set to "" used to emit empty sub-tags, and extra
+    // merchant accounts were emitted unchecked — an extra slot with a
+    // bad NMID, no GUID, a duplicate/reserved tag, or a known sub-tag
+    // smuggled through extra_sub_tags built a payload strict parse
+    // refuses (or that settles to the wrong merchant).
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().merchant_pan("").build().is_err(), "empty PAN");
+    assert!(base().criteria("").build().is_err(), "empty criteria");
+    assert!(base().postal_code("").build().is_err(), "empty postal code");
+    assert!(base().bill_number("").build().is_err(), "empty bill number");
+    assert!(
+        base().terminal_label("").build().is_err(),
+        "empty terminal label"
+    );
+
+    let account = |tag: u8, guid: &str, nmid: &str| MerchantAccountInfo {
+        tag,
+        guid: guid.to_string(),
+        merchant_pan: None,
+        nmid: nmid.to_string(),
+        criteria: None,
+        extra_sub_tags: Vec::new(),
+    };
+    assert!(
+        base()
+            .extra_merchant_account(account(51, "ID.CO.QRIS.WWW", "ID1020ABC123"))
+            .build()
+            .is_err(),
+        "extra slot with invalid NMID"
+    );
+    assert!(
+        base()
+            .extra_merchant_account(account(51, "", "ID1023269910700"))
+            .build()
+            .is_err(),
+        "extra slot without GUID"
+    );
+    assert!(
+        base()
+            .extra_merchant_account(account(26, "ID.CO.QRIS.WWW", "ID1023269910700"))
+            .build()
+            .is_err(),
+        "extra slot duplicating slot 0 tag 26"
+    );
+    assert!(
+        base()
+            .extra_merchant_account(account(52, "ID.CO.QRIS.WWW", "ID1023269910700"))
+            .build()
+            .is_err(),
+        "extra slot tag outside 27-51"
+    );
+    assert!(
+        base()
+            .extra_merchant_account(account(51, "ID.CO.QRIS.WWW", "ID1023269910700"))
+            .extra_merchant_account(account(51, "ID.CO.QRIS.WWW", "ID1023269910700"))
+            .build()
+            .is_err(),
+        "two extra slots with the same tag"
+    );
+    let mut smuggled = account(51, "ID.CO.QRIS.WWW", "ID1023269910700");
+    smuggled
+        .extra_sub_tags
+        .push((SUB_TAG_NMID, "ID9999007654321".to_string()));
+    assert!(
+        base().extra_merchant_account(smuggled).build().is_err(),
+        "known sub-tag smuggled through extra_sub_tags"
+    );
+
+    // A legitimate extra slot builds and round-trips through strict
+    // parse, amount in the documented "50000.00" wire form included.
+    let raw = base()
+        .amount("50000.00")
+        .extra_merchant_account(account(51, "ID.CO.QRIS.WWW", "ID1023269910700"))
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let parsed = QrisPayload::parse(&raw).unwrap();
+    assert_eq!(parsed.merchant_accounts.len(), 2);
+    assert_eq!(parsed.merchant_accounts[1].nmid, "ID1023269910700");
+    assert_eq!(parsed.amount.as_deref(), Some("50000.00"));
+}
+
+#[test]
+fn whitespace_only_merchant_identity_refuses_at_build() {
+    // A name/city of spaces is non-empty on the wire but identifies no
+    // merchant to the payer — same refusal as empty, at build time.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(
+        base().merchant_name("   ").build().is_err(),
+        "spaces-only name"
+    );
+    assert!(
+        base().merchant_city("\t ").build().is_err(),
+        "whitespace-only city"
+    );
+    // Surrounding spaces around real text stay legitimate.
+    assert!(base().merchant_name(" Test ").build().is_ok());
+}
+
+#[test]
+fn overlong_postal_code_refuses_at_build() {
+    // EMVCo caps Postal Code (tag 61) at 10 characters; an 11-character
+    // value built a payload strict readers refuse or truncate.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(
+        base().postal_code("12345678901").build().is_err(),
+        "11-char postal code"
+    );
+    assert!(
+        base().postal_code("1234567890").build().is_ok(),
+        "10-char boundary"
+    );
+}

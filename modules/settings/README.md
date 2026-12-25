@@ -16,10 +16,10 @@
      the checker reported SYMBOL-GONE for a coordinate that is exactly right.
      · VERIFIED AND LEFT ALONE: the three hooks are stubs with the quoted log strings
      (`modules/settings/src/lib.rs:88-104`, the `on_load`/`on_start`/`on_stop` stubs); there is genuinely no tests/ directory in this crate
-     (its absence is the point, so no path is cited); MSL-5's hazard is real and pinned by
-     `known_hazard_set_writes_a_deny_listed_credential_in_cleartext`
-     (`modules/settings/src/repository_tests.rs:87`); the funnel guard is
-     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:358`); every
+     (its absence is the point, so no path is cited); MSL-5's credential arm is now CLOSED —
+     `set_refuses_every_deny_listed_credential_key`
+     (`modules/settings/src/repository_tests.rs:74`) pins refusal on write and read; the funnel guard is
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:472`); every
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 
@@ -59,25 +59,24 @@ The Settings module owns the store configuration vertical. It handles store name
 
 In the current phase the runtime settings path still runs through the files above (notably `crates/kasirmu-core/src/settings.rs` and `db/settings.rs`). The crate now also carries a mirror — `repository.rs` (`SettingsRepository`) and `service.rs` (`SettingsService`). Precision, because the two halves are in different states: the **module** is wired (`k.register(Box::new(modules_settings::SettingsModule::new()))?` at `platform/startup/src/lib.rs:127`), while the **mirror's setters are called by nobody** — every reference to `SettingsRepository` / `SettingsService` outside this crate is a doc comment. Measured untruncated 2026-12-09: `SettingsRepository` has exactly one hit outside the crate and it is a doc comment (`crates/kasirmu-core/src/db/mod.rs:210`); `SettingsService` has none at all. Unlike tax/inventory there is also no `tests/boundary_contract.rs` pinning them. A subsequent phase will move the implementation fully into `modules/settings/`.
 
-### The mirror's write door is unguarded (MSL-5)
+### The mirror's write door is partly guarded (MSL-5)
 
-`SettingsRepository::set` and `SettingsService::set` take a key and a value and UPSERT
-them, and they ask nothing first: no credential refusal, no `settings:edit` check (the
-permission this module's own manifest declares), no `IngestPolicy`, and no
-`terminal_id` — so the write never reaches the DB-08 delta ledger. A deny-listed
-credential is accepted and reads back byte-identical with `setting_updated` left empty;
-the list itself lives in `platform/core/src/settings/keys.rs` and is deliberately not
-copied here. That state is pinned by
-`known_hazard_set_writes_a_deny_listed_credential_in_cleartext` in
-`src/repository_tests.rs`, which asserts today's truth so the day a guard appears, that
-test is the thing that notices.
+`SettingsRepository::set`/`get` and `SettingsService::set` refuse deny-listed
+credential keys before touching the table, asking platform-core's
+`is_secret_setting_key` through the kasirmu-core re-export — the deny list
+(`platform/core/src/settings/keys.rs`) is never copied here, and near-miss
+spellings fold onto it. The funnel's exact-spelling `smtp_config` cleartext
+exception is deliberately not replicated, so this door is stricter there.
+Pinned by `set_refuses_every_deny_listed_credential_key` and
+`get_refuses_deny_listed_credential_key_even_if_row_exists` in
+`src/repository_tests.rs`.
 
-Safe for: a key outside the deny list that holds no credential and need not be
-versioned. Not safe for anything the credential guards cover — and those guards key on
-the funnel, `platform_core::settings::Settings::set_tracked`, which asks
-`cleartext_credential_refusal` before writing and records the delta row. When this
-mirror is wired in, writes go through that funnel; `src/repository.rs` records why the
-guard was not added here instead. Until then the door is latent, not live — re-run
+Still unguarded: no `settings:edit` permission check (the permission this
+module's own manifest declares), no `IngestPolicy`, and no `terminal_id` —
+so the write never reaches the DB-08 delta ledger. When this mirror is
+wired in, writes go through the funnel,
+`platform_core::settings::Settings::set_tracked`, for those arms. Until
+then the door is latent, not live — re-run
 `git grep -n "SettingsService" -- .` rather than trusting this sentence.
 
 ## Lifecycle

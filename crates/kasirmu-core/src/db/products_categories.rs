@@ -38,10 +38,28 @@ fn validate_category_colour(colour: &str) -> Result<(), CoreError> {
 impl Store<'_> {
     /// List all categories, ordered by name.
     pub fn list_categories(&self) -> Result<Vec<Category>, CoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, colour, icon FROM categories ORDER BY name")?;
-        let rows = stmt.query_map([], |row| {
+        self.list_categories_page(-1, 0)
+    }
+
+    /// List one page of categories, ordered by name.
+    ///
+    /// `limit` is a SQL `LIMIT` (a negative value means "no limit") and
+    /// `offset` skips that many rows. Bounds are validated at the CLI
+    /// boundary.
+    pub fn list_categories_bounded(
+        &self,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Category>, CoreError> {
+        self.list_categories_page(limit, offset)
+    }
+
+    /// Shared category page query; `limit < 0` means every row.
+    fn list_categories_page(&self, limit: i64, offset: i64) -> Result<Vec<Category>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, colour, icon FROM categories ORDER BY name LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![limit, offset], |row| {
             Ok(Category {
                 id: row.get("id")?,
                 name: row.get("name")?,
@@ -237,3 +255,7 @@ impl Store<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "products_categories_tests.rs"]
+mod tests;

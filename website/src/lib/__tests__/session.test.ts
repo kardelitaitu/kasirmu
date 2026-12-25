@@ -183,23 +183,20 @@ describe('the session storage key has exactly one owner', () => {
     // resolution (it is the token THIS login just minted, not an "is the user
     // signed in?" query) — but even an exempt read must not invent its own
     // spelling of where the token lives.
-    for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx', 'components/paddle.ts']) {
+    for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
       const source = readFileSync(join(SRC, file), 'utf-8');
       expect(source, `${file} reads or writes the token`).toMatch(/sessionStorage\.(get|set|remove)Item/);
-      expect(source, `${file} must import the key owner`).toContain(
-        file === 'components/paddle.ts'
-          ? "SESSION_STORAGE_KEY } from '../lib/session'"
-          : 'SESSION_STORAGE_KEY',
-      );
+      expect(source, `${file} must import the key owner`).toContain('SESSION_STORAGE_KEY');
     }
   });
 
   it('logout cleanup clears the same key the auth flows write', () => {
-    // paddle.clearSession removing a different string than AuthForm writes
-    // would leave a signed-in token behind after logout.
-    const paddle = readFileSync(join(SRC, 'components/paddle.ts'), 'utf-8');
-    expect(paddle).toContain('sessionStorage.removeItem(SESSION_STORAGE_KEY)');
-    expect(paddle).not.toMatch(/export const SESSION_KEY/);
+    // clearSession (lib/session.ts, re-exported by paddle) removing a
+    // different string than AuthForm writes would leave a signed-in token
+    // behind after logout.
+    const owner = readFileSync(join(SRC, OWNER), 'utf-8');
+    expect(owner).toContain('sessionStorage.removeItem(SESSION_STORAGE_KEY)');
+    expect(owner).not.toMatch(/export const SESSION_KEY/);
   });
 
   /**
@@ -227,7 +224,7 @@ describe('the session storage key has exactly one owner', () => {
     });
 
     it('is what every module that touches the cached email imports', () => {
-      for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx', 'components/paddle.ts']) {
+      for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
         const source = readFileSync(join(SRC, file), 'utf-8');
         expect(source, `${file} must import the key owner`).toContain('EMAIL_STORAGE_KEY');
         expect(source, `${file} must not spell the key itself`).not.toMatch(/['"]oz_email['"]/);
@@ -299,5 +296,49 @@ describe('hasSession — cached signed-in state', () => {
     // A caller inside an astro:after-swap handler cannot await: it has to
     // paint in this turn or the browser paints without it.
     expect(getCachedHasSession()).not.toBeNull();
+  });
+});
+
+/**
+ * Malformed boundary data: the /__oz/session body and the stored token are
+ * both outside this module's control (a misbehaving Worker, another script
+ * writing the key). A non-string token must never be handed to callers as a
+ * credential, and a blank stored value is not a session.
+ */
+describe('getSessionToken — malformed boundary data', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+    invalidateSessionCache();
+  });
+
+  it('ignores a non-string token from /__oz/session and falls back to storage', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ token: 12345 }),
+    }));
+
+    expect(await getSessionToken()).toBe('stored.token');
+  });
+
+  it('ignores a non-object /__oz/session body and falls back to storage', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'stored.token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => 'not-an-object',
+    }));
+
+    expect(await getSessionToken()).toBe('stored.token');
+  });
+
+  it('treats a blank stored token as no session', async () => {
+    sessionStorage.setItem(SESSION_STORAGE_KEY, '   ');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no worker')));
+
+    expect(await getSessionToken()).toBeNull();
+    expect(await hasSession()).toBe(false);
   });
 });

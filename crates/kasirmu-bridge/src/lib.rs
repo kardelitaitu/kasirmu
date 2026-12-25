@@ -27,6 +27,8 @@
 
 pub mod ctx;
 pub mod error;
+/// Shared flat-money IPC wire type ([`money::MoneyDto`], Specta H2).
+pub mod money;
 
 /// User-avatar command bodies. Sits beside `products_images` rather than with
 /// `staff` because it is a consumer of that module's shared

@@ -14,7 +14,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: ACCURATE (0 major, 2 minor �
       fixture is supplied.
 - [ ] A metadata fixture can be supplied for deterministic tests.
 - [ ] Normal production module-to-module dependencies are reported.
-- [ ] `oz-core` production dependencies on business modules are reported.
+- [ ] `kasirmu-core` production dependencies on business modules are reported.
 - [ ] `platform-startup` composition dependencies are allowed by explicit rule.
 - [ ] Dev-only dependencies do not fail the strict gate.
 - [ ] Direct production UI `invoke()` calls outside `ui/src/api/` are reported.
@@ -34,7 +34,7 @@ The script test suite must cover:
 
 1. clean fixture;
 2. module-to-module production dependency;
-3. `oz-core` upward dependency;
+3. `kasirmu-core` upward dependency;
 4. allowed `platform-startup` composition dependency;
 5. dev-dependency exclusion;
 6. direct UI invoke outside API;
@@ -53,14 +53,14 @@ Focused tests:
 
 ```bash
 node --test scripts/__tests__/verify-architecture-boundaries.test.mjs
-python3 scripts/verify-architecture-boundaries.py --report-only
-python3 scripts/verify-architecture-boundaries.py --json
+python3 scripts/verify/verify-architecture-boundaries.py --report-only
+python3 scripts/verify/verify-architecture-boundaries.py --json
 ```
 
 Static validation after implementation:
 
 ```bash
-python3 scripts/verify-architecture-boundaries.py --strict
+python3 scripts/verify/verify-architecture-boundaries.py --strict
 cargo fmt --all -- --check
 ```
 
@@ -69,7 +69,7 @@ The checker is wired into the repository gate
 boundaries"), so validate the gate vocabulary too:
 
 ```bash
-python3 scripts/verify-ci-docs-drift.py
+python3 scripts/verify/verify-ci-docs-drift.py
 ```
 
 The full workspace test/clippy gates are not required to validate the first

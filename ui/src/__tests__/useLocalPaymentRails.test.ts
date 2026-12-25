@@ -39,7 +39,6 @@ const makeProfile = (overrides: Partial<ActiveMarketProfile> = {}): ActiveMarket
   default_locale: 'id-ID',
   timezone: 'Asia/Jakarta',
   tax_regime: 'PB1',
-  statutory_rounding: 'half_up',
   enabled_payment_rails: ['cash', 'qris'],
   ...overrides,
 });

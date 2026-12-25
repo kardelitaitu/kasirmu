@@ -78,4 +78,6 @@ Through the local-first architecture engineered into the kasir.mu [cafe POS syst
 
 By formalizing counter order workflows, embracing digital kitchen displays, and deploying resilient local-first POS software, your cafe will navigate peak customer rush hours with calm precision, rapid turnover, and delightful customer service.
 
+Regulars are the cheapest growth a cafe has; our [loyalty points guide](/en/guides/loyalty-points-small-shop/) prices an earn rate against margin before the first member signs up.
+
 > last audited 08-12-26 by docs-auditor

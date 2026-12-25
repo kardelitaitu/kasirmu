@@ -1,3 +1,10 @@
+---
+num: 9
+area: subscription
+title: ADR #9: License Server Architecture (PocketBase on Northflank)
+status: Implemented (2026-07-15)
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-10-license-server-audit-stamps.md -->
 
 # ADR #9: License Server Architecture (PocketBase on Northflank)

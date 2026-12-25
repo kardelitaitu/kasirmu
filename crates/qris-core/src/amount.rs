@@ -74,6 +74,46 @@ pub fn is_valid_amount_str(s: &str) -> bool {
     parse_amount(s).is_ok()
 }
 
+/// Wire format for a tag-54/56 amount: decimal digits with an optional
+/// `".00"` fraction — no sign, no surrounding spaces, no other fraction.
+/// `parse_amount` is deliberately more forgiving for API callers (it trims
+/// and accepts `+`), but a payload carrying those forms is not the format
+/// producers emit or payer apps read, so parse/builder refuse them.
+pub(crate) fn is_valid_wire_amount(s: &str) -> bool {
+    let (int_part, fraction) = match s.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (s, None),
+    };
+    !int_part.is_empty()
+        && int_part.bytes().all(|b| b.is_ascii_digit())
+        && fraction.is_none_or(|f| f == "00")
+}
+
+/// Wire format for a tag-57 percentage: decimal digits with an optional
+/// fraction of 1–4 digits, value at most 100. (The fee calculator accepts
+/// `".5"`/`"1."` as API input; on the wire those forms are refused.)
+pub(crate) fn is_valid_wire_percent(s: &str) -> bool {
+    let (int_part, fraction) = match s.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (s, None),
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if let Some(f) = fraction
+        && (f.is_empty() || f.len() > 4 || !f.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    // Value <= 100 without floats: integer part, then fraction must be
+    // zero when the integer part is exactly 100.
+    match int_part.parse::<u64>() {
+        Ok(v) if v < 100 => true,
+        Ok(100) => fraction.is_none_or(|f| f.bytes().all(|b| b == b'0')),
+        _ => false,
+    }
+}
+
 /// A valid fee/tip percentage is a non-negative decimal string with at most 4 fractional digits (O-L13).
 pub fn is_valid_percent_str(s: &str) -> bool {
     parse_percent(s).is_ok()

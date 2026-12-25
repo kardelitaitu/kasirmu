@@ -26,6 +26,8 @@ under `-D warnings`). The surface is now documented and the allow is replaced by
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::output::OutputFormat;
+
 /// kasir.mu command-line tool.
 #[derive(Debug, Parser)]
 #[command(
@@ -38,16 +40,64 @@ pub struct Cli {
     #[arg(short, long, global = true, default_value = "var/kasir.db")]
     pub db: String,
 
+    /// Output format: `text` (default) or `json`. In JSON mode stdout carries
+    /// one JSON document and diagnostics stay on stderr.
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+
+    /// Suppress status and progress lines on stderr. Data and errors are
+    /// never suppressed.
+    #[arg(long, global = true)]
+    pub quiet: bool,
+
     /// Subcommand to run. When omitted, clap prints usage and exits.
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+/// Arguments for `migrate`.
+#[derive(Debug, Args)]
+pub struct MigrateArgs {
+    /// Report pending migrations without writing. Opens the file read-only
+    /// and never creates it; exits 1 when a migration is pending.
+    #[arg(long)]
+    pub check: bool,
+}
+
+/// Arguments for the `db` diagnostics family.
+#[derive(Debug, Args)]
+pub struct DbArgs {
+    /// Diagnostics action to run.
+    #[command(subcommand)]
+    pub action: DbAction,
+}
+
+/// Action taken by `kasir db`.
+#[derive(Debug, Subcommand)]
+pub enum DbAction {
+    /// Report path, size, WAL size, journal mode and migration state.
+    Status,
+    /// Run SQLite integrity and foreign-key checks.
+    Check {
+        /// Use `PRAGMA quick_check` instead of the full `integrity_check`.
+        #[arg(long)]
+        quick: bool,
+    },
+    /// Reclaim free pages. Dry-run unless `--confirm` is passed.
+    Vacuum {
+        /// Actually run `VACUUM` and truncate the WAL.
+        #[arg(long)]
+        confirm: bool,
+    },
 }
 
 /// Top-level subcommand tree of the `kasir` binary.
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Apply pending SQL migrations to the database.
-    Migrate,
+    Migrate(MigrateArgs),
+    /// Inspect database health: status, integrity checks and vacuum.
+    Db(DbArgs),
     /// Seed the database with default settings and feature flags.
     InitDb(InitDbArgs),
     /// Manage products (list, get, create, update, delete).
@@ -57,11 +107,23 @@ pub enum Command {
         /// Destination path for the backup file.
         #[arg(short, long)]
         output: String,
+        /// Reopen the written snapshot read-only and run the integrity check.
+        #[arg(long)]
+        verify: bool,
     },
-    /// Write a CSV report for the current store-local day (scaffold; no window flags).
+    /// Write a CSV report (today by default, or an inclusive date window).
     ExportCsv {
-        /// Report kind (e.g. `daily-summary`, `sales-by-hour`).
+        /// Report kind (`daily-summary` or `sales-by-hour`).
         kind: String,
+        /// First day of the window, inclusive (`YYYY-MM-DD`); requires --to.
+        #[arg(long)]
+        from: Option<String>,
+        /// Last day of the window, inclusive (`YYYY-MM-DD`); requires --from.
+        #[arg(long)]
+        to: Option<String>,
+        /// Write the report to this file instead of stdout.
+        #[arg(short, long)]
+        output: Option<String>,
     },
     /// Manage categories (list, get, create, delete).
     Category(CategoryArgs),
@@ -71,8 +133,12 @@ pub enum Command {
     Sale(SaleArgs),
     /// Manage customers (list, get, create).
     Customer(CustomerArgs),
-    /// Manage users (list, get, create).
+    /// Manage users (list, get, create, update, set-pin).
     User(UserArgs),
+    /// Read and edit store settings (list, get, set).
+    Settings(SettingsArgs),
+    /// Read the audit log (list, with window and actor filters).
+    Audit(AuditArgs),
     /// Restore the database from a backup file.
     Restore {
         /// Path to the backup file.
@@ -111,6 +177,15 @@ pub enum Command {
     /// Report (read-only) where stock_summary disagrees with the stock_movements ledger.
     #[command(long_about = crate::commands::stock_variance::LONG_HELP)]
     StockVariance(StockVarianceArgs),
+    /// Print a shell completion script to stdout.
+    Completions {
+        /// Shell to generate for: bash, zsh, fish, powershell or elvish.
+        shell: String,
+    },
+    /// Print the roff man page to stdout.
+    Man,
+    /// Window reports (per-product margin).
+    Report(ReportArgs),
     /// Rotate the per-install at-rest key and re-encrypt every row sealed under it.
     #[command(long_about = crate::commands::rekey::LONG_HELP.as_str())]
     Rekey(RekeyArgs),
@@ -193,7 +268,14 @@ pub struct ProductArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProductAction {
     /// List all products.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a product by SKU.
     Get {
         /// Product SKU.
@@ -272,7 +354,14 @@ pub struct CategoryArgs {
 #[derive(Debug, Subcommand)]
 pub enum CategoryAction {
     /// List all categories.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a category by id.
     Get {
         /// Category id.
@@ -337,19 +426,19 @@ pub struct SaleArgs {
 /// Action taken by `kasir sale`.
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
-    /// List all sales (most recent first).
+    /// List sales (most recent first).
     List {
-        /// Output format (default: text, or "json").
-        #[arg(long, default_value = "text")]
-        format: String,
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
     },
     /// Show a sale by id.
     Get {
         /// Sale UUID.
         id: String,
-        /// Output format (default: text, or "json").
-        #[arg(long, default_value = "text")]
-        format: String,
     },
     /// Transition a sale to a new status.
     UpdateStatus {
@@ -372,7 +461,14 @@ pub struct CustomerArgs {
 #[derive(Debug, Subcommand)]
 pub enum CustomerAction {
     /// List all customers.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a customer by id.
     Get {
         /// Customer id.
@@ -402,11 +498,82 @@ pub struct UserArgs {
     pub action: UserAction,
 }
 
+/// Arguments for the `settings` subcommand family.
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    /// Settings action to run.
+    #[command(subcommand)]
+    pub action: SettingsAction,
+}
+
+/// Arguments for the `audit` subcommand family.
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    /// Audit action to run.
+    #[command(subcommand)]
+    pub action: AuditAction,
+}
+
+/// Action taken by `kasir audit`.
+#[derive(Debug, Subcommand)]
+pub enum AuditAction {
+    /// List audit entries, newest first.
+    List {
+        /// Maximum rows per page (1..=200, default 50).
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0).
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+        /// Only rows created at or after this RFC 3339 timestamp.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only rows created at or before this RFC 3339 timestamp.
+        #[arg(long)]
+        until: Option<String>,
+        /// Only rows for this user id.
+        #[arg(long)]
+        actor: Option<String>,
+        /// Match this text in action, target type/id or user id.
+        #[arg(long)]
+        action: Option<String>,
+        /// Only `success` or `failure` rows.
+        #[arg(long)]
+        outcome: Option<String>,
+    },
+}
+
+/// Action taken by `kasir settings`.
+#[derive(Debug, Subcommand)]
+pub enum SettingsAction {
+    /// List every setting; credential and device-bound values are redacted.
+    List,
+    /// Show one setting.
+    Get {
+        /// Setting key (e.g. "store.name").
+        key: String,
+    },
+    /// Set one editable setting.
+    Set {
+        /// Setting key (see the editable-key allow-list in the docs).
+        key: String,
+        /// New value.
+        value: String,
+    },
+}
+
 /// Action taken by `kasir user`.
 #[derive(Debug, Subcommand)]
 pub enum UserAction {
     /// List all users.
-    List,
+    List {
+        /// Maximum rows to return (1..=1000). Omitted: every row.
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0). Omitted: 0.
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+    },
     /// Show a user by id.
     Get {
         /// User id.
@@ -423,8 +590,55 @@ pub enum UserAction {
         /// Role id (e.g. "role-owner", "role-staff").
         role_id: String,
     },
+    /// Update a user's non-credential fields; omitted flags keep their value.
+    Update {
+        /// User id.
+        id: String,
+        /// New login username.
+        #[arg(long)]
+        username: Option<String>,
+        /// New display name.
+        #[arg(long = "display-name")]
+        display_name: Option<String>,
+        /// New role id.
+        #[arg(long = "role")]
+        role_id: Option<String>,
+        /// New active flag (`--active true` or `--active false`).
+        #[arg(long, value_name = "true|false")]
+        active: Option<bool>,
+    },
+    /// Replace a user's PIN. The PIN is hashed before it reaches the store.
+    SetPin {
+        /// User id.
+        id: String,
+        /// New PIN (4-64 characters). Never echoed back.
+        #[arg(long)]
+        pin: String,
+    },
 }
 
 #[cfg(test)]
 #[path = "cli_tests.rs"]
 mod tests;
+
+/// Arguments for `report` — a window report family.
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    /// Which report to run.
+    #[command(subcommand)]
+    pub action: ReportAction,
+}
+
+/// The `report` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ReportAction {
+    /// Per-product revenue, cost and margin for an inclusive date window.
+    Margin {
+        /// First day, `YYYY-MM-DD` (inclusive).
+        #[arg(long)]
+        from: String,
+        /// Last day, `YYYY-MM-DD` (inclusive).
+        #[arg(long)]
+        to: String,
+    },
+}

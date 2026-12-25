@@ -34,13 +34,17 @@ fn multibyte_merchant_name_round_trips() {
 /// caller no warning.
 #[test]
 fn overlong_field_is_an_error_not_a_panic() {
-    let p = QrisBuilder::new()
+    // The builder now refuses a >25-character name outright, so reach
+    // the encoder the way a code-constructed payload still can: mutate
+    // after build.
+    let mut p = QrisBuilder::new()
         .nmid("ID1020001234567")
-        .merchant_name("X".repeat(100))
+        .merchant_name("Test")
         .merchant_city("Jakarta")
         .merchant_category_code("5812")
         .build()
         .unwrap();
+    p.merchant_name = "X".repeat(100);
     let err = p
         .to_qris_string()
         .expect_err("a 100-byte merchant name must not fit the 2-digit length field");

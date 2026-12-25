@@ -22,6 +22,7 @@ fn test_app() -> (axum::Router, Arc<Mutex<rusqlite::Connection>>) {
         admin_key: None,
         api_secret: TEST_SECRET.to_string(),
         allow_terminal_credentials: true,
+        multi_tenant: false,
         db_path: ":memory:".into(),
         port: 3099,
         cors_origins: DEFAULT_CORS_ORIGINS.iter().map(|s| s.to_string()).collect(),

@@ -1,0 +1,21 @@
+-- 20261225_offline_queue_envelope_v.sql
+--
+-- G3.1: the sync envelope version (`OfflineQueueItem::v`) as a column, so
+-- the value survives the queue on BOTH sides: a producer stamps 1, the
+-- cloud store forwards whatever it was given opaquely (it never
+-- interprets or refuses `v`), and the receiving terminal refuses an
+-- envelope newer than it knows. Without the column the server would
+-- launder a future `v` back to the default on pull and the receiver's
+-- refusal could never fire.
+--
+-- DEFAULT 1 is the producer stamp for raw INSERTs that name no `v`
+-- (audit shipping, webhook fan-out) and the correct value for every row
+-- written before the field existed: those items ARE version 1.
+--
+-- ADD COLUMN has no IF NOT EXISTS in SQLite, so the column stands on the
+-- drift path's pragma_table_info fallback (precedent:
+-- 20261023_offline_queue_sale_id.sql). No index: `v` is read with its
+-- row, never searched. No new table or trigger, so the schema surface
+-- pins are unchanged.
+
+ALTER TABLE offline_queue ADD COLUMN v INTEGER NOT NULL DEFAULT 1;

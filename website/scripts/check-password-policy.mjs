@@ -162,7 +162,7 @@ if (!Array.isArray(fixture.cases) || fixture.cases.length === 0) {
 // Each endpoint's fetch body must carry BOTH password and password_confirm.
 const confirmTargets = [
   { file: 'SignupForm.tsx', endpoint: '/api/v1/web/register' },
-  { file: 'AuthForm.tsx', endpoint: '/api/v1/web/reset-password' },
+  { file: 'PasswordResetForm.tsx', endpoint: '/api/v1/web/reset-password' },
   { file: 'AccountView.tsx', endpoint: '/api/v1/web/set-password' },
 ];
 for (const { file, endpoint } of confirmTargets) {

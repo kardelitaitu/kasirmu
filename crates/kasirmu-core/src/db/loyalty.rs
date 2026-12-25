@@ -813,9 +813,9 @@ pub(crate) fn earn_points_with_conn(
 
 /// LOY-03: proportionally reverse a sale's loyalty award on refund.
 ///
-/// Deducts `round(award_points × refund_total / sale_total)`, capped at
-/// the not-yet-reversed remainder of the award, so cumulative refunds
-/// can never claw back more than was earned. The ledger row stores the
+/// Deducts the delta to the cumulative rounded share of the award
+/// (`foundation::loyalty_reversal_delta`), capped at the
+/// not-yet-reversed remainder. The ledger row stores the
 /// full proportional deduction (negative points, type
 /// `'refund_reversal'` — same sign convention as `'redeem'`), while the
 /// account balance floors at zero: points already spent are not dragged
@@ -877,28 +877,29 @@ pub fn reverse_loyalty_on_refund(
         )
         .map_err(CoreError::Db)?;
     let headroom = earned_points - already_reversed;
-    // Integer round-half-up in i128 — the same no-floats-on-money
-    // arithmetic as the CRM-06 base-currency conversion in refunds.rs.
-    // (f64 would silently quantize beyond 2^53 and diverge from the
-    // house policy that points, like money, never touch a float.)
-    let proportional = if sale_total_minor > 0 && refund_total_minor > 0 {
-        let num = i128::from(earned_points) * i128::from(refund_total_minor);
-        let den = i128::from(sale_total_minor);
-        // `try_from` rather than `as i64`: the i128 intermediate is wider than
-        // the result ON PURPOSE (the comment above says why money never touches
-        // a float), so the narrowing back is exactly the step that could lose
-        // data. The quotient is bounded by `earned_points` in practice, but
-        // making the conversion checked means an out-of-range value surfaces as
-        // an error rather than as a silently truncated points grant.
-        i64::try_from((num * 2 + den) / (den * 2)).map_err(|_| CoreError::Validation {
-            field: "proportional_points",
-            message: format!(
-                "reversal of {earned_points} points on sale {sale_total_minor} minor units does not fit i64"
-            ),
-        })?
-    } else {
-        0
-    };
+    // MONEY-COMPOSITION-01: cumulative share (see foundation helper).
+    // Callers record the refund row first; unrecorded callers add theirs.
+    let (recorded_total, this_recorded): (i64, bool) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(total_minor), 0), EXISTS(SELECT 1 FROM refunds WHERE id = ?2) FROM refunds WHERE sale_id = ?1",
+            params![sale_id, refund_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(CoreError::Db)?;
+    let cumulative_refunded =
+        recorded_total.saturating_add(if this_recorded { 0 } else { refund_total_minor });
+    let proportional = crate::foundation::loyalty_reversal_delta(
+        earned_points,
+        cumulative_refunded,
+        sale_total_minor,
+        already_reversed,
+    )
+    .ok_or_else(|| CoreError::Validation {
+        field: "proportional_points",
+        message: format!(
+            "reversal of {earned_points} points on sale {sale_total_minor} minor units does not fit i64"
+        ),
+    })?;
     // Clamped BEFORE the subtraction, which is what keeps the `MAX(points - ?1, 0)`
     // below from running the wrong way. A negative `deduct` would INCREASE points
     // and lifetime_points instead of reversing them -- the defect

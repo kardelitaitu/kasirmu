@@ -86,4 +86,10 @@ The point-of-sale software from kasir.mu automates retail margin calculations in
 
 By isolating top-line revenue from net earnings, tracking cost of goods sold with discipline, and leveraging automated POS reporting, small business founders protect their cash reserves and build an enterprise primed for sustainable long-term profitability.
 
+For cafes, the COGS side starts at the recipe: our [cafe menu costing guide](/en/guides/cafe-menu-costing-food-cost/) works a latte example from ingredient prices to a target food-cost percentage.
+
+Daily profit is the habit; the monthly statement is the verdict. Our [simple profit and loss statement guide](/en/guides/simple-profit-and-loss-statement/) assembles a month of revenue, COGS, and operating expenses into one page.
+
+Once daily margin is visible, a loyalty program can be priced against it instead of guessed: see [loyalty points for small shops](/en/guides/loyalty-points-small-shop/).
+
 > last audited 08-12-26 by docs-auditor

@@ -747,7 +747,10 @@ fn settle_shortfall_resolved(
 
     let mut sale = kasirmu_core::Sale::from_cart_with_user(&cart, Some(session.user_id.clone()))
         .ok_or_else(|| AppError::Invalid("cart total overflowed i64".into()))?;
-    sale.payment_method = Some(args.payment_method.clone());
+    sale.payment_method = Some(kasirmu_bridge::pos::PaymentKind::stamped_method(
+        &args.payment_method,
+        args.payment_splits.as_deref(),
+    ));
     sale.tendered_minor = args.tendered_minor;
     sale.customer_id = args.customer_id.clone();
     // CUR-02: record tender-currency metadata when multi-currency checkout

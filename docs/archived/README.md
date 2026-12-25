@@ -3,11 +3,11 @@
      Every claim verified against the tree, because a tombstone that misdirects is worse than a missing file.
      The folder really holds ONLY this README (`docs/archived/` = ["README.md"]), so no document is still
      hiding here. All three destinations exist: `docs/records/audits/` (44 items),
-     `docs/records/superseded/` (23), `docs/records/campaigns/` (exactly the 2 campaign journals the page
+     `docs/records/superseded/` (24), `docs/records/campaigns/` (exactly the 2 campaign journals the page
      says moved, and it correctly records they moved in two separate un-batched commits). The filename-
      collision example resolves on BOTH sides: `docs/records/superseded/2026-08-17-ci-pipeline.md` and
      `docs/operations/ci-pipeline.md` are both real, which is exactly why the rename was needed. The plan and
-     rationale it points at (`docs/plans/_active/todo-docs-restructure.md` §4 A1, §5 B0/B1) exists and is outside this audit's
+     rationale it points at (`docs/plans/_done/done-todo-docs-restructure.md` §4 A1, §5 B0/B1) exists and is outside this audit's
      scope. The 14/12/2 counts are described as what MOVED FROM this folder, not as current directory sizes,
      so 44/23/2 today does not contradict them — left as written. · NOT re-measured: whether the two
      campaign journals' own audit stamps still hold; they are dated records with their own footers. -->
@@ -38,6 +38,6 @@ The organising principle now is **live vs. record**, which is the axis
 `check-dead-refs.py` already used: anything under `docs/records/` was true on a date and is not a
 claim a reader may act on today.
 
-Plan and rationale: `docs/plans/_active/todo-docs-restructure.md` §4 A1 and §5 B0/B1.
+Plan and rationale: `docs/plans/_done/done-todo-docs-restructure.md` §4 A1 and §5 B0/B1.
 
 > last audited 11-10-26 by docs-auditor

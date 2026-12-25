@@ -1,3 +1,10 @@
+---
+num: 64
+area: payments
+title: "ADR-64: The Tender Vocabulary and the Offline Tender State — one classification per payment, and no electronic tender settles on trust"
+status: Proposed (2026-10-02) — MOSTLY LANDED. D1's `method` vocabulary, D2's union unification, D3's two-phase `PaymentResult` and D4's `gateway_status` vocabulary have SHIPPED (migrations `20261017_payments_method_check.sql` and `20261018_gateway_status_adr64_vocabulary.sql`; the UI side landed in `4de069c47`, the payment types in `e2a323dfa`). STILL TO BUILD: D1's `method_kind`/`method_mode` classification columns do NOT exist anywhere (0 hits tree-wide), and D4's RULES 1–4 (who may write `settled`, what sets `settled_at`/`settled_by`) are not enforced by anything. Read this record as: the vocabulary and the presentation types shipped; the classification axis and the state machine did not. Amended 2026-10-07 and re-measured 2026-10-11 — see §2.2.
+---
+
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-10-02-adr64-tender-vocabulary-and-offline-tender-state-audit-stamps.md -->
 
 # ADR-64: The Tender Vocabulary and the Offline Tender State
@@ -277,7 +284,7 @@ so the acceptance cannot be met as written.)* the D1 and D4 migrations run
   label, and with a **second market seeded as `local_payment_methods` rows only** — which is the
   proof that adding a market needs no migration; the classification backfill asserted value by
   value; `migrations.rs` registry order updated;
-  `python3 scripts/generate-pg-migration.py` re-run so `20260813_init.pg.sql` carries both CHECKs
+  `python3 scripts/db/generate-pg-migration.py` re-run so `20260813_init.pg.sql` carries both CHECKs
   (pre-commit step 5 fails on drift); `cargo test -p kasirmu-core` green; `npm run lint` and
   `npm run typecheck` from `ui/` after the union is unified.
 

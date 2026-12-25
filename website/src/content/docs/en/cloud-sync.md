@@ -1,6 +1,6 @@
 ---
 title: Cloud Sync
-description: Sync across locations and registers through the cloud.
+description: "How kasir.mu cloud sync works across locations and registers: sync status, what data syncs, and the plan entitlement behind it."
 category: guides
 order: 8
 updated: "2026-12-08"
@@ -49,6 +49,11 @@ Sales, stock movements, shifts, staff, products, and topology changes all
 sync. The tenant is isolated per account, so data never crosses between
 businesses.
 
+Sync is the connected half of the story; what keeps selling while the
+connection is down is covered in [Offline-First Mode](../offline-mode/).
+
+
+<!--
 ### Re-verified 2026-12-08 — an entitlement the page never mentioned
 
 The push/pull model, the three status fields (queue depth, last successful sync, pending items) and
@@ -71,3 +76,4 @@ A merchant on Free reading the old page would expect sync and conclude the produ
 The page now states the entitlement and names the two surfaces that enforce it.
 
 > last audited 08-12-26 by docs-auditor
+-->

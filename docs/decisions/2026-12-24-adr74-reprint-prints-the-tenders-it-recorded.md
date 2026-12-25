@@ -2,12 +2,12 @@
 num: 74
 area: receipts
 title: "ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot"
-status: PROPOSED — awaiting the owner's ruling; the interim is paper-only, no schema
+status: ACCEPTED (2026-12-25) — owner ruling; D2 interim landed (`c0c14c6f8`), D3 read path scheduled Wave 3
 ---
 
 # ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot
 
-**Status:** PROPOSED — awaiting the owner's ruling; the interim is paper-only, no schema
+**Status:** ACCEPTED (2026-12-25) — owner ruling. D2's paper-only interim landed `c0c14c6f8` (REPRINT stamp, unprovable tenders omitted); D3's read path is scheduled as Wave 3 slice 1a (`docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md`, 2027-01-04–08). The sections below are the record as proposed; this line and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** receipt/paper lane after the ruling
@@ -95,5 +95,6 @@ credit reprint, and the freeze exists to stop breaking things, not to keep print
 
 ## 6. Status of the underlying finding
 
-`REPRINT-FABRICATES-TENDER-01` stays **OPEN** until D2 ships (the honest copy) and D3+ closes it with
-its parity pin. This ADR exists so the ruling is one reading, not a code archaeology session.
+`REPRINT-FABRICATES-TENDER-01` is **PARTIAL** (2026-12-25): D2 shipped the honest copy
+(`c0c14c6f8`); D3's read path closes it with its parity pin and is scheduled in Wave 3
+slice 1a. This ADR remains the record of why the copy stamps rather than invents.

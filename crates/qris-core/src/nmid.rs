@@ -28,8 +28,10 @@ impl NmidInfo {
     /// Parse an NMID string into its component parts.
     ///
     /// # Errors
-    /// Returns [`QrisError::InvalidNmid`] if the string is shorter than 7 characters,
-    /// does not start with `"ID"`, or the acquirer segment is not all ASCII digits.
+    /// Returns [`QrisError::InvalidNmid`] if the string is shorter than 7 bytes,
+    /// does not start with `"ID"`, or the acquirer/merchant segments are not
+    /// all ASCII digits. Malformed input — including multibyte characters
+    /// straddling the segment boundaries — is an error, never a panic.
     ///
     /// # Examples
     ///
@@ -42,25 +44,20 @@ impl NmidInfo {
     /// assert_eq!(info.merchant_number, "001234567");
     /// ```
     pub fn parse(nmid: &str) -> Result<Self, QrisError> {
-        // Minimum: "ID" (2) + acquirer (4) + at least 1 merchant digit = 7
-        if nmid.len() < 7 {
+        // Validate on bytes before slicing: the format is pure ASCII
+        // ("ID" + 4-digit acquirer + digit merchant number), and slicing
+        // [..2]/[2..6] first panicked when a multibyte character
+        // straddled those boundaries. Minimum: 2 + 4 + 1 merchant digit.
+        let bytes = nmid.as_bytes();
+        if bytes.len() < 7 || &bytes[..2] != b"ID" || !bytes[2..].iter().all(|b| b.is_ascii_digit())
+        {
             return Err(QrisError::InvalidNmid(nmid.to_string()));
         }
 
+        // All-ASCII past this point, so every byte index is a char boundary.
         let country_code = &nmid[..2];
-        if country_code != "ID" {
-            return Err(QrisError::InvalidNmid(nmid.to_string()));
-        }
-
         let acquirer_code = &nmid[2..6];
-        if !acquirer_code.chars().all(|c| c.is_ascii_digit()) {
-            return Err(QrisError::InvalidNmid(nmid.to_string()));
-        }
-
         let merchant_number = &nmid[6..];
-        if merchant_number.is_empty() {
-            return Err(QrisError::InvalidNmid(nmid.to_string()));
-        }
 
         Ok(Self {
             country_code: country_code.to_string(),
