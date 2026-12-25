@@ -3979,3 +3979,54 @@ async fn a_blank_migration_url_never_overwrites_the_configured_server() {
         "the next tick still contacts the configured server"
     );
 }
+
+/// SYNC-EW end to end: a nudge on a RUNNING daemon must run a tick
+/// long before the periodic interval elapses — the permit tests pin
+/// that the notification is stored/coalesced, but nothing proved the
+/// run loop's wakeup arm actually ticks. Paused time makes this
+/// deterministic with no real sleeps: the interval is an hour of
+/// virtual time, so a completed cycle inside a 30 s virtual budget
+/// can only be the nudge (plus its 1.5 s debounce). The DB is
+/// unconfigured, so the tick is a clean idle cycle whose only
+/// observable is the status stamp.
+#[tokio::test(start_paused = true)]
+async fn nudge_triggers_a_tick_before_the_interval_elapses() {
+    let db = setup_db();
+    let daemon = SyncDaemon::with_interval(Duration::from_secs(3600));
+    assert!(daemon.start(db).await);
+    assert!(daemon.is_running().await);
+    assert!(
+        daemon.status().await.last_sync_at.is_none(),
+        "no tick may run before the interval or a nudge"
+    );
+
+    daemon.nudge();
+
+    // Advance virtual time past the debounce in small steps, yielding
+    // so the tick's spawn_blocking phases can complete on their real
+    // threads. Bounded: 300 x 100 ms = 30 s virtual, far inside the
+    // hour-long interval.
+    for _ in 0..300 {
+        if daemon.status().await.last_sync_at.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+
+    let status = daemon.status().await;
+    assert!(
+        status.last_sync_at.is_some(),
+        "the nudge must trigger a tick well before the interval elapses"
+    );
+    assert!(status.running, "the daemon keeps running after the tick");
+    assert!(
+        status.last_error.is_none(),
+        "unconfigured tick is a clean idle cycle: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.pending_count, 0);
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
+}
