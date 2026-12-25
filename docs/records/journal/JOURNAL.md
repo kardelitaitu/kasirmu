@@ -31,9 +31,10 @@ E4: *read whole files, one call, up to 2,000 lines*. At 13,433 lines the journal
 | [part 9g](JOURNAL-part-9g.md) | part-9 11293-13177 | 1892 | 136.5 KB |
 | [part 9h](JOURNAL-part-9h.md) | part-9 13178-14836 | 1666 | 183.8 KB |
 | [part 10](JOURNAL-part-10.md) | - | 1988 | 135.6 KB |
-| [part 11](JOURNAL-part-11.md) | - | live append surface (rotates at 2,000) | - |
+| [part 11](JOURNAL-part-11.md) | - | frozen 2026-12-25 at 1867 lines | - |
+| [part 12](JOURNAL-part-12.md) | - | live append surface (rotates at 2,000) | - |
 
-Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap. It then took every lane's appends without rotating and was **frozen on 2026-12-25 at 14836 lines**; Part 10 then took every lane's appends on 2026-12-25 and was **frozen the same day at 1988 lines**, just under the cap; **part 11 is the live append surface**. Part 11 rotates at the cap: check-docs-budget enforces 2,000 lines (part 11 is not allowlisted) and pre-commit warns from 1,900. Frozen part 9 was split on 2026-12-25 into parts 9-9h above (chunk 1 keeps the name and original lines 1-1874 verbatim; each later chunk carries a 7-line header, so a legacy `JOURNAL-part-9.md:<line>` citation resolves as line - chunk-start + 8 in its chunk). Part 8's tail past line 1860 moved to part 8b the same day. Both budget allowlist entries are retired.
+Part 9 is not part of the 2026-10-02 split: it was opened on 2026-12-10 because part 8 reached the 2,000-line cap. It then took every lane's appends without rotating and was **frozen on 2026-12-25 at 14836 lines**; Part 10 then took every lane's appends on 2026-12-25 and was **frozen the same day at 1988 lines**, just under the cap; part 11 was **frozen the same day at 1867 lines**; **part 12 is the live append surface**. Part 12 rotates at the cap: check-docs-budget enforces 2,000 lines (part 12 is not allowlisted) and pre-commit warns from 1,900. Frozen part 9 was split on 2026-12-25 into parts 9-9h above (chunk 1 keeps the name and original lines 1-1874 verbatim; each later chunk carries a 7-line header, so a legacy `JOURNAL-part-9.md:<line>` citation resolves as line - chunk-start + 8 in its chunk). Part 8's tail past line 1860 moved to part 8b the same day. Both budget allowlist entries are retired.
 
 ## Reading a legacy JOURNAL.md:<line> citation
 

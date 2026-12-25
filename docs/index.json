@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1025,
+ "count": 1026,
  "docs": [
   {
    "path": "docs/README.md",
@@ -6326,7 +6326,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 860,
+   "lines": 861,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -17186,7 +17186,7 @@
    "path": "docs/records/journal/JOURNAL-part-11.md",
    "class": "records",
    "title": "Engineering Journal - part 11",
-   "lines": 964,
+   "lines": 1868,
    "headings": [
     "Engineering Journal - part 11",
     "2026-12-25 — Journal rotation: part 10 frozen, part 11 opened",
@@ -17222,9 +17222,48 @@
     "2026-12-25 — Sale/payment outbox payloads carry canonical currency",
     "2026-12-25 — website revised 5-hour plan (H1-H5)",
     "2026-12-25 — platform-sync coverage batch: ranked uncovered map",
-    "2026-12-25 — Revised 5-hour plan consolidation (H1–H4; H5 journal)"
+    "2026-12-25 — Revised 5-hour plan consolidation (H1–H4; H5 journal)",
+    "2026-12-25 — HTTP tick transport-construction fail-closed pin",
+    "2026-12-25 — imagepush drain failure matrix pin",
+    "2026-12-25 — prune cycle extraction + retention pin",
+    "2026-12-25 — HTTP push-outcome arms pin",
+    "2026-12-25 — Slice 6 consolidation: clock, currency, refund-telescope, PII batch",
+    "2026-12-25 — platform-sync coverage batch summary",
+    "2026-12-25 — PR #147 class-A CI fixes via detached worktree",
+    "2026-12-25 — Doc Auditor plan Blocks 1-4",
+    "2026-12-25 — Phantom denominator cleaned; platform-sync 89.73%",
+    "2026-12-25 — PG empty pull page with cursor surfaces stall (lane B)",
+    "2026-12-25 — Invalid image-push server URL burned queue attempts",
+    "2026-12-25 — PG pull-anchor persist failure surfaces (lane B)",
+    "2026-12-25 — Refused settings key quarantined by its stamp; pulled-page anchor failure arms",
+    "2026-12-25 — daemon.rs backoff status + push-apply first failure (lane A)",
+    "2026-12-25 — Transport degraded answers fail closed; garbled structured code",
+    "2026-12-25 — PR #147 repair round 1 (PR manager lane)",
+    "2026-12-25 — LOCATIONS-QUOTA slice 1: core producer + local upsert",
+    "2026-12-25 — Locations-quota slice 3: cloud materialize (sync lane)",
+    "2026-12-25 — Locations-quota slice 2: location vocabulary, pull arms, pin inversion",
+    "2026-12-25 — Locations-quota closure: final live pin, register CLOSED",
+    "2026-12-25 — Core ceiling offset: memo extraction to foundation (policy E)",
+    "2026-12-25 — PR #147 repair round 2 (PR manager lane)",
+    "2026-12-25 — Doc audit continue: stewardship, pin triage, mobile names, name sweep",
+    "2026-12-25 — PR #147 repair round 3 (PR manager lane)",
+    "2026-12-25 — Fresh post-phantom-clean coverage ranking; next crate platform-startup",
+    "2026-12-25 — PR #147 repair round 4 (PR manager lane)",
+    "2026-12-25 — platform-startup coverage batch: 72.98% to 96.34%",
+    "2026-12-25 — Revised 10-hour doc audit plan executed (H1-H10)"
    ],
-   "keywords": "commits daemon lane nothing pathspec pembayaran penjualan problem pushed retur sinkronisasi test"
+   "keywords": "commits counts kuota lokasi nothing pathspec pembayaran penjualan problem pushed retur sinkronisasi solution test"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-12.md",
+   "class": "records",
+   "title": "Engineering Journal - part 12",
+   "lines": 12,
+   "headings": [
+    "Engineering Journal - part 12",
+    "2026-12-25 — Journal rotation: part 11 frozen, part 12 opened"
+   ],
+   "keywords": "allowlisted append budget cap check commit entries lines"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -18338,7 +18377,7 @@
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 69,
+   "lines": 70,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",
@@ -18346,7 +18385,7 @@
     "Reading a legacy JOURNAL.md:<line> citation",
     "Ordering caveat"
    ],
-   "keywords": "agents append because cap chunk count file lines",
+   "keywords": "agents append because cap chunk file frozen lines",
    "audited": "2026-09-29"
   },
   {

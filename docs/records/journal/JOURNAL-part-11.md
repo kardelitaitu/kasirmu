@@ -18,7 +18,7 @@ pre-commit warning fired on the freeze commit as designed.
 ## 2026-12-25 — Team-leader lanes consolidated batch (architecture review follow-through)
 
 **Context:** Architecture review + Phase 0 rulings G1-G8 all approved by
-Adikara 2026-12-25. Slices below ran with journal batching trialled:
+Owner ruling 2026-12-25. Slices below ran with journal batching trialled:
 entries held and appended once here. All pathspec commits, nothing pushed.
 
 **Hassle fixes:** A `4011b2a36` Tauri beforeDev/BuildCommand `../ui` ->
@@ -671,7 +671,7 @@ clean.
 ## 2026-12-25 — Owner tensions decided: D-CLI + D-PLATFORM (ADR-79 §4)
 
 **Problem:** cli-package published unsigned kasir archives against G7.4;
-macOS/Linux pilot status contradicted itself across docs. Adikara
+macOS/Linux pilot status contradicted itself across docs. The owner
 delegated: "you decide it".
 **Decision:** D-CLI — G7.4 stands, cli-package is internal workflow
 artifacts only (internal-cli-*), release-publish neither needs nor
@@ -961,3 +961,907 @@ against the materializer surface, verified 5/5 serially on live PG.
 email lane's `ba8f2604c` (recipient-PII logging fix in quota/bridge
 paths), unabsorbed — the next bridge growth must offset it rather than
 ratchet silently. All commits pathspec-only, nothing pushed.
+
+
+## 2026-12-25 — HTTP tick transport-construction fail-closed pin
+
+**Problem:** Both daemon_tick construction-failure arms (push and
+pull, RUST-05) were uncovered: a configured API key that cannot be
+sent must refuse the cycle, but nothing pinned that the refusal
+surfaces instead of a clean-looking tick or an unauthenticated
+fallback.
+
+**Solution:** One harness test without the scripted override —
+whitespace-bearing stored key, unroutable URL, pending and
+pull-only variants — asserting the construction error surfaces
+naming `api_key`, nothing pushes/pulls, backlog and anchor are
+untouched. Test-only.
+
+**Commits:** this slice, pathspec-only (daemon_tick_tests.rs),
+nothing pushed. Journal appended uncommitted.
+
+**Test counts:** 1/1 via test-tdd.sh; mutation-proved (both
+`sync_error` assignments dropped -> pin fails; restored
+hash-identical).
+
+
+## 2026-12-25 — image_push drain failure matrix pin
+
+**Problem:** drain_once's degraded-answer arms were uncovered:
+vanished cache file, 200-with-non-JSON batch body, HTTP 500 batch,
+and garbled advisory missing-set. The first three must resolve to
+retry (attempt recorded, row retained), never silent success; the
+missing-set is advisory and must not block the push.
+
+**Solution:** One table-driven axum-mock test, four modes, asserting
+batch attempted-or-not per mode and queue row state (retained with
+attempts=1 vs stored-and-gone). Test-only.
+
+**Commits:** this slice, pathspec-only (image_push_tests.rs),
+nothing pushed. Journal appended uncommitted.
+
+**Test counts:** 1/1 via test-tdd.sh; mutation-proved twice
+(batch-parse arm dropping mark_all_failed, and missing-file arm
+dropping the failure record — each fails the pin; restored
+hash-identical).
+
+
+## 2026-12-25 — prune cycle extraction + retention pin
+
+**Problem:** `start_prune_task`'s cycle body (archive past 90 days,
+50 groups, log-and-continue on ledger failure, break on blocking
+panic) was unreachable in tests behind a 60-120s jitter sleep in a
+fire-and-forget loop.
+
+**Solution:** Extract `prune_once` returning `PruneOutcome`
+(Archived/Failed/Panicked); the loop keeps cadence and logging
+verbatim. Pin: old movements archive to a rollup with ledger total
+preserved, recent row stays live, second cycle archives nothing,
+dropped ledger reports Failed.
+
+**Commits:** this slice, pathspec-only (daemon.rs, daemon_tests.rs),
+nothing pushed. Journal appended uncommitted.
+
+**Test counts:** Red first (missing seam), then 1/1 via
+test-tdd.sh; mutation-proved (retention window 90->0 fails the pin;
+restored hash-identical).
+
+
+## 2026-12-25 — HTTP push-outcome arms pin
+
+**Problem:** The HTTP lane's apply_push_results duplicate-id and
+genuine-rejection arms were uncovered (only the PG mirror was
+pinned): a duplicate-id replay marked failed would strand a landed
+mutation in a terminal state.
+
+**Solution:** One scripted tick, three items — Accepted,
+duplicate-id Rejected, genuine Rejected — asserting synced /
+synced / failed, queue order, and no cycle error. Test-only.
+
+**Commits:** this slice, pathspec-only (daemon_tick_tests.rs),
+nothing pushed. Journal appended uncommitted.
+
+**Test counts:** 1/1 via test-tdd.sh; mutation-proved (duplicate
+guard disabled -> pin fails; restored hash-identical).
+
+
+## 2026-12-25 — Slice 6 consolidation: clock, currency, refund-telescope, PII batch
+
+Batch cross-reference for five slices landed this afternoon.
+`b3be5883d` and `c1cfab48a` already have full entries above and
+`ba8f2604c` is recorded in the revised-plan consolidation follow-up;
+this entry closes the journal gap for `0a2c54bc5` and `a4b098eed`
+and ties the batch together. No code changed in this consolidation.
+
+- `b3be5883d` fix(sync): push-conflict resolution now
+  preserve-and-quarantines a far-future server stamp before
+  `resolve_conflict` (same 24h bound / `OZ_SYNC_MAX_FUTURE_SKEW_HOURS`
+  knob as pull ingest): local row stays pending, server item
+  dead-letters with payload retained for operator requeue, instead of
+  a broken/hostile clock winning created-at LWW forever.
+- `c1cfab48a` fix(core): sale/payment outbox producers derive the
+  typed `Currency` and route through `currency_str`, matching the
+  refund producer — payloads leave canonical, garbage currency
+  refuses inside the settlement transaction and rolls the sale back
+  whole, instead of dead-lettering on every other terminal.
+- `0a2c54bc5` fix(crm): `reverse_customer_spend_on_refund` now
+  deducts the delta to the cumulative rounded share (pure foundation
+  `lifetime_spend_reversal_delta`, capped at the base total, sync
+  refund applier passes the ids it already holds) instead of
+  rounding each partial independently — partials telescope to
+  exactly the accrual (thirds previously reversed 9999 of 10000,
+  sevenths 10003). Missing/non-positive base mirrors the accrual
+  basis. Db core-size ceiling +7, attributed in the baseline.
+- `ba8f2604c` fix(email): quota detector no longer logs
+  `config.admin_email` (recipient named by position/count only,
+  source-scan pinned); bridge `send_test_report` parses sender and
+  every recipient before the first send and names recipients by
+  position in errors, so an invalid address neither leaks nor
+  strands earlier deliveries. Bridge ceiling +13 from this slice
+  remains unabsorbed — next bridge growth offsets it first.
+- `a4b098eed` fix(inventory): partial-refund stock credits continue
+  the reverse deduction walk at the already-credited offset instead
+  of restarting at the most-recent location every time (partials
+  summing to full qty previously over-credited that location and
+  starved the first; same for BOM ingredients and duplicate lines).
+  `adjust_stock_batch` composes duplicate (product, location)
+  entries against the running planned qty, and the terminal-less
+  negative-stock opt-in is mirrored so Phase 1 agrees with Phase 2.
+
+**Commits:** `b3be5883d`, `c1cfab48a`, `0a2c54bc5`, `ba8f2604c`,
+`a4b098eed` — all pathspec-only, nothing pushed. This journal entry
+appended uncommitted — part 11 is shared (sync-lane entries above
+it in the working tree are theirs, untouched).
+
+**Test counts:** as recorded in the slice commits and the full
+entries above (red-first / mutation-proved where stated there); the
+consolidation itself ran no tests and changed no code. Canonical
+coverage checkpoint was NOT run in this window: the platform/sync
+lane was not quiet (sync commits inside the last 15 minutes, HEAD
+moving), so per the measurement protocol in
+`scripts/coverage-floors.json` no coverage number is claimed here.
+
+**Remaining risks / follow-ups:** local `sales`/`payments` rows and
+the audit payload still store the caller's currency spelling (only
+the outbox payload is canonical) and the legacy `SaleSyncEnqueuer`
+lane still emits `event.currency` verbatim; a quarantined
+push-conflict server item re-presents each cycle until operator
+requeue, clock fix, or tolerance raise, visible by design; bridge
++13 ceiling offset above. Refund reversal now telescopes across
+loyalty, CRM lifetime spend, and inventory credits — keep that
+invariant when adding refund surfaces.
+
+
+## 2026-12-25 — platform-sync coverage batch summary
+
+**Problem:** Floor 56.6 vs canonical 5737/10252 = 55.96%.
+
+**Solution:** Four slices above (transport-construction fail-closed,
+image-push failure matrix, prune extraction, HTTP push-outcome
+arms), each mutation-proved and committed separately:
+`3c5620b88`, `df8c09a2d`, `e2daa6cfc`, `2dd3e3917`. Nothing pushed.
+Full crate 821 passed / 3 skipped (baseline 791; remainder is
+concurrent lanes).
+
+**Test counts:** Canonical measurement twice, identical
+denominators, HEAD 2dd3e3917: 5784/10261 = 56.37% (regions
+55.65%), covered +47 vs the brief baseline, denominator +9.
+Touched files: daemon_tick 710->723, daemon 295/734->312/741,
+image_push 204->219 (batch footprint ~+45 covered; +2 elsewhere).
+Floor 56.6 NOT cleared: needs 5808 covered at this denominator,
++24 more.
+
+**Remaining risks / follow-ups:** The 0/526 stale-object phantom
+for queue/appliers.rs (pre-split crate hash in the shared
+llvm-cov-target) persists in both runs; without it the same run
+reads 5784/9735 = 59.42%. Next reachable clusters: pg_daemon
+start_with_sink/stop-grace, daemon backoff status arm, transport
+health-check/scripted-exhaustion, conflict CRDT arms. A quiet-window
+full llvm-cov clean remains a coordinator decision.
+
+### Website revised 5-hour plan (2026-12-25, website lane, nothing pushed)
+
+Plan reviewed against codebase first: resume UI blocked server-side (brief written, endpoint then landed ebca9ea8f and wired same day), hero mockups static markup, fonts done, no public health endpoint. H1 pricing: region switcher 0464ce35e, FAQ+schema e46f029f9, sticky comparison d20521e13. H2 account: confirm revoke/unlink + honest paused/past-due e113d992f. H3 guards: chunk-capture budget guard 63faed0ef (mutation-proven), CLS pins 0.01 + hydration shift fixes 20f5eddc3, CSP report-only 33a882a53 (delivery unverified until HTTPS deploy). H4 content: laba rugi guides dd97ee406, printer docs 29576e77e, resume wiring b26412d07. H5 deep audit (claims/gates/a11y/perf): majors resume credit copy, size ratchet red, confirm focus + CTA label-in-name; fixes + gate truth landed, axe baseline empty again. Verified final: check 0, 1,835 tests, e2e 85/85, budgets/sizes/SEO/links green.
+
+
+## 2026-12-25 — PR #147 class-A CI fixes via detached worktree
+
+**Problem:** PR #147 (0.0.43 -> main, head 90dcd66e9) CI red on 9 jobs while
+lanes kept landing on the shared checkout, so no local run could prove the PR
+head. Triage in a detached worktree (~/Developer/kasirmu-pr147) split failures
+into class A (small, no lane overlap), B (owner/design calls: clippy
+refunds.rs 8/7 args, mobile offline validation fixture, cloud email PG test
+masking coverage floors, UI topology-extraction fallout) and C (in-flight
+website file-size ratchet, cite into dirty license-server/main.go).
+
+**Solution:** Fixed class A in the worktree, verified there (doc-paths clean
+at HEAD, workspace rustdoc -D warnings exit 0 incl. a MoneyDto link CI had
+not reached, gate census test pass), then landed on 0.0.43 by patch-apply +
+pathspec commit — NOT git cherry-pick, whose sequencer would have swept the
+10 staged lane files in the shared index into the commit. Staged count held
+at 10 across all three commits; a transient index.lock from a concurrent
+lane commit was waited out, not deleted.
+
+**Commits:** c83a75b06 (cite repoints), cb8217cdd (rustdoc links),
+d1f33a5ee (money census pin 0, &[]). Worktree originals 615e7ef75 /
+26a6590b6 / acf3fd7df. Nothing pushed.
+
+**Test counts:** doc-paths 1,524 files clean; rustdoc workspace exit 0;
+gate census 1 passed. Full CI verdict awaits next push.
+
+**Remaining risks:** Class B/C failures above still block the PR; head moved
+6+ commits during triage, so merge still needs a freeze. Worktree kept until
+PR #147 merges, then remove it and its target dir.
+
+## 2026-12-25 — Doc Auditor plan Blocks 1-4
+
+**Problem:** LOCATIONS-QUOTA trigger due with no slice brief; shorthand pins
+invisible to cite checker; register census dishonest (staff/bundle/cloud);
+specta scope outgrew pilot docs; oz present-tense residue.
+**Solution:** Slice brief written into register entry (ready for sync lane);
+advisory shorthand grading shipped (parsed 240 unique 137 ambiguous 32
+historical 65 strong 23 weak 5 oor 2 gone 8, exit unchanged, self-test
+14/14); runbook 11 shorthand pins repointed; register census H2 partial
+12->11 closed 505->506; deferred section 47 specta correction-forward;
+oz decide-default batch (windows path, dead crate/service names, docker
+names). Optimize-crates: specta lint cleared, ceiling now db +67, archive
+still not earned. Legal external-fact list compiled for human review.
+**Commits:** 4b04f0920, 358530fbf pathspec-only, nothing pushed.
+
+## 2026-12-25 — Phantom denominator cleaned; platform-sync 89.73%
+
+**Problem:** Canonical platform-sync read 5784/10261 = 56.37%, missing
+the 56.6 floor, with queue/appliers.rs at 0/526 although it is a
+76-line re-export shim — stale pre-split objects in the shared
+llvm-cov-target that profraw-only clean does not remove.
+**Solution:** Owner-approved full cargo llvm-cov clean in a quiet
+window (waited out concurrent cargo/doc/nextest lanes, killed
+nothing), then canonical measurement twice plus full JSON. Result
+both runs identical: 5784/6446 = 89.73% lines, regions 8255/9254 =
+89.20%. Covered lines unchanged; the phantom was 3815 denominator
+lines across files (pg_daemon 1251->660, daemon_tick 1266->812,
+queue 1354->823), not just the 526-line shim, which is now absent
+from the report. No remaining file denominator exceeds its on-disk
+line count. Floor 56.6 cleared by 33.13 points; per-crate diagnostic
+is 0.27 points under the 90 target (canonical workspace run still
+decides target/floor ratchet — floors not edited here).
+**Protocol:** stale_object_phantom guard added to
+_measurement_protocol in scripts/coverage-floors.json (denominator
+vs file-size sanity check; full-clean in quiet window when phantom
+suspected; floor decisions must name their denominator). JSON valid,
+floors unchanged, verify-coverage-floors self-test green under
+python3.12 (system python3.9 fails the shell ladder on
+ignore_cleanup_errors, pre-existing).
+**Remaining risks / follow-ups:** Every per-crate number measured
+today against the shared target may be phantom-understated to some
+degree; re-measure floored crates after this clean before ratchet
+decisions, especially floors lowered today (platform-sync 56.6,
+payment/qris re-baselines). HEAD moved d1f33a5ee -> 358530fbf during
+measurement (docs commits only; platform/sync clean throughout).
+
+### Website next 5-hour plan (2026-12-25, website lane)
+
+Reviewed first: 36 is:inline/16 files, pre-paint must stay; AccountView 41KB; barcode/shifts ship. H1 CSP externalisation 61636e486 + cad48451a (inline bodies 23->8 distinct, assetsInlineLimit 0 discovery, 7-hash build-generated promotion assessed). H2 coverage pins df8a06f92 (floors not raised, branches thin) + account closure 86.34->83.61 d62ad477e (budget gate component-url blind spot fixed). H3 a11y 773cd5c99 + account CLS 0.26 fix/hero AA ae9175a9a. H4 barcode e27d29dc6 (label printing honestly not shipped), shift b07188800, kode penautan + breadcrumb daf6c626f. H5 spot-checks: hero mobile clipping + table region money fixed, dark first visit clean, Cmd-K coalesce. Final: 1,861+ tests, e2e 89, sitemap 124 URLs, coverage branches headroom 0.56pt, docs closure headroom 0.23KB. Push through d62ad477e happened via PR lane on the owner order; later commits unpushed at writing.
+
+## 2026-12-25 — PG empty pull page with cursor surfaces stall (lane B)
+
+**Problem:** The PG pull loop broke clean on any empty page, including
+one carrying a next_cursor. The producer only emits a cursor when a
+full page overflowed, so that page can never advance the durable
+anchor: every cycle re-pulled the same empty page behind a clean
+status — a silent pull livelock. The HTTP daemon fixed this shape in
+f810f176e; the PG lane had not.
+**Solution:** Red-first scripted-harness pin
+(harness_empty_pull_page_with_cursor_surfaces_stall_not_clean_cycle:
+failed on the clean status before the fix), then the loop surfaces
+the stall as the cycle error and retains the anchor, mirroring the
+HTTP message. A genuinely empty page without a cursor stays clean,
+pinned by the recovery tick in the same test.
+**Commits:** a04913652 (pathspec: pg_daemon.rs + pg_daemon_tests.rs only).
+Nothing pushed.
+**Test counts:** Scoped test-tdd filter harness_empty_pull_page_with_cursor:
+2 passed (PG pin + HTTP twin), 825 skipped. Coverage: +~6 covered
+pg_daemon lines estimated (new stall arm); not re-measured in-lane.
+**Remaining risks / follow-ups:** A producer that legitimately pages
+through empty windows would now error every cycle until it stops
+emitting cursors for empty pages — that is the HTTP lane's accepted
+contract, applied here for parity.
+
+## 2026-12-25 — Invalid image-push server URL burned queue attempts
+
+**Problem:** The transport refuses a configured `sync_server_url`
+that is not an absolute http(s) base URL at construction
+(`validated_base_url`), and the image drain already skips a blank
+API key without burning an attempt — but the drain used the stored
+URL verbatim. Blank/garbage/non-http/credential-bearing/query
+values failed every POST and burned a queue attempt toward
+dead-letter each cycle for a configuration problem; a
+whitespace-padded valid URL failed the same way.
+
+**Solution:** `validated_base_url` is now `pub(crate)` and shared:
+the drain canonicalises a padded/trailing-slash base URL and
+skips the cycle (no attempt recorded, URL never logged) when the
+configured value is not a base URL. One table test: five invalid
+spellings keep attempts at 0, padded valid URL drains to stored.
+
+**Commits:** this slice, pathspec-only (transport.rs,
+image_push.rs, image_push_tests.rs), nothing pushed. Journal
+appended uncommitted.
+
+**Test counts:** Red first (whitespace URL attempts=1); then
+image_push suite via test-tdd.sh under the sync-lane lock;
+mutation-proved (gate bypassed -> pin fails; restored
+hash-identical).
+
+**Remaining risks / follow-ups:** Other direct `SyncConfig`
+consumers that format `server_url` themselves may share the
+shape; not audited here (disjoint lane scope).
+
+## 2026-12-25 — PG pull-anchor persist failure surfaces (lane B)
+
+**Problem:** A pulled page could apply while persisting the advanced
+durable anchor failed, and the PG daemon only logged it: clean cycle,
+durable anchor still at the old watermark, every later cycle
+re-pulling the same page behind a healthy-looking status. The HTTP
+daemon already surfaces this as its anchor_error; the PG lane did not.
+**Solution:** Red-first harness pin
+(harness_anchor_persist_failure_surfaces_as_cycle_error: RAISE(ABORT)
+triggers fail ONLY the sync_pull_state write, so reads and the page
+apply keep working; failed on the clean status before the fix). The
+persist failure now threads out of the apply closure into the cycle
+error, HTTP-parity. Pagination/applied page unchanged — the ledger
+absorbs the re-pull; the healed second tick in the pin replays
+without double-applying and advances the anchor.
+**Commits:** a04913652 (pathspec: pg_daemon.rs + pg_daemon_tests.rs only).
+Nothing pushed.
+**Test counts:** Scoped test-tdd filter harness_: 36 passed, 797
+skipped (both lanes' harness scenarios, incl. both lane-B pins).
+Coverage: +~8 covered pg_daemon lines estimated (anchor_error arm);
+combined lane-B estimate +~14 covered lines vs the 569/660 baseline,
+not re-measured in-lane (canonical run is the coordinator's).
+**Remaining risks / follow-ups:** In-memory pagination still
+continues past a persist failure within the tick; the durable anchor
+lagging is now visible in last_error, and the next tick re-pulls from
+the old watermark. start_with_sink/stop-grace remain the next named
+pg_daemon cluster.
+
+## 2026-12-25 — Refused settings key quarantined by its stamp; pulled-page anchor failure arms
+
+**Problem:** Lane D (queue.rs + daemon_tick.rs coverage, platform-sync
+5784/6446 = 89.73% vs 90). Two gaps. (1) A refused hazard settings
+key is warn-and-consume and the value gate splits by key class, but
+the G3.3 origin-stamp gate did not: `normalised_stamp` ran before
+the policy funnel in both dispatchers, so a `machine_id` item with
+a garbage or far-future `created_at` dead-lettered behind the pull
+anchor instead of being consumed like every other refused key.
+(2) The HTTP lane's `apply_pulled_page` rebuild-failure and
+anchor-persist-failure arms were unpinned (only the PG mirror's
+rebuild arm was).
+
+**Solution:** `settings_stamp_for(item, key)` in queue.rs: admitted
+keys stamp through `normalised_stamp` exactly as before (garbage /
+far-future still refuse and quarantine); refused keys present an
+empty stamp that is never stored (`remote_sync_admits` is the same
+predicate the funnel asks, and the funnel returns before any
+write). Both dispatchers route through it. Plus a pin that offset
+(+07:00) and SQLite-naive stamp shapes order by instant, and two
+daemon_tick pins: dropped `stock_summary` retains the anchor and
+surfaces "rebuild stock summary" with the movement ledger row
+landed once; dropped `sync_pull_state` surfaces "persist sync pull
+anchor" with the page mutation applied.
+
+**Commits:** `4a035da79` (queue.rs, queue_tests.rs),
+`491575624` (daemon_tick_tests.rs), pathspec-only, nothing pushed.
+Journal appended uncommitted.
+
+**Test counts:** Red first: refused-key test failed with
+Validation/created_at on the garbage stamp. Green: both queue
+tests 1/1, settings filter 32/32, apply_pulled_page filter 19/19
+via test-tdd.sh. Mutation-proved: verbatim-stamp mutation fails
+the offset/naive pin; rebuild `false -> true` advances the anchor
+and fails its pin; dropping the persist `anchor_error` fails its
+pin — each restored hash-identical (sha256 verified). Note: two
+commit attempts were blocked by stale sccache/incremental metadata
+for a sibling lane's transient core signature edit (cargo check
+saw a 2-arg `reverse_customer_spend_on_refund` that was not on
+disk); touching the two files' mtimes cleared it, no content
+changed.
+
+**Remaining risks / follow-ups:** Estimated covered gain ~15-25
+spanned lines (settings_stamp_for + normalised offset/naive/error
+branches + rebuild/persist arms); coordinator's serialized
+canonical measurement decides. Legacy `apply_remote` settings arm
+shares the fix via the helper but was not separately pinned
+(deferred mirror). RealLicenceSource body and spawn_blocking
+panic arms remain the daemon_tick residue.
+
+Correction (lane B, same day): the anchor-persist entry above was
+appended before its commit landed — the first commit attempt was
+blocked by the pre-commit cargo check on a sibling lane's in-flight
+queue.rs, so the hash it names (a04913652) is the empty-page slice.
+The anchor-persist fix itself is 49aa8c602. Nothing pushed.
+
+
+## 2026-12-25 — daemon.rs backoff status + push-apply first failure (lane A)
+
+**Problem:** daemon.rs sat at 312/395 in the true canonical run.
+The default-interval (production 60-120s jitter) failure arm is
+the only place `backoff_ms` is ever set and nothing asserted it,
+nor `consecutive_failures`; and of the push-apply write failures
+only the mark-synced arm was pinned, leaving the rejected and
+conflict arms and their first-failure precedence unproven.
+
+**Solution:** Two mutation-proven pins in daemon_tests.rs only.
+(1) Paused-time default-interval daemon: an
+enabled-but-unconfigured tick publishes `backoff_ms` within cap
+and counts the failure; switching sync off then resets the count,
+clears the backoff, and reports the SyncDisabled idle reason.
+Suppressing the `backoff_ms` publication fails the test.
+(2) `apply_push_results` with the offline queue dropped:
+rejected-mark, conflict-resolution, and batch-mark failures in
+one batch report the FIRST failure, in both orders. Letting the
+conflict arm overwrite `first_error` fails the test. Both
+mutation reverts hash-identical; no production code changed.
+
+**Commits:** a56bae450 (backoff status arm), aa0bc6701
+(first push-apply failure), pathspec-only, nothing pushed.
+Journal entry uncommitted with the multi-lane journal.
+
+**Test counts:** Scoped test-tdd filters green (backoff 1/1,
+apply_push_results 2/2 incl. the pre-existing mark-synced pin);
+rustfmt --check clean on daemon_tests.rs. Estimated +30-40
+covered daemon.rs lines across the two slices — estimate only,
+canonical re-measurement is the coordinator's.
+
+**Remaining risks / follow-ups:** RunningFlagGuard's Drop
+contention arms remain uncovered, and the status-contended path
+spawns a thread that tries `try_write` only once, so a lock held
+past that attempt can still leave `running` stuck true despite
+the comment's promise — candidate fix is a blocking write on
+that thread, pinned by holding the status lock across the drop.
+Stop-grace timeout and spawn_blocking panic arms stay deferred.
+
+## 2026-12-25 — Transport degraded answers fail closed; garbled structured code
+
+**Problem:** Three degraded-answer clusters were unpinned or
+misclassified. Scripted-transport exhaustion (push/pull/snapshot)
+had no pin that it refuses instead of answering empty success.
+Generic 500 and garbled-200 answers had no verb-by-verb pin that
+they surface as Transport errors rather than empty outcomes/page/
+snapshot. And a structured body with a non-string `error` value
+(`123`, `null`, nested object) fell back to the legacy substring
+reading, so prose in `message` could again invite a credential
+refresh or make an unrelated 403 plan-terminal — the exact
+misclassification the structured-code rule removed for string
+codes.
+
+**Solution:** `structured_error_code` now distinguishes no
+structured shape (legacy substring) from a structured-but-
+unreadable code (fail closed: AuthInvalid, never plan-terminal).
+Pins: scripted exhaustion refuses on all three verbs with calls
+recorded; 500 and garbled-200 fail closed naming the verb on
+push, pull, and snapshot.
+
+**Commits:** this slice, pathspec-only (transport.rs,
+transport_tests.rs), nothing pushed. Journal appended
+uncommitted.
+
+**Test counts:** Red first on the non-string code matrix; scoped
+transport filters via test-tdd.sh under the sync-lane lock;
+mutation-proved (scripted exhaustion and push parse-failure
+answering empty success each fail their pin; restored
+hash-identical).
+
+**Remaining risks / follow-ups:** health_check still builds its
+own client without the version/auth headers and ignores the
+scripted harness; no caller needs either today.
+
+## 2026-12-25 — PR #147 repair round 1 (PR manager lane)
+Run 51755677615 verdict: Class A green; 6 real failures repaired in pinned
+worktree (base 7e2913980) and landed patch-apply + pathspec, staged lane
+files untouched (10 throughout): cf12442aa cli-build-gate esac (all 237 run
+blocks bash -n clean), 59868057d refund spend-reversal param struct (clippy),
+2319587d1 bare-action refusal pin (nextest shard 2), 408cd61e4 topology
+parity to foundation + mock surface (UI 909 files/14018 tests), 82733efb0
+dead db stubs/aliases retired -125 prod lines, ceiling ratcheted DOWN to
+40453 (zero headroom), 6cdfc434e guide TOC geometry CSS (CLS 0.0544 -> 0.0000),
+733337323 foundation topology refusal tests (scoped 90.59 -> 99.57%).
+No floor/ceiling/threshold weakened. Pushed for CI verdict; loop until full
+green per the owner. Flags: cargo-nextest-gate PG step gated on matrix in a
+non-matrix job (never runs); verify-workflow-syntax does not shell-check
+run blocks; topology dangling-target wire passes validate_semantic_json.
+
+## 2026-12-25 — LOCATIONS-QUOTA slice 1: core producer + local upsert
+
+**Problem:** `LOCATIONS-QUOTA-AXIS-INERT-01`: locations never entered the
+offline queue, so PostgreSQL `locations` had no writer and the quota
+detector's locations axis counted 0 forever. Prep verified: enqueue
+validation is shape-only (`location.created` already admitted); producer
+seat is `db/locations.rs`.
+
+**Solution:** `create_location_profile` / `update_location_profile`
+(tx-wrapped) / `delete_location_profile` (tx-wrapped) enqueue
+`location.created` / `location.updated` / `location.deleted` (`{id}` only)
+inside the mutation transaction via `enqueue_offline_in_tx`; payload is
+exactly the stored `LocationProfile` fields — no `tenant_id` key (D9), no
+version; queue tenant column stays `"default"` like other core producers,
+priority Normal. `provision_device` enqueues `location.created` for the
+provisioned location in its tx (inner fn now takes `&Transaction`).
+Primary backfill: on any location mutation, if the current primary has no
+pending/synced `location.created`/`location.updated` queue row
+(`json_extract(payload,'$.id')` probe), enqueue its `location.created`
+once — the queue is the durable record, no marker column; a `failed` row
+does not count, so the next mutation re-emits (apply side upserts, repeat
+is harmless). The demoted install-placeholder row is never emitted.
+Pull-side `Store::upsert_location_profile_in_tx` (currency parser shared
+with local writers, insert-or-update by id with local `index_id`
+allocation, strict `updated_at` monotonic guard parsing both RFC 3339 and
+SQLite `CURRENT_TIMESTAMP` spellings, never demotes local primary, remote
+primary stored only when no local primary exists) and
+`delete_location_profile_in_tx` (missing id = replay-safe `false`; primary
+refused with the local door's Validation — the origin could not delete its
+primary either, so a delete naming this terminal's primary must not cost
+it its boot location; FK refusal named like the local door). Neither
+applier helper enqueues (no echo loop). Both return `bool` applied/deleted
+for the pull arm.
+
+**Commits:** `e5e5596d7` pathspec-only (locations.rs, locations_tests.rs,
+provisioning.rs), nothing pushed. Journal appended uncommitted.
+
+**Test counts:** Red first: 4 producer pins failed on empty queue
+(create+backfill, update, delete, provisioning), quota-refused pin already
+green; applier pins red as missing methods. Green: locations suite 52/52,
+provisioning suite 38/38 (test-tdd.sh, kasirmu-core, under sync-lane lock).
+Mutations killed: backfill call removed, upsert storing remote
+`is_primary` verbatim, delete enqueueing the wrong action — each failed
+its pin, restored green.
+
+**Remaining risks / follow-ups:** Core-size ceiling breached by this slice:
+measured 40618 vs ceiling 40453 (+165, all db; zero headroom after
+`82733efb0`). Baseline deliberately NOT edited here — raise/extraction is
+a collective call with the sibling slices (sync queue.rs also over its
+1000-line file limit in the working tree). Residue: `set_primary_location`
+emits nothing (count unaffected, PG `is_primary` goes stale until the next
+profile update of either row); regional-config writes to
+`locations.currency/timezone` and ticket-prefix writes emit nothing;
+existing-install primary backfills only on the next location mutation (an
+install that never mutates a location still counts 0 in PG); placeholder
+row counted by local `count_locations` but never synced (deliberate).
+Sibling slices still owe gate/conflict admission, cloud materialize, pull
+arms, quota live-axis pin, and finding closure.
+
+## 2026-12-25 — Locations-quota slice 3: cloud materialize (sync lane)
+
+**Problem:** The PG locations quota axis was structurally inert (C36):
+`count_tenant_locations_pg` counted a table with no cloud writer, so
+`count > cap` could never fire even for a tenant running 40 stores.
+Schema hazards blocked a naive copy: PK is `id` alone, every tenant's
+primary is `"default"`, `idx_locations_primary` is global, and
+`index_id`/`ticket_prefix` are tenant-unique with a `legal_entity_id`
+FK.
+
+**Solution:** Accepted `location.created`/`location.updated`/
+`location.deleted` items materialize inside the push transaction in
+all four dispatch seats (PG multi-row + SAVEPOINT fallback, SQLite
+multi-row + per-item fallback), Accepted rows only so replay is
+idempotent. Coordinator design: cloud id namespaced
+`{tenant_id}:{location_id}`, `is_primary` forced 0, legal-entity/
+index/ticket columns omitted, tenant always the authenticated caller
+(a payload `tenant_id` is an unknown field, ignored — pinned by the
+spoof test), monotonic `updated_at` guard on upsert and stamped
+delete, tenant guard on conflict. Malformed location payloads are a
+per-item terminal `Rejected` decided before storage (never stored,
+never relayed, siblings land): an `Err` would 500 and keep a payload
+pending that can never become valid. Contract in
+`sync_store/materialize.rs` (strict id/name/updated_at, unknown
+tolerated, `location_id` alias, stamps normalized to UTC millis);
+quota doc-pin rewritten in `quota_detector.rs` (disjoint from the
+sibling structural-pin test work); PG skip-arm census
+`ARM_BASELINE` 110 -> 111 with history note (census re-measured 111).
+
+**Commits:** this slice, pathspec-only (sync_store.rs,
+sync_store/{materialize,materialize_tests,pg,sqlite}.rs,
+sync_store_tests.rs, quota_detector.rs, verify-pg-tests-ran.py),
+nothing pushed. Journal appended uncommitted (shared file). Phantom
+MM index versions on materialize/materialize_tests/sync_store_tests
+left as found; pathspec commit takes the worktree versions.
+
+**Test counts:** Red first: 6 new SQLite tests failed for the right
+reasons (count 0, malformed Accepted). Green: `cargo test -p
+kasirmu-cloud --features pg-tests location` 17 passed 0 ignored
+(live PG: over-cap 2/1 fires, replay no double-count, cross-tenant
+`default` separate, SAVEPOINT-fallback dispatch, never primary);
+full scoped `cargo test -p kasirmu-cloud` 506 passed / 51 ignored;
+sync_store filter 80 passed on rerun (one parallel global-metric
+flake in `a_failed_anchor_min_scan...`, passes alone and on rerun);
+clippy clean for kasirmu-cloud (one warning in sibling core
+locations.rs WT); rustfmt clean on changed files. File sizes:
+sync_store 871, materialize 728+, pg 592, sqlite 501, quota 754 —
+all under the 1,000-line production limit.
+
+**Remaining risks:** Fidelity residue, deliberately not claimed: the
+cloud copy is quota-count fidelity only — FK identity
+(`legal_entity_id`), `index_id`/`ticket_prefix`, primary flag and
+snapshot translation are NOT materialized, so nothing may read the
+cloud `locations` rows as a faithful replica. Locations pushed
+before this slice (or via the SQLite->PG copier, which still excludes
+locations) are invisible until the terminal re-pushes them; the
+producer backfill (slice 1/2) is what closes that. A location whose
+payload `updated_at` does not parse is terminally Rejected rather
+than relayed. SQLite cloud arm uses the same namespacing (same table
+shape/hazards as PG).
+
+## 2026-12-25 — Locations-quota slice 2: location vocabulary, pull arms, pin inversion
+
+**Problem:** Slice 1 (core producer + pull helpers, `e5e5596d7`)
+enqueues `location.created` / `location.updated` /
+`location.deleted`, but the sync crate did not know the family: the
+conflict gate treated it as unknown (never wins, quarantines), both
+queue dispatchers refused it as unsupported, and the C36 quota pin
+asserted exactly that inertness. Location rows therefore still
+could not reach another terminal or the cloud count.
+
+**Solution:** `location.` admitted at all three conflict sites
+(known-action gate, entity family, version-LWW dispatch; the
+producer emits no `version`, so created-at LWW is the live fallback,
+documented at the resolver). Typed `LocationPayload` requires every
+`LocationProfile` field with no serde defaults and refuses an empty
+id; `LocationDeletedPayload` is the producer's id-only shape. Both
+dispatchers (`apply_remote_in_tx` and the legacy `apply_remote`
+mirror) upsert through `upsert_location_profile_in_tx` — an
+absent-row update is an upsert, a stale replay is the helper's
+monotonic-`updated_at` no-op — and delete through
+`delete_location_profile_in_tx` (absent row already satisfied,
+local primary refused by the helper). Effect keys name
+`location:<id>:create` and `location:<id>:delete`;
+`location.updated` deliberately names none (settings lesson:
+successive updates are distinct effects). The C36 inert pin is
+inverted to the interim live-axis form: vocabulary present on both
+dispatchers, device axis fires, caps unchanged; over-cap
+materialize assertions and the test rename belong to the
+cloud/closure slices (the old name is referenced outside this
+slice). `LocationPayload` is imported directly from
+`appliers_payloads` because `appliers.rs` was outside this slice's
+file list.
+
+**Commits:** `c92d1b60c` feat(sync) vocabulary + arms (6 sync
+files), `7d374b65e` test(cloud) pin inversion (quota_detector_tests
+only), pathspec-only, nothing pushed. Journal appended uncommitted.
+
+**Test counts:** Red first (`location.created must be known`);
+scoped `test-tdd.sh` filters under the sync-lane lock: location
+12/12, unknown_remote_action 2/2 (incl. new first-failure
+quarantine pin), dispatch 23/23, cloud `test_locations_axis` 1/1.
+Mutation-proved the effect-key pin (keying `location.updated` by id
+fails it; restored byte-identical, green). rustfmt clean on changed
+files; pre-commit hook compile checks passed for platform/sync and
+apps/cloud-server.
+
+**Remaining risks:** A future `location.*` verb is "known" to the
+conflict gate (family prefix) but quarantines at the queue default
+arm until implemented — pinned at queue level, deliberate. The
+interim quota pin does not yet prove an over-cap tenant fires on
+the cloud path; that is the closure slice's final live pin.
+
+## 2026-12-25 — Locations-quota closure: final live pin, register CLOSED
+
+**Problem:** Slices 1-3 landed the locations route into the cloud
+(core producer `e5e5596d7`, vocabulary/pull arms `c92d1b60c`, cloud
+materialize `a23569562`, interim pin inversion `7d374b65e`), but the
+quota pin still carried its interim name/form and
+`LOCATIONS-QUOTA-AXIS-INERT-01` still read OPEN, so D10-A was not
+discharged on the register.
+
+**Solution:** Final live-axis pin: `test_locations_axis_is_structurally_inert`
+renamed to `test_locations_axis_is_live`, keeping the structural
+shape (queue.rs `location.created`/`updated`/`deleted` arms, tier
+caps Free/OneTime/Plus 1, Pro 2, Premium 5, Enterprise unlimited,
+device axis fires) and referencing the materialize over-cap proof
+by name instead of duplicating it
+(`sqlite_location_push_at_cap_silent_over_cap_fires`,
+`pg_integration_location_materialize_quota_axis`,
+`sqlite_location_replay_does_not_double_count`). Stale inert prose
+in the PG companion test and the `count_tenant_locations_sqlite`
+doc updated. Register entry closed 2026-12-25 with acceptance
+evidence (1)-(6) and residue recorded; census h2-open 15->14,
+h2-closed 506->507. Judgement CLOSED, not PARTIAL: brief acceptance
+fully met (delete + primary backfill exceeded it), residue is a
+recorded scope boundary, matching the register's
+closed-with-residue precedent.
+
+**Commits:** `2d4352de6` test(cloud) pin rename (quota_detector +
+tests), `3a877bbe3` docs(audit) register closure + docs/index.json
+findings entry, pathspec-only, nothing pushed. Full working-tree
+docs-index regeneration also described other lanes' uncommitted
+journal/superseded docs, so only the findings entry was taken; the
+pre-commit hook regenerates from the index snapshot and validated
+it. Journal appended uncommitted (shared file).
+
+**Test counts:** `cargo test -p kasirmu-cloud test_locations_axis`
+1 passed / 0 failed; rustfmt (edition 2024) clean on changed files;
+register hygiene checker green (H2 14 open / 11 partial / 15
+unmarked) via python3.12 — bare `python3` on this Mac is 3.9 and
+cannot parse the checker.
+
+**Remaining risks:** Residue as recorded in the register: cloud
+copy is quota-count fidelity only (namespaced id, `is_primary=0`,
+no FK/index/ticket-prefix/snapshot translation — not a faithful
+replica); `set_primary`/regional/ticket-prefix emit nothing
+(count-neutral); existing-install primary backfills only on the
+next location mutation; the SQLite-to-PG copier still excludes
+locations. Core-size ceiling stands breached +165 (40618 vs 40453,
+baseline not edited) — separate collective call, outside this
+finding's acceptance.
+
+### Website e2e improvement plan (2026-12-25, website lane)
+
+H1 stub factory 654b9e4e1 + money flows 9e4c4fc93. H2 offline/search 90867167b + contact/download/ID 4d1088c2f. H3 guide CLS root cause (TOC post-paint open) c7e6fcc63 + timing report. H4 Linux visual workflow 8c4f0b92e (baselines land post-push via dispatch+eyeball+commit) + OTP hydration gate f1df2bb1c. H5 WebKit smoke + mutation sample. Suite 90 -> 116 chromium + 5 webkit, ~19s local.
+
+## 2026-12-25 — Core ceiling offset: memo extraction to foundation (policy E)
+
+**Problem:** Locations slice `e5e5596d7` breached the core ceiling:
+40618 vs 40453 (+165, all db bucket; non-db at ceiling). Checker
+fails per-bucket, so a non-db extraction alone cannot go green
+without the policy-E rebalance.
+**Solution:** `486aa4371` — pure memo domain model (`memo.rs` +
+tests, chrono+serde only, zero crate deps, 199 counted lines) moved
+to `foundation/src/`; core re-exports `foundation::memo` (topology
+precedent), so `kasirmu_core::memo::…` call sites unchanged, renames
+100%. Baseline rebalanced with attribution in its description:
+non-db ceiling 10276 -> 10077 (-199 banked), db ceiling 30177 ->
+30342 (+165 attributed to `e5e5596d7` tx-coupled impl-Store SQL,
+ADR-67 unextractable), derived ceiling 40453 -> 40419 (net -34,
+zero headroom, 170 files). Rejected: deleting zero-caller db methods
+(audit_summary, impersonate_stop, legacy workspace screens, etc.
+sum <165 counted and include intentional API); migrating deprecated
+stock paths (live CLI/mobile/api/sync callers, ADR-19 §3.4).
+**Test counts:** foundation memo 13/13, core db::memos 47/47 via
+test-tdd.sh under lock; clippy foundation+core clean except a
+pre-existing locations.rs warning; rustfmt + rustdoc -D warnings
+clean. Checker `ok:true` both buckets; sole failure is pre-existing
+per-file offender `platform/sync/src/queue.rs` 1004 (c92d1b60c,
+sibling lane). Pathspec commit, nothing pushed; journal uncommitted.
+**Remaining risks:** foundation coverage denominator gains memo
+(tests moved with it, 13 tests); queue.rs per-file breach still owed
+by sync lane.
+
+## 2026-12-25 — PR #147 repair round 2 (PR manager lane)
+Run 51760411410: 27 pass / 1 fail / 2 skipping; Static Gates died on
+run-pre-push self-test TypeError from 8468d7121 (repo_root str). Fixed
+2a41a863f (filter at caller, planner pure, self-test pin). Pre-push local
+checks then surfaced: queue.rs 1004 prod lines over limit -> dc232396e
+legacy apply_remote extracted byte-identical, queue.rs 721; clippy
+locations.rs single_match_else -> if-let, core -4 lines (40415/40419);
+bridge shell +13 -> nine map_gate_error mirrors collapsed into ctx,
+bridge 26739->26667, ceiling ratcheted DOWN to 26667. Pushed for verdict;
+loop until full green.
+
+## 2026-12-25 — Doc audit continue: stewardship, pin triage, mobile names, name sweep
+
+**Problem:** Archive scoreboard at 06acd2d61: cite-lines 1 drifted,
+ci-docs-drift 2, agents-mirrors 3 (website-visual-baselines workflow
+undocumented; five-vs-six live workflow count). Advisory pins 23 strong.
+Mobile docs named pre-rename artifacts. Owner instruction: personal name
+out of all repo markdown.
+**Solution:** Workflow inventoried (job generate + inventory row), six
+live workflows stated everywhere; advisory 38 hand-adjudicated (15
+repointed symbol-derived, 14 historical suppressed, 9 false positives),
+checker tuned (pin-segment anchors, block-head history, winning-anchor
+reporting, self-test 14/14; advisory strong 23->7). Mobile names trued to
+Gradle rename hook; specta 42/41, legacy_apply.rs, firewall ceilings
+trued. Name sweep: 23 occurrences / 16 files neutralised; part 11
+appends swept in working tree, left batched uncommitted (1717 lines, no
+rotation: headroom 283 > 150 threshold).
+**Commits:** ea2258137 pathspec-only, nothing pushed.
+
+## 2026-12-25 — PR #147 repair round 3 (PR manager lane)
+Run 51764444674: 24 pass / 3 fail / 2 skipping (cite drift, ci-docs drift,
+feature-comment cite). Worktree pre-clear of ~70 static-gate steps found six
+more reds; all repaired and landed patch-apply + pathspec (staged 7
+throughout): ipc categories cite at source + regen, og-images entry guard,
+cargo-check python 3.12 pin, comment citations repointed by symbol (28
+files, ratchet exactly at baseline 115), write-transactions baseline
+reconciled, pipefail gate test accepts in-script pipefail. The two docs
+commits conflicted with ahead stewardship commits and were already fixed
+there (cite-lines 0 drifted, ci-docs-drift 0 at HEAD, verified in worktree).
+Pushed for verdict; loop until full green.
+
+### Website plan: CSP hashes, headroom, account honesty, glossary, admin e2e (2026-12-25)
+
+- CSP hash allowlist build-generated into report-only (`5a4c2ecf5`); body count pinned 7, new inline fails build; promotion documented.
+- Closures diet pricing/docs (`f3bec8852`); branch pins 84.56->85.63 (`af9f3e402`).
+- Account: honest billing copy, password session handling (`a5fccb2cf`); pause wiring after endpoint landed (`6c1d730f9`).
+- Glossary en/id (`aa667cfd0`), A/B readout export (`c9ed60017`), loyalty guide pair (`701df3412`).
+- Admin e2e (`58cba1dde`), search ranking pins (`4b5251d56`). Verified check 0, 1,906 unit tests, budgets green. Nothing pushed by website lane.
+
+## 2026-12-25 — Fresh post-phantom-clean coverage ranking; next crate platform-startup
+
+**Problem:** The previous ranking predated the phantom-coverage cleanup,
+so its gaps could no longer be trusted for choosing the next crate to
+raise toward its coverage floor target. A fresh measurement was needed
+under the canonical protocol, with a phantom sanity check, before
+committing a lane to the next crate.
+**Solution:** Re-measured 2026-12-25 16:56–17:19 WIB while HEAD moved
+`06acd2d61` → `701df3412` (concurrent lanes landing); canonical
+protocol throughout, phantom sanity clean. Ranked by gap to target
+(percentage points):
+
+| Crate | Covered / lines | Coverage | Target | Gap | Uncovered | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| kasirmu-bridge | 13168/22704 | 58.00% | 85 | 27.00 | 9536 | largest gap; actively owned, see below |
+| platform-startup | 751/1029 | 72.98% | 85 | 12.02 | 278 | chosen next crate; 124 lines to target |
+| platform-instance-guard | 58/75 | 77.33% | 85 | 7.67 | — | |
+| kasirmu-lan | 1069/1375 | 77.75% | 85 | 7.25 | — | |
+| qris-core | 1454/1734 | 83.85% | 90 | 6.15 | — | floor 68.3, phantom-loose |
+| kasirmu-core | 29936/35243 | 84.94% | 90 | 5.06 | 5307 | floor 81; actively owned |
+| kasirmu-hal | 2544/3108 | 81.85% | 85 | 3.15 | — | |
+| kasirmu-payment | 1338/1520 | 88.03% | 90 | 1.97 | — | floor 57.9, phantom-loose |
+| kasirmu-lua | 416/497 | 83.70% | 85 | 1.30 | — | |
+| kasirmu-logging | 501/620 | 80.81% | 80 | above | — | already over target |
+| modules-settings | 96/106 | 90.57% | 80 | above | — | already over target |
+
+Three crates were unmeasurable in this run and are excluded from the
+ranking rather than scored: kasirmu-notification (6 handler test
+failures, send-count 0 vs 1), kasirmu-api (3 PostgreSQL schema
+failures), and kasirmu-security (2 keychain-over-SSH failures).
+**Decision:** kasirmu-bridge has by far the largest gap (27.00 points,
+9536 uncovered lines) but is actively owned — the architecture specta
+and PR lanes both landed bridge commits today (16:38 WIB) and it has
+zero ceiling headroom — and kasirmu-core is likewise active. The chosen
+next crate is therefore platform-startup: the largest gap among
+unowned/quiet crates (no named lane; only an incidental touch today),
+needing 124 covered lines to reach its 85 target.
+**Commits:** none for this entry; measurement and decision record only.
+Journal append left uncommitted for the multi-lane batch.
+**Test counts:** no tests added or changed; figures above are the
+canonical-protocol coverage measurement, phantom sanity clean. The
+three unmeasurable crates failed as itemised above (6 + 3 + 2 test
+failures) and produced no trustworthy coverage figure.
+**Remaining risks:** HEAD moved during the measurement window, so
+figures are a 16:56–17:19 WIB snapshot, not a single-commit state;
+bridge and core numbers will keep moving under their owning lanes.
+qris-core and kasirmu-payment floors (68.3 / 57.9) are phantom-loose
+relative to measured coverage and still want ratcheting. The three
+unmeasurable crates need their failures resolved before they can be
+ranked at all.
+
+## 2026-12-25 — PR #147 repair round 4 (PR manager lane)
+Run 51768745352: 25 pass / 3 fail / 2 skipping. Repairs landed patch-apply
++ pathspec (staged 7 throughout): provision_device cite :762->:394;
+skill-drift detector no longer reads APK version placeholder as a crate
+(three-direction bats pin); verify-deploy header checks extracted
+(38611->37237 B); AccountView data layer extracted to accountApi module
+(46932->40000 B, baseline 42704); account-view subscription describes split
+to sibling test file (125709->108428 B, baseline 114885, tests 95->95).
+No baseline raised. Pushed for verdict; loop until full green.
+
+## 2026-12-25 — platform-startup coverage batch: 72.98% to 96.34%
+
+**Problem:** platform-startup was the chosen next crate from the fresh
+post-phantom-clean ranking, measured at 751/1029 = 72.98% lines against
+an 85 target. Raising it needed meaningful tests across its handler,
+messaging, rate-sync, hardware, and daemon paths — and the first slice
+surfaced a real production bug rather than a mere coverage gap.
+**Solution:** Seven slices landed. `ec7dd6257` fixed a REAL BUG: the
+`product.deleted` handler was never subscribed, so sync deletes never
+propagated; fixed via capability plus wiring, Red-first. `92a61498c`
+pinned handler refusals, guard, and classification with 17 tests and a
+mutation check producing 12 predicted failures. `7732ce373` covered the
+WhatsApp environment matrix with 10 serial tests, fail-closed on blank
+phones. `09a10460e` pinned the rate-sync entry points (batch HEAD).
+`602904a3b` exercised the enabled rate-sync tick via a local stub plus
+a base-URL seam. `386751564` covered hardware corrupt-profile and
+loopback paths. `12d1686ea` pinned daemon kind/poison behaviour.
+Final canonical coverage, measured twice byte-identical:
+1000/1038 = 96.34% lines, 94.27% regions, +249 covered lines over
+baseline. Floors were not edited: platform-startup is unfloored, a
+measured-minus-2 floor would be ~94.3, and floor decisions belong to
+the team-leader lane.
+**Commits:** ec7dd6257, 92a61498c, 7732ce373, 09a10460e, 602904a3b,
+386751564, 12d1686ea. Nothing pushed; journal append left uncommitted
+for the multi-lane batch.
+**Test counts:** full suite 175 passed with all features. New pins
+include 17 handler refusal/guard/classification tests (mutation:
+12 predicted failures) and 10 serial WhatsApp environment-matrix tests.
+**Remaining risks:** Flagged follow-ups, none fixed in this batch:
+rate-sync `run_tick` does not check HTTP status, so a 500 response with
+shaped JSON is accepted; the daemon `dead()` path is fail-open on
+poison, pending an owner decision; the Loyalty `CommandContributor`
+classification is an open question; loyalty non-atomic account creation
+is pinned as-is; and the blank-address hardware message is misleading.
+
+## 2026-12-25 — Revised 10-hour doc audit plan executed (H1-H10)
+
+**Problem:** PR-adjacent doc drift, advisory pin residue, stale cohort,
+findings ratchet, undocumented pause/resume endpoints, retrieval
+zero-hit Indonesian terms, optimize-crates archive pending.
+**Solution:** Cite repoints symbol-derived; advisory precision measured
+23% (residue, not promoted) with ADV-OOR bounds promoted to
+exit-affecting; oldest-30 batch fixes; register unmarked H2 15->5;
+pause/resume endpoint table in DEPLOY; specta six-module naming;
+synonym groups jeda/kuota/sinkronisasi/lokasi/dinamis/kategori/produk/
+pelanggan/opname; optimize-crates archived earned-as-ledger with
+checker path repointed; gates orphan label trued. Name sweep verified
+zero. Journal rotation not triggered (headroom >150 at check).
+**Commits:** this entry batched uncommitted per convention; audit commit
+named in close-out report.
