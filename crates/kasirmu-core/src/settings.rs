@@ -128,6 +128,49 @@ impl Settings {
         )?)
     }
 
+    /// Insert or update a setting under an explicit [`IngestPolicy`]
+    /// and origin stamp (G3.3). Returns `true` when written, `false`
+    /// when the policy refused the key or the stamp lost to the stored
+    /// winner. Delegates to platform-core.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// write fails. A refusal or a stale stamp returns `Ok(false)`,
+    /// never an error.
+    pub fn set_with_policy_and_stamp(
+        conn: &Connection,
+        key: &str,
+        value: &str,
+        policy: impl IngestPolicyKind,
+        created_at: &str,
+        terminal_id: &str,
+    ) -> Result<bool, CoreError> {
+        Ok(
+            platform_core::settings::Settings::set_with_policy_and_stamp(
+                conn,
+                key,
+                value,
+                policy,
+                created_at,
+                terminal_id,
+            )?,
+        )
+    }
+
+    /// The winning origin stamp stored for `key`, if any (G3.3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Platform`] if the underlying settings-table
+    /// read fails.
+    pub fn origin_stamp(
+        conn: &Connection,
+        key: &str,
+    ) -> Result<Option<(String, String)>, CoreError> {
+        Ok(platform_core::settings::Settings::origin_stamp(conn, key)?)
+    }
+
     /// Write multiple settings under an explicit [`IngestPolicy`], inside the
     /// caller's own transaction.
     ///

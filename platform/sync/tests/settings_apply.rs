@@ -13,6 +13,10 @@ use kasirmu_core::{Store, migrations};
 use platform_sync::queue::SyncQueue;
 
 fn item(id: &str, key: &str, value: &str, terminal: &str) -> OfflineQueueItem {
+    item_at(id, key, value, terminal, "2026-12-22T11:00:00Z")
+}
+
+fn item_at(id: &str, key: &str, value: &str, terminal: &str, created_at: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_string(),
         action: "settings.update".into(),
@@ -21,7 +25,7 @@ fn item(id: &str, key: &str, value: &str, terminal: &str) -> OfflineQueueItem {
         retry_count: 0,
         last_error: None,
         tenant_id: "default".into(),
-        created_at: "2026-12-22T11:00:00Z".into(),
+        created_at: created_at.into(),
         synced_at: None,
         priority: SyncPriority::Low,
         origin_terminal_id: None,
@@ -81,14 +85,16 @@ fn a_change_back_to_an_earlier_value_is_a_new_effect() {
     let store = Store::new(&conn);
     let queue = SyncQueue::new();
 
-    for (id, value, terminal) in [
-        ("it-1", "5", "term-a"),
-        ("it-2", "7", "term-b"),
-        ("it-3", "5", "term-a"),
+    // Distinct origin stamps (G3.3): each write is later than the
+    // last, so the change back is the newest intent, not a repeat.
+    for (id, value, terminal, ts) in [
+        ("it-1", "5", "term-a", "2026-12-22T11:00:00Z"),
+        ("it-2", "7", "term-b", "2026-12-22T11:00:10Z"),
+        ("it-3", "5", "term-a", "2026-12-22T11:00:20Z"),
     ] {
         assert!(
             queue
-                .apply_remote_atomic(&store, &item(id, "pos.volume", value, terminal))
+                .apply_remote_atomic(&store, &item_at(id, "pos.volume", value, terminal, ts))
                 .unwrap(),
             "update {id} ({value}) must apply"
         );

@@ -34,14 +34,124 @@ impl Settings {
     }
 
     /// Insert or update a setting.
+    ///
+    /// A local set stamps itself (G3.3): the row records
+    /// `(now, sync_terminal_id)` as its winning origin stamp, so a
+    /// remote write older than this edit cannot overwrite it on
+    /// arrival. An unpaired terminal stamps an empty terminal id,
+    /// which sorts before any paired id at the same instant.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+        match conn.execute(
+            "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''))
              ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                            origin_created_at = excluded.origin_created_at,
+                                            origin_terminal_id = excluded.origin_terminal_id",
             params![key, value],
-        )?;
-        Ok(())
+        ) {
+            Ok(_) => Ok(()),
+            // An unmigrated fixture database (the raw-settings tests
+            // build the pre-G3.3 table shape) has no stamp columns;
+            // degrade to the unstamped write there. A migrated
+            // database never takes this arm.
+            Err(e) if e.to_string().contains("no column") => {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                    params![key, value],
+                )?;
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The winning origin stamp stored for `key`, if the row exists
+    /// and carries one (G3.3). `None` for an absent key, a pre-stamp
+    /// row, or an unmigrated fixture database.
+    pub fn origin_stamp(
+        conn: &Connection,
+        key: &str,
+    ) -> Result<Option<(String, String)>, PlatformError> {
+        let mut stmt = match conn
+            .prepare("SELECT origin_created_at, origin_terminal_id FROM settings WHERE key = ?1")
+        {
+            Ok(stmt) => stmt,
+            Err(e) if e.to_string().contains("no column") => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut rows = stmt.query_map(params![key], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        })?;
+        match rows.next() {
+            Some(Ok((Some(created_at), Some(terminal_id)))) => Ok(Some((created_at, terminal_id))),
+            Some(Ok(_)) => Ok(None),
+            Some(Err(e)) => Err(e.into()),
+            None => Ok(None),
+        }
+    }
+
+    /// Insert or update a setting under an explicit [`IngestPolicy`]
+    /// and origin stamp (G3.3): the write lands only if
+    /// `(created_at, terminal_id)` sorts after the stamp stored for
+    /// the key (or the row is absent/unstamped). An EQUAL stamp from
+    /// the same terminal also lands: two successive writes from one
+    /// till inside the same millisecond share a stamp, and refusing
+    /// the second would lose it — while a redelivery of the same
+    /// write re-landing the same value is harmless. Equal timestamps
+    /// from DIFFERENT terminals still resolve by terminal_id alone. Returns `true` when
+    /// the row was written; `false` when the policy refused the key
+    /// OR the stamp lost — a stale remote write is consumed, never an
+    /// error, and the caller writes no delta for it. The comparison
+    /// is one SQL statement, so the check and the write cannot race.
+    /// `created_at` must be normalised to the UTC millisecond shape
+    /// (`%Y-%m-%dT%H:%M:%fZ`) every producer here emits, so the
+    /// lexicographic row-value comparison is the chronological one.
+    pub fn set_with_policy_and_stamp(
+        conn: &Connection,
+        key: &str,
+        value: &str,
+        policy: impl IngestPolicyKind,
+        created_at: &str,
+        terminal_id: &str,
+    ) -> Result<bool, PlatformError> {
+        if !policy.admits(key) {
+            tracing::warn!(
+                key,
+                policy = policy.label(),
+                "settings key refused by ingest policy (skipped, batch continues)"
+            );
+            return Ok(false);
+        }
+        match conn.execute(
+            "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+                                            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                            origin_created_at = excluded.origin_created_at,
+                                            origin_terminal_id = excluded.origin_terminal_id
+             WHERE settings.origin_created_at IS NULL
+                OR (excluded.origin_created_at, excluded.origin_terminal_id)
+                   > (settings.origin_created_at, COALESCE(settings.origin_terminal_id, ''))
+                OR (excluded.origin_created_at = settings.origin_created_at
+                    AND excluded.origin_terminal_id
+                        = COALESCE(settings.origin_terminal_id, ''))",
+            params![key, value, created_at, terminal_id],
+        ) {
+            Ok(changed) => Ok(changed > 0),
+            // Unmigrated fixture database: no stamp columns, degrade
+            // to the unstamped policy write (see `set`).
+            Err(e) if e.to_string().contains("no column") => {
+                Self::set_with_policy(conn, key, value, policy)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Delete a setting. Returns `true` if the key existed.
@@ -136,12 +246,8 @@ impl Settings {
     pub fn set_batch(conn: &Connection, rows: &[(String, String)]) -> Result<(), PlatformError> {
         let tx = conn.unchecked_transaction()?;
         for (key, value) in rows {
-            tx.execute(
-                "INSERT INTO settings (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value,
-                                                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
-                params![key, value],
-            )?;
+            // Each row stamps itself like `set` (G3.3).
+            Self::set(&tx, key, value)?;
         }
         tx.commit()?;
         Ok(())

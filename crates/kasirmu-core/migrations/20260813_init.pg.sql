@@ -407,6 +407,8 @@ BEGIN
             ('settings', 'key', 'TEXT', NULL::text, true),
             ('settings', 'value', 'TEXT', '''''', true),
             ('settings', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('settings', 'origin_created_at', 'TEXT', NULL::text, false),
+            ('settings', 'origin_terminal_id', 'TEXT', NULL::text, false),
             ('stock_counts', 'id', 'TEXT', NULL::text, true),
             ('stock_counts', 'count_number', 'TEXT', NULL::text, true),
             ('stock_counts', 'status', 'TEXT', '''draft''', true),
@@ -1645,7 +1647,7 @@ CREATE TABLE IF NOT EXISTS settings (
     key        TEXT PRIMARY KEY,
     value      TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
+, origin_created_at TEXT, origin_terminal_id TEXT);
 
 CREATE TABLE IF NOT EXISTS "stock_counts" (
     id           TEXT PRIMARY KEY,

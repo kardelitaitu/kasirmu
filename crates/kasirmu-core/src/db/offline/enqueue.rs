@@ -343,6 +343,17 @@ impl Store<'_> {
             tenant_id,
             SyncPriority::Low,
         )?;
+        // G3.3: align the stored winning stamp with the wire stamp.
+        // The local set stamped itself a few milliseconds before this
+        // item was minted; peers will store the ITEM's created_at, so
+        // the originator must hold that same stamp or a write landing
+        // between the two instants would win here and lose there.
+        // Best-effort on an unmigrated fixture database (no stamp
+        // columns): the enqueue above is the durable fact.
+        let _ = self.conn.execute(
+            "UPDATE settings SET origin_created_at = ?1, origin_terminal_id = ?2 WHERE key = ?3",
+            params![fresh.created_at, terminal_id, key],
+        );
         // Supersede older pending items for the SAME key AND SAME
         // terminal, exempting the item just created — it IS the newest
         // intent. The terminal filter keeps the supersede per-terminal:

@@ -1051,7 +1051,9 @@ fn remote_settings_update(id: &str) -> OfflineQueueItem {
         r#"{"key":"store.name","value":"Remote Acme","terminal_id":"term-remote","version":3}"#,
     );
     item.id = id.into();
-    item.created_at = "2026-01-02T00:00:00.000Z".into();
+    // No created_at override: G3.3 orders by the item stamp, and a
+    // remote write that must land over a local set carries a stamp
+    // from after that set — minting now is that shape.
     item
 }
 
@@ -2039,7 +2041,9 @@ fn remote_settings_kv(id: &str, key: &str, value: &str) -> OfflineQueueItem {
     });
     let mut item = OfflineQueueItem::new("settings.update", payload.to_string());
     item.id = id.into();
-    item.created_at = "2026-01-02T00:00:00.000Z".into();
+    // No created_at override: G3.3 orders by the item stamp, and a
+    // remote write that must land over a local set carries a stamp
+    // from after that set — minting now is that shape.
     item
 }
 

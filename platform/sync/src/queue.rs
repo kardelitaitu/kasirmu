@@ -601,7 +601,7 @@ impl SyncQueue {
                 tx.commit()?;
                 Ok(ApplyOutcome {
                     applied: true,
-                    settings_change: settings_change_of(item),
+                    settings_change: settings_change_of(store.conn(), item),
                 })
             }
             Err(error) => {
@@ -827,9 +827,20 @@ impl SyncQueue {
                 // never the value). A false return is a refusal — the row and its
                 // delta are both skipped and the batch continues; an Err is a SQL
                 // failure, which `?` propagates exactly as before.
-                if Settings::set_with_policy(tx, &payload.key, &value, IngestPolicy::RemoteSync)?
-                    && let Err(e) =
-                        Settings::write_delta(tx, &payload.key, &value, &payload.terminal_id)
+                // G3.3: the write lands only if the item's origin stamp
+                // sorts after the stored winner; a stale write is
+                // consumed (receipted) without overwriting or writing
+                // a delta. The stamp is the item's own created_at,
+                // normalised so the comparison is chronological.
+                if Settings::set_with_policy_and_stamp(
+                    tx,
+                    &payload.key,
+                    &value,
+                    IngestPolicy::RemoteSync,
+                    &normalised_stamp(&item.created_at)?,
+                    &payload.terminal_id,
+                )? && let Err(e) =
+                    Settings::write_delta(tx, &payload.key, &value, &payload.terminal_id)
                 {
                     tracing::warn!(
                         key = %payload.key,
@@ -1196,11 +1207,13 @@ impl SyncQueue {
                 // written the row through the funnel, so only the delta
                 // remains. No raw second write may follow — a refused key must
                 // never reach the database through any writer on this lane.
-                if !Settings::set_with_policy(
+                if !Settings::set_with_policy_and_stamp(
                     store.conn(),
                     &payload.key,
                     &value,
                     IngestPolicy::RemoteSync,
+                    &normalised_stamp(&item.created_at)?,
+                    &payload.terminal_id,
                 )? {
                     return Ok(());
                 }
@@ -1344,7 +1357,34 @@ fn refuse_future_envelope(item: &OfflineQueueItem) -> Result<(), CoreError> {
 /// `SettingsUpdatePayload` before it can succeed, so this re-parse can
 /// never diverge from what was applied — it only exists to surface the
 /// changed key and originating terminal for `SettingsUpdated`.
-fn settings_change_of(item: &OfflineQueueItem) -> Option<(String, String)> {
+/// Normalise an item's `created_at` to the UTC millisecond shape the
+/// settings origin stamp compares lexicographically (G3.3). Producer
+/// shapes are RFC 3339 (any offset) and the SQLite naive shape (read
+/// as UTC, matching `refuse_unparseable_created_at`); anything else is
+/// a permanent refusal, like the payment/refund timestamp gates.
+fn normalised_stamp(created_at: &str) -> Result<String, CoreError> {
+    let trimmed = created_at.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(parsed
+            .with_timezone(&chrono::Utc)
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string());
+    }
+    for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Ok(parsed.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string());
+        }
+    }
+    Err(CoreError::Validation {
+        field: "created_at",
+        message: format!("created_at is not a producer timestamp: {created_at:?}"),
+    })
+}
+
+fn settings_change_of(
+    conn: &rusqlite::Connection,
+    item: &OfflineQueueItem,
+) -> Option<(String, String)> {
     if item.action != "settings.update" && item.action != "settings.change" {
         return None;
     }
@@ -1355,7 +1395,21 @@ fn settings_change_of(item: &OfflineQueueItem) -> Option<(String, String)> {
     if !remote_sync_admits(&payload.key) {
         return None;
     }
-    Some((payload.key, payload.terminal_id))
+    // G3.3: a stale write that lost to the stored stamp changed
+    // nothing, so it must not publish a change. The stored stamp is
+    // this item's exactly when its write landed.
+    let stamp = normalised_stamp(&item.created_at).ok()?;
+    match Settings::origin_stamp(conn, &payload.key) {
+        Ok(Some((created_at, terminal_id)))
+            if created_at == stamp && terminal_id == payload.terminal_id =>
+        {
+            Some((payload.key, payload.terminal_id))
+        }
+        // No stamp stored (unmigrated fixture): the write landed
+        // unstamped, as before G3.3.
+        Ok(None) => Some((payload.key, payload.terminal_id)),
+        _ => None,
+    }
 }
 
 /// The sku a `product.deleted` payload names, or a refusal.
