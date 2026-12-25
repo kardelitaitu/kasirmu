@@ -68,34 +68,15 @@ The core breakthrough of kasir.mu is an architectural inversion: **the terminal 
 
 ```mermaid
 flowchart TD
-    subgraph M["FOR THE CUSTOMER (MERCHANT)"]
-        direction TB
-        M1["Zero hardware CapEx ($500-$1,200 saved)"]
-        M2["Runs on existing Windows PCs (Android APK in dev)"]
-        M3["Lean 30-50 MB RAM footprint"]
-        M4["Standard $15-$30 generic ESC/POS printers"]
-    end
-
-    subgraph ARCH["kasir.mu ARCHITECTURE\nNative Rust + SQLite on device"]
-        direction TB
-        A1["100% of queries & calculations execute locally"]
-        A2["Cloud receives only compressed delta sync batches"]
-    end
-
-    subgraph B["FOR THE BUSINESS (OPERATOR / INVESTOR)"]
-        direction TB
-        B1["Cloud server cost < 1% of gross revenue"]
-        B2["vs. 10%-30% for conventional cloud POS"]
-        B3["Zero compute/DB cost per barcode scan or cart edit"]
-        B4["$0 & $4.99 plans are immediately profitable"]
-    end
-
+    ARCH["<b>kasir.mu architecture</b><br/>Native Rust + SQLite on device<br/>100% of queries & calculations execute locally<br/>Cloud receives only compressed delta sync batches"]
+    M["<b>For the customer (merchant)</b><br/>Zero hardware CapEx ($500-$1,200 saved)<br/>Runs on existing Windows PCs (Android APK in dev)<br/>Lean 30-50 MB RAM footprint<br/>Standard $15-$30 generic ESC/POS printers"]
+    B["<b>For the business (operator / investor)</b><br/>Cloud server cost < 1% of gross revenue<br/>vs. 10%-30% for conventional cloud POS<br/>Zero compute/DB cost per barcode scan or cart edit<br/>$0 & $4.99 plans are immediately profitable"]
     ARCH --> M
     ARCH --> B
-
-    style ARCH fill:#eff6ff,stroke:#147EFB,stroke-width:2px,color:#1f2328
-    style M fill:#f0fdf4,stroke:#22c55e,color:#1f2328
-    style B fill:#fff7ed,stroke:#fb923c,color:#1f2328
+    classDef arch stroke:#147EFB,stroke-width:2px
+    classDef side stroke:#8b949e,stroke-width:1px
+    class ARCH arch
+    class M,B side
 ```
 
 ### Side A: Slashing server costs to under 1% of gross revenue (for the business)
@@ -277,25 +258,18 @@ Going up a plan buys **capacity**, never basic operational survival. We never ho
 ```mermaid
 flowchart TD
     F["<b>1. FREE FOREVER — $0 / mo (Rp 0)</b><br/>• 1 Store · 1 Register · 3 Months History · Up to 200 Products<br/>• 100% Full Offline Operation · Static + Dynamic QRIS · 0% Commission"]
-    
     PL["<b>2. PLUS — $4.99 / mo (Rp 49.000)</b><br/>• 1 Store · 2 Registers · 1 Year History · Up to 500 Products<br/>• Automated Cloud Outbox Sync · Daily Sales Dashboard"]
-    
     PR["<b>3. PRO (Most Popular) — $9.99 / mo (Rp 99.000)</b><br/>• 2 Stores · 5 Registers / Store · 2 KDS Screens · 5 Years History<br/>• Kitchen Display System (KDS) · Stripe Card Processing · Sales Analytics"]
-    
     PM["<b>4. PREMIUM — $39.99 / mo (Rp 399.000)</b><br/>• 5 Stores · Unlimited Registers · Warehouses Unlock Here<br/>• Unlimited History · Customer Loyalty Points · Lua Promotion Rules"]
-    
     ET["<b>5. ENTERPRISE — Bespoke Contract</b><br/>• Unlimited Stores, Terminals and Regional Warehouses<br/>• White-label Branding · Custom HAL Hardware Drivers<br/>• Dedicated SLA · Private Cloud Deployments"]
-
     F -->|Store needs cloud sync and 2nd register| PL
     PL -->|Store needs multi-terminal and KDS| PR
     PR -->|Chain expands to multi-location and loyalty| PM
     PM -->|Franchise demands white-label, custom drivers and SLA| ET
-
-    style F fill:#f6f8fa,stroke:#94a3b8,color:#1f2328
-    style PL fill:#eff6ff,stroke:#93c5fd,color:#1f2328
-    style PR fill:#dbeafe,stroke:#147EFB,stroke-width:2px,color:#1f2328
-    style PM fill:#f5f3ff,stroke:#a78bfa,color:#1f2328
-    style ET fill:#fff7ed,stroke:#fb923c,color:#1f2328
+    classDef tier stroke:#8b949e,stroke-width:1px
+    classDef popular stroke:#147EFB,stroke-width:2px
+    class F,PL,PM,ET tier
+    class PR popular
 ```
 
 ---
