@@ -3652,7 +3652,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 393,
+   "lines": 395,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3667,7 +3667,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory bak build cargo deploy dev docker drift every github json live main nextest parity path push read release required retired row run rust self static step stock stok test verify website yml",
+   "keywords": "added advisory android bak build cargo deploy dev docker drift every github json live main parity path push release required retired row run rust self static step stock stok tag test verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -3840,7 +3840,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn cannot cart cashier code confirm core crates desktop destination features flow free item kasir kasirmu merge offline open pajak pembayaran penjualan pos ppn printing provisionable rate receipt row select src stock stok struk tables text toko",
+   "keywords": "account android apps asia automatically btn cannot cart cashier code confirm core crates desktop destination features flow free kasir kasirmu merge offline open pajak pembayaran penjualan pos ppn printing provisionable rate receipt retail row select src stock stok struk tables text toko",
    "audited": "2026-12-08"
   },
   {

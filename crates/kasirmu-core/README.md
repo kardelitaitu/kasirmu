@@ -2,7 +2,7 @@
      Re-audit of the crate README's two counted claims, by running the commands the page publishes
      rather than trusting its own arithmetic.
      · MAJOR: the module table was one row short. `receivable.rs` is a declared module
-     (`crates/kasirmu-core/src/lib.rs:197` `pub mod receivable;`) holding the whole Piutang /
+     (`crates/kasirmu-core/src/lib.rs:297` `pub mod receivable;`) holding the whole Piutang /
      Kasbon sell-now-pay-later domain — `Receivable` `:91`, `ReceivablePayment` `:152`,
      `ReceivableStatus` `:24`, `NewReceivable` `:175`, `ReceivableAgingReport` `:237` — and it had
      no row, while its mirror `payable` did. The page's own two-count paragraph could not catch

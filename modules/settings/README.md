@@ -19,7 +19,7 @@
      (its absence is the point, so no path is cited); MSL-5's credential arm is now CLOSED —
      `set_refuses_every_deny_listed_credential_key`
      (`modules/settings/src/repository_tests.rs:74`) pins refusal on write and read; the funnel guard is
-     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:366`); every
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:472`); every
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 

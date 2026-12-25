@@ -119,12 +119,12 @@ admitting an unbounded one.
 
 **Enforced by:**
 - `crates/kasirmu-core/src/db/refunds_tests.rs:194` — `create_refund_rejects_over_refund`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:282` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
-- `crates/kasirmu-core/src/db/refunds_tests.rs:489` — `refund_qty_exceeds_original_deduction_fails`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:481` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
 
 **Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers.rs:1432-1438`, the
+replaying a refund (`platform/sync/src/queue/appliers_refund.rs:132-138`, the
 `apply_refund_with_sale_in_tx` docstring): a partially-replicated
 history would reject legitimate items. The bound is the originator's, and the
 converged pair must not compound it — which is what the adversarial test asserts.
