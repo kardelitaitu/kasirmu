@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 // Plain .mjs script imports, same as the og-images / sitemap-options tests.
-import { evaluate, evaluatePageJs, exitCodeFor, pageJsRefs } from '../../scripts/check-budgets.mjs';
+import {
+  evaluate,
+  evaluateClosures,
+  evaluatePageJs,
+  exitCodeFor,
+  pageJsRefs,
+  staticImports,
+  transitiveClosures,
+} from '../../scripts/check-budgets.mjs';
 import { classify, isMeasuredPath, ratchet } from '../../scripts/check-file-sizes.mjs';
 import {
   arrayLengthProblems,
@@ -44,6 +52,36 @@ describe('check-budgets verdicts', () => {
     expect(evaluatePageJs(html, { '_astro/a.js': 20 }, pageBudgets)).toHaveLength(1);
     // A referenced chunk missing from the gzip map counts as 0, not a crash.
     expect(evaluatePageJs(html, {}, pageBudgets)).toEqual([]);
+  });
+
+  it('closure guard: dynamic import is deferred, static capture fails', () => {
+    const sources = {
+      '_astro/a.js': 'import "./b.js"; const x = () => import("./account-deferred.H.js");',
+      '_astro/b.js': 'export const b = 1;',
+      '_astro/account-deferred.H.js': 'export const d = 1;',
+      '_astro/c.js': 'import { d } from "./account-deferred.H.js";',
+    };
+    expect(staticImports(sources['_astro/a.js'])).toEqual(['_astro/b.js']);
+    const ok = { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' };
+    expect((transitiveClosures(ok, sources) as Record<string, string[]>)['en/pricing/index.html'].sort()).toEqual([
+      '_astro/a.js',
+      '_astro/b.js',
+    ]);
+    expect(evaluateClosures(ok, sources, { '_astro/a.js': 10, '_astro/b.js': 10 }, [])).toEqual([]);
+    const captured = { 'en/login/index.html': '<script src="/_astro/c.js"></script>' };
+    const v = evaluateClosures(captured, sources, { '_astro/c.js': 10 }, []);
+    expect(v.map((x: { budget: string }) => x.budget)).toEqual(['deferred chunk captured']);
+    expect(exitCodeFor(v)).toBe(1);
+  });
+
+  it('closure ceiling sums the transitive graph, not just HTML refs', () => {
+    const sources = { '_astro/a.js': 'import "./b.js";', '_astro/b.js': 'export const b = 1;' };
+    const html = { 'en/account/index.html': '<script src="/_astro/a.js"></script>' };
+    const budgets = [{ label: 'account closure gzip', pattern: /account/, max: 100 }];
+    expect(evaluateClosures(html, sources, { '_astro/a.js': 60, '_astro/b.js': 30 }, budgets)).toEqual([]);
+    expect(
+      evaluateClosures(html, sources, { '_astro/a.js': 60, '_astro/b.js': 50 }, budgets),
+    ).toHaveLength(1);
   });
 });
 

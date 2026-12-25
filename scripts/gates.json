@@ -254,7 +254,7 @@
           "Website budget check (live, post-build)"
         ]
       },
-      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). No check.sh runner: it audits dist/, which is gitignored build output."
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
       "id": "website-size-live",

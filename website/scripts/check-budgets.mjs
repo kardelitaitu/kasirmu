@@ -30,6 +30,24 @@ const BUDGETS = [
 // Per-page JS totals (sum of referenced _astro chunks, gzip): marketing
 // pages ship no React (~8 KB), island pages 78-88 KB. The homepage row
 // is what trips if React ever lands on it.
+// Initial transitive JS closure ceilings (KB gzip, measured 2026-12-25
+// + ~2 KB headroom): HTML-referenced chunks plus everything they statically
+// import. This is the chunk-capture guard: astro.config codeSplitting
+// groups are brittle — a new shared import in a deferred account section
+// can recapture it (or React) into the initial closure of pricing/login,
+// which the per-page referenced-chunk budgets above cannot see because the
+// captured chunk arrives via static import, not an HTML reference.
+const CLOSURE_BUDGETS = [
+  { label: 'account closure gzip', pattern: /^(id|en)\/account\/index\.html$/, max: 90_000 },
+  { label: 'pricing closure gzip', pattern: /^(id|en)\/pricing\/index\.html$/, max: 87_000 },
+  { label: 'login closure gzip', pattern: /^(id|en)\/login\/index\.html$/, max: 89_000 },
+  { label: 'signup closure gzip', pattern: /^(id|en)\/signup\/index\.html$/, max: 89_000 },
+  { label: 'docs closure gzip', pattern: /^(id|en)\/docs\/index\.html$/, max: 13_000 },
+  { label: 'homepage closure gzip', pattern: /^(id|en)\/index\.html$/, max: 12_000 },
+];
+// The deferred account chunk must never be in ANY page's initial closure.
+const DEFERRED_CHUNK = /^_astro\/account-deferred\.[\w-]+\.js$/;
+
 const PAGE_JS_BUDGETS = [
   { label: 'homepage JS gzip', pattern: /^(id|en)\/index\.html$/, max: 15_000 },
   { label: 'any page JS gzip', pattern: /\.html$/, max: 95_000 },
@@ -69,6 +87,56 @@ export function evaluatePageJs(htmlByRel, gzipByRel, budgets) {
 export function evaluate(entries, budgets) {
   const violations = [];
   for (const { rel, gzip } of entries) {
+    for (const budget of budgets) {
+      if (!budget.pattern.test(rel)) continue;
+      if (gzip > budget.max) violations.push({ rel, gzip, budget: budget.label, max: budget.max });
+    }
+  }
+  return violations;
+}
+
+/** Static (non-dynamic) chunk imports of one chunk's source. Pure. */
+export function staticImports(source) {
+  const out = new Set();
+  for (const m of source.matchAll(/(?:from\s*|import\s*)["']\.\/([\w.-]+\.js)["']/g)) {
+    out.add(`_astro/${m[1]}`);
+  }
+  return [...out];
+}
+
+/**
+ * Initial transitive closure per page: HTML seeds + static-import graph.
+ * Dynamic import() is deliberately excluded — that is the deferred path.
+ * Pure: chunkSources maps chunk rel -> source text.
+ */
+export function transitiveClosures(htmlByRel, chunkSources) {
+  const graph = Object.fromEntries(
+    Object.entries(chunkSources).map(([rel, src]) => [rel, staticImports(src)]),
+  );
+  const out = {};
+  for (const [rel, seeds] of Object.entries(pageJsRefs(htmlByRel))) {
+    const seen = new Set();
+    const stack = [...seeds];
+    while (stack.length) {
+      const chunk = stack.pop();
+      if (seen.has(chunk) || !(chunk in graph)) continue;
+      seen.add(chunk);
+      stack.push(...graph[chunk]);
+    }
+    out[rel] = [...seen];
+  }
+  return out;
+}
+
+/** Closure verdicts: ceiling breaches + deferred-chunk capture. Pure. */
+export function evaluateClosures(htmlByRel, chunkSources, gzipByRel, budgets = CLOSURE_BUDGETS) {
+  const violations = [];
+  for (const [rel, closure] of Object.entries(transitiveClosures(htmlByRel, chunkSources))) {
+    const captured = closure.filter((chunk) => DEFERRED_CHUNK.test(chunk));
+    for (const chunk of captured) {
+      violations.push({ rel, gzip: gzipByRel[chunk] ?? 0, budget: 'deferred chunk captured', max: 0 });
+    }
+    const gzip = closure.reduce((sum, chunk) => sum + (gzipByRel[chunk] ?? 0), 0);
     for (const budget of budgets) {
       if (!budget.pattern.test(rel)) continue;
       if (gzip > budget.max) violations.push({ rel, gzip, budget: budget.label, max: budget.max });
@@ -123,6 +191,40 @@ function selfTest() {
     ),
     [],
   );
+  const chunkSources = {
+    '_astro/a.js': 'import "./b.js"; const x = () => import("./account-deferred.HASH.js");',
+    '_astro/b.js': 'export const b = 1;',
+    '_astro/account-deferred.HASH.js': 'export const d = 1;',
+    '_astro/c.js': 'import { d } from "./account-deferred.HASH.js";',
+  };
+  want('static imports exclude dynamic import()', staticImports(chunkSources['_astro/a.js']), ['_astro/b.js']);
+  want(
+    'closure follows static graph only',
+    transitiveClosures({ 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' }, chunkSources)[
+      'en/pricing/index.html'
+    ].sort(),
+    ['_astro/a.js', '_astro/b.js'],
+  );
+  want(
+    'deferred capture via static import is named',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/c.js"></script>' },
+      chunkSources,
+      { '_astro/c.js': 10, '_astro/account-deferred.HASH.js': 10 },
+      [],
+    ).map((v) => [v.rel, v.budget]),
+    [['en/pricing/index.html', 'deferred chunk captured']],
+  );
+  want(
+    'closure ceiling breach is named',
+    evaluateClosures(
+      { 'en/pricing/index.html': '<script src="/_astro/a.js"></script>' },
+      chunkSources,
+      { '_astro/a.js': 80, '_astro/b.js': 30 },
+      [{ label: 'pricing closure gzip', pattern: /pricing/, max: 100 }],
+    ).map((v) => [v.rel, v.gzip, v.budget]),
+    [['en/pricing/index.html', 110, 'pricing closure gzip']],
+  );
   want('no violations exits 0', exitCodeFor([]), 0);
   want('a breach exits 1 (failing gate)', exitCodeFor([{ rel: 'a.html' }]), 1);
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
@@ -155,7 +257,16 @@ function main() {
       .filter((path) => path.endsWith('.html'))
       .map((path) => [relative(DIST, path), readFileSync(path, 'utf8')]),
   );
-  const violations = [...evaluate(entries, BUDGETS), ...evaluatePageJs(htmlByRel, gzipByRel, PAGE_JS_BUDGETS)];
+  const chunkSources = Object.fromEntries(
+    files
+      .filter((path) => /_astro\/[\w.-]+\.js$/.test(relative(DIST, path)))
+      .map((path) => [relative(DIST, path), readFileSync(path, 'utf8')]),
+  );
+  const violations = [
+    ...evaluate(entries, BUDGETS),
+    ...evaluatePageJs(htmlByRel, gzipByRel, PAGE_JS_BUDGETS),
+    ...evaluateClosures(htmlByRel, chunkSources, gzipByRel),
+  ];
   for (const v of violations) {
     console.log(
       `  over budget: ${v.rel} ${(v.gzip / 1000).toFixed(1)} KB gzip > ${v.max / 1000} KB (${v.budget})`,
