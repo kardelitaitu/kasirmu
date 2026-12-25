@@ -429,7 +429,13 @@ impl Settings {
     /// Get the registered sync terminal identifier (ADR sync-auth-hardening
     /// P3). `None` when the terminal has not been paired yet.
     pub fn get_sync_terminal_id(conn: &Connection) -> Result<Option<String>, PlatformError> {
-        Ok(Self::get(conn, keys::SYNC_TERMINAL_ID)?.filter(|s| !s.is_empty()))
+        // Trim before the missing check (stored-config parity with the
+        // pg_sync target fields): a whitespace-only row is "not
+        // paired", not a blank terminal identity to stamp origins and
+        // mint credentials with; a padded id means the id it names.
+        Ok(Self::get(conn, keys::SYNC_TERMINAL_ID)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty()))
     }
 
     /// Set the registered sync terminal identifier (ADR sync-auth-hardening P3).

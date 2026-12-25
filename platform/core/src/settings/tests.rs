@@ -2003,3 +2003,29 @@ fn fail_closed_leaves_unset_and_empty_values_reading_back_as_before() {
         "an empty LAN PSK is still the empty string, not an error"
     );
 }
+
+#[test]
+fn whitespace_sync_terminal_id_reads_as_unpaired() {
+    // A whitespace-only stored id (legacy/corrupt/direct-written row)
+    // passed the is_empty filter and was presented as the terminal
+    // identity: origin stamps and client-credentials minting carried a
+    // blank terminal that can never match the paired id. Whitespace
+    // means "not paired"; a padded id means the id it names (same
+    // stored-config shape as the pg_sync target fields).
+    let conn = fresh();
+    seed_bare_row(&conn, keys::SYNC_TERMINAL_ID, "   ");
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "whitespace-only terminal id must read as unpaired"
+    );
+    conn.execute(
+        "UPDATE settings SET value = '  term-42  ' WHERE key = ?1",
+        params![keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("term-42")
+    );
+}
