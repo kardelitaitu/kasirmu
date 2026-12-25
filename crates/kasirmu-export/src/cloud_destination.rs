@@ -264,15 +264,7 @@ impl CloudExporter {
         bundle: &crate::AnalyticsBundle,
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
-        // Decode the service-account key.
-        let key_bytes = base64_decode(&config.service_account_key_b64)
-            .map_err(|e| ExportError::Internal(format!("invalid base64 key: {e}")))?;
-
-        let key_json = String::from_utf8(key_bytes)
-            .map_err(|_| ExportError::Internal("service-account key is not valid UTF-8".into()))?;
-
-        let _key: serde_json::Value = serde_json::from_str(&key_json)
-            .map_err(|e| ExportError::Internal(format!("invalid service-account JSON: {e}")))?;
+        let key_json = decode_service_account_key(&config.service_account_key_b64)?;
 
         // Serialise the bundle to NDJSON — one JSON object per row.
         let ndjson = bundle_to_ndjson(bundle);
@@ -290,12 +282,7 @@ impl CloudExporter {
             .await
             .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
-        let payload = serde_json::json!({
-            "kind": "bigquery#tableDataInsertAllRequest",
-            "rows": ndjson.iter().map(|row| {
-                serde_json::json!({"json": row})
-            }).collect::<Vec<_>>(),
-        });
+        let payload = bigquery_insert_payload(&ndjson);
 
         let resp = client
             .post(&url)
@@ -308,29 +295,13 @@ impl CloudExporter {
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.unwrap_or_default();
 
-        if status.is_success() {
-            Ok(CloudExportResult {
-                success: true,
-                rows_exported: row_count as u64,
-                message: format!(
-                    "Exported {} rows to BigQuery {}.{}",
-                    row_count, config.dataset, config.table
-                ),
-            })
-        } else {
-            Ok(CloudExportResult {
-                success: false,
-                rows_exported: 0,
-                message: format!(
-                    "BigQuery returned {}: {}",
-                    status,
-                    body.get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("unknown error")
-                ),
-            })
-        }
+        Ok(bigquery_export_result(
+            status.is_success(),
+            &status.to_string(),
+            &body,
+            config,
+            row_count,
+        ))
     }
 
     /// Send analytics data to Snowflake via the SQL REST API.
@@ -357,25 +328,18 @@ impl CloudExporter {
             .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
 
         // Step 1: Authenticate and get a session token.
-        let login_url = format!("{}/session/v1/login-request", config.account_url);
+        let (login_url, stmt_url) = snowflake_urls(&config.account_url);
 
         // Obtain a session token via basic-auth login.
         let auth_resp = client
             .post(&login_url)
-            .json(&serde_json::json!({
-                "data": {
-                    "LOGIN_NAME": config.username,
-                    "PASSWORD": config.password,
-                }
-            }))
+            .json(&snowflake_login_body(config))
             .send()
             .await
             .map_err(|e| ExportError::Internal(format!("Snowflake auth request failed: {e}")))?;
 
         let auth_body: serde_json::Value = auth_resp.json().await.unwrap_or_default();
-        let token = auth_body["data"]["token"].as_str().ok_or_else(|| {
-            ExportError::Internal("Snowflake auth failed — no token returned".into())
-        })?;
+        let token = snowflake_session_token(&auth_body)?;
 
         // Step 2: Build INSERT statements in batches (50 rows per batch).
         let batch_size = 50;
@@ -388,52 +352,14 @@ impl CloudExporter {
                 chunk.len(),
             )?;
 
-            // Bindings are 1-based string keys in request order; each value is a
-            // RAW (unescaped) string — the driver applies the escaping.
-            let mut bindings = serde_json::Map::new();
-            let mut bind_index = 0usize;
-            for row in chunk {
-                let exported_at = row
-                    .get("exported_at")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let tenant_id = row.get("tenant_id").and_then(|v| v.as_str()).unwrap_or("");
-                let store_name = row.get("store_name").and_then(|v| v.as_str()).unwrap_or("");
-                let report_type = row
-                    .get("report_type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let report_data = serde_json::to_string(row).unwrap_or_default();
-                for value in [
-                    exported_at,
-                    tenant_id,
-                    store_name,
-                    report_type,
-                    &report_data,
-                ] {
-                    bind_index += 1;
-                    bindings.insert(
-                        bind_index.to_string(),
-                        serde_json::json!({ "type": "TEXT", "value": value }),
-                    );
-                }
-            }
-
-            let stmt_url = format!("{}/api/v2/statements", config.account_url);
+            let bindings = snowflake_bindings(chunk);
 
             let stmt_resp = client
                 .post(&stmt_url)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
-                .json(&serde_json::json!({
-                    "statement": sql,
-                    "bindings": bindings,
-                    "timeout": SNOWFLAKE_STATEMENT_TIMEOUT_SECS,
-                    "database": config.database,
-                    "schema": config.schema,
-                    "warehouse": config.warehouse,
-                }))
+                .json(&snowflake_statement_body(&sql, bindings, config))
                 .send()
                 .await
                 .map_err(|e| {
@@ -444,18 +370,10 @@ impl CloudExporter {
             let stmt_body: serde_json::Value = stmt_resp.json().await.unwrap_or_default();
 
             if !stmt_status.is_success() {
-                return Ok(CloudExportResult {
-                    success: false,
-                    rows_exported: 0,
-                    message: format!(
-                        "Snowflake INSERT returned {}: {}",
-                        stmt_status,
-                        stmt_body
-                            .get("message")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("unknown error")
-                    ),
-                });
+                return Ok(snowflake_insert_failure(
+                    &stmt_status.to_string(),
+                    &stmt_body,
+                ));
             }
         }
 
@@ -736,13 +654,6 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
     let key: serde_json::Value =
         serde_json::from_str(key_json).map_err(|e| format!("parse key: {e}"))?;
 
-    let client_email = key["client_email"]
-        .as_str()
-        .ok_or("missing client_email in service-account key")?;
-    let private_key = key["private_key"]
-        .as_str()
-        .ok_or("missing private_key in service-account key")?;
-
     // Create a JWT assertion for GCP OAuth.
     //
     // `.unwrap_or_default()` is deliberate here and NOT the fail-open shape its
@@ -757,6 +668,209 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+
+    let assertion = build_gcp_jwt_assertion(&key, now)?;
+
+    // Exchange the assertion for an access token.
+    let client = http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
+    let resp = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+            ("assertion", &assertion),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("token request: {e}"))?;
+
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse token: {e}"))?;
+    parse_gcp_access_token(&body)
+}
+
+/// Sign a string with an RSA256 private key (PKCS#8 PEM format).
+///
+/// GCP service-account keys are always PKCS#8 format, so only
+/// PKCS#8 PEM parsing is needed.
+fn sign_rsa256(message: &str, private_key_pem: &str) -> Result<Vec<u8>, String> {
+    use rsa::RsaPrivateKey;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    use sha2::Sha256;
+
+    // Parse the PEM-encoded private key directly via rsa's PEM feature.
+    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|e| format!("RSA key parse from PEM: {e}"))?;
+
+    // PKCS#1 v1.5 sign using the established pattern from license_verification.rs.
+    let signing_key = SigningKey::<Sha256>::new(private_key);
+    let signature = signing_key.sign(message.as_bytes());
+
+    Ok(signature.to_vec())
+}
+
+/// Decode and validate the stored `BigQuery` service-account key.
+///
+/// Pure and pre-network: a blank, non-base64, non-UTF-8 or non-JSON key
+/// is refused here rather than surfacing as a token-endpoint failure.
+fn decode_service_account_key(key_b64: &str) -> Result<String, ExportError> {
+    let key_bytes = base64_decode(key_b64)
+        .map_err(|e| ExportError::Internal(format!("invalid base64 key: {e}")))?;
+    let key_json = String::from_utf8(key_bytes)
+        .map_err(|_| ExportError::Internal("service-account key is not valid UTF-8".into()))?;
+    let _key: serde_json::Value = serde_json::from_str(&key_json)
+        .map_err(|e| ExportError::Internal(format!("invalid service-account JSON: {e}")))?;
+    Ok(key_json)
+}
+
+/// The `tabledata.insertAll` request body for NDJSON `rows`.
+fn bigquery_insert_payload(rows: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "bigquery#tableDataInsertAllRequest",
+        "rows": rows.iter().map(|row| {
+            serde_json::json!({"json": row})
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Classify a `BigQuery` insertAll response. A non-2xx is a failed
+/// export result, not an error: the caller reports it to the operator.
+fn bigquery_export_result(
+    success: bool,
+    status: &str,
+    body: &serde_json::Value,
+    config: &BigQueryConfig,
+    row_count: usize,
+) -> CloudExportResult {
+    if success {
+        CloudExportResult {
+            success: true,
+            rows_exported: row_count as u64,
+            message: format!(
+                "Exported {} rows to BigQuery {}.{}",
+                row_count, config.dataset, config.table
+            ),
+        }
+    } else {
+        CloudExportResult {
+            success: false,
+            rows_exported: 0,
+            message: format!(
+                "BigQuery returned {}: {}",
+                status,
+                body.get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("unknown error")
+            ),
+        }
+    }
+}
+
+/// Snowflake login and statement URLs for an account base URL. A
+/// trailing slash on the configured URL must not produce `//session`.
+fn snowflake_urls(account_url: &str) -> (String, String) {
+    let base = account_url.trim_end_matches('/');
+    (
+        format!("{base}/session/v1/login-request"),
+        format!("{base}/api/v2/statements"),
+    )
+}
+
+/// The Snowflake session login request body.
+fn snowflake_login_body(config: &SnowflakeConfig) -> serde_json::Value {
+    serde_json::json!({
+        "data": {
+            "LOGIN_NAME": config.username,
+            "PASSWORD": config.password,
+        }
+    })
+}
+
+/// The session token from a Snowflake login response body.
+fn snowflake_session_token(body: &serde_json::Value) -> Result<&str, ExportError> {
+    body["data"]["token"]
+        .as_str()
+        .ok_or_else(|| ExportError::Internal("Snowflake auth failed — no token returned".into()))
+}
+
+/// Bindings for one INSERT batch: 1-based string keys in request order,
+/// five per row in [`SNOWFLAKE_COLUMNS`] order. Each value is a RAW
+/// (unescaped) string — the driver applies the escaping (COR-35).
+fn snowflake_bindings(chunk: &[serde_json::Value]) -> serde_json::Map<String, serde_json::Value> {
+    let mut bindings = serde_json::Map::new();
+    let mut bind_index = 0usize;
+    for row in chunk {
+        let exported_at = row
+            .get("exported_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let tenant_id = row.get("tenant_id").and_then(|v| v.as_str()).unwrap_or("");
+        let store_name = row.get("store_name").and_then(|v| v.as_str()).unwrap_or("");
+        let report_type = row
+            .get("report_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let report_data = serde_json::to_string(row).unwrap_or_default();
+        for value in [
+            exported_at,
+            tenant_id,
+            store_name,
+            report_type,
+            &report_data,
+        ] {
+            bind_index += 1;
+            bindings.insert(
+                bind_index.to_string(),
+                serde_json::json!({ "type": "TEXT", "value": value }),
+            );
+        }
+    }
+    bindings
+}
+
+/// The Snowflake statements-API request body for one INSERT batch.
+fn snowflake_statement_body(
+    sql: &str,
+    bindings: serde_json::Map<String, serde_json::Value>,
+    config: &SnowflakeConfig,
+) -> serde_json::Value {
+    serde_json::json!({
+        "statement": sql,
+        "bindings": bindings,
+        "timeout": SNOWFLAKE_STATEMENT_TIMEOUT_SECS,
+        "database": config.database,
+        "schema": config.schema,
+        "warehouse": config.warehouse,
+    })
+}
+
+/// Classify a failed Snowflake INSERT response as an export result.
+fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExportResult {
+    CloudExportResult {
+        success: false,
+        rows_exported: 0,
+        message: format!(
+            "Snowflake INSERT returned {}: {}",
+            status,
+            body.get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("unknown error")
+        ),
+    }
+}
+
+/// Build the signed JWT assertion exchanged for a GCP access token.
+///
+/// Pure given `now`: missing key fields and an unparseable private key
+/// refuse here, before any network use.
+fn build_gcp_jwt_assertion(key: &serde_json::Value, now: u64) -> Result<String, String> {
+    let client_email = key["client_email"]
+        .as_str()
+        .ok_or("missing client_email in service-account key")?;
+    let private_key = key["private_key"]
+        .as_str()
+        .ok_or("missing private_key in service-account key")?;
 
     let header = serde_json::json!({
         "alg": "RS256",
@@ -791,52 +905,20 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
     let signature = sign_rsa256(&message, private_key)?;
     let signature_b64 = b64_engine.encode(signature);
 
-    let assertion = format!("{message}.{signature_b64}");
+    Ok(format!("{message}.{signature_b64}"))
+}
 
-    // Exchange the assertion for an access token.
-    let client = http_client().map_err(|e| format!("failed to build HTTP client: {e}"))?;
-    let resp = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
-            ("assertion", &assertion),
-        ])
-        .send()
-        .await
-        .map_err(|e| format!("token request: {e}"))?;
-
-    let body: serde_json::Value = resp.json().await.map_err(|e| format!("parse token: {e}"))?;
+/// The access token from a GCP token-endpoint response body.
+fn parse_gcp_access_token(body: &serde_json::Value) -> Result<String, String> {
     body["access_token"]
         .as_str()
         .map(std::string::ToString::to_string)
         .ok_or_else(|| {
             format!(
                 "no access_token in response: {}",
-                serde_json::to_string(&body).unwrap_or_default()
+                serde_json::to_string(body).unwrap_or_default()
             )
         })
-}
-
-/// Sign a string with an RSA256 private key (PKCS#8 PEM format).
-///
-/// GCP service-account keys are always PKCS#8 format, so only
-/// PKCS#8 PEM parsing is needed.
-fn sign_rsa256(message: &str, private_key_pem: &str) -> Result<Vec<u8>, String> {
-    use rsa::RsaPrivateKey;
-    use rsa::pkcs1v15::SigningKey;
-    use rsa::pkcs8::DecodePrivateKey;
-    use rsa::signature::{SignatureEncoding, Signer};
-    use sha2::Sha256;
-
-    // Parse the PEM-encoded private key directly via rsa's PEM feature.
-    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
-        .map_err(|e| format!("RSA key parse from PEM: {e}"))?;
-
-    // PKCS#1 v1.5 sign using the established pattern from license_verification.rs.
-    let signing_key = SigningKey::<Sha256>::new(private_key);
-    let signature = signing_key.sign(message.as_bytes());
-
-    Ok(signature.to_vec())
 }
 
 #[cfg(test)]

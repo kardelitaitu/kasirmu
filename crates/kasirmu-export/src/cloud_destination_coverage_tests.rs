@@ -401,3 +401,230 @@ fn save_then_get_preserves_non_credential_fields() {
     // Only the cloud-export key was written.
     assert_eq!(s.keys(), [CLOUD_EXPORT_SETTINGS_KEY.to_string()]);
 }
+
+// ── Extracted request/response shaping ───────────────────────────────────
+
+/// Throwaway RSA key generated for these tests only; it protects nothing.
+const TEST_RSA_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCju0D5WxI+Afst\nqqIOIKQk5Wt1vSzV+7uAQWNWZNrmimgW5UTx6WF6UlnH0Jq2DY44PfGEMEbFlFF7\nXxS6MXWIbsFFRk9SxGXqgENKjLm0Cwf98eZO/9f3AxGk6RH8MvWNQIka6cvHNAeo\nHtAPUUUvGzkI5OGjuvdLfi5A2NRrV29H6scJgEenQxlihJPAtG2n2406Ri068LDv\n79qbp/dvE7+h7r37e50vzT4DRNfrDfvvNWsDai8F16rE4TisgHANpP5NafgMKyAq\nuQFvSaYBTV2DPSkQo1uRRaE7LK5GWAO/vVKJfuqcfyJPntsTsY+B0WDv5LYLgW8q\nORNBjfovAgMBAAECggEAAQ/fXMt+XNHj779tH0+22FB3Nz0RZgbPdwCXtUTLOUTg\n9KD5RhCwJz2ms+soOacB97+k+a7m7KjBvCTseKv98a7Y5IYSSu8eySJFUE+cEz18\nrVyIVgG7T7Nz81WM7JpR4bsXDY0gIm0y4WHF3yIkD4RncR/h3f41J1C2uCJtEVGy\nQNmc4XaS4m3bPf8hF4E2LTvKBZRAtOyC8JufSf4N3miNRcJAsji1dqCXJ6NBXlGs\njt9j7f90HxD2+6aR8UVJX26nO+Xk8mdySr+LJJPyf8OZc+VYjP2onqUCPfVXgSBL\nRTAv2C6hgxyq8IRqkLEBJZnbICmhOB9Rx7fGdcnViQKBgQDUJWMwsjNE31IXpkCd\nkkD3dV1AIgXKxdkR7fFdDKmII3tsCSPPRc7HKHrGP6X+9b4pJl8HprNljigIDQmW\nfXhAzPkFSdzsJdOKe1EYoFoPrEaBcv/8qQl+3v+7rpwYLDCtkzs3av+T3zDyIgZJ\nVhoJN8Z7MVp4pBLfNwpx6Y/ldQKBgQDFk81afMeyKUG6qt8iwKZLTgrat60inzy4\nViQvXgiYegjM89q0V7YZb6mPg9vNc3kMrxfbAv4E1BUueqF6NiJV0Tei2C4mC0hg\no43ZLzKhAvG0ZJQNrPjOjjPbpvcnlgaobb3oT1AN1mWeBRzgMVhEhdJpnu4L5y5b\nUc/rfjlYkwKBgDfZQ9yc/RxDglQRg284Anxi3FK24jl4jmXG80SgwbzCQoq1eUTm\nxsHtaSzpsqSFQzOIE3prK00v+F/uNrj0fQTqMSBwSoWsi50oS7gk9rCrlMAda0Cz\nq3lH8aESHavLbmEzomI7e98M4dDMnkUOMrp8gXcLDhs2bnVvAwPsDeLFAoGAF00M\nDdzjbDaDYvFd6WpQ8lac3xiEWa3v6kl2cQOk/d5+hTVJGLWzayKJG7zQQlWY9A7+\nQD0FGiqs6NNbkd8qg3ZuGk1me+QewA7p3rA7R1Pij4TBFS/OFAYfRYtWYJvH4zs2\nB1y7MzaSu2Uc96+6GjKyEvTEXDECfZCTddFoD/MCgYEAvJ5K705SHzTTVA0WRQj9\nUiSOdRAMWuEny1mFd+LLBZemluhP6sdIcMf+pxPF8RcSY02NGbJfZtjB2aDFw8Hq\nZeecsuWXOypDu7Wqjs6bOOWCrYlTPhJOJSSL5M1L9OXx01P2CRHq4NfJGeFxJHye\nLuXqA5kyuHIUp1cskpFCsLU=\n-----END PRIVATE KEY-----\n";
+
+fn b64_of(s: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(s)
+}
+
+#[test]
+fn decode_service_account_key_refuses_each_malformed_shape() {
+    // Not base64 at all.
+    assert!(decode_service_account_key("!!!not-base64!!!").is_err());
+    // Base64 of non-UTF-8 bytes.
+    assert!(decode_service_account_key("/w==").is_err());
+    // UTF-8 but not JSON.
+    assert!(decode_service_account_key(&b64_of("hello")).is_err());
+    // Empty decodes to empty, which is not JSON.
+    assert!(decode_service_account_key("").is_err());
+    // A JSON object round-trips.
+    let json = "{\"client_email\":\"a@b.iam\"}";
+    assert_eq!(decode_service_account_key(&b64_of(json)).unwrap(), json);
+}
+
+#[test]
+fn bigquery_payload_wraps_each_row_as_json() {
+    let rows = bundle_to_ndjson(&full_bundle());
+    let payload = bigquery_insert_payload(&rows);
+    assert_eq!(payload["kind"], "bigquery#tableDataInsertAllRequest");
+    assert_eq!(payload["rows"].as_array().unwrap().len(), rows.len());
+    assert_eq!(payload["rows"][0]["json"]["report_type"], "daily_revenue");
+    let empty = bigquery_insert_payload(&[]);
+    assert_eq!(empty["rows"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn bigquery_result_classifies_success_and_failure_bodies() {
+    let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let ok = bigquery_export_result(true, "200 OK", &serde_json::json!({}), &cfg, 7);
+    assert!(ok.success);
+    assert_eq!(ok.rows_exported, 7);
+    assert!(ok.message.contains("ds.tbl"), "got: {}", ok.message);
+
+    let body = serde_json::json!({"error": {"message": "table not found"}});
+    let bad = bigquery_export_result(false, "404 Not Found", &body, &cfg, 7);
+    assert!(!bad.success);
+    assert_eq!(bad.rows_exported, 0);
+    assert!(bad.message.contains("404"), "got: {}", bad.message);
+    assert!(
+        bad.message.contains("table not found"),
+        "got: {}",
+        bad.message
+    );
+
+    // A failure body with no error message still reports, not panics.
+    let bare = bigquery_export_result(false, "500", &serde_json::Value::Null, &cfg, 1);
+    assert!(
+        bare.message.contains("unknown error"),
+        "got: {}",
+        bare.message
+    );
+}
+
+#[test]
+fn snowflake_urls_tolerate_a_trailing_slash() {
+    let (login, stmt) = snowflake_urls("https://acct.snowflakecomputing.com/");
+    assert_eq!(
+        login,
+        "https://acct.snowflakecomputing.com/session/v1/login-request"
+    );
+    assert_eq!(
+        stmt,
+        "https://acct.snowflakecomputing.com/api/v2/statements"
+    );
+    let (login, _) = snowflake_urls("https://acct.snowflakecomputing.com");
+    assert!(!login.contains("//session"));
+}
+
+#[test]
+fn snowflake_login_body_and_token_parsing() {
+    let ExportDestination::Snowflake(cfg) = sf_config("hunter2").destination else {
+        panic!("expected Snowflake")
+    };
+    let body = snowflake_login_body(&cfg);
+    assert_eq!(body["data"]["LOGIN_NAME"], "svc_user");
+    assert_eq!(body["data"]["PASSWORD"], "hunter2");
+
+    assert_eq!(
+        snowflake_session_token(&serde_json::json!({"data": {"token": "tok-1"}})).unwrap(),
+        "tok-1"
+    );
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"data": {}}),
+        serde_json::json!({"data": {"token": 42}}),
+        serde_json::Value::Null,
+    ] {
+        assert!(snowflake_session_token(&bad).is_err(), "{bad} must refuse");
+    }
+}
+
+#[test]
+fn snowflake_bindings_are_one_based_in_column_order() {
+    let rows = bundle_to_ndjson(&full_bundle());
+    let bindings = snowflake_bindings(&rows[..2]);
+    assert_eq!(bindings.len(), 10);
+    assert_eq!(bindings["1"]["value"], "2026-12-26T00:00:00.000Z");
+    assert_eq!(bindings["2"]["value"], "tenant-1");
+    assert_eq!(bindings["3"]["value"], "Toko Uji");
+    assert_eq!(bindings["4"]["value"], "daily_revenue");
+    assert_eq!(bindings["1"]["type"], "TEXT");
+    // report_data carries the whole row as JSON text.
+    let data: serde_json::Value =
+        serde_json::from_str(bindings["5"]["value"].as_str().unwrap()).unwrap();
+    assert_eq!(data["report_type"], "daily_revenue");
+    assert_eq!(bindings["9"]["value"], "weekly_revenue");
+
+    // A row missing stamp fields binds empty strings, report_type
+    // "unknown" — never a panic mid-batch.
+    let sparse = snowflake_bindings(&[serde_json::json!({"x": 1})]);
+    assert_eq!(sparse["1"]["value"], "");
+    assert_eq!(sparse["4"]["value"], "unknown");
+}
+
+#[test]
+fn snowflake_statement_body_carries_context_and_timeout() {
+    let ExportDestination::Snowflake(cfg) = sf_config("hunter2").destination else {
+        panic!("expected Snowflake")
+    };
+    let body = snowflake_statement_body("INSERT ...;", snowflake_bindings(&[]), &cfg);
+    assert_eq!(body["statement"], "INSERT ...;");
+    assert_eq!(body["timeout"], SNOWFLAKE_STATEMENT_TIMEOUT_SECS);
+    assert_eq!(body["database"], "DB");
+    assert_eq!(body["schema"], "SCHEMA");
+    assert_eq!(body["warehouse"], "WH");
+
+    let failure = snowflake_insert_failure(
+        "422 Unprocessable Entity",
+        &serde_json::json!({"message": "bad bind"}),
+    );
+    assert!(!failure.success);
+    assert_eq!(failure.rows_exported, 0);
+    assert!(failure.message.contains("bad bind"));
+    let bare = snowflake_insert_failure("500", &serde_json::Value::Null);
+    assert!(bare.message.contains("unknown error"));
+}
+
+#[test]
+fn gcp_jwt_assertion_is_signed_and_scoped() {
+    let key = serde_json::json!({
+        "client_email": "svc@proj.iam.gserviceaccount.com",
+        "private_key": TEST_RSA_PEM,
+        "private_key_id": "kid-1",
+    });
+    let assertion = build_gcp_jwt_assertion(&key, 1_700_000_000).unwrap();
+    let parts: Vec<&str> = assertion.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    use base64::Engine;
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let header: serde_json::Value =
+        serde_json::from_slice(&engine.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(header["alg"], "RS256");
+    assert_eq!(header["kid"], "kid-1");
+    let claims: serde_json::Value =
+        serde_json::from_slice(&engine.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["iss"], "svc@proj.iam.gserviceaccount.com");
+    assert_eq!(claims["iat"], 1_700_000_000);
+    assert_eq!(claims["exp"], 1_700_000_000 + 3600);
+    assert_eq!(
+        claims["scope"],
+        "https://www.googleapis.com/auth/bigquery.insertdata"
+    );
+    // RS256 signature over a 2048-bit key is 256 bytes.
+    assert_eq!(engine.decode(parts[2]).unwrap().len(), 256);
+}
+
+#[test]
+fn gcp_jwt_assertion_refuses_incomplete_or_bad_keys() {
+    assert!(build_gcp_jwt_assertion(&serde_json::json!({}), 0).is_err());
+    assert!(build_gcp_jwt_assertion(&serde_json::json!({"client_email": "a@b"}), 0).is_err());
+    let bad_pem = serde_json::json!({
+        "client_email": "a@b",
+        "private_key": "not a pem",
+    });
+    assert!(build_gcp_jwt_assertion(&bad_pem, 0).is_err());
+}
+
+#[test]
+fn sign_rsa256_signs_and_refuses_garbage() {
+    let sig = sign_rsa256("header.claims", TEST_RSA_PEM).unwrap();
+    assert_eq!(sig.len(), 256);
+    // PKCS#1 v1.5 is deterministic: same input, same signature.
+    assert_eq!(sig, sign_rsa256("header.claims", TEST_RSA_PEM).unwrap());
+    assert!(sign_rsa256("m", "").is_err());
+    assert!(
+        sign_rsa256(
+            "m",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn parse_gcp_access_token_shapes() {
+    assert_eq!(
+        parse_gcp_access_token(&serde_json::json!({"access_token": "ya29.x"})).unwrap(),
+        "ya29.x"
+    );
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({"access_token": 7}),
+        serde_json::json!({"error": "invalid_grant"}),
+    ] {
+        assert!(parse_gcp_access_token(&bad).is_err(), "{bad} must refuse");
+    }
+}
+
+#[test]
+fn base64_decode_round_trip_and_refusal() {
+    assert_eq!(base64_decode(&b64_of("kasir")).unwrap(), b"kasir");
+    assert_eq!(base64_decode("").unwrap(), Vec::<u8>::new());
+    assert!(base64_decode("a b c").is_err());
+    assert!(base64_decode("====").is_err());
+}
