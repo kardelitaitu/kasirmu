@@ -70,44 +70,15 @@ pub enum AppError {
     Internal(String),
 }
 
-/// Specta mirror of the `AppError` wire shape (the manual `Serialize`
-/// impl below is the runtime truth; this derived DTO exists so generated
-/// bindings name the exact serialized fields). Keep variants in lockstep.
-#[derive(Serialize, specta::Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-#[allow(dead_code)]
-enum AppErrorDto {
-    Core {
-        #[serde(rename = "subKind")]
-        sub_kind: CoreErrorKind,
-        message: String,
-    },
-    Hardware {
-        #[serde(rename = "subKind")]
-        sub_kind: HalErrorKind,
-        message: String,
-    },
-    Invalid {
-        message: String,
-    },
-    PermissionDenied {
-        message: String,
-    },
-    InvalidSession,
-    InsufficientStorage {
-        #[serde(rename = "requiredMb")]
-        required_mb: u64,
-        #[serde(rename = "availableMb")]
-        available_mb: u64,
-    },
-    Internal {
-        message: String,
-    },
-}
-
+/// Specta type for `AppError`: the ONE shared derived DTO in the bridge
+/// (foundation slice 2026-12-25). The pilot's per-shell mirrors drifted by
+/// construction (desktop `topologyValidation` vs tablet
+/// `insufficientStorage`); the shared union names both in each shell's
+/// generated bindings while the manual `Serialize` impl below remains the
+/// runtime truth and still emits only this shell's subset.
 impl specta::Type for AppError {
     fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
-        AppErrorDto::definition(types)
+        kasirmu_bridge::error::AppErrorDto::definition(types)
     }
 }
 

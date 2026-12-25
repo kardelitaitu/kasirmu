@@ -2,7 +2,11 @@
 """Drift gate for Specta-generated IPC bindings (pilot 2026-12-25).
 
 Default mode grades the committed bindings' invariants (loggedInvoke
-routing, no raw Tauri invoke, pilot command presence, per-shell subset).
+routing, no raw Tauri invoke, pilot command presence, per-shell subset,
+shared AppErrorDto union, KDS specta events, and the registry shape:
+each shell's PILOT_COMMANDS == its collect_commands! entries == the
+generated command strings, and its #[tauri_specta(event_name)] set ==
+the generated event names).
 --regen additionally regenerates both files via
 scripts/dev/gen-ipc-bindings.sh into a temp dir and byte-diffs them
 against the committed copies (needs a Rust toolchain; CI runs this leg
@@ -12,12 +16,15 @@ in the cargo-check job, check.sh runs invariants + self-test).
 import) in temp copies and proves each is caught.
 """
 from __future__ import annotations
-import argparse, pathlib, subprocess, sys, tempfile
+import argparse, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GEN = ROOT / "ui/src/api/generated"
 DESKTOP_COMMANDS = ["currency_info","currency_info_scoped","list_currencies_scoped","get_default_currency","get_default_currency_scoped","set_default_currency_scoped","list_exchange_rates_scoped","list_latest_exchange_rates_scoped","create_exchange_rate_scoped","delete_exchange_rate_scoped","get_latest_exchange_rate_scoped","list_categories_scoped","create_category_scoped","update_category_scoped","delete_category_scoped"]
 TABLET_COMMANDS = [c for c in DESKTOP_COMMANDS if c != "currency_info_scoped"]
+EVENTS = ["kds:orders-changed", "kds:course-fired"]
+SHELLS = {"desktop.ts": "apps/desktop-tauri/src/ipc_specta.rs",
+          "tablet.ts": "apps/mobile-tauri/src/ipc_specta.rs"}
 
 def check_text(name: str, text: str, commands: list[str]) -> list[str]:
     errs = []
@@ -35,6 +42,39 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
             errs.append(f"{name}: money field not TS number: {field}")
     if "bigint" in text:
         errs.append(f"{name}: bigint leaked into bindings (money must be number)")
+    # Shared AppErrorDto (bridge) is the union both shells emit subsets of:
+    # desktop topologyValidation, tablet insufficientStorage. Both kinds
+    # must be named in BOTH shells' bindings or the mirror drift is back.
+    for kind in ["topologyValidation", "insufficientStorage"]:
+        if f'kind: "{kind}"' not in text:
+            errs.append(f"{name}: shared AppErrorDto kind {kind} missing")
+    if "export const events" not in text:
+        errs.append(f"{name}: generated specta events missing")
+    for ev in EVENTS:
+        if f'"{ev}"' not in text:
+            errs.append(f"{name}: specta event {ev} missing from bindings")
+    if "display_number" in text and "display_number?: number" not in text \
+            and "display_number: number" not in text:
+        errs.append(f"{name}: kds course display_number not TS number")
+    return errs
+
+def check_registry(name: str, text: str) -> list[str]:
+    """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
+    src = (ROOT / SHELLS[name]).read_text()
+    pilot = set(re.findall(r'"([a-z0-9_]+)"', src.split("PILOT_COMMANDS")[1].split("];")[0]))
+    collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)",
+                             src.split("collect_commands!")[1].split("])")[0]))
+    generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
+    errs = []
+    if pilot != collect:
+        errs.append(f"{name}: PILOT_COMMANDS != collect_commands! "
+                    f"(only-pilot={sorted(pilot-collect)} only-collect={sorted(collect-pilot)})")
+    if pilot != generated:
+        errs.append(f"{name}: PILOT_COMMANDS != generated commands "
+                    f"(only-pilot={sorted(pilot-generated)} only-generated={sorted(generated-pilot)})")
+    declared = set(re.findall(r'event_name\s*=\s*"([^"]+)"', src))
+    if declared != set(EVENTS):
+        errs.append(f"{name}: declared specta events {sorted(declared)} != {EVENTS}")
     return errs
 
 def check_dir(gen: pathlib.Path) -> list[str]:
@@ -44,7 +84,9 @@ def check_dir(gen: pathlib.Path) -> list[str]:
         if not f.exists():
             errs.append(f"{name}: missing (run scripts/dev/gen-ipc-bindings.sh)")
             continue
-        errs += check_text(name, f.read_text(), cmds)
+        text = f.read_text()
+        errs += check_text(name, text, cmds)
+        errs += check_registry(name, text)
     tablet = gen / "tablet.ts"
     if tablet.exists() and '"currency_info_scoped"' in tablet.read_text():
         errs.append("tablet.ts: promises desktop-only currency_info_scoped")
@@ -57,10 +99,13 @@ def self_test() -> int:
         "dropped command": base["desktop.ts"].replace('"list_categories_scoped"', '"list_categories_gone"'),
         "raw invoke": base["desktop.ts"].replace("../../utils/logged-invoke", "@tauri-apps/api/core"),
         "bigint leak": base["desktop.ts"].replace("rate_millionths: number", "rate_millionths: bigint"),
+        "dropped event": base["desktop.ts"].replace('"kds:course-fired"', '"kds:course-gone"'),
+        "error kind drift": base["tablet.ts"].replace('kind: "topologyValidation"', 'kind: "topologyGone"'),
     }
     failed = 0
     for label, text in cases.items():
-        errs = check_text("desktop.ts", text, DESKTOP_COMMANDS)
+        cmds = TABLET_COMMANDS if label == "error kind drift" else DESKTOP_COMMANDS
+        errs = check_text("desktop.ts", text, cmds)
         if errs:
             print(f"self-test ok: {label} caught ({errs[0]})")
         else:
@@ -88,7 +133,8 @@ def main() -> int:
     if errs:
         for e in errs: print("ipc-bindings:", e)
         return 1
-    print("ipc-bindings: ok (desktop 15 + tablet 14 pilot commands, loggedInvoke-routed)")
+    print("ipc-bindings: ok (desktop 15 + tablet 14 pilot commands, loggedInvoke-routed, "
+          "shared AppErrorDto, kds events, registry shape)")
     return 0
 
 if __name__ == "__main__":

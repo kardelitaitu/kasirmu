@@ -17,7 +17,8 @@ use crate::ipc_specta;
 pub(crate) fn build_app() -> Result<(), AppError> {
     // Specta pilot commands dispatch through the Specta builder; every
     // other command keeps the legacy generate_handler! list below.
-    let specta_handler = ipc_specta::builder().invoke_handler();
+    let specta_builder = ipc_specta::builder();
+    let specta_handler = specta_builder.invoke_handler();
     tauri::Builder::default()
         // NOTE: the single-instance guard is NOT a plugin. `single_instance::acquire()` above runs
         // before the runtime exists, which is the only place it can be reliable: the plugin checked
@@ -29,7 +30,12 @@ pub(crate) fn build_app() -> Result<(), AppError> {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_opener::init())
-        .setup(app_setup::configure)
+        .setup(move |app| {
+            // Mount Specta events (KDS domain) before configure spawns
+            // the LAN/setup phases that emit them typed.
+            specta_builder.mount_events(app);
+            app_setup::configure(app)
+        })
         .invoke_handler(move |invoke| {
             if ipc_specta::PILOT_COMMANDS.contains(&invoke.message.command()) {
                 specta_handler(invoke)
