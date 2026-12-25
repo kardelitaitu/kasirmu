@@ -105,3 +105,23 @@ fn invalid_nmid_and_overlong_identity_fail_validation() {
     p.merchant_city = "B".repeat(15);
     assert!(validate(&p).is_ok(), "boundary lengths are legitimate");
 }
+
+#[test]
+fn duplicate_or_out_of_range_merchant_slots_fail_validation() {
+    let mut p = valid();
+    let mut dup = p.merchant_accounts[0].clone();
+    dup.nmid = "ID1023269910700".to_string();
+    p.merchant_accounts.push(dup);
+    assert!(
+        validate(&p).is_err(),
+        "two slots with tag 26 emit a duplicate top-level tag"
+    );
+
+    let mut p = valid();
+    p.merchant_accounts[0].tag = 52;
+    assert!(validate(&p).is_err(), "slot tag outside 26-51");
+
+    let mut p = valid();
+    p.postal_code = Some(String::new());
+    assert!(validate(&p).is_err(), "empty optional postal code");
+}

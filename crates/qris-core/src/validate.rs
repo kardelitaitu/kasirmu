@@ -106,13 +106,62 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
         });
     }
+    let mut seen_slot_tags: Vec<u8> = Vec::new();
     for slot in &payload.merchant_accounts {
+        if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&slot.tag) {
+            errors.push(QrisError::InvalidTagValue {
+                tag: slot.tag,
+                value: slot.nmid.clone(),
+                reason: "merchant account slot tag must be within 26-51",
+            });
+        }
+        if seen_slot_tags.contains(&slot.tag) {
+            errors.push(QrisError::DuplicateTag(slot.tag));
+        }
+        seen_slot_tags.push(slot.tag);
+        for optional in [&slot.merchant_pan, &slot.criteria] {
+            if optional.as_deref() == Some("") {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: slot.tag,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
+        }
         if slot.guid.is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: slot.tag,
                 value: String::new(),
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
+        }
+    }
+
+    if payload.postal_code.as_deref() == Some("") {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_POSTAL_CODE,
+            value: String::new(),
+            reason: "optional field must not be empty when set",
+        });
+    }
+    if let Some(ad) = &payload.additional_data {
+        for field in [
+            &ad.bill_number,
+            &ad.mobile_number,
+            &ad.store_label,
+            &ad.loyalty_number,
+            &ad.reference_label,
+            &ad.customer_label,
+            &ad.terminal_label,
+            &ad.purpose,
+        ] {
+            if field.as_deref() == Some("") {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: TAG_ADDITIONAL_DATA,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
         }
     }
 
