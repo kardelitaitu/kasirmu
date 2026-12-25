@@ -4037,3 +4037,310 @@ async fn import_data_refuses_a_manager_demoting_an_existing_owner() {
         "the refused import must leave both role columns untouched"
     );
 }
+
+// ── slice 12a: backup doors, export/import gates, restore residue ────
+// `create_backup_scoped` / `create_backup_to` had no direct drive at all
+// (only a guard-scope source scan named the latter), the export/import
+// gates were only ever satisfied — never refused by a neighbouring
+// permission — and two restore refusals (unreadable request file, queue
+// with no backup present) were unpinned.
+
+#[tokio::test]
+async fn create_backup_scoped_and_status_round_trip_behind_data_export() {
+    use crate::testing::TestBridge;
+    let (db, _scratch) = temp_store_path("slice12a-backup");
+    let mut backup_path = db.clone();
+    backup_path.set_extension("backup.db");
+    let bridge = TestBridge::new();
+    let export_token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let settings_token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+
+    // Before any backup, status is an honest pair of absences.
+    let status = get_backup_status_scoped(&ctx, &export_token, &db)
+        .await
+        .unwrap();
+    assert!(status.last_backup.is_none());
+    assert!(status.last_backup_size.is_none());
+
+    // settings:edit is the export/import gate, not the backup gate.
+    let err = create_backup_scoped(&ctx, &settings_token, &db)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "settings:edit must not authorize a backup: {err:?}"
+    );
+    assert!(!backup_path.exists(), "a denied backup writes nothing");
+
+    let err = create_backup_scoped(&ctx, "nope", &db).await.unwrap_err();
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert!(!backup_path.exists());
+
+    let result = create_backup_scoped(&ctx, &export_token, &db)
+        .await
+        .unwrap();
+    assert_eq!(std::path::Path::new(&result.path), backup_path);
+    assert!(result.size_bytes > 0);
+    assert!(backup_path.is_file());
+
+    let status = get_backup_status_scoped(&ctx, &export_token, &db)
+        .await
+        .unwrap();
+    assert!(
+        status.last_backup.is_some(),
+        "the backup just made is dated"
+    );
+    assert!(status.last_backup_size.is_some());
+}
+
+#[tokio::test]
+async fn create_backup_to_refuses_traversal_and_symlink_but_overwrites_a_leftover() {
+    use crate::testing::TestBridge;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-backup-to-12a");
+    let bridge = TestBridge::new();
+    let export_token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let settings_token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let target = dir.path().join("chosen-backup.db");
+    let target_str = target.to_string_lossy().into_owned();
+
+    let err = create_backup_to(&ctx, &settings_token, &target_str)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "settings:edit must not authorize a backup: {err:?}"
+    );
+    assert!(!target.exists());
+
+    let err = create_backup_to(&ctx, &export_token, "../escape.db")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("path traversal"), "got: {err}");
+
+    // A symlink target is refused and the file it points at is untouched:
+    // the bridged cache path must not be redirectable onto another file.
+    #[cfg(unix)]
+    {
+        let victim = dir.path().join("victim.db");
+        std::fs::write(&victim, b"precious").unwrap();
+        let link = dir.path().join("link-backup.db");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let err = create_backup_to(&ctx, &export_token, &link.to_string_lossy())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("symlink")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+    }
+
+    // An existing regular file (a leftover from a failed copy-out) may be
+    // replaced, and what lands is a real SQLite snapshot.
+    std::fs::write(&target, b"leftover junk").unwrap();
+    let result = create_backup_to(&ctx, &export_token, &target_str)
+        .await
+        .unwrap();
+    assert_eq!(result.path, target_str);
+    assert!(result.size_bytes > 0);
+    let bytes = std::fs::read(&target).unwrap();
+    assert!(
+        bytes.starts_with(b"SQLite format 3\0"),
+        "the chosen destination must hold a database snapshot"
+    );
+}
+
+#[tokio::test]
+async fn export_data_requires_settings_edit_exactly() {
+    use crate::testing::TestBridge;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-gate-12a");
+    let out = dir.path().join("gated.kasirpkg");
+    let bridge = TestBridge::new();
+    // data:export is the backup permission; the package export gate is
+    // settings:edit, and the neighbouring grant must not satisfy it.
+    let token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let args = || ExportDataArgs {
+        output_path: out.to_string_lossy().into_owned(),
+        password: "pw".into(),
+        types: vec!["settings".into()],
+        date_from: None,
+        date_to: None,
+    };
+
+    let err = export_data(&bridge.ctx(), &token, args())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "data:export must not authorize a package export: {err:?}"
+    );
+    assert!(!out.exists(), "a denied export writes no package");
+
+    let err = export_data(&bridge.ctx(), "nope", args())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    assert!(!out.exists());
+}
+
+#[tokio::test]
+async fn import_doors_refuse_before_reading_and_preview_counts_a_good_package() {
+    use crate::testing::TestBridge;
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: Some(vec![
+            serde_json::to_value(kasirmu_core::Customer::new("Preview Customer"))
+                .expect("customer serializes"),
+        ]),
+        users: None,
+        settings: None,
+    };
+    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-doors-12a", &payload);
+    let path_str = path.to_string_lossy().into_owned();
+
+    let bridge = TestBridge::new();
+    let export_token = bridge.token_granting(permissions::DATA_EXPORT).await;
+    let settings_token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    let preview_args = |file_path: &str, password: &str| ImportPreviewArgs {
+        file_path: file_path.to_owned(),
+        password: password.to_owned(),
+    };
+    let import_args = |file_path: &str, password: &str| ImportDataArgs {
+        file_path: file_path.to_owned(),
+        password: password.to_owned(),
+    };
+
+    // Unknown session on both doors.
+    for err in [
+        import_preview(&ctx, "nope", preview_args(&path_str, "pw"))
+            .await
+            .unwrap_err(),
+        import_data(&ctx, "nope", import_args(&path_str, "pw"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, BridgeError::InvalidSession), "{err:?}");
+    }
+
+    // The neighbouring backup permission satisfies neither door.
+    for err in [
+        import_preview(&ctx, &export_token, preview_args(&path_str, "pw"))
+            .await
+            .unwrap_err(),
+        import_data(&ctx, &export_token, import_args(&path_str, "pw"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "data:export must not authorize an import: {err:?}"
+        );
+    }
+
+    // Past the gate, a traversing path and a missing file refuse on both
+    // doors with the same cause, before any package bytes are read.
+    for err in [
+        import_preview(
+            &ctx,
+            &settings_token,
+            preview_args("../outside.kasirpkg", "pw"),
+        )
+        .await
+        .unwrap_err(),
+        import_data(
+            &ctx,
+            &settings_token,
+            import_args("../outside.kasirpkg", "pw"),
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("path traversal"), "got: {err}");
+    }
+    let missing = _dir.path().join("missing.kasirpkg");
+    let missing_str = missing.to_string_lossy().into_owned();
+    for err in [
+        import_preview(&ctx, &settings_token, preview_args(&missing_str, "pw"))
+            .await
+            .unwrap_err(),
+        import_data(&ctx, &settings_token, import_args(&missing_str, "pw"))
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, BridgeError::Internal(m) if m.contains("reading file metadata")),
+            "{err:?}"
+        );
+    }
+
+    // A wrong password refuses on both doors and imports nothing.
+    assert!(
+        import_preview(&ctx, &settings_token, preview_args(&path_str, "wrong"))
+            .await
+            .is_err()
+    );
+    assert!(
+        import_data(&ctx, &settings_token, import_args(&path_str, "wrong"))
+            .await
+            .is_err()
+    );
+
+    // The good package previews with the counts the import would land.
+    // A fresh bridge: the two pin users above already exceed the Free
+    // staff cap the preview preflight enforces, which would refuse a
+    // clean package for a fixture reason, not a package reason.
+    let fresh = TestBridge::new();
+    let fresh_token = fresh.token_granting(permissions::SETTINGS_EDIT).await;
+    let preview = import_preview(&fresh.ctx(), &fresh_token, preview_args(&path_str, "pw"))
+        .await
+        .unwrap();
+    assert_eq!(preview.store_name, "Import Store");
+    assert_eq!(preview.product_count, 0);
+    assert_eq!(preview.customer_count, Some(1));
+    assert_eq!(preview.sale_count, None);
+    assert_eq!(preview.user_count, None);
+}
+
+#[tokio::test]
+async fn restore_status_reports_an_unreadable_request_as_pending() {
+    let scratch = RestoreScratch::new("status-corrupt-12a");
+    let live = scratch.live();
+    scratch.write_db(&live, "Kopi Senja");
+    // A request file the boot path will trip over: pending, but unreadable
+    // — never reported as "nothing pending".
+    std::fs::write(restore_request_file(&live), b"{not json").unwrap();
+
+    let status = restore_status(&live).await.unwrap();
+    assert!(status.pending);
+    assert!(status.candidate_path.is_none());
+    assert!(status.requested_at.is_none());
+    assert!(status.verdict.is_none());
+    let error = status.error.expect("the parse failure must be reported");
+    assert!(error.contains("parsing"), "got: {error}");
+}
+
+#[tokio::test]
+async fn queue_pre_update_without_a_backup_refuses_and_writes_nothing() {
+    let scratch = RestoreScratch::new("queue-missing-12a");
+    let live = scratch.live();
+    scratch.write_db(&live, "Kopi Senja");
+    // No generation-0 backup beside the live database.
+    assert!(!scratch.generation0().exists());
+
+    let err = super::queue_pre_update_restore_candidate(&live)
+        .await
+        .expect_err("with no pre-update backup there is nothing to queue");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("no pre-update backup")),
+        "{err:?}"
+    );
+    assert!(
+        !restore_request_file(&live).exists(),
+        "a refused queue must leave no request for the next boot"
+    );
+}

@@ -1387,3 +1387,402 @@ fn caps_report_the_ledger_tier_the_gate_enforces() {
         assert_caps_fail_closed(&dto);
     }
 }
+
+// ── Slice 12b: subscription doors, usage faults and marker rows ─────
+//
+// The tests above pin the synchronous read models; the async doors
+// (`get_subscription_capabilities`, `explain_feature_availability_scoped`,
+// both over-quota twins), the usage-gather fault arms, the verdict's
+// missing/tampered/unreadable-row arms and `push_dim_row`'s decision
+// table had no direct pin. Free-tier QRIS is INTENTIONAL (owner
+// ruling, pinned in capabilities_reflect_free_tier_and_zero_usage):
+// nothing below asserts it away — the fail-closed arms are the only
+// place QRIS locks, and they lock because no row verified.
+
+#[tokio::test]
+async fn get_subscription_capabilities_door_projects_the_seeded_row() {
+    use crate::testing::TestBridge;
+
+    let bridge = TestBridge::new().with_conn(fresh_db());
+    let dto = get_subscription_capabilities(&bridge.ctx())
+        .await
+        .expect("the caps door is a local read and must answer");
+    assert_eq!(dto.state, "active");
+    assert_eq!(dto.status, "active");
+    // QRIS on Free is intentional, and debug promotes the active Free
+    // row to Premium: the flag is true in both profiles, for
+    // different reasons. Only the tier name forks.
+    assert!(dto.supports_qris, "QRIS is included on every tier");
+    #[cfg(debug_assertions)]
+    assert_eq!(dto.tier, "premium", "debug promotes the active Free row");
+    #[cfg(not(debug_assertions))]
+    assert_eq!(dto.tier, "free");
+    assert_eq!(dto.location_count, 1, "fresh DB seeds the primary store");
+}
+
+#[tokio::test]
+async fn explain_feature_availability_scoped_refuses_before_it_explains() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new().with_conn(fresh_db());
+
+    // Unknown token: the session gate fires before any verdict work.
+    let err = explain_feature_availability_scoped(&bridge.ctx(), "never-issued", "supports_qris")
+        .await
+        .expect_err("an unknown token must not get a verdict");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+
+    // A real session without settings:read: the verdict echoes quota
+    // numbers and permission keys, so it is not staff-ephemeral data.
+    let staff = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let err = explain_feature_availability_scoped(&bridge.ctx(), &staff, "supports_qris")
+        .await
+        .expect_err("a session without settings:read must not get a verdict");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    // With settings:read the door answers — and an unknown feature
+    // key still fails closed rather than resolving to available.
+    let reader = bridge.token_granting(permissions::SETTINGS_READ).await;
+    let err = explain_feature_availability_scoped(&bridge.ctx(), &reader, "not_a_feature")
+        .await
+        .expect_err("an unknown feature key must fail closed");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // The honest verdict for this caller: QRIS is on every tier
+    // (Free included, intentionally), so the only denial left is the
+    // role axis — this session holds settings:read, not sales:process.
+    let v = explain_feature_availability_scoped(&bridge.ctx(), &reader, "supports_qris")
+        .await
+        .expect("a settings:read session gets its verdict");
+    assert!(!v.available);
+    assert_eq!(v.reason_code(), Some("role"));
+    assert_eq!(
+        v.detail.permission.as_deref(),
+        Some(permissions::SALES_PROCESS)
+    );
+}
+
+#[tokio::test]
+async fn over_quota_doors_refuse_and_the_twins_agree() {
+    use crate::testing::TestBridge;
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new().with_conn(fresh_db());
+
+    for err in [
+        get_over_quota_report(&bridge.ctx(), "never-issued")
+            .await
+            .expect_err("an unknown token must not get the report"),
+        get_over_quota_report_scoped(&bridge.ctx(), "never-issued")
+            .await
+            .expect_err("an unknown token must not get the scoped report"),
+    ] {
+        assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    }
+
+    let staff = bridge.token_granting(permissions::SALES_PROCESS).await;
+    for err in [
+        get_over_quota_report(&bridge.ctx(), &staff)
+            .await
+            .expect_err("a session without settings:read must not get the report"),
+        get_over_quota_report_scoped(&bridge.ctx(), &staff)
+            .await
+            .expect_err("a session without settings:read must not get the scoped report"),
+    ] {
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "got {err:?}"
+        );
+    }
+
+    // Both twins run the one shared body, so a settings:read caller
+    // gets the same assessment from each: the seeded Free row, the
+    // primary location at (not over) its cap.
+    let reader = bridge.token_granting(permissions::SETTINGS_READ).await;
+    let plain = get_over_quota_report(&bridge.ctx(), &reader)
+        .await
+        .expect("a settings:read session gets the report");
+    let scoped = get_over_quota_report_scoped(&bridge.ctx(), &reader)
+        .await
+        .expect("a settings:read session gets the scoped report");
+    assert_eq!(plain.tier_key, "free");
+    assert_eq!(scoped.tier_key, plain.tier_key, "the twins cannot drift");
+    assert_eq!(scoped.total_excess(), plain.total_excess());
+    let locations = plain
+        .usage(kasirmu_core::downgrade::QuotaDimension::Locations)
+        .unwrap();
+    assert_eq!(locations.limit, Some(1));
+    assert_eq!(locations.current, 1);
+    assert!(!locations.is_over_quota());
+}
+
+#[test]
+fn verdict_fail_closed_for_missing_tampered_and_unreadable_rows() {
+    // The verdict twin of the caps fail-closed pins: each way the row
+    // can fail to verify — absent, signature-tampered, table gone —
+    // lands on the same lifecycle denial, never on "available".
+    let conn = fresh_db();
+    conn.execute(
+        "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    assert_verdict_fail_closed(&verdict_with_owner(&conn, "supports_qris"));
+
+    let conn = fresh_db();
+    conn.execute(
+        "UPDATE tenant_subscription SET signature = 'tampered' WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    assert_verdict_fail_closed(&verdict_with_owner(&conn, "supports_qris"));
+
+    let conn = fresh_db();
+    conn.execute_batch("DROP TABLE tenant_subscription")
+        .unwrap();
+    assert_verdict_fail_closed(&verdict_with_owner(&conn, "supports_qris"));
+}
+
+#[test]
+fn verdict_names_role_for_an_unknown_user_on_a_free_row() {
+    // QRIS is included on Free (intentional), the row verifies and
+    // the lifecycle is active — so for a user who does not exist the
+    // role axis is the one and only denial, in either profile.
+    let conn = fresh_db();
+    let v =
+        load_feature_verdict(&conn, "nobody", "supports_qris", "default", "retail-pos").unwrap();
+    assert!(!v.available);
+    assert_eq!(v.reason_code(), Some("role"));
+    assert_eq!(
+        v.detail.permission.as_deref(),
+        Some(kasirmu_core::permissions::SALES_PROCESS)
+    );
+}
+
+#[test]
+fn verdict_pos_instances_clears_on_the_seeded_free_row() {
+    // The server-policy producer for pos_instances reads the payload's
+    // allowed workspace types: the bootstrap row allows store-pos, so
+    // no server denial stands, and zero terminals is under every cap.
+    // (Warehouses is the withheld twin, pinned above.)
+    let conn = fresh_db();
+    let v = verdict_with_owner(&conn, "pos_instances");
+    assert!(v.available, "pos_instances must clear: {v:?}");
+    assert_eq!(v.reason_code(), None);
+}
+
+#[test]
+fn verdict_gate_permission_mapping_covers_every_feature() {
+    // Each feature's verdict must name the registry permission the
+    // real gate consults — a swapped arm would explain a denial with
+    // the wrong permission and send support chasing the wrong grant.
+    use kasirmu_core::permissions;
+
+    let conn = fresh_db();
+    let expected = [
+        ("supports_qris", permissions::SALES_PROCESS),
+        ("supports_analytics", permissions::ANALYTICS_VIEW),
+        ("supports_loyalty", permissions::LOYALTY_VIEW),
+        ("supports_daily_dashboard", permissions::REPORTS_VIEW),
+        ("supports_cloud_sync", permissions::SYNC_MANAGE),
+        ("sales_history_days", permissions::SALES_VIEW),
+        ("locations", permissions::TOPOLOGY_WRITE),
+        ("pos_instances", permissions::TOPOLOGY_WRITE),
+        ("staff_users", permissions::STAFF_CREATE),
+        ("warehouses", permissions::INVENTORY_LOCATIONS_MANAGE),
+    ];
+    for (feature, permission) in expected {
+        let v = verdict_with_owner(&conn, feature);
+        assert_eq!(v.feature, feature);
+        assert_eq!(
+            v.detail.permission.as_deref(),
+            Some(permission),
+            "{feature} must gate on {permission}"
+        );
+    }
+}
+
+#[test]
+fn gather_usage_reports_max_for_a_broken_axis() {
+    // A usage read fault must fail CLOSED: the broken axis reports
+    // i64::MAX so quota gates lock, never zero consumption. Each
+    // axis is broken in isolation so one fault cannot mask another.
+    for (table, axis) in [
+        ("locations", "locations"),
+        ("users", "staff_users"),
+        ("terminals", "pos_instances"),
+        ("inventory_locations", "warehouses"),
+    ] {
+        let conn = fresh_db();
+        conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table}"))
+            .unwrap();
+        let usage = gather_usage(&Store::new(&conn));
+        let broken = match axis {
+            "locations" => usage.locations,
+            "staff_users" => usage.staff_users,
+            "pos_instances" => usage.pos_instances,
+            _ => usage.warehouses,
+        };
+        assert_eq!(
+            broken,
+            i64::MAX,
+            "a broken {axis} count must report the fail-closed limit"
+        );
+    }
+    // And the unbroken gather still reads the seeded baseline, so
+    // the MAX above is the fault arm and not the normal answer.
+    let conn = fresh_db();
+    let usage = gather_usage(&Store::new(&conn));
+    assert_eq!(usage.locations, 1);
+    assert_eq!(usage.staff_users, 0);
+    assert_eq!(usage.pos_instances, 0);
+}
+
+#[test]
+fn caps_payload_features_addons_and_trial_reach_the_dto() {
+    // The signed payload's explicit grants ride the caps wire: the
+    // features map, the add-on list and the trial pair must reach
+    // the DTO verbatim on a verified row (the bootstrap Free row
+    // verifies in both profiles), not be dropped in projection.
+    let conn = fresh_db();
+    seed_payload(
+        &conn,
+        r#"{"features":{"supports_analytics":true},"addons":["advanced_analytics"],"is_trial":true,"trial_ends_at":"2030-01-01T00:00:00Z"}"#,
+    );
+    let dto = caps(&conn);
+    assert_eq!(dto.features.get("supports_analytics"), Some(&true));
+    assert_eq!(dto.addons, vec!["advanced_analytics".to_string()]);
+    assert!(dto.is_trial, "the payload marks this period a trial");
+    assert_eq!(dto.trial_ends_at.as_deref(), Some("2030-01-01T00:00:00Z"));
+}
+
+#[test]
+fn grace_until_for_only_names_a_parseable_grace_deadline() {
+    // The deadline exists only in the Grace state with a parseable
+    // expiry; every other combination is None so the UI never
+    // invents a grace deadline client-side.
+    let conn = fresh_db();
+    let mut sub = TenantSubscription::load(&conn, "default")
+        .unwrap()
+        .expect("the seeded row exists");
+    sub.expires_at = Some("2026-01-01T00:00:00Z".into());
+
+    let deadline = grace_until_for(
+        Some(&sub),
+        &SubscriptionTier::Premium,
+        &SubscriptionLifecycleState::Grace,
+    )
+    .expect("grace with a parseable expiry names its deadline");
+    let expected = (chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap()
+        + chrono::Duration::days(SubscriptionTier::Premium.offline_grace_days()))
+    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert_eq!(deadline, expected);
+
+    assert_eq!(
+        grace_until_for(
+            Some(&sub),
+            &SubscriptionTier::Premium,
+            &SubscriptionLifecycleState::Active,
+        ),
+        None,
+        "no grace deadline outside the grace state"
+    );
+    assert_eq!(
+        grace_until_for(
+            None,
+            &SubscriptionTier::Premium,
+            &SubscriptionLifecycleState::Grace,
+        ),
+        None,
+        "no row, no deadline"
+    );
+    sub.expires_at = Some("not-a-date".into());
+    assert_eq!(
+        grace_until_for(
+            Some(&sub),
+            &SubscriptionTier::Premium,
+            &SubscriptionLifecycleState::Grace,
+        ),
+        None,
+        "an unparseable expiry yields no invented deadline"
+    );
+    sub.expires_at = None;
+    assert_eq!(
+        grace_until_for(
+            Some(&sub),
+            &SubscriptionTier::Premium,
+            &SubscriptionLifecycleState::Grace,
+        ),
+        None,
+        "an absent expiry yields no invented deadline"
+    );
+}
+
+#[test]
+fn push_dim_row_decision_table() {
+    // The one over/at/none decision every per-location dimension
+    // shares: below cap is silent, at cap is At, over cap is Over, a
+    // zero cap with nothing in it is an un-included dimension (not a
+    // remediation row), and a quota suspension outvotes both the
+    // below-cap silence and the zero-cap skip.
+    let mut rows = Vec::new();
+    let push = |rows: &mut Vec<OverQuotaMarker>, limit, current, suspended| {
+        push_dim_row(
+            rows,
+            "2026-07-31T00:00:00.000Z",
+            "store-1",
+            "kds_screen",
+            QuotaDimension::KdsScreens,
+            limit,
+            current,
+            suspended,
+        );
+    };
+
+    push(&mut rows, Some(2), 1, 0);
+    assert!(rows.is_empty(), "below cap is silent");
+
+    push(&mut rows, Some(0), 0, 0);
+    assert!(
+        rows.is_empty(),
+        "a zero cap with nothing in it is un-included, not at-cap"
+    );
+
+    push(&mut rows, Some(2), 2, 0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].severity, OverQuotaSeverity::At);
+    assert_eq!(rows[0].limit, Some(2));
+    assert_eq!(rows[0].current, 2);
+    assert_eq!(rows[0].resource_id, "store-1");
+    assert_eq!(rows[0].resource_type, "kds_screen");
+    assert_eq!(rows[0].dimension, QuotaDimension::KdsScreens);
+    assert_eq!(rows[0].marked_at, "2026-07-31T00:00:00.000Z");
+
+    push(&mut rows, Some(2), 3, 0);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].severity, OverQuotaSeverity::Over);
+
+    push(&mut rows, Some(0), 1, 0);
+    assert_eq!(
+        rows.len(),
+        3,
+        "a zero cap WITH contents is over, not skipped"
+    );
+    assert_eq!(rows[2].severity, OverQuotaSeverity::Over);
+
+    push(&mut rows, Some(5), 1, 1);
+    assert_eq!(rows.len(), 4, "a suspension is an over verdict below cap");
+    assert_eq!(rows[3].severity, OverQuotaSeverity::Over);
+
+    push(&mut rows, Some(0), 0, 1);
+    assert_eq!(
+        rows.len(),
+        5,
+        "a suspension outvotes the zero-cap skip: parked instances are real work"
+    );
+    assert_eq!(rows[4].severity, OverQuotaSeverity::Over);
+}

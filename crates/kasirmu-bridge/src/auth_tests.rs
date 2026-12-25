@@ -2630,3 +2630,530 @@ async fn create_session_leaves_a_configured_store_location_alone() {
         "a renamed store location must never be overwritten by the seed"
     );
 }
+
+// ── Slice 12b: auth door refusals and the session-mint primitive ────
+//
+// The tests above pin the happy doors and the audit classifiers; the
+// refusal arms of `staff_login` / `create_session` / `verify_pin` and
+// the whole `insert_session` eviction/prune machinery had no direct
+// pin. Every case below drives the real door and asserts the error
+// VARIANT (plus, where uniformity itself is the contract, that the
+// three credential failures are indistinguishable).
+
+fn slice12b_login_args(username: &str, pin: &str) -> StaffLoginArgs {
+    StaffLoginArgs {
+        username: username.into(),
+        pin: pin.into(),
+        device_id: Some("term-12b".into()),
+    }
+}
+
+fn slice12b_create_args() -> CreateSessionArgs {
+    CreateSessionArgs {
+        user_id: "user-owner".into(),
+        role_id: "role-owner".into(),
+        store_id: "default".into(),
+        instance_id: "default-restaurant-pos".into(),
+        type_key: "restaurant-pos".into(),
+        terminal_id: "terminal-1".into(),
+        picker_ticket: test_picker_ticket("user-owner"),
+        org_id: None,
+    }
+}
+
+#[tokio::test]
+async fn staff_login_refuses_a_blank_username() {
+    // Whitespace trims to empty and must refuse before any lookup —
+    // a blank name must never reach the rate limiter or the user table.
+    let app = login_app(None);
+    let err = staff_login(&app.ctx(), &slice12b_login_args("   ", "1234"))
+        .await
+        .expect_err("a blank username must not log in");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn staff_login_credential_failures_are_uniform() {
+    // STAFF-06: unknown account, deactivated account and wrong PIN are
+    // the SAME refusal to the caller; only the audit classifier (pinned
+    // above) may tell them apart. Asserting equality of the three
+    // messages is the point here, not any one wording.
+    let unknown = staff_login(
+        &login_app(None).ctx(),
+        &slice12b_login_args("ghost", "1234"),
+    )
+    .await
+    .expect_err("unknown account must refuse");
+
+    let app = login_app(None);
+    {
+        let db = app.ctx().lock_global().await;
+        Store::new(&db)
+            .update_user("user-owner", "owner", "Owner", "role-owner", false)
+            .unwrap();
+    }
+    let inactive = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("deactivated account must refuse even with the right PIN");
+
+    let wrong_pin = staff_login(
+        &login_app(None).ctx(),
+        &slice12b_login_args("owner", "9999"),
+    )
+    .await
+    .expect_err("wrong PIN must refuse");
+
+    for err in [&unknown, &inactive, &wrong_pin] {
+        assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    }
+    assert_eq!(unknown.to_string(), inactive.to_string());
+    assert_eq!(unknown.to_string(), wrong_pin.to_string());
+}
+
+#[tokio::test]
+async fn staff_login_lockout_refuses_even_the_correct_pin() {
+    // Per-account limit is 3 attempts per window and the limiter
+    // re-checks after recording, so the third wrong PIN is itself
+    // the lockout refusal; the fourth attempt is refused BEFORE the
+    // PIN is compared — the correct PIN must not clear a lockout it
+    // never reached.
+    let app = login_app(None);
+    for _ in 0..3 {
+        staff_login(&app.ctx(), &slice12b_login_args("owner", "9999"))
+            .await
+            .expect_err("wrong PIN must refuse");
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("a locked-out account must refuse even the correct PIN");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn staff_login_with_a_dangling_role_is_internal_not_a_session() {
+    // The PIN verifies but the role row is gone: that is a data fault
+    // (Internal), never a login with invented permissions.
+    let conn = crate::testing::temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("1234").unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-orphan', 'orphan', '{hash}', 'Orphan', 'role-ghost', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');"
+    ))
+    .unwrap();
+    let app = test_app(conn);
+    let err = staff_login(&app.ctx(), &slice12b_login_args("orphan", "1234"))
+        .await
+        .expect_err("a dangling role must not log in");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn staff_login_survives_a_broken_audit_table() {
+    // record_security_event is deliberately infallible from the
+    // caller's side: a failed audit write logs and drops, it must not
+    // refuse a correct PIN. Dropping the audit table forces the Err
+    // arm of the sink on the success path.
+    let app = login_app(Some("premium"));
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("DROP TABLE audit_log").unwrap();
+    }
+    let result = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect("a broken audit table must not refuse a correct PIN");
+    assert_eq!(result.session.user_id, "user-owner");
+}
+
+#[tokio::test]
+async fn verify_pin_refuses_an_unknown_token() {
+    let app = login_app(None);
+    let err = verify_pin(&app.ctx(), "never-issued", "1234")
+        .await
+        .expect_err("an unknown token must not verify a PIN");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+}
+
+#[tokio::test]
+async fn verify_pin_wrong_then_correct_then_lockout() {
+    // Wrong PIN is Ok(false), not an error; the correct PIN is
+    // Ok(true) and clears the counter. The limiter (5/60s) re-checks
+    // after recording, so the fifth fresh failure is itself the
+    // lockout refusal, and the correct PIN after it is refused as
+    // Invalid rather than compared.
+    let app = login_app(None);
+    app.sessions().write().unwrap().insert(
+        "tok-verify".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "default-restaurant-pos".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    assert!(!verify_pin(&app.ctx(), "tok-verify", "9999").await.unwrap());
+    assert!(verify_pin(&app.ctx(), "tok-verify", "1234").await.unwrap());
+    for _ in 0..4 {
+        assert!(!verify_pin(&app.ctx(), "tok-verify", "9999").await.unwrap());
+    }
+    let err = verify_pin(&app.ctx(), "tok-verify", "9999")
+        .await
+        .expect_err("the fifth failure reaches the limit and locks out");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    let err = verify_pin(&app.ctx(), "tok-verify", "1234")
+        .await
+        .expect_err("the verify_pin limiter must refuse once armed");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn verify_pin_session_for_a_missing_user_is_invalid() {
+    // A live token whose account row is gone: Invalid (user not
+    // found), never Ok(false) — false would tell the caller the PIN
+    // was merely wrong and invite retries against a dead account.
+    let app = login_app(None);
+    app.sessions().write().unwrap().insert(
+        "tok-ghost".into(),
+        SessionContext::new(
+            "user-ghost".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "default-restaurant-pos".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let err = verify_pin(&app.ctx(), "tok-ghost", "1234")
+        .await
+        .expect_err("a session for a missing user must not verify");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn create_session_refuses_empty_ids() {
+    // H-3: each required id refuses on its own, before the ticket is
+    // even consulted, and no session is minted on any leg.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    for blank in ["store_id", "instance_id", "user_id"] {
+        let mut args = slice12b_create_args();
+        match blank {
+            "store_id" => args.store_id = String::new(),
+            "instance_id" => args.instance_id = String::new(),
+            _ => args.user_id = String::new(),
+        }
+        let err = create_session(&app.ctx(), &args)
+            .await
+            .expect_err("an empty required id must refuse");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "blank {blank}: got {err:?}"
+        );
+    }
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_garbage_and_expired_tickets() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+
+    let mut args = slice12b_create_args();
+    args.picker_ticket = "not-a-ticket".into();
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a garbage ticket must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+
+    // Correctly signed, correctly bound — but expired. The signature
+    // alone must never be enough.
+    let past = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        - 10;
+    args.picker_ticket = picker::sign_picker_ticket(TEST_PICKER_SECRET, "user-owner", past);
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("an expired ticket must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_a_ticket_bound_to_another_user() {
+    // The ticket authenticates its bound user; claiming a different
+    // user_id beside a valid ticket is the impersonation shape and
+    // refuses with the same Invalid as a bad ticket.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let mut args = slice12b_create_args();
+    args.picker_ticket = test_picker_ticket("user-someone-else");
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a ticket bound to another user must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_refuses_an_unknown_organization() {
+    // L194: an org_id outside the device-local enumerated set refuses
+    // fail-closed, before instance access is considered.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let mut args = slice12b_create_args();
+    args.org_id = Some("org-ghost".into());
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("an unknown organization must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn create_session_empty_org_id_is_no_org_scope() {
+    // The other side of the filter: an empty org_id is the UI's
+    // "no organization chosen" and mints an unscoped session with no
+    // label, rather than refusing as an unknown organization.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let mut args = slice12b_create_args();
+    args.org_id = Some(String::new());
+    let settled = create_session(&app.ctx(), &args).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&app, settled, "free").await;
+        return;
+    }
+    let result = settled.expect("an empty org_id must mint an unscoped session");
+    assert_eq!(result.context.org_label, None);
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn refresh_picker_ticket_refuses_a_trashed_account_and_empty_token() {
+    // Trashing is the same fact as deactivation to the live-roster
+    // check (deleted_at IS NULL), and an empty token is just an
+    // unknown token: both answer InvalidSession.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    let settled = create_session(&app.ctx(), &slice12b_create_args()).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&app, settled, "free").await;
+        return;
+    }
+    let session_token = settled.expect("owner session must mint").session_token;
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute(
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    let err = refresh_picker_ticket(&app.ctx(), &session_token)
+        .expect_err("a trashed account must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+    let err = refresh_picker_ticket(&app.ctx(), "")
+        .expect_err("an empty token must not mint a picker ticket");
+    assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+}
+
+#[test]
+fn insert_session_ttl_arms_and_explicit_expiry() {
+    // Positive TTL expires at now+ttl; zero/negative TTL is the
+    // documented no-expiry development mode; insert_session_at keeps
+    // the caller's pinned expiry verbatim (the impersonation mint).
+    let app = TestBridge::new()
+        .with_conn(crate::testing::temp_conn())
+        .with_session_ttl(3600);
+    let token = insert_session(
+        &app.ctx(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        1_000,
+    )
+    .unwrap();
+    {
+        let sessions = app.sessions();
+        let map = sessions.read().unwrap();
+        let ctx = map.get(&token).expect("the minted token must resolve");
+        assert_eq!(ctx.expires_at, Some(4_600));
+        assert_eq!(ctx.created_at, 1_000);
+        assert_eq!(ctx.user_id, "user-owner");
+        assert_eq!(ctx.store_id, "default");
+    }
+
+    for ttl in [0, -5] {
+        let app = TestBridge::new()
+            .with_conn(crate::testing::temp_conn())
+            .with_session_ttl(ttl);
+        let token = insert_session(
+            &app.ctx(),
+            "user-owner",
+            "role-owner",
+            "terminal-1",
+            "default",
+            "instance-1",
+            "store-pos",
+            1_000,
+        )
+        .unwrap();
+        let sessions = app.sessions();
+        let map = sessions.read().unwrap();
+        assert_eq!(
+            map.get(&token).unwrap().expires_at,
+            None,
+            "ttl {ttl} means no expiry"
+        );
+    }
+
+    let app = test_app(crate::testing::temp_conn());
+    let token = insert_session_at(
+        &app.ctx(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        2_000,
+        Some(2_120),
+    )
+    .unwrap();
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.get(&token).unwrap().expires_at, Some(2_120));
+}
+
+#[test]
+fn insert_session_lazy_prunes_expired_sessions_at_capacity() {
+    // At 200 entries the mint first sweeps expired sessions, so a
+    // store full of dead tokens collapses instead of evicting live
+    // ones or growing without bound.
+    let app = test_app(crate::testing::temp_conn());
+    {
+        let sessions = app.sessions();
+        let mut map = sessions.write().unwrap();
+        for n in 0..200 {
+            map.insert(
+                format!("dead-{n}"),
+                SessionContext::new(
+                    "user-owner".into(),
+                    "role-owner".into(),
+                    "terminal-1".into(),
+                    "default".into(),
+                    "instance-1".into(),
+                    "store-pos".into(),
+                    Some(1), // expired in 1970
+                    n,
+                ),
+            );
+        }
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let token = insert_session(
+        &app.ctx(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        now,
+    )
+    .unwrap();
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.len(), 1, "every expired session must be pruned");
+    assert!(map.contains_key(&token));
+}
+
+#[test]
+fn insert_session_evicts_the_oldest_at_max_sessions() {
+    // Deterministic LRU: at 256 live sessions the mint evicts the
+    // oldest by created_at — exactly that one — and the store stays
+    // at the cap with the new token present.
+    let app = test_app(crate::testing::temp_conn());
+    {
+        let sessions = app.sessions();
+        let mut map = sessions.write().unwrap();
+        for n in 0..256 {
+            map.insert(
+                format!("live-{n}"),
+                SessionContext::new(
+                    "user-owner".into(),
+                    "role-owner".into(),
+                    "terminal-1".into(),
+                    "default".into(),
+                    "instance-1".into(),
+                    "store-pos".into(),
+                    None,
+                    n,
+                ),
+            );
+        }
+    }
+    let token = insert_session(
+        &app.ctx(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        10_000,
+    )
+    .unwrap();
+    let sessions = app.sessions();
+    let map = sessions.read().unwrap();
+    assert_eq!(map.len(), 256, "the cap holds after eviction");
+    assert!(!map.contains_key("live-0"), "the oldest is evicted");
+    assert!(map.contains_key("live-1"), "only the oldest is evicted");
+    assert!(map.contains_key(&token), "the new session is present");
+}
+
+#[test]
+fn insert_session_poisoned_lock_is_internal() {
+    // A poisoned session map is a fault, not a denial: Internal, so
+    // the shell surfaces it as such instead of a credential refusal.
+    let app = test_app(crate::testing::temp_conn());
+    let sessions = app.sessions();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = sessions.write().unwrap();
+        panic!("poison the session map for the test");
+    });
+    assert!(poisoner.join().is_err());
+    let err = insert_session(
+        &app.ctx(),
+        "user-owner",
+        "role-owner",
+        "terminal-1",
+        "default",
+        "instance-1",
+        "store-pos",
+        1_000,
+    )
+    .expect_err("a poisoned session map must not mint");
+    assert!(matches!(err, BridgeError::Internal(_)), "got {err:?}");
+}

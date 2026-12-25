@@ -1179,3 +1179,195 @@ async fn slice8_apply_replay_conflict_and_workspace_crud() {
     .unwrap();
     assert_eq!(second.revision, 2);
 }
+
+// ── Slice 12c: remaining topology door refusals + ledger branches ─
+
+#[tokio::test]
+async fn slice12c_ghost_session_refused_on_remaining_doors() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let branch = Some("branch-a".to_owned());
+
+    // Template write/read/delete doors: session first, so a ghost
+    // learns nothing and writes nothing.
+    assert!(matches!(
+        save_topology_template(
+            &ctx,
+            "ghost".into(),
+            "Weekend".into(),
+            serde_json::json!({"nodes": []}),
+            branch.clone(),
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        load_topology_template(&ctx, "ghost".into(), "Weekend".into(), branch.clone()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_topology_template(&ctx, "ghost".into(), "Weekend".into(), branch).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    // Revision pin/load doors refuse a ghost before any gate or row.
+    assert!(matches!(
+        pin_topology_revision(&ctx, "ghost".into(), None, 1, true).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        load_topology_revision(&ctx, "ghost".into(), None, 1).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice12c_load_topology_corrupt_legacy_is_internal_not_none() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // No branch-scoped diagram; the legacy unscoped value is corrupt.
+    // A branch load must surface Internal, not silently answer None
+    // (which would make the editor fall back to the preset and a
+    // later Apply overwrite the only copy).
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, TOPOLOGY_SETTING_KEY, "{not json").unwrap();
+    }
+    assert!(matches!(
+        load_topology(&ctx, writer.clone(), Some("branch-a".into())).await,
+        Err(BridgeError::Internal(_))
+    ));
+
+    // A legacy envelope with an unsupported schema version refuses
+    // through the belongs-to-branch check, again not as None.
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(
+            &conn,
+            TOPOLOGY_SETTING_KEY,
+            r#"{"schema_version": 999, "revision": 1, "nodes": [], "wires": []}"#,
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        load_topology(&ctx, writer, Some("branch-a".into())).await,
+        Err(BridgeError::TopologyValidation { ref code, .. })
+            if code == "unsupported-schema-version"
+    ));
+}
+
+#[tokio::test]
+async fn slice12c_apply_corrupt_request_ledger_is_internal_and_commits_nothing() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let auditor = slice8_auditor(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    let request_key =
+        crate::topology::semantics::topology_apply_request_key("slice12c-corrupt-ledger").unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, &request_key, "{not json").unwrap();
+    }
+    assert!(matches!(
+        slice8_apply(
+            &ctx,
+            &writer,
+            vec![],
+            vec![],
+            vec![],
+            nodes,
+            None,
+            0,
+            "slice12c-corrupt-ledger",
+            None,
+        )
+        .await,
+        Err(BridgeError::Internal(_))
+    ));
+    assert!(
+        load_topology(&ctx, writer.clone(), None)
+            .await
+            .unwrap()
+            .is_none(),
+        "a corrupt ledger must not let the Apply commit"
+    );
+    assert!(
+        list_topology_revisions(&ctx, auditor, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn slice12c_apply_pre_fingerprint_ledger_entry_is_discarded() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    // A ledger entry with no fingerprint can only come from an
+    // interrupted development build; it must NOT be honoured as an
+    // idempotent success (its revision 99 is a lie) — the Apply
+    // runs for real and lands revision 1.
+    let request_key =
+        crate::topology::semantics::topology_apply_request_key("slice12c-legacy-ledger").unwrap();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, &request_key, r#"{"revision": 99}"#).unwrap();
+    }
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes,
+        None,
+        0,
+        "slice12c-legacy-ledger",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+}
+
+#[tokio::test]
+async fn slice12c_apply_persists_resolved_issue_keys_in_envelope() {
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+
+    // slice8_apply always passes None; drive the door directly so
+    // the Some(...) arm (fingerprint + envelope) is exercised.
+    let applied = apply_topology_diff(
+        &ctx,
+        writer.clone(),
+        vec![],
+        vec![],
+        vec![],
+        vec![slice8_branch_node("default")],
+        vec![],
+        None,
+        0,
+        "slice12c-resolved-keys".into(),
+        Some(vec!["issue-a".into(), "issue-b".into()]),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.revision, 1);
+
+    let loaded = load_topology(&ctx, writer, None)
+        .await
+        .unwrap()
+        .expect("applied diagram loads back");
+    assert_eq!(
+        loaded["resolved_issue_keys"],
+        serde_json::json!(["issue-a", "issue-b"])
+    );
+}
