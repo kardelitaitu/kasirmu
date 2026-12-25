@@ -2,12 +2,12 @@
 num: 75
 area: api
 title: "ADR-75: A legacy token's full access is a loopback fact, not a cloud one"
-status: PROPOSED — awaiting the owner's ruling; enforcement is post-freeze
+status: ACCEPTED (2026-12-25) — owner ruling; D2 enforcement landed (`af73d25e2`), mint-scope endgame still open
 ---
 
 # ADR-75: A legacy token's full access is a loopback fact, not a cloud one
 
-**Status:** PROPOSED — awaiting the owner's ruling; enforcement is post-freeze
+**Status:** ACCEPTED (2026-12-25) — owner ruling. D2 enforcement landed `af73d25e2`: non-GET requests from a legacy (`permissions: None`) token are refused on multi-tenant mounts, loopback full access unchanged. What remains open is §5's endgame (scoped-by-default minting), which this ADR deliberately did not decide. The sections below are the record as proposed; this line and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** API/cloud lane after the ruling
@@ -92,5 +92,6 @@ a scoped token it duplicates the map. It treats a mount question as a route ques
 
 ## 6. Status of the underlying findings
 
-All four stay **OPEN** until D2+D4 land. This ADR exists so the owner rules once instead of four
-times, and so the next reader sees why "add a permission check to the route" is the wrong shape.
+All four are **PARTIAL** (2026-12-25, `af73d25e2`): D2+D4's mount-scoped refusal landed;
+loopback legacy write/read and the mint-scope endgame (§5) remain. This ADR remains the
+record of why "add a permission check to the route" is the wrong shape.

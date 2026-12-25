@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1023,
+ "count": 1024,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2324,13 +2324,13 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "against already breakdown bridge bucket card cashier change checkout core crates desktop freeze header implementation kasir kasirmu keeps mobile money must owner parity pembayaran penjualan pos refused report reporting ruling shell src stamps surface tablet tender"
+   "keywords": "against already breakdown bridge bucket card cashier change checkout core crates desktop dominant door freeze header implementation kasir kasirmu mobile owner parity pembayaran penjualan plus pos refused report reporting ruling shell src stamps surface tablet tender"
   },
   {
    "path": "docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md",
    "class": "claims",
    "title": "ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot",
-   "lines": 100,
+   "lines": 101,
    "headings": [
     "ADR-74: A reprinted receipt prints the tenders it recorded, or says it cannot",
     "1. Context",
@@ -2340,13 +2340,13 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "amount balance carries checkout copy credit detail document equals every exists fabricates fabrication features freeze honest later list open paper path pay paymentmethod payments pembayaran penjualan read row sale sales split src struk total tsx"
+   "keywords": "amount balance carries checkout copy credit detail document equals every exists fabricates fabrication features freeze honest later list paper path pay paymentmethod payments pembayaran penjualan read row sale sales split src stamp struk total tsx"
   },
   {
    "path": "docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md",
    "class": "claims",
    "title": "ADR-75: A legacy token's full access is a loopback fact, not a cloud one",
-   "lines": 97,
+   "lines": 98,
    "headings": [
     "ADR-75: A legacy token's full access is a loopback fact, not a cloud one",
     "1. Context",
@@ -2356,7 +2356,7 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying findings"
    ],
-   "keywords": "api cancel check claim crates door four freeze kasirmu local middleware mint mount multi operator path penjualan permissions post publish read route router ruling sale sales scoped server src tenant tier topology void write"
+   "keywords": "api check claim crates door four freeze kasirmu local middleware mint mount multi operator path penjualan permissions publish read record route router ruling sale sales scope scoped server src tenant tier topology write"
   },
   {
    "path": "docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md",
@@ -2423,10 +2423,24 @@
    "keywords": "android any artifact build cli cloud cutover dev entry incremental installs ios key lands manual merchant migration mode option owner post question record rejected release required restore schema signed slice unsigned update"
   },
   {
+   "path": "docs/decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md",
+   "class": "claims",
+   "title": "ADR-80: Phase 0 G3.6 — platform-sync is canonical; core syncclient and LAN are frozen",
+   "lines": 79,
+   "headings": [
+    "ADR-80: Phase 0 G3.6 — platform-sync is canonical; core syncclient and LAN are frozen",
+    "1. Context",
+    "2. The declaration",
+    "3. Consequences",
+    "4. What this ADR does NOT decide"
+   ],
+   "keywords": "any architecture behaviour belongs beta bounded callers change client code codebase compatibility conflict crates current deleted engine event extraction fixes freezes kasirmu keeps mobile month owner replication review six slice surface transport"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 268,
+   "lines": 269,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -2435,7 +2449,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended architecture cloud command currency custom dev every file files freeze frontmatter gate implemented index key langganan payment pembayaran phase plan proposed read row scoped shipped status subscription sync table tier todo topology",
+   "keywords": "accepted amended architecture cloud command currency custom dev every file files frontmatter gate implemented index key langganan line payment pembayaran phase plan proposed read row scoped shipped status subscription sync table tier todo topology",
    "audited": "2026-12-08"
   },
   {
@@ -6086,7 +6100,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 859,
+   "lines": 860,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",

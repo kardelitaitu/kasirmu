@@ -2,15 +2,15 @@
 num: 73
 area: money
 title: "ADR-73: A split sale's `sales.payment_method` is a marker, and each split carries the rail"
-status: PROPOSED — awaiting the owner's ruling; nothing implemented under freeze
+status: ACCEPTED (2026-12-25) — owner ruling; implemented and finding CLOSED (`83ca46db1`)
 ---
 
 # ADR-73: A split sale's `sales.payment_method` is a marker, and each split carries the rail
 
-**Status:** PROPOSED — awaiting the owner's ruling; nothing implemented under freeze
+**Status:** ACCEPTED (2026-12-25) — owner ruling. Implemented: `stamped_method` at all four doors plus the legacy breakdown reading, landed `83ca46db1`; `MOBILE-SPLIT-TENDER-MARKER-01` is CLOSED in the register. The sections below are the record as proposed; this line and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
-**Owner:** product ruling (owner); implementation owner to be named if accepted
+**Owner:** product ruling (owner, 2026-12-25); implementation landed `83ca46db1`
 **Related:** MOBILE-SPLIT-TENDER-MARKER-01 (`docs/records/findings/audit-open-findings.md`), `docs/plans/_active/plan-freeze-window-0.0.42.md` §3.1, `apps/mobile-tauri/src/commands/pos/checkout.rs:512`, `crates/kasirmu-bridge/src/pos/checkout.rs:925-931`, `crates/kasirmu-core/src/db/sales_checkout.rs:463-495`, `crates/kasirmu-core/src/db/reports/sales_summary.rs:85`
 **Tags:** money, reporting, payments, parity, tenancy
 
@@ -93,6 +93,6 @@ the header lie about a row whose true composition is known.
 
 ## 6. Status of the underlying finding
 
-`MOBILE-SPLIT-TENDER-MARKER-01` stays **OPEN** until a ruling is made and the implementation
-lands with its parity pin. This ADR exists so the ruling can be made in one reading instead
-of a code archaeology session.
+`MOBILE-SPLIT-TENDER-MARKER-01` is **CLOSED** (2026-12-25, `83ca46db1`): the ruling was made
+and the implementation landed with its parity pin. This ADR remains the record of why the
+marker shape won over the dominant-rail and new-column options.
