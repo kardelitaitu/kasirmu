@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 955,
+ "count": 967,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2090,26 +2090,25 @@
    "path": "docs/legal/README.md",
    "class": "claims",
    "title": "Legal",
-   "lines": 37,
+   "lines": 33,
    "headings": [
     "Legal",
     "Jurisdictions",
     "Indonesian (id/) Suite Overview"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/README.md",
    "class": "claims",
    "title": "Legal & Regulatory Framework — Indonesia (docs/legal/id/)",
-   "lines": 63,
+   "lines": 61,
    "headings": [
     "Legal & Regulatory Framework — Indonesia (docs/legal/id/)",
     "1. Peta Dokumen & Panduan Utama",
     "2. Naskah Template Legal Siap Pakai (templates/)",
     "3. Keputusan Strategis yang Telah Ditetapkan ([DECIDED])"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-25"
   },
   {
    "path": "docs/legal/id/checklist.md",
@@ -2134,34 +2133,33 @@
    "path": "docs/legal/id/digital-compliance.md",
    "class": "claims",
    "title": "Digital Compliance & Financial Regulatory Framework",
-   "lines": 90,
+   "lines": 86,
    "headings": [
     "Digital Compliance & Financial Regulatory Framework",
     "1. Pendaftaran PSE Lingkup Privat Domestik (Kemenkominfo)",
     "2. Kepatuhan UU Perlindungan Data Pribadi (UU PDP No. 27/2022)",
     "3. Regulasi Sistem Pembayaran (Bank Indonesia - PBI 23/6/PBI/2021)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-10-08"
   },
   {
    "path": "docs/legal/id/djki-ip-guide.md",
    "class": "claims",
    "title": "Intellectual Property (IP) & DJKI Registration Guide",
-   "lines": 108,
+   "lines": 109,
    "headings": [
     "Intellectual Property (IP) & DJKI Registration Guide",
     "1. Hak Cipta Program Komputer (Software Copyright)",
     "2. Rincian Tarif PNBP & Dokumen Unggahan",
     "3. Alur Langkah Pendaftaran Hak Cipta (Selesai dalam 1 Hari)",
     "4. Perlindungan Merek Dagang (Trademark Strategy)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/entity-setup.md",
    "class": "claims",
    "title": "Entity Setup — PT Perorangan (Panduan Pendirian Entitas)",
-   "lines": 142,
+   "lines": 143,
    "headings": [
     "Entity Setup — PT Perorangan (Panduan Pendirian Entitas)",
     "1. Peta Jalan Permodalan 2 Tahap (The 2-Phase Capital Roadmap)",
@@ -2169,41 +2167,38 @@
     "3. Langkah 2: Aktivasi NIB & NPWP Badan di OSS-RBA",
     "4. Langkah 3: Pembukaan Rekening Giro Bank & Penyetoran Modal",
     "5. Prosedur Inbreng Menyusul di Tahun ke-2 (Tahap 2)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/inbreng-valuation.md",
    "class": "claims",
    "title": "Inbreng & Software Valuation Analysis (Analisis Valuasi & Inbreng HAKI)",
-   "lines": 83,
+   "lines": 84,
    "headings": [
     "Inbreng & Software Valuation Analysis (Analisis Valuasi & Inbreng HAKI)",
     "1. Analisis Kritis: Mengapa Melakukan Inbreng Hari Ini adalah Pemborosan",
     "2. Strategi Juara: Inbreng Menyusul (Subsequent Inbreng Strategy)",
     "3. Landasan Hukum & Prosedur Inbreng Menyusul",
     "4. Kesimpulan Keputusan Eksekutif"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/kbli-codes.md",
    "class": "claims",
    "title": "KBLI Codes & Hardware Compliance Strategy (Analisis KBLI & Regulasi Hardware)",
-   "lines": 80,
+   "lines": 81,
    "headings": [
     "KBLI Codes & Hardware Compliance Strategy (Analisis KBLI & Regulasi Hardware)",
     "1. Lima KBLI Terdaftar & Status Tingkat Risiko OSS-RBA",
     "2. Bedah Regulasi: NIB sebagai API-U vs. Realitas Impor Hardware",
     "3. Strategi Suplai Hardware 2 Fase (The 2-Phase Strategy)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/tax-strategy.md",
    "class": "claims",
    "title": "Tax Strategy & Optimization (Strategi Pajak & Efisiensi)",
-   "lines": 138,
+   "lines": 139,
    "headings": [
     "Tax Strategy & Optimization (Strategi Pajak & Efisiensi)",
     "1. Ringkasan Eksekutif Rezim Pajak",
@@ -2212,30 +2207,27 @@
     "4. Ekstraksi Kas & Keuntungan (Founder Remuneration Blueprint)",
     "5. Pajak Pertambahan Nilai (PPN) — Strategi Non-PKP",
     "6. Audit-Proofing: Mitigasi Risiko SP2DK & Pemeriksaan DJP"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/templates/inbreng-declaration.md",
    "class": "claims",
    "title": "Template — Surat Pernyataan Pengalihan Aset HAKI (Inbreng Berbasis Biaya Riil)",
-   "lines": 85,
+   "lines": 86,
    "headings": [
     "Template — Surat Pernyataan Pengalihan Aset HAKI (Inbreng Berbasis Biaya Riil)",
     "SURAT PERNYATAAN PENGALIHAN HAK DAN PENYETORAN MODAL NON-TUNAI (INBRENG)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/templates/pnbp-umk-statement.md",
    "class": "claims",
    "title": "Template — Surat Pernyataan Kriteria Usaha Mikro dan Kecil (UMK) untuk DJKI",
-   "lines": 57,
+   "lines": 58,
    "headings": [
     "Template — Surat Pernyataan Kriteria Usaha Mikro dan Kecil (UMK) untuk DJKI",
     "SURAT PERNYATAAN SEBAGAI PELAKU USAHA MIKRO DAN KECIL (UMK)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/templates/privacy-policy.md",
@@ -2252,18 +2244,17 @@
    "path": "docs/legal/id/templates/software-license-agreement.md",
    "class": "claims",
    "title": "Template — Perjanjian Lisensi Eksklusif Perangkat Lunak (Founder ke PT)",
-   "lines": 98,
+   "lines": 99,
    "headings": [
     "Template — Perjanjian Lisensi Eksklusif Perangkat Lunak (Founder ke PT)",
     "PERJANJIAN LISENSI EKSKLUSIF HAK CIPTA PERANGKAT LUNAK"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/templates/terms-of-service.md",
    "class": "claims",
    "title": "Template — Syarat & Ketentuan Layanan Kasir.mu (Merchant Terms of Service)",
-   "lines": 96,
+   "lines": 97,
    "headings": [
     "Template — Syarat & Ketentuan Layanan Kasir.mu (Merchant Terms of Service)",
     "SYARAT DAN KETENTUAN LAYANAN KASIR.MU"
@@ -9342,6 +9333,126 @@
     "Verified",
     "The F4 class, closed"
    ]
+  },
+  {
+   "path": "docs/records/audits/legal-README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/README.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/legal/README.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/README.md",
+   "lines": 12,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/README.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-digital-compliance-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/digital-compliance.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/digital-compliance.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-djki-ip-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/djki-ip-guide.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/djki-ip-guide.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-entity-setup-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/entity-setup.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/entity-setup.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-inbreng-valuation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/inbreng-valuation.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/inbreng-valuation.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-kbli-codes-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/kbli-codes.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/kbli-codes.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-tax-strategy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/tax-strategy.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/tax-strategy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-templates-inbreng-declaration-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/templates/inbreng-declaration.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/templates/inbreng-declaration.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-templates-pnbp-umk-statement-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/templates/pnbp-umk-statement.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/templates/pnbp-umk-statement.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-templates-software-license-agreement-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/templates/software-license-agreement.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/templates/software-license-agreement.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-templates-terms-of-service-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/templates/terms-of-service.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/templates/terms-of-service.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/local-api-section-unreachable.md",
