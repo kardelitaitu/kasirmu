@@ -625,7 +625,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1698,
+   "lines": 1722,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -683,7 +683,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every existing features fields filter finding foreign function future global group gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir ledger line list lokasi lookup low medium modules movements multiple name needs null old opens opname partial payment pelanggan pembayaran pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolved restrict retur returns row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
+   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu ledger line list lokasi lookup low medium modules movements multiple name needs null old opens opname partial payment pelanggan pembayaran pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolve resolved restrict retur returns reverse row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -10236,11 +10236,12 @@
    "path": "docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
-   "lines": 21,
+   "lines": 31,
    "headings": [
-    "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md"
+    "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
+    "2026-12-25 — re-derived, Implemented confirmed"
    ],
-   "keywords": "adjust adr audited line lokasi opname products produk schema stock stok workspace",
+   "keywords": "adjust adr audited line lokasi number opname schema stock stok workspace",
    "audited": "2026-10-11"
   },
   {

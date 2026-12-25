@@ -18,3 +18,13 @@ STAMP MERGED INTO THIS ONE (2026-10-11) — superseded body kept verbatim:
 > Audit stamp: 2026-09-29 · docs-auditor · status: audited on branch 0.0.40 · ACCURATE, and the prior pass's one finding is confirmed. The 2026-07-26 stamp recorded F1: §13 cites "079_workspace_types_rename.sql" and attributes the per-location index to 079, but 079 is actually `079_inventory_location_id.sql` — the workspace rename cascade shipped as 091 and the index as 080. That is a migration-number attribution error in the body, left exactly as written: the numbered series has since been retired wholesale in favour of date-stamped files folded into `crates/kasirmu-core/migrations/20260813_init.sql`, so "correcting" 079 to 091 inside a record of a series that no longer exists would be a cosmetic fix to a historical document. The finding is preserved here instead, which is more useful than a repaired number. · THE SCHEMA THIS ADR ESTABLISHES IS INTACT AND LOAD-BEARING. `adjust_stock_at_location_with_reason` is live, now in `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs` after the `products.rs` split — the same reorganisation that has invalidated path references in three other documents audited in this campaign. `InventoryStockHandler` is at `modules/inventory/src/handlers.rs`, `rebuild_stock_summary` moved with the other ledger helpers into `db/products_stock_adjust/ledger.rs`, and the `stock_summary` composite primary key, `stock_movements.location_id`, `workspace_inventory_locations`, `inventory_transactions`, `stock_thresholds` and the location-scoped `purchase_orders` columns are all present in the base schema. This ADR is the origin of the stock-location model that ADR-19, the topology phase records and the warehouse spec all build on, so its accuracy matters more than most. · At 1,652 lines it is one of the largest ADRs in the directory; the audit was scoped to its schema and symbol claims rather than a line-by-line read, which is the right proportion at that size. · Status checker reports no drift. Prior stamp retained; stacked footer collapsed.
 
 > last audited 11-10-26 by docs-auditor
+
+## 2026-12-25 — re-derived, Implemented confirmed
+
+Schema/model verified load-bearing. Dead UI/API refs successor-mapped,
+correction note itself corrected (consolidated inventory.rs), handler
+deregistered-not-removed, transit expiry const 24 manual-only, rename
+cascade eight sites, nonexistent clippy lint named, ADR-20 number fixed.
+FIFO-vs-most-recent refund order contradiction flagged for owner ruling,
+not relabelled. Dead-ref count method-dependent (18 unique/23 occurrences
+by backtick-path existence); prior 21 not reproduced.
