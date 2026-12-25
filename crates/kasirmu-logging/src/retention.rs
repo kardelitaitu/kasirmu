@@ -298,11 +298,11 @@ impl Retainer {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (last, suppressed) = &mut *state;
-        if let Some(last) = *last {
-            if now.saturating_duration_since(last) < CONTINUOUS_REPORT_INTERVAL {
-                *suppressed += 1;
-                return None;
-            }
+        if let Some(last) = *last
+            && now.saturating_duration_since(last) < CONTINUOUS_REPORT_INTERVAL
+        {
+            *suppressed += 1;
+            return None;
         }
         let (path, reason) = &report.failed[0];
         let mut line = format!(
@@ -537,13 +537,12 @@ impl<W> RetainerWriter<W> {
     /// Run a due sweep and report its failures on stderr, rate-limited
     /// by [`Retainer::continuous_report_line`]. Never discards a report.
     fn sweep_if_due(&self) {
-        if let Some(report) = self.retainer.run_due(Instant::now()) {
-            if let Some(line) = self
+        if let Some(report) = self.retainer.run_due(Instant::now())
+            && let Some(line) = self
                 .retainer
                 .continuous_report_line(&report, Instant::now())
-            {
-                eprintln!("{line}");
-            }
+        {
+            eprintln!("{line}");
         }
     }
 }

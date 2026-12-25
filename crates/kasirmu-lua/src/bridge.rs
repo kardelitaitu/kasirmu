@@ -106,10 +106,10 @@ impl LuaEventBridge {
         // `rawequal` identity, not body comparison.
         if let Some(entries) = self.callbacks.get(&event) {
             for entry in entries.iter().filter(|e| e.owner == owner) {
-                if let Ok(existing) = lua.registry_value::<Function>(&entry.key) {
-                    if existing == callback {
-                        return Ok(());
-                    }
+                if let Ok(existing) = lua.registry_value::<Function>(&entry.key)
+                    && existing == callback
+                {
+                    return Ok(());
                 }
             }
         }

@@ -449,6 +449,78 @@ pub fn validate_semantic_json(
     nodes: &[Value],
     wires: &[Value],
 ) -> Result<(), TopologyValidationError> {
+    let node_by_id = index_nodes_and_reject_split_inputs(nodes, wires)?;
+
+    let warehouse_ids: std::collections::HashSet<&str> = nodes
+        .iter()
+        .filter(|node| semantic_node_type(node) == Some("warehouse"))
+        .filter_map(|node| value_string(node, "id"))
+        .collect();
+    // `retail_pos_ids` used to live here: a hand-built set of the nodes allowed
+    // to feed a warehouse's operation-in. ADR #45 §3 follow-up #2 removed it,
+    // because the contract's `endpoints` list for that pairing is the same
+    // information and the check now reads that instead. Two correct copies are
+    // still two copies.
+    let mut incoming_by_target: std::collections::HashMap<&str, Vec<&Value>> =
+        std::collections::HashMap::new();
+    for wire in wires {
+        if let Some(target) = value_string(wire, "to_node_id") {
+            incoming_by_target.entry(target).or_default().push(wire);
+        }
+    }
+    if let Some(wire) = wires
+        .iter()
+        .find(|wire| ambiguous_legacy_wire(&node_by_id, wire))
+    {
+        return Err(topology_validation(
+            "ambiguous-legacy-wire",
+            None,
+            value_string(wire, "id"),
+            None,
+            format!(
+                "legacy wire {} has no deterministic semantic relationship; repair it in the topology editor",
+                value_string(wire, "id").unwrap_or("<unknown>")
+            ),
+        ));
+    }
+    if !has_semantic_fields(nodes, wires) {
+        return Ok(());
+    }
+
+    let branch_id = check_branch_location(nodes)?;
+
+    let workspace_ids: Vec<&str> = nodes
+        .iter()
+        .filter(|node| value_string(node, "type") == Some("workspace"))
+        .filter_map(|node| value_string(node, "id"))
+        .collect();
+    let workspace_id_set: std::collections::HashSet<&str> = workspace_ids.iter().copied().collect();
+    check_location_wires(wires, branch_id, &workspace_id_set, &warehouse_ids)?;
+
+    if let Some(cycle_node) = find_directed_cycle_node(nodes, wires) {
+        return Err(topology_validation(
+            "cycle-detected",
+            Some(&cycle_node),
+            None,
+            None,
+            format!("topology contains a directed cycle involving node {cycle_node}"),
+        ));
+    }
+
+    check_semantic_connections(wires, &node_by_id)?;
+
+    check_workspaces(nodes, &node_by_id, &incoming_by_target, &workspace_ids)?;
+
+    check_warehouses(nodes, &node_by_id, &incoming_by_target)
+}
+
+/// Index `nodes` by id and refuse the two defects that must be caught before
+/// anything reads that index: a duplicated node id, and a hardware device fed
+/// by more than one ticket source.
+fn index_nodes_and_reject_split_inputs<'a>(
+    nodes: &'a [Value],
+    wires: &[Value],
+) -> Result<std::collections::HashMap<&'a str, &'a Value>, TopologyValidationError> {
     // Index the graph once so the per-wire and per-node gates below are
     // O(N + W) instead of O(N × W). The id sets and the incoming-wire index
     // preserve wire order and first-match semantics, so no gate changes its
@@ -513,42 +585,14 @@ pub fn validate_semantic_json(
         }
     }
 
-    let warehouse_ids: std::collections::HashSet<&str> = nodes
-        .iter()
-        .filter(|node| semantic_node_type(node) == Some("warehouse"))
-        .filter_map(|node| value_string(node, "id"))
-        .collect();
-    // `retail_pos_ids` used to live here: a hand-built set of the nodes allowed
-    // to feed a warehouse's operation-in. ADR #45 §3 follow-up #2 removed it,
-    // because the contract's `endpoints` list for that pairing is the same
-    // information and the check now reads that instead. Two correct copies are
-    // still two copies.
-    let mut incoming_by_target: std::collections::HashMap<&str, Vec<&Value>> =
-        std::collections::HashMap::new();
-    for wire in wires {
-        if let Some(target) = value_string(wire, "to_node_id") {
-            incoming_by_target.entry(target).or_default().push(wire);
-        }
-    }
-    if let Some(wire) = wires
-        .iter()
-        .find(|wire| ambiguous_legacy_wire(&node_by_id, wire))
-    {
-        return Err(topology_validation(
-            "ambiguous-legacy-wire",
-            None,
-            value_string(wire, "id"),
-            None,
-            format!(
-                "legacy wire {} has no deterministic semantic relationship; repair it in the topology editor",
-                value_string(wire, "id").unwrap_or("<unknown>")
-            ),
-        ));
-    }
-    if !has_semantic_fields(nodes, wires) {
-        return Ok(());
-    }
+    Ok(node_by_id)
+}
 
+/// Refuse a graph that does not carry exactly one identified Branch Location.
+///
+/// Returns its node id, the reference every later location-wire gate compares
+/// against, plus the `store_profile_id` that identifies the branch's profile.
+fn check_branch_location(nodes: &[Value]) -> Result<&str, TopologyValidationError> {
     let branches: Vec<&Value> = nodes
         .iter()
         .filter(|node| {
@@ -602,12 +646,17 @@ pub fn validate_semantic_json(
         ));
     }
 
-    let workspace_ids: Vec<&str> = nodes
-        .iter()
-        .filter(|node| value_string(node, "type") == Some("workspace"))
-        .filter_map(|node| value_string(node, "id"))
-        .collect();
-    let workspace_id_set: std::collections::HashSet<&str> = workspace_ids.iter().copied().collect();
+    Ok(branch_id)
+}
+
+/// Refuse a duplicate `location` wire, or one that is not the branch
+/// `location-out` → `location-in` edge into a workspace or warehouse.
+fn check_location_wires(
+    wires: &[Value],
+    branch_id: &str,
+    workspace_id_set: &std::collections::HashSet<&str>,
+    warehouse_ids: &std::collections::HashSet<&str>,
+) -> Result<(), TopologyValidationError> {
     let mut seen_location_wires = std::collections::HashSet::new();
     for wire in wires {
         if value_string(wire, "relationship_type") != Some("location") {
@@ -655,16 +704,16 @@ pub fn validate_semantic_json(
         }
     }
 
-    if let Some(cycle_node) = find_directed_cycle_node(nodes, wires) {
-        return Err(topology_validation(
-            "cycle-detected",
-            Some(&cycle_node),
-            None,
-            None,
-            format!("topology contains a directed cycle involving node {cycle_node}"),
-        ));
-    }
+    Ok(())
+}
 
+/// Refuse a non-location wire whose endpoint pairing the contract table does
+/// not admit, after workspace-sourced operation feeds have been given their own
+/// specific gates.
+fn check_semantic_connections(
+    wires: &[Value],
+    node_by_id: &std::collections::HashMap<&str, &Value>,
+) -> Result<(), TopologyValidationError> {
     for wire in wires {
         if value_string(wire, "relationship_type") == Some("location") {
             continue;
@@ -706,7 +755,19 @@ pub fn validate_semantic_json(
         }
     }
 
-    for &workspace_id in &workspace_ids {
+    Ok(())
+}
+
+/// Refuse a workspace with an unsupported purpose, with anything other than
+/// exactly one inbound primary connection, or with a KDS fed by a source the
+/// pairing table does not admit.
+fn check_workspaces(
+    nodes: &[Value],
+    node_by_id: &std::collections::HashMap<&str, &Value>,
+    incoming_by_target: &std::collections::HashMap<&str, Vec<&Value>>,
+    workspace_ids: &[&str],
+) -> Result<(), TopologyValidationError> {
+    for &workspace_id in workspace_ids {
         let workspace_node = node_by_id.get(workspace_id).copied();
         let purpose_key = workspace_node
             .and_then(|node| node.get("metadata"))
@@ -789,44 +850,63 @@ pub fn validate_semantic_json(
             ));
         }
         if is_kds {
-            let operation_wire = operation_inputs[0];
-            // ADR #45 follow-up #2: ask the contract which kinds may feed
-            // `operation-in` instead of testing a type key on its own.
-            // `restaurant_pos_ids` filtered on `semantic_type_key` only, so a
-            // warehouse or hardware node that happened to carry a
-            // "restaurant-pos" type key satisfied it — the same hole the
-            // adjacent `retail_pos_ids` set already closed by checking node
-            // type as well. The two sets disagreed in one file.
-            let feed_admitted = nodes
-                .iter()
-                .find(|node| {
-                    value_string(node, "id") == value_string(operation_wire, "from_node_id")
-                })
-                .is_some_and(|node| {
-                    pairing_admits_kinds(
-                        "operation-out",
-                        "operation-in",
-                        &node_kind_token(node),
-                        &format!("workspace:{type_key}"),
-                    )
-                });
-            let source_is_restaurant_pos =
-                operation_wire.get("from_port_id").and_then(Value::as_str) == Some("operation-out")
-                    && feed_admitted;
-            if !source_is_restaurant_pos {
-                return Err(topology_validation(
-                    "invalid-operation-source",
-                    Some(workspace_id),
-                    value_string(operation_wire, "id"),
-                    Some("operation-in"),
-                    format!(
-                        "workspace {workspace_id} Operation In must receive operation-out from Restaurant POS"
-                    ),
-                ));
-            }
+            check_kds_operation_source(nodes, workspace_id, type_key, operation_inputs[0])?;
         }
     }
 
+    Ok(())
+}
+
+/// Refuse a KDS whose `operation-in` feed does not come from a source the
+/// pairing table admits for `operation-out` → `operation-in`.
+fn check_kds_operation_source(
+    nodes: &[Value],
+    workspace_id: &str,
+    type_key: &str,
+    operation_wire: &Value,
+) -> Result<(), TopologyValidationError> {
+    // ADR #45 follow-up #2: ask the contract which kinds may feed
+    // `operation-in` instead of testing a type key on its own.
+    // `restaurant_pos_ids` filtered on `semantic_type_key` only, so a
+    // warehouse or hardware node that happened to carry a
+    // "restaurant-pos" type key satisfied it — the same hole the
+    // adjacent `retail_pos_ids` set already closed by checking node
+    // type as well. The two sets disagreed in one file.
+    let feed_admitted = nodes
+        .iter()
+        .find(|node| value_string(node, "id") == value_string(operation_wire, "from_node_id"))
+        .is_some_and(|node| {
+            pairing_admits_kinds(
+                "operation-out",
+                "operation-in",
+                &node_kind_token(node),
+                &format!("workspace:{type_key}"),
+            )
+        });
+    let source_is_restaurant_pos = operation_wire.get("from_port_id").and_then(Value::as_str)
+        == Some("operation-out")
+        && feed_admitted;
+    if !source_is_restaurant_pos {
+        return Err(topology_validation(
+            "invalid-operation-source",
+            Some(workspace_id),
+            value_string(operation_wire, "id"),
+            Some("operation-in"),
+            format!(
+                "workspace {workspace_id} Operation In must receive operation-out from Restaurant POS"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a warehouse without exactly one primary Location or Retail POS
+/// Operation input, or whose operation feed the pairing table does not admit.
+fn check_warehouses(
+    nodes: &[Value],
+    node_by_id: &std::collections::HashMap<&str, &Value>,
+    incoming_by_target: &std::collections::HashMap<&str, Vec<&Value>>,
+) -> Result<(), TopologyValidationError> {
     // A Stock Room has one primary inbound scope: Branch Location or Retail
     // POS Operation. Stock/transfer routes remain separate operational edges.
     for warehouse in nodes

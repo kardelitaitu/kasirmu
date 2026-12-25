@@ -174,7 +174,7 @@ pub fn parse_notification(
 }
 
 fn package_in(pkg: &str, packages: &[&str]) -> bool {
-    packages.iter().any(|p| pkg == *p)
+    packages.contains(&pkg)
 }
 
 fn is_known_payment_app(pkg: &str) -> bool {
