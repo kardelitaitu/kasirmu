@@ -3747,6 +3747,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hex",
+ "kasirmu-core",
  "kasirmu-lua",
  "kasirmu-test-support",
  "mlua",
