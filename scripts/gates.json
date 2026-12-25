@@ -244,6 +244,32 @@
       "_note": "Added 2026-12-25 (audit F12). The live check:seo leg blocks in dev-ci.yml#website and website.yml after the build; website-seo-self-test covers only the self-test. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
+      "id": "website-budget-live",
+      "label": "Website budget check (live, post-build)",
+      "status": "advisory",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website budget check (live, post-build)"
+        ]
+      },
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Advisory, not required: the checker is warning-only (exit 0) by design, so the leg makes regressions visible in the job log without blocking. Promote to required only if the owner makes budget breaches fail. No check.sh runner: it audits dist/, which is gitignored build output."
+    },
+    {
+      "id": "website-size-live",
+      "label": "Website file-size check (live, post-build)",
+      "status": "advisory",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "website",
+        "steps": [
+          "Website file-size check (live, post-build)"
+        ]
+      },
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:sizes leg runs post-build in dev-ci.yml#website and website.yml; website-size-selftest covers only the self-test. Advisory, not required: the checker is warning-only (exit 0) by design, so the leg makes large-file growth visible in the job log without blocking. Scope includes worker.ts and public/admin/*.js, excluding generated public/dev. Promote to required only if the owner makes size breaches fail."
+    },
+    {
       "id": "rust-clippy",
       "label": "Clippy",
       "status": "required",

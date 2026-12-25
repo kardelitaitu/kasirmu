@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Soft file-size warning for the website source tree.
+ * Soft file-size warning for the website source tree (src/, scripts/,
+ * worker.ts, and the admin console JS under public/admin/; generated
+ * public/dev/ is excluded).
  *
  * Large files are refactor candidates, not build failures: this script
  * always exits 0 and only prints the files over the threshold, largest
@@ -15,7 +17,7 @@ import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const THRESHOLD_BYTES = 25_000;
 const SKIP_DIRS = new Set(['node_modules', 'dist', '.astro']);
-const SOURCE_EXT = /\.(ts|tsx|astro|mjs|css)$/;
+const SOURCE_EXT = /\.(ts|tsx|astro|mjs|css|js)$/;
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -33,6 +35,16 @@ function walk(dir, out = []) {
  * The source files over `threshold`, largest first. Pure so the self-test can
  * grade the ordering and the filter without touching the tree.
  */
+/**
+ * Whether a website-relative path is in the measured source scope.
+ * Pure so the self-test can pin the scope without touching the tree.
+ */
+export function isMeasuredPath(path) {
+  if (path === 'worker.ts') return true;
+  if (/^public\/admin\/[^/]+\.js$/.test(path)) return true;
+  return /^(src|scripts)\//.test(path) && SOURCE_EXT.test(path);
+}
+
 export function classify(files, threshold) {
   return files.filter((f) => f.bytes > threshold).sort((a, b) => b.bytes - a.bytes);
 }
@@ -50,6 +62,12 @@ function selfTest() {
   want('only strictly-over files are named', classify(files, 25_000).map((f) => f.path), ['bigger.mjs', 'large.astro']);
   want('largest first', classify(files, 25_000).map((f) => f.bytes), [40_000, 30_000]);
   want('an all-small tree is silent', classify([{ path: 'a.ts', bytes: 1 }], 25_000), []);
+  want('worker.ts is measured', isMeasuredPath('worker.ts'), true);
+  want('admin console JS is measured', isMeasuredPath('public/admin/admin.js'), true);
+  want('generated public/dev is not measured', isMeasuredPath('public/dev/bundle.js'), false);
+  want('src sources stay measured', isMeasuredPath('src/lib/foo.ts'), true);
+  want('build output is not measured', isMeasuredPath('dist/chunk.js'), false);
+  want('static assets are not measured', isMeasuredPath('public/images/logo.svg'), false);
   for (const r of rows) console.log(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.ok ? '' : ` — ${r.detail}`}`);
   const failed = rows.filter((r) => !r.ok).length;
   console.log(`\ncheck-file-sizes self-test: ${rows.length - failed}/${rows.length} passed`);
@@ -57,7 +75,13 @@ function selfTest() {
 }
 
 function main() {
-  const large = classify([...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'scripts'))], THRESHOLD_BYTES);
+  const candidates = [
+    ...walk(join(ROOT, 'src')),
+    ...walk(join(ROOT, 'scripts')),
+    ...walk(join(ROOT, 'public', 'admin')),
+    { path: 'worker.ts', bytes: statSync(join(ROOT, 'worker.ts')).size },
+  ].filter((f) => isMeasuredPath(f.path));
+  const large = classify(candidates, THRESHOLD_BYTES);
   if (large.length === 0) {
     console.log(`check-file-sizes: no source file over ${THRESHOLD_BYTES / 1000} KB`);
     return;

@@ -147,6 +147,13 @@ jobs:
         run: cd website && npm run check:links
       - name: SEO / head check
         run: cd website && npm run check:seo
+      # Warning-only (exit 0) by design: visible in the deploy log,
+      # never blocking the deploy. Coverage floors are enforced in
+      # dev-ci.yml#website, not repeated here.
+      - name: Website budget check (live, post-build)
+        run: cd website && npm run check:budgets
+      - name: Website file-size check (live, post-build)
+        run: cd website && npm run check:sizes
       # SKIP_BUILD=1: dist/ was just built and gated above, and rebuilding
       # would only duplicate it. wrangler-deploy.sh then deploys AND verifies
       # one origin per declared route (website/scripts/verify-deploy.mjs) — the

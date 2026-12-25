@@ -271,6 +271,22 @@ jobs:
       # ~0.2s, so it costs the job nothing.
       - name: SEO / head check
         run: cd website && npm run check:seo
+      # The budget/size checkers are warning-only (exit 0) by design, so
+      # running them live post-build blocks nothing; it makes size and
+      # budget regressions visible in the job log instead of only when a
+      # human remembers to run them. Their self-tests above grade the
+      # verdict logic. Making either fail the job is an owner decision.
+      - name: Website budget check (live, post-build)
+        run: cd website && npm run check:budgets
+      - name: Website file-size check (live, post-build)
+        run: cd website && npm run check:sizes
+      # Coverage floors (vitest.config.mjs) are a ratchet 2 points below
+      # the measured scope; this step is what enforces them. It re-runs
+      # the suite prebuild already ran plain (~12s locally) because
+      # prebuild has no coverage mode to swap in CI-only, and skipping
+      # prebuild would drop its other gates. Failing floors fail the job.
+      - name: Website coverage floors
+        run: cd website && npm run test:coverage
 
   # ── 2a. Rust Fmt: cheapest Rust verdict, in a job of its own ─────────
   #
