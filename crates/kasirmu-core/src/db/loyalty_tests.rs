@@ -891,16 +891,29 @@ fn refund_reversal_is_idempotent_per_refund() {
 fn refund_reversal_cumulative_capped_at_award() {
     let conn = fresh();
     seed_earned_sale(&conn, 10000); // 1000 pts awarded
+    // Production callers record the refund row first; the cumulative
+    // rounding reads SUM(refunds), so the fixture does the same.
+    let record = |id: &str, amount: i64| {
+        conn.execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at) \
+             VALUES (?1, 'sale-1', ?2, 'USD', 'r', '', 'user-1', '2026-01-01T00:00:00.000Z')",
+            params![id, amount],
+        )
+        .unwrap();
+    };
+    record("ref-1", 6000);
     let t1 = reverse_loyalty_on_refund(&conn, "sale-1", "ref-1", 6000, 10000)
         .unwrap()
         .unwrap();
     assert_eq!(t1.points, -600);
     // Second 60% refund: only 400 headroom remains under the award.
+    record("ref-2", 6000);
     let t2 = reverse_loyalty_on_refund(&conn, "sale-1", "ref-2", 6000, 10000)
         .unwrap()
         .unwrap();
     assert_eq!(t2.points, -400);
     // Nothing left to reverse.
+    record("ref-3", 1000);
     assert!(
         reverse_loyalty_on_refund(&conn, "sale-1", "ref-3", 1000, 10000)
             .unwrap()
@@ -1368,4 +1381,31 @@ fn a_tier_read_fault_is_not_reported_as_a_missing_tier() {
         Err(other) => panic!("a read fault must stay a storage error, got {other:?}"),
         Ok(tier) => panic!("a read fault must not succeed: {tier:?}"),
     }
+}
+
+#[test]
+fn refund_reversal_rounds_cumulatively_so_a_full_refund_reverses_exactly() {
+    // MONEY-COMPOSITION-01: per-refund half-up rounding undershoots.
+    // Award 3 points on a 30-minor sale; refunds of 3 + 3 + 24 are the
+    // whole sale, but round(3*3/30)=0, round(3*3/30)=0 and
+    // round(3*24/30)=2 reverse only 2 of the 3 points. Rounding the
+    // CUMULATIVE refunded share and deducting the delta reverses 0+1+2.
+    let conn = fresh();
+    seed_earned_sale(&conn, 30);
+    assert_eq!(acct_state(&conn, "cust-1").0, 3);
+    for (id, amount) in [("ref-a", 3), ("ref-b", 3), ("ref-c", 24)] {
+        conn.execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at) \
+             VALUES (?1, 'sale-1', ?2, 'USD', 'r', '', 'user-1', '2026-01-01T00:00:00.000Z')",
+            params![id, amount],
+        )
+        .unwrap();
+        reverse_loyalty_on_refund(&conn, "sale-1", id, amount, 30).unwrap();
+    }
+    assert_eq!(
+        acct_state(&conn, "cust-1").0,
+        0,
+        "a full refund in pieces must reverse the whole award"
+    );
+    assert_eq!(acct_state(&conn, "cust-1").1, 0);
 }

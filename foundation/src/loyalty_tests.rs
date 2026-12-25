@@ -366,3 +366,16 @@ fn issue_input_has_no_pin_field() {
         "issuance payload must not carry a pin field"
     );
 }
+
+#[test]
+fn loyalty_reversal_delta_rounds_cumulatively() {
+    // Award 3 on 30: cumulative 3 -> 0, 6 -> 1, 30 -> 3 (deltas 0/1/2).
+    assert_eq!(loyalty_reversal_delta(3, 3, 30, 0), Some(0));
+    assert_eq!(loyalty_reversal_delta(3, 6, 30, 0), Some(1));
+    assert_eq!(loyalty_reversal_delta(3, 30, 30, 1), Some(2));
+    // Half-up boundary and degenerate inputs.
+    assert_eq!(loyalty_reversal_delta(1, 50, 100, 0), Some(1));
+    assert_eq!(loyalty_reversal_delta(10, 0, 100, 0), Some(0));
+    assert_eq!(loyalty_reversal_delta(10, 50, 0, 0), Some(0));
+    assert_eq!(loyalty_reversal_delta(10, -5, 100, 0), Some(0));
+}

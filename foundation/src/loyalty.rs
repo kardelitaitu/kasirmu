@@ -85,6 +85,30 @@ pub struct LoyaltyAccountWithDetails {
     pub points_to_next_tier: i64,
 }
 
+/// Points to deduct for a refund, rounding the CUMULATIVE refunded
+/// share of the award (half-up, i128 — points never touch a float) and
+/// returning the delta over `already_reversed`. Per-refund rounding
+/// undershoots a full refund paid in pieces (award 3, refunds
+/// 10%+10%+80% reverse 0+0+2); the cumulative target reverses exactly.
+/// `None` when the target does not fit `i64`. A non-positive sale total
+/// or cumulative refund reverses nothing.
+#[must_use]
+pub fn loyalty_reversal_delta(
+    earned_points: i64,
+    cumulative_refunded_minor: i64,
+    sale_total_minor: i64,
+    already_reversed: i64,
+) -> Option<i64> {
+    if sale_total_minor <= 0 || cumulative_refunded_minor <= 0 {
+        return Some(0);
+    }
+    let num = i128::from(earned_points) * i128::from(cumulative_refunded_minor);
+    let den = i128::from(sale_total_minor);
+    i64::try_from((num * 2 + den) / (den * 2))
+        .ok()
+        .map(|target| target.saturating_sub(already_reversed))
+}
+
 /// A gift card with current balance and status.
 ///
 /// A `pin` field lived here until 2026-09-29. It was removed rather than

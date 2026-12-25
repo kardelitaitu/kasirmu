@@ -3475,3 +3475,74 @@ fn a_second_cash_refund_cannot_pay_out_more_than_was_collected() {
         other => panic!("the second payout must be refused, got {other:?}"),
     }
 }
+
+#[test]
+fn create_refund_rejects_negative_total_and_non_positive_line_qty() {
+    // MONEY-COMPOSITION-02: the over-refund guard is an upper bound, so a
+    // negative total passed it and persisted — shrinking SUM(refunds) and
+    // manufacturing headroom — and a qty<=0 line was skipped by every
+    // bound yet persisted, netting its (negative) line total against a
+    // real claim. Both refuse at the door; the honest zero-price line
+    // (qty > 0, total 0) stays allowed.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+
+    let negative = Refund::new("ref-sale-1", price(-500), "r", "", "user-1", vec![]);
+    assert!(
+        matches!(
+            s.create_refund(&negative),
+            Err(CoreError::Validation { .. })
+        ),
+        "negative refund total must refuse as Validation, not a DB CHECK"
+    );
+
+    let netting = Refund::new(
+        "ref-sale-1",
+        price(100),
+        "r",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("ref-sl-1", "COFFEE", 2, price(350), price(700)),
+            RefundLine::new("ref-sl-1", "COFFEE", -1, price(600), price(-600)),
+        ],
+    );
+    assert!(
+        matches!(s.create_refund(&netting), Err(CoreError::Validation { .. })),
+        "a negative-qty line must not net against a real claim"
+    );
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused refunds persist nothing");
+}
+
+#[test]
+fn create_refund_rejects_overflowing_aggregated_line_qty() {
+    // Two lines for one sale line aggregate before the quantity bound;
+    // the aggregation must be checked, not wrap/panic.
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(0),
+        "r",
+        "",
+        "user-1",
+        vec![
+            RefundLine::new("ref-sl-1", "COFFEE", i64::MAX, price(0), price(0)),
+            RefundLine::new("ref-sl-1", "COFFEE", i64::MAX, price(0), price(0)),
+        ],
+    );
+    assert!(
+        matches!(s.create_refund(&refund), Err(CoreError::Validation { .. })),
+        "aggregated qty overflow must refuse as Validation before any write"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

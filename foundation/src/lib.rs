@@ -109,7 +109,7 @@ pub use inventory::{
 pub use loyalty::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
     LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,
-    RedeemGiftCardResult,
+    RedeemGiftCardResult, loyalty_reversal_delta,
 };
 pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;

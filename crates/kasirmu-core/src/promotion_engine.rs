@@ -191,10 +191,10 @@ pub fn compute_discount(
                     continue;
                 }
                 if line.sku == trigger_sku {
-                    trigger_qty += line.qty;
+                    trigger_qty = trigger_qty.saturating_add(line.qty);
                 }
                 if line.sku == reward_sku {
-                    reward_qty_in_cart += line.qty;
+                    reward_qty_in_cart = reward_qty_in_cart.saturating_add(line.qty);
                     // PROMO-BXGY-PRICES-AT-CATALOG-01: `unit_price` keeps the
                     // catalogue value even when a cashier overrode the line — the
                     // override lives in `line_total` (`foundation/src/sales.rs:196-201`).
@@ -242,7 +242,10 @@ pub fn compute_discount(
     // payable total. Truncation rounds DOWN on purpose (`:130`) — the customer-
     // favorable direction — so it can only ever under-charge, and the money is
     // integer minor units throughout.
-    Ok(discount.clamp(0, sale.total.minor_units))
+    // `.max(0)`: a negative payable (reachable only past a misconfigured
+    // negative min_order) must fail closed at 0, not panic clamp's
+    // min > max (MONEY-COMPOSITION-03).
+    Ok(discount.clamp(0, sale.total.minor_units.max(0)))
 }
 
 /// [`compute_discount`] for promotions without a category scope.

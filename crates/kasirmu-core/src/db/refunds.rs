@@ -63,6 +63,18 @@ impl Store<'_> {
         // code is what is compared, summed, and stored below, never
         // the caller's bytes. Garbage refuses as Validation, not as a
         // mismatch against the sale.
+        // MONEY-COMPOSITION-02: typed sign/qty refusal at the door
+        // (schema CHECKs refuse too, as raw DB errors). Zero stays legal.
+        let bad_line = refund
+            .lines
+            .iter()
+            .any(|l| l.qty <= 0 || l.unit_price.minor_units < 0 || l.line_total.minor_units < 0);
+        if refund.total.minor_units < 0 || bad_line {
+            return Err(CoreError::Validation {
+                field: "total",
+                message: "refund amounts must be non-negative, line qty positive".into(),
+            });
+        }
         let refund_currency = canonical_money_currency(&refund.total, "currency")?;
         let cur_str = refund_currency.to_string();
         // Line currencies likewise: a line denominated unlike its
@@ -285,7 +297,13 @@ impl Store<'_> {
                 } else {
                     claimed_sku.insert(line.sale_line_id.as_str(), line.sku.as_str());
                 }
-                *requested_qty.entry(&line.sale_line_id).or_insert(0) += line.qty;
+                let requested = requested_qty.entry(&line.sale_line_id).or_insert(0);
+                *requested = requested
+                    .checked_add(line.qty)
+                    .ok_or(CoreError::Validation {
+                        field: "refund_line.qty",
+                        message: "refund quantity overflow".into(),
+                    })?;
                 let claimed = claimed_value.entry(&line.sale_line_id).or_insert(0);
                 *claimed = claimed
                     .checked_add(line.line_total.minor_units)

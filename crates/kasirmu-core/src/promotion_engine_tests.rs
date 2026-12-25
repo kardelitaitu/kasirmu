@@ -537,3 +537,31 @@ fn bxgy_prices_the_reward_at_the_price_actually_charged() {
         "the free reward is worth what it was actually sold for, not the catalogue price"
     );
 }
+
+#[test]
+fn negative_total_with_negative_min_order_does_not_panic() {
+    // MONEY-COMPOSITION-03: clamp(0, total) panics when total < 0; a
+    // misconfigured negative min_order is the one door that lets a
+    // negative payable reach the clamp. Fail closed with no discount.
+    let mut p = promo("percentage", 10);
+    p.min_order_minor = -1_000;
+    let s = sale(-100, vec![line("A", 1, 100)]);
+    assert_eq!(compute_discount_unscoped(&p, &s, now()).unwrap(), 0);
+}
+
+#[test]
+fn buy_x_get_y_quantity_aggregation_saturates_instead_of_overflowing() {
+    let mut p = promo("buy_x_get_y", 100);
+    p.trigger_sku = Some("A".into());
+    p.min_qty = Some(2);
+    p.reward_qty = Some(1);
+    let mut l1 = line("A", i64::MAX, 0);
+    l1.line_total = money(500);
+    let mut l2 = line("A", i64::MAX, 0);
+    l2.id = "line-A-2".into();
+    l2.line_total = money(500);
+    let s = sale(1_000, vec![l1, l2]);
+    // Effective unit price truncates to 0 at this qty, so no discount —
+    // the assertion is that it answers instead of overflowing.
+    assert_eq!(compute_discount_unscoped(&p, &s, now()).unwrap(), 0);
+}

@@ -6662,3 +6662,78 @@ fn export_sales_by_hour_between_bounds_the_window() {
         s.export_sales_by_hour().unwrap().len()
     );
 }
+
+#[test]
+fn money_composition_identity_discount_tax_tip_service() {
+    // MONEY-COMPOSITION pin (slice 4 sweep): the collectible total
+    // re-derives exactly as subtotal - discount + exclusive tax + tip +
+    // service, with tax computed per line on the GROSS line total (the
+    // documented order: cart discount moves `total`, never the tax
+    // basis) and tip/service outside the tax basis. Inclusive tax is
+    // extracted for reporting and never added: the residual discount
+    // then carries discount + embedded tax, which is what the sync
+    // payload identity relies on.
+    for (inclusive, expected_tax, expected_total) in [(false, 100, 1075), (true, 91, 975)] {
+        let conn = fresh();
+        let s = store(&conn);
+        seed_tax_rate(&conn, "VAT 10%", 1000, true, inclusive);
+        let mut sale = make_single_line_sale("COFFEE", 1, 1000);
+        sale.total = price(900); // 10% cart discount already applied
+        sale.discount_percent = 10;
+        sale.tip_minor = 50;
+        sale.service_charge_minor = 25;
+        s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+            .unwrap();
+        assert_eq!(sale.subtotal.minor_units, 1000);
+        assert_eq!(
+            sale.tax_total.minor_units, expected_tax,
+            "inclusive={inclusive}"
+        );
+        assert_eq!(
+            sale.lines
+                .iter()
+                .map(|l| l.tax_amount.minor_units)
+                .sum::<i64>(),
+            sale.tax_total.minor_units,
+            "sum of line tax is the tax total"
+        );
+        assert_eq!(
+            sale.total.minor_units, expected_total,
+            "inclusive={inclusive}"
+        );
+        let residual_discount = sale.subtotal.minor_units
+            + sale.tax_total.minor_units
+            + sale.tip_minor
+            + sale.service_charge_minor
+            - sale.total.minor_units;
+        assert_eq!(
+            residual_discount,
+            if inclusive { 100 + expected_tax } else { 100 },
+            "identity total == subtotal + tax - discount + tip + service"
+        );
+    }
+}
+
+#[test]
+fn money_composition_tax_rounds_per_line_not_per_order() {
+    // Two 335 lines at 10% exclusive HalfUp: per line 33.5 -> 34 each,
+    // tax_total 68. Per-order rounding of 670 would give 67; the line
+    // breakdown must sum to the header, so per-line is the contract.
+    let conn = fresh();
+    let s = store(&conn);
+    seed_tax_rate(&conn, "VAT 10%", 1000, true, false);
+    let mut sale = make_single_line_sale("COFFEE", 1, 335);
+    let mut second = sale.lines[0].clone();
+    second.id = uuid::Uuid::now_v7().to_string();
+    second.sku = "TEA".into();
+    second.line_position = 2;
+    sale.lines.push(second);
+    sale.line_count = 2;
+    sale.total = price(670);
+    s.compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.lines[0].tax_amount.minor_units, 34);
+    assert_eq!(sale.lines[1].tax_amount.minor_units, 34);
+    assert_eq!(sale.tax_total.minor_units, 68);
+    assert_eq!(sale.total.minor_units, 738);
+}
