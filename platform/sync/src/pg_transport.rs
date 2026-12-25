@@ -397,6 +397,10 @@ fn pg_insert_params<'a>(
 #[cfg(test)]
 pub(crate) struct PgTransportScript {
     push_outcomes: Vec<super::transport::PushOutcome>,
+    /// One-shot push transport failure: when set, the next scripted
+    /// push answers `Err(Transport(..))` and clears it, so a recovery
+    /// tick in the same scenario pushes normally.
+    push_error: std::sync::Mutex<Option<String>>,
     pull_pages: std::sync::Mutex<
         std::collections::VecDeque<crate::SyncResult<super::transport::PullResponse>>,
     >,
@@ -425,6 +429,11 @@ impl PgTransportScript {
         snapshot: crate::SyncResult<super::transport::SyncSnapshotResponse>,
     ) {
         *self.snapshot.lock().unwrap() = Some(snapshot);
+    }
+
+    /// Script a one-shot push transport failure (see `push_error`).
+    pub(crate) fn set_push_error(&self, message: &str) {
+        *self.push_error.lock().unwrap() = Some(message.to_owned());
     }
 
     pub(crate) fn snapshot_calls(&self) -> usize {
@@ -558,6 +567,7 @@ impl PgTransport {
     ) -> (Self, std::sync::Arc<PgTransportScript>) {
         let script = std::sync::Arc::new(PgTransportScript {
             push_outcomes,
+            push_error: std::sync::Mutex::new(None),
             pull_pages: std::sync::Mutex::new(pull_pages.into()),
             pushed_ids: std::sync::Mutex::new(Vec::new()),
             pull_calls: std::sync::Mutex::new(Vec::new()),
@@ -608,6 +618,9 @@ impl PgTransport {
                 .lock()
                 .unwrap()
                 .extend(items.iter().map(|item| item.id.clone()));
+            if let Some(message) = script.push_error.lock().unwrap().take() {
+                return Err(SyncError::Transport(message));
+            }
             return Ok(script.push_outcomes.clone());
         }
         let mut client = self

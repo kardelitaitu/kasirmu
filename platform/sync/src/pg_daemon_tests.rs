@@ -2680,3 +2680,104 @@ async fn harness_transport_error_pull_retains_anchor_then_recovers() {
         status.last_error
     );
 }
+
+/// Push transport error through the harness: the push phase answers a
+/// transport error, so the pending item must stay pending (never
+/// marked synced or failed on an outcome it never received), the
+/// cycle error must surface, and the pull phase must still run. The
+/// next tick pushes the same item cleanly and clears the error.
+#[tokio::test]
+async fn harness_push_transport_error_keeps_item_pending_then_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            Store::new(&conn)
+                .enqueue_offline_with_tenant(
+                    "settings.update",
+                    r#"{"key":"store.name","value":"Local","terminal_id":"term-local","version":1}"#,
+                    "tenant-a",
+                )
+                .unwrap()
+                .id
+        })
+        .await
+        .unwrap()
+    };
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+        ],
+    );
+    script.set_push_error("pg connection failed: refused");
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    {
+        let status = status.read().await;
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("transport error")),
+            "a push transport error must surface as the cycle error, got {:?}",
+            status.last_error
+        );
+        assert_eq!(status.last_pushed, 0, "no outcome was received");
+        assert_eq!(status.pending_count, 1, "the item stays pending");
+    }
+    assert_eq!(
+        script.pull_calls().len(),
+        1,
+        "the pull phase still runs after a push transport error"
+    );
+    let db_clone = db.clone();
+    let local_id_check = local_id.clone();
+    let row_status = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        status_of(&conn, &local_id_check)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        row_status, "pending",
+        "an item with no received outcome is neither synced nor failed"
+    );
+
+    // Recovery tick: the one-shot error is spent, the same item pushes.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(
+        script.pushed_ids().as_slice(),
+        [local_id.clone(), local_id.clone()],
+        "the same item is re-pushed on the recovery tick"
+    );
+    let db_clone = db.clone();
+    let row_status = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        status_of(&conn, &local_id)
+    })
+    .await
+    .unwrap();
+    assert_eq!(row_status, "synced", "the recovery push marks it synced");
+    let status = status.read().await;
+    assert_eq!(status.last_pushed, 1);
+    assert_eq!(status.pending_count, 0);
+    assert!(
+        status.last_error.is_none(),
+        "a clean recovery tick clears the error, got {:?}",
+        status.last_error
+    );
+}
