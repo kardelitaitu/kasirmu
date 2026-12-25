@@ -58,6 +58,18 @@ async function renderAccount(locale: string) {
   document.body.appendChild(container);
   const root = createRoot(container);
   const { default: AccountView, ACCOUNT_LABELS } = await import('../AccountView');
+  // Warm the lazy() below-fold section chunks so Suspense resolves within
+  // the settle window regardless of test order.
+  await Promise.all([
+    import('../account/AccountDevices'),
+    import('../account/AccountBilling'),
+    import('../account/AccountPassword'),
+    import('../account/AccountSignInMethods'),
+    import('../account/AccountRegion'),
+    import('../account/AccountLicense'),
+    import('../account/AccountQuickActions'),
+    import('../account/AccountSubscription'),
+  ]);
   // Synchronous act for the mount, then a SEPARATE async act spanning a
   // macrotask settle — the same shape React Testing Library uses (render,
   // then waitFor). An async act that contains the render itself lets the
@@ -67,6 +79,9 @@ async function renderAccount(locale: string) {
     root.render(<AccountView locale={locale} labels={labelMap(locale, ACCOUNT_LABELS)} pricing={ACCOUNT_PRICING} />);
   });
   await act(async () => {
+    await new Promise((r) => setTimeout(r, 50));
+    // Below-fold sections are lazy() chunks now; give Suspense a second
+    // macrotask to resolve them before assertions read the DOM.
     await new Promise((r) => setTimeout(r, 50));
   });
   return { container, root };

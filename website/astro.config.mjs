@@ -81,6 +81,45 @@ export default defineConfig({
   },
   vite: {
     plugins: [tailwindcss()],
+    build: {
+      rollupOptions: {
+        output: {
+          // Force below-fold account sections into one deferred chunk.
+          // Rollup/rolldown shared-chunk grouping otherwise kept lazy()
+          // account sections in the initial closure (measured 2026-12-25),
+          // and manualChunks pulled React into the deferred chunk as a
+          // dependency, making every island import it statically.
+          // codeSplitting groups with priority: react first, then sections.
+          codeSplitting: {
+            groups: [
+              { name: 'react-vendor', test: /node_modules\/(react|react-dom|scheduler)\//, priority: 20 },
+              {
+                // Shared helpers must not be captured by account-deferred,
+                // or every island statically imports it for t()/region.
+                name: 'shared-lib',
+                test: /\/src\/i18n\/labels\.ts$|\/src\/lib\/(region|session|runtime-config)\.ts$|\/account\/accountShared\.ts$/,
+                priority: 18,
+              },
+              {
+                name: 'password-ui',
+                test: /\/src\/components\/(PasswordField|PasswordStrength)\.tsx$/,
+                priority: 16,
+              },
+              {
+                name: 'checkout-lib',
+                test: /\/src\/components\/(paddle|midtrans)\.tsx?$/,
+                priority: 17,
+              },
+              {
+                name: 'account-deferred',
+                test: /\/src\/components\/account\/Account(Devices|Billing|Password|SignInMethods|Region|License|QuickActions|Subscription)\.tsx$/,
+                priority: 10,
+              },
+            ],
+          },
+        },
+      },
+    },
   },
   i18n: {
     // `id` is the site's default in every observable signal: `/` canonicalises

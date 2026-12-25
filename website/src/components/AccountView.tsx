@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import type { PricingTier } from '../content/pricing';
 import { clearSession, getSessionEmail, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout } from './paddle';
@@ -8,16 +8,51 @@ import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { getSessionToken } from '../lib/session';
 import AccountProfile from './account/AccountProfile';
-import AccountLicense from './account/AccountLicense';
-import AccountQuickActions from './account/AccountQuickActions';
-import AccountDevices, { type Device } from './account/AccountDevices';
-import AccountBilling from './account/AccountBilling';
-import AccountPassword, { type PasswordMsg } from './account/AccountPassword';
-import AccountSignInMethods, { type SignInMethod } from './account/AccountSignInMethods';
+import type { Device } from './account/AccountDevices';
+import type { PasswordMsg } from './account/AccountPassword';
+import type { SignInMethod } from './account/AccountSignInMethods';
 import { PASSWORD_FIELD_LABELS } from './PasswordField';
 import { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
-import AccountRegion from './account/AccountRegion';
-import AccountSubscription from './account/AccountSubscription';
+
+// Below-fold sections split into the account-deferred chunk (manualChunks
+// in astro.config.mjs forces the grouping; without it Rollup's shared-chunk
+// heuristic kept this code in the initial closure — measured 2026-12-25).
+// Loaded when scrolled near; environments without IntersectionObserver
+// (tests, very old browsers) load immediately.
+const AccountDevices = lazy(() => import('./account/AccountDevices'));
+const AccountBilling = lazy(() => import('./account/AccountBilling'));
+const AccountPassword = lazy(() => import('./account/AccountPassword'));
+const AccountSignInMethods = lazy(() => import('./account/AccountSignInMethods'));
+const AccountRegion = lazy(() => import('./account/AccountRegion'));
+const AccountLicense = lazy(() => import('./account/AccountLicense'));
+const AccountQuickActions = lazy(() => import('./account/AccountQuickActions'));
+const AccountSubscription = lazy(() => import('./account/AccountSubscription'));
+
+function DeferredSection({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(
+    () => typeof IntersectionObserver === 'undefined',
+  );
+  useEffect(() => {
+    if (visible || !ref.current) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '400px' },
+    );
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [visible]);
+  return (
+    <div ref={ref} className="min-h-24">
+      {visible ? <Suspense fallback={null}>{children}</Suspense> : null}
+    </div>
+  );
+}
 
 /**
  * Account dashboard (website-plan.md §8/§11). Reads the session token from
@@ -824,15 +859,15 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       )}
 
       {tenant && (
-        <AccountLicense locale={locale} labels={labels} tenantStatus={tenant.status} tierKey={effectiveTier} license={license} />
+        <DeferredSection><AccountLicense locale={locale} labels={labels} tenantStatus={tenant.status} tierKey={effectiveTier} license={license} /></DeferredSection>
       )}
 
       {/* Quick Action Navigation Grid */}
-      {tenant && <AccountQuickActions locale={locale} labels={labels} />}
+      {tenant && <DeferredSection><AccountQuickActions locale={locale} labels={labels} /></DeferredSection>}
 
       {/* Device / Terminal Management */}
       {tenant && (
-        <AccountDevices
+        <DeferredSection><AccountDevices
           locale={locale}
           labels={labels}
           devices={devices}
@@ -841,26 +876,26 @@ export default function AccountView({ locale, labels, pricing }: Props) {
           revokeError={revokeError}
           revokedMachine={revokedMachine}
           onRevoke={(d) => void revokeDevice(d)}
-        />
+        /></DeferredSection>
       )}
 
       {/* Linked sign-in methods (ADR #54) */}
       {tenant && (
-        <AccountSignInMethods
+        <DeferredSection><AccountSignInMethods
           labels={labels}
           identities={identities}
           unlinkingId={unlinkingId}
           unlinkError={unlinkError}
           unlinkedMethod={unlinkedMethod}
           onUnlink={(m) => void unlinkIdentity(m)}
-        />
+        /></DeferredSection>
       )}
 
       {/* Billing & Tax Invoices */}
-      {tenant && <AccountBilling labels={labels} tenantEmail={tenant.email} />}
+      {tenant && <DeferredSection><AccountBilling labels={labels} tenantEmail={tenant.email} /></DeferredSection>}
 
       {tenant && (
-        <AccountPassword
+        <DeferredSection><AccountPassword
           labels={labels}
           email={tenant.email}
           pw={pw}
@@ -876,22 +911,22 @@ export default function AccountView({ locale, labels, pricing }: Props) {
             if (pwMsg !== 'idle') setPwMsg('idle');
           }}
           onSave={(password) => void savePassword(password)}
-        />
+        /></DeferredSection>
       )}
 
       {/* Region selector */}
       {tenant && (
-        <AccountRegion
+        <DeferredSection><AccountRegion
           labels={labels}
           region={region}
           onRegionChange={(next) => {
             setRegionState(next);
             setRegion(next);
           }}
-        />
+        /></DeferredSection>
       )}
 
-      <AccountSubscription
+      <DeferredSection><AccountSubscription
         locale={locale}
         labels={labels}
         subscription={subscription ?? null}
@@ -904,7 +939,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         subscribeError={subscribeError}
         refreshState={refreshState}
         onSubscribe={(priceId, tierKey, bundle) => void subscribe(priceId, tierKey, bundle)}
-      />
+      /></DeferredSection>
     </div>
   );
 }
