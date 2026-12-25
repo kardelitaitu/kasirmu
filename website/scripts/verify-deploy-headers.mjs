@@ -104,7 +104,11 @@ export function probePlanFor(origin) {
   let host;
   try { host = new URL(origin).hostname; } catch { return [{ url: origin, kind: 'generic' }]; }
   if (host === 'kasir.mu') {
-    return ['/', '/en/pricing/', '/en/download/', '/en/docs/'].map((p) => ({ url: `https://${host}${p}`, kind: 'marketing' }));
+    return [
+      ...['/', '/en/pricing/', '/en/download/', '/en/docs/'].map((p) => ({ url: `https://${host}${p}`, kind: 'marketing' })),
+      // Prototypes are local-only: a shipped /dev/ is a strip bypass.
+      { url: `https://${host}/dev/`, kind: 'dev-absent' },
+    ];
   }
   if (host === 'admin.kasir.mu') return [{ url: origin, kind: 'admin' }];
   if (host === 'www.kasir.mu' || host === 'dashboard.kasir.mu') return [{ url: origin, kind: 'redirect' }];
@@ -113,6 +117,7 @@ export function probePlanFor(origin) {
 
 /** Status expectation per kind; null when the status is the expected shape. Pure. */
 export function statusProblem(kind, status, headers) {
+  if (kind === 'dev-absent') return status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`;
   if (kind === 'marketing' || kind === 'admin') {
     if (status !== 200) return `expected 200, got ${status}`;
     return String(headers?.['content-type'] ?? '').includes('text/html') ? null : 'expected text/html content-type';
@@ -131,7 +136,9 @@ export function statusProblem(kind, status, headers) {
   return null;
 }
 
+const HSTS = 'max-age=31536000; includeSubDomains';
 const MARKETING_VALUES = [
+  ['strict-transport-security', HSTS],
   ['referrer-policy', 'strict-origin-when-cross-origin'],
   ['x-frame-options', 'SAMEORIGIN'],
   ['reporting-endpoints', 'csp-endpoint="https://kasir.mu/__oz/csp-report"'],
@@ -179,19 +186,25 @@ export function kindHeaderProblems(kind, status, headers, { promote = false } = 
     const dirs = directivesOf(csp);
     if (!scriptTokensOk(dirs.get('script-src'))) problems.push(`content-security-policy script-src has widened tokens: ${(dirs.get('script-src') ?? []).join(' ')}`);
     const connect = dirs.get('connect-src') ?? [];
-    const connectOk = connect.every((t) => ["'self'",'https://*.code.run','https://*.paddle.com','https://*.kasir.mu','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t));
+    const connectOk = connect.every((t) => ["'self'",'https://license.kasir.mu','https://checkout.paddle.com','https://sandbox-checkout.paddle.com','https://buy.paddle.com','https://sandbox-buy.paddle.com','https://log.paddle.com','https://app.midtrans.com','https://app.sandbox.midtrans.com'].includes(t))
+      && connect.includes('https://license.kasir.mu');
     if (!connectOk) problems.push(`content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
     if (pp !== 'camera=(), microphone=(), geolocation=(), payment=(self)') problems.push(`permissions-policy is ${JSON.stringify(pp)}, expected exact marketing value`);
     if (!get('content-security-policy-report-only').includes('report-uri /__oz/csp-report')) {
       problems.push('content-security-policy-report-only lacks report-uri /__oz/csp-report');
     }
   } else if (kind === 'admin') {
+    if (get('strict-transport-security') !== HSTS) problems.push(`strict-transport-security is ${JSON.stringify(get('strict-transport-security'))}, expected ${JSON.stringify(HSTS)}`);
     if (get('x-frame-options') !== 'DENY') problems.push(`x-frame-options is ${JSON.stringify(get('x-frame-options'))}, expected "DENY"`);
     if (get('referrer-policy') !== 'no-referrer') problems.push(`referrer-policy is ${JSON.stringify(get('referrer-policy'))}, expected "no-referrer"`);
     const dirs = directivesOf(get('content-security-policy'));
     if ((dirs.get('default-src') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy default-src is not 'none'");
     if ((dirs.get('frame-ancestors') ?? []).join(' ') !== "'none'") problems.push("admin content-security-policy frame-ancestors is not 'none'");
     const scriptSrc = scriptSrcOf(get('content-security-policy'));
+    const connect = dirs.get('connect-src') ?? [];
+    const connectOk = connect.every((t) => ["'self'",'https://kasir.mu','https://dashboard.kasir.mu','https://license.kasir.mu','https://open.er-api.com'].includes(t))
+      && connect.includes('https://license.kasir.mu');
+    if (!connectOk) problems.push(`admin content-security-policy connect-src has widened tokens: ${connect.join(' ')}`);
     if (!scriptSrc) problems.push('content-security-policy script-src missing');
     else if (!scriptTokensOk(dirs.get('script-src')) || scriptSrc.includes("'unsafe-inline'")) problems.push('admin content-security-policy script-src has widened tokens (worker policy is stricter)');
     // Deliberately no hash/promote requirement: admin inline surface is
@@ -206,20 +219,23 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
   const h = "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='";
   const marketing = {
     'content-type': 'text/html', 'x-content-type-options': 'nosniff',
+    'strict-transport-security': HSTS,
     'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'SAMEORIGIN',
     'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(self)',
     'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
-    'content-security-policy': `default-src 'self'; script-src 'self' ${h} https://cdn.paddle.com https://app.midtrans.com https://static.cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
+    'content-security-policy': `default-src 'self'; script-src 'self' ${h} https://cdn.paddle.com https://app.midtrans.com https://static.cloudflareinsights.com; connect-src 'self' https://license.kasir.mu https://checkout.paddle.com https://app.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`,
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const admin = {
     'content-type': 'text/html', 'x-content-type-options': 'nosniff',
+    'strict-transport-security': HSTS,
     'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
     'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
-    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; frame-ancestors 'none'",
+    'content-security-policy': "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; connect-src 'self' https://kasir.mu https://dashboard.kasir.mu https://license.kasir.mu https://open.er-api.com; frame-ancestors 'none'",
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const byUrl = (url) => {
+    if (url.endsWith('/dev/')) return { status: 404, headers: marketing };
     if (url.startsWith('https://admin.')) return { status: 200, headers: admin };
     if (url.startsWith('https://www.') || url.startsWith('https://dashboard.')) {
       return { status: 302, headers: { location: 'https://kasir.mu/en/account/' } };
@@ -234,8 +250,8 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         const seen = [];
         const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => { seen.push(u); return byUrl(u); } });
         assert(r.exit === 0, `exit ${r.exit}: ${r.stderr}`);
-        assert(seen.length === 7, `probed ${seen.length}: ${seen.join(' ')}`);
-        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
+        assert(seen.length === 8, `probed ${seen.length}: ${seen.join(' ')}`);
+        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://kasir.mu/dev/') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
       },
     },
     {
@@ -243,6 +259,10 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
       run: async () => {
         const nf = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.endsWith('/en/docs/') ? { status: 404, headers: marketing } : byUrl(u) });
         assert(nf.exit === 1 && /expected 200, got 404/.test(nf.stderr), nf.stderr);
+        const dev = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.endsWith('/dev/') ? { status: 200, headers: marketing } : byUrl(u) });
+        assert(dev.exit === 1 && /\/dev\//.test(dev.stderr), dev.stderr);
+        const noHsts = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.startsWith('https://admin.') ? { status: 200, headers: { ...admin, 'strict-transport-security': '' } } : byUrl(u) });
+        assert(noHsts.exit === 1 && /strict-transport-security/.test(noHsts.stderr), noHsts.stderr);
         const weak = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { ...marketing, 'x-frame-options': 'ALLOWALL' } } : byUrl(u) });
         assert(weak.exit === 1 && /x-frame-options/.test(weak.stderr), weak.stderr);
       },

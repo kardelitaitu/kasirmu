@@ -179,6 +179,13 @@ export function distModeProblems(headersText, promote, expectedHashes = null) {
   return problems;
 }
 
+/** dist/dev must be absent in any shippable dist (see --check-dist). */
+export function distDevProblems(distDir) {
+  return existsSync(join(distDir, 'dev'))
+    ? ['dist/dev present — prototypes must not ship (run full build so postbuild strips them)']
+    : [];
+}
+
 function htmlFiles(dir, distDir) {
   const out = [];
   for (const name of readdirSync(dir, { withFileTypes: true })) {
@@ -286,6 +293,8 @@ function selfTest() {
   check('dist gate: matching modes pass both ways', distModeProblems(pro, true).length === 0 && distModeProblems(def, false).length === 0);
   check('dist gate: bogus/stale hash set reddens', distModeProblems(pro, true, ["'sha256-b='"]).length > 0 && distModeProblems(def, false, ["'sha256-b='"]).length > 0);
   check('dist gate: exact hash set passes', distModeProblems(pro, true, ["'sha256-a='"]).length === 0);
+  check('dist gate: dev/ present reddens, absent passes',
+    distDevProblems(join(process.cwd(), 'public')).length === 1 && distDevProblems(join(process.cwd(), 'scripts')).length === 0);
   const failed = cases.filter(([, ok]) => !ok);
   for (const [name, ok] of cases) console.log(`${ok ? 'ok' : 'FAIL'} ${name}`);
   console.log(`csp-hashes self-test: ${cases.length - failed.length}/${cases.length} passed`);
@@ -306,6 +315,11 @@ if (invokedDirectly) {
             const bodies = new Set();
             for (const file of htmlFiles(dir, dir)) for (const body of extractInlineScripts(readFileSync(file, 'utf8'))) bodies.add(hashInlineBody(body));
             const problems = distModeProblems(readFileSync(join(dir, '_headers'), 'utf8'), promote, [...bodies]);
+            // /dev prototypes are local-only; postbuild strips them, but a
+            // build:fast/build:clean + SKIP_BUILD deploy skips postbuild.
+            // This gate runs unconditionally pre-deploy, so it refuses any
+            // dist still carrying dev/ regardless of build path.
+            problems.push(...distDevProblems(dir));
             for (const pr of problems) console.error(`csp-hashes: ${pr}`);
             if (problems.length === 0) console.log(`csp-hashes: dist mode matches csp-mode.json (${promote ? 'promoted' : 'report-only'})`);
             return problems.length === 0 ? 0 : 1;

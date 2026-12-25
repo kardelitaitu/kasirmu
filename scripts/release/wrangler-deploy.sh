@@ -103,7 +103,8 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
 fi
 
 # Dist gate (unconditional): SKIP_BUILD must not ship a stale dist whose
-# CSP mode/hash set disagrees with the marker/shipped bodies.
+# CSP mode/hash set disagrees with the marker/shipped bodies, nor one
+# still carrying dist/dev prototypes (build:fast skips the strip).
 cd "$WEBSITE_DIR"
 node scripts/csp-hashes.mjs --check-dist dist
 

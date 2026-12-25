@@ -6,10 +6,10 @@
  * 200 (2026-09-23) and the deploy reported success.
  *
  * Derives one origin per route, expands known hosts to the route
- * matrix (verify-deploy-headers.mjs: marketing paths with full
- * _headers values, admin's stricter worker policy, redirect hosts
- * 3xx-to-apex; extras probe root generic), retries propagation,
- * and fails on wrong status shape or weakened security headers.
+ * matrix (verify-deploy-headers.mjs: marketing _headers values,
+ * admin's stricter policy, /dev/ 404, redirect hosts 3xx-to-apex;
+ * extras probe root generic), retries propagation, and fails on
+ * wrong status shape or weakened security headers.
  * CSP mode comes from the durable scripts/csp-mode.json marker.
  * Cache-Control is not asserted (admin legitimately no-store).
  * Content correctness is not this guard's job.
@@ -151,9 +151,8 @@ async function probeOf(origin) {
   }
 }
 
-// headerProblems lives in ./verify-deploy-headers.mjs (split out for the
-// file-size ratchet, see that file's header); imported and re-exported
-// above so this module's surface and verdict() are unchanged.
+// headerProblems: ./verify-deploy-headers.mjs (size-ratchet split),
+// re-exported above so this module's surface is unchanged.
 
 /** Reachable means "answers without a 5xx"; a 3xx is a pass (see the header). */
 export function reachable(status) {
@@ -178,6 +177,7 @@ export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generi
   // shape check was wired for generic only.
   const bareShape = typeof status !== 'number' ? null
     : kind === 'marketing' || kind === 'admin' ? (status === 200 ? null : `expected 200, got ${status}`)
+    : kind === 'dev-absent' ? (status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`)
     : kind === 'redirect' ? (status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`)
     : statusProblem('generic', status, {});
   const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : bareShape;
@@ -655,12 +655,12 @@ const CASES = [
         toml: TOML_REAL,
         fetchStatus: async (origin) => {
           seen.push(origin);
-          return origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200;
+          return origin.endsWith('/dev/') ? 404 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200;
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
-      assert(/^verify-deploy: 7 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
-      assert(seen.length === 7 && seen.includes('https://kasir.mu/en/pricing/'), `fetched ${JSON.stringify(seen)}`);
+      assert(/^verify-deploy: 8 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
+      assert(seen.length === 8 && seen.includes('https://kasir.mu/en/pricing/'), `fetched ${JSON.stringify(seen)}`);
     },
   },
   {
@@ -668,10 +668,10 @@ const CASES = [
     run: async () => {
       const r = await runMain({
         toml: TOML_REAL,
-        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200),
+        fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : origin.endsWith('/dev/') ? 404 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 7 probe\(s\) failed verification/.test(r.stderr), r.stderr);
+      assert(/verify-deploy: 1 of 8 probe\(s\) failed verification/.test(r.stderr), r.stderr);
       assert(!/probe\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },
@@ -681,7 +681,7 @@ const CASES = [
       const r = await runMain({
         toml: TOML_REAL,
         // The seam returns what probeOf() returns on a throw: an 'error: <name>' string.
-        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : origin.includes('dashboard.') ? 302 : 200),
+        fetchStatus: async (origin) => (origin === 'https://www.kasir.mu/' ? 'error: TimeoutError' : origin.endsWith('/dev/') ? 404 : origin.includes('dashboard.') ? 302 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
       assert(/never answered/.test(r.stderr), r.stderr);
