@@ -194,7 +194,8 @@ describe('tier shape invariants', () => {
     // Authority, in order: subscription-tiers.md §3 "Payments" (the published
     // matrix) and SubscriptionTier::supports_qris / supports_stripe in
     // crates/kasirmu-core/src/subscription/tier.rs (what the app enforces).
-    // supports_stripe() is Pro+; the Midtrans wallet/card gateway is Plus+.
+    // supports_stripe() is Pro+; the Midtrans wallet/card gateway row is
+    // Plus+ in the matrix (intended gate, WIP/unenforced — D1 2026-12-25).
     //
     // Dynamic amount QRIS is the recorded EXCEPTION to the usual paid-rail
     // pattern. The owner ruled it available on Free on 2026-09-29, which is
@@ -207,12 +208,12 @@ describe('tier shape invariants', () => {
     const RAILS: Record<(typeof LOCALES)[number], { label: string; from: TierKey }[]> = {
       en: [
         { label: 'Dynamic amount QRIS*', from: 'free' },
-        { label: 'Midtrans Gateway (e-wallet, debit/credit cards)*', from: 'plus' },
+        { label: 'Midtrans Gateway (WIP) (e-wallet, debit/credit cards)*', from: 'plus' },
         { label: 'Stripe Gateway (WIP)*', from: 'pro' },
       ],
       id: [
         { label: 'QRIS nominal dinamis*', from: 'free' },
-        { label: 'Gateway Midtrans (e-wallet, kartu debit/kredit)*', from: 'plus' },
+        { label: 'Gateway Midtrans (WIP) (e-wallet, kartu debit/kredit)*', from: 'plus' },
         { label: 'Gateway Stripe (WIP)*', from: 'pro' },
       ],
     };
@@ -444,6 +445,12 @@ describe('yearly saving copy (subscription-tiers.md §2)', () => {
         const yearly = amount(tier.prices.yearly.price);
         if (!monthly || !yearly) continue; // Free / Custom
         expect(yearly, `${locale} ${tier.tierKey} yearly`).toBeCloseTo(monthly * 10, 2);
+        if (tier.bundle) {
+          const bMonthly = amount(tier.bundle.prices.monthly.price);
+          const bYearly = amount(tier.bundle.prices.yearly.price);
+          expect(bYearly, `${locale} ${tier.tierKey} bundle yearly`).toBeCloseTo(bMonthly * 10, 2);
+          expect(tier.bundle.note, `${locale} ${tier.tierKey} bundle note quotes no percentage`).not.toContain('%');
+        }
       }
     }
   });

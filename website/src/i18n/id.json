@@ -313,7 +313,7 @@
     "planPricing": "Harga paket",
     "twoMonthsFree": "2 bulan gratis",
     "qrisNote": "*QRIS memerlukan National Merchant ID (NMID), didapat dengan mendaftarkan usaha Anda ke bank.",
-    "midtransNote": "*Memerlukan akun Midtrans.",
+    "midtransNote": "*Gateway e-wallet/kartu Midtrans masih WIP — direncanakan mulai Plus, belum tersedia. Memerlukan akun Midtrans.",
     "stripeNote": "*Masih dalam pengerjaan — persyaratan penyiapan Stripe belum final.",
     "billing": {
       "label": "Periode penagihan",

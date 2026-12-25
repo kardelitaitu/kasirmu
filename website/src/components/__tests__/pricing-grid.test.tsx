@@ -63,7 +63,7 @@ const mockTiersIDR: PricingTier[] = [
     highlight: true,
     cta: 'Pilih Pro',
     prices: {
-      monthly: { price: 'Rp 99.000', period: '/bulan' },
+      monthly: { price: 'Rp 99.000', period: '/bulan', priceId: 'pri_pro_monthly', variantPrice: 'Rp 79.000', variantPriceId: 'pri_pro_ab' },
       yearly: { price: 'Rp 990.000', period: '/tahun' },
     },
     features: [{ label: 'Terminal Tanpa Batas', included: true }],
@@ -167,6 +167,27 @@ describe('PricingGrid Component', () => {
         monthlyBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
       expect(container.textContent).toContain('$7.99');
+    } finally {
+      await unmount();
+    }
+  });
+
+  it('suppresses the A/B variant on the id (Midtrans) route', async () => {
+    // D3: the variant is not plumbed to Midtrans — displaying Rp 79.000
+    // while Snap charges the map amount (Rp 99.000) would misprice.
+    Object.defineProperty(window, 'location', {
+      value: { search: '?ab=pro_price' },
+      writable: true,
+      configurable: true,
+    });
+    const { container, unmount } = await renderGrid('id', mockTiersIDR);
+    try {
+      const monthlyBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Bulanan'));
+      await act(async () => {
+        monthlyBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      expect(container.textContent).toContain('Rp 99.000');
+      expect(container.textContent).not.toContain('Rp 79.000');
     } finally {
       await unmount();
     }

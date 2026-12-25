@@ -48,8 +48,8 @@ yang akan diulang staf Anda sepanjang hari. Lihat
 
 ## 5. Setelah transaksi uji
 
-- **Jual sungguhan** — aktifkan lisensi untuk membuka lebih banyak lokasi,
-  pembayaran QRIS, dan sinkron cloud: [Aktivasi Lisensi](../activation/).
+- **Jual sungguhan** — aktifkan lisensi untuk membuka lebih banyak lokasi
+  dan sinkron cloud: [Aktivasi Lisensi](../activation/).
 - **Ikat perangkat keras Anda** — printer struk, laci kas, pemindai:
   [Terminal](../terminals/).
 - **Tambah staf dan shift** — agar pemasukan harian dapat direkonsiliasi:

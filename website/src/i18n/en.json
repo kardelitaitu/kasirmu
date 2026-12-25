@@ -309,7 +309,7 @@
     "planPricing": "Plan pricing",
     "twoMonthsFree": "2 months free",
     "qrisNote": "*QRIS requires a national merchant ID (NMID), obtained by registering your business to the bank.",
-    "midtransNote": "*Requires a Midtrans account.",
+    "midtransNote": "*Midtrans e-wallet/card gateway is WIP — intended from Plus, not yet available. Requires a Midtrans account.",
     "stripeNote": "*Work in progress — the Stripe setup requirements are not final yet.",
     "billing": {
       "label": "Billing period",

@@ -11,7 +11,8 @@ updated: "2026-12-08"
 ## Dapatkan kunci lisensi
 
 Paket berbayar dibeli di situs web: buka [halaman harga](../../pricing/),
-pilih paket, lalu bayar lewat checkout Paddle. Pembayaran bersifat
+pilih paket, lalu bayar lewat checkout (Midtrans untuk Indonesia; Paddle untuk
+global, belum diaktifkan). Pembayaran bersifat
 register-first — checkout meminta Anda masuk dengan email (kode sekali pakai
 atau kata sandi), sehingga langganan terhubung ke akun Anda. Kunci lisensi
 dan tanda terima dikirim otomatis ke email Anda.

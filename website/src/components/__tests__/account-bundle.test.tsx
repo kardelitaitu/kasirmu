@@ -97,8 +97,8 @@ describe('AccountView bundle upgrade', () => {
       assertText(container, 'Restaurant Starter bundle');
       expect(container.querySelector('[data-testid="account-bundle-upgrade"]')).not.toBeNull();
       // Yearly bundle price from the en pricing content.
-      expect(container.textContent).toContain('$74.99');
-      expect(container.textContent).toContain('10% off à la carte');
+      expect(container.textContent).toContain('$79.90');
+      expect(container.textContent).toContain('POS + Kitchen Display bundle');
 
       const button = container.querySelector('[data-testid="account-bundle-upgrade"] button');
       expect(button).not.toBeNull();
@@ -189,14 +189,14 @@ describe('AccountView bundle upgrade', () => {
     // Regression: the bundle upgrade card's pricing source must follow the
     // payment provider region (id → Midtrans → IDR prices), not the URL
     // locale (en → USD). The bundle card for Plus users on /en/account with
-    // region=id must show 'Rp 750.000', not '$74.99'.
+    // region=id must show 'Rp 750.000', not '$79.90'.
     localStorage.setItem('oz_region', 'id');
     stubMe({ tierKey: 'plus', status: 'active' });
     const { container, root } = await renderAccount('en');
     try {
       assertText(container, 'Paket Restaurant Starter');
       assertText(container, 'Rp 750.000');
-      assertNoText(container, '$74.99');
+      assertNoText(container, '$79.90');
     } finally {
       act(() => root.unmount());
       container.remove();

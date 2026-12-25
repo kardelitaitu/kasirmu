@@ -11,8 +11,8 @@ updated: "2026-12-08"
 ## Get a license key
 
 Paid plans are bought on the website: open the
-[pricing page](../../pricing/), choose a plan, and pay through the Paddle
-checkout. Payment is register-first — the checkout asks you to sign in with
+[pricing page](../../pricing/), choose a plan, and pay through checkout (Midtrans for Indonesia; Paddle globally,
+not yet enabled). Payment is register-first — the checkout asks you to sign in with
 your email (a one-time code or your password), so the subscription attaches
 to your account. The license key and receipt are emailed to you
 automatically.

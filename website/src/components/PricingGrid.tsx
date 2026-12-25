@@ -130,8 +130,11 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
           let price = tier.prices[billing];
           // C4.1: A/B test override — when ?ab=pro_price is set and this tier
           // has a variantPriceId, swap the price + priceId for the variant.
+          // D3 (2026-12-25): suppressed on the id locale — that route charges
+          // via Midtrans, which has no variant amount path, so displaying
+          // the variant would misprice (shown Rp 79.000, charged Rp 99.000).
           let abActive = false;
-          if (abVariant === 'pro_price' && price.variantPriceId && billing === 'monthly') {
+          if (locale !== 'id' && abVariant === 'pro_price' && price.variantPriceId && billing === 'monthly') {
             price = { ...price, priceId: price.variantPriceId, price: price.variantPrice ?? price.price };
             abActive = true;
           }

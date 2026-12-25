@@ -64,7 +64,7 @@ not shown there (the tablet shell has no desktop updater plugin).
 ## Next steps
 
 [Ring up your first sale](../first-sale/), or see [activation](../activation/)
-when you're ready to unlock more locations, QRIS payments, and cloud sync.
+when you're ready to unlock more locations and cloud sync.
 
 ---
 

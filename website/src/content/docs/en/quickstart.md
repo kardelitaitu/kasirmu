@@ -48,8 +48,8 @@ screen-by-screen version.
 
 ## 5. After the test sale
 
-- **Sell for real** — activate a license to unlock more locations, QRIS
-  payments, and cloud sync: [License Activation](../activation/).
+- **Sell for real** — activate a license to unlock more locations and
+  cloud sync: [License Activation](../activation/).
 - **Bind your hardware** — receipt printer, cash drawer, scanner:
   [Terminals](../terminals/).
 - **Add staff and shifts** — so the day's takings reconcile:
