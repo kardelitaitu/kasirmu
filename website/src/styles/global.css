@@ -7,6 +7,24 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource-variable/jetbrains-mono';
 
+/* Metric-matched fallback for the swap period. fontsource ships
+   font-display:swap, so on a throttled first visit text paints in the
+   platform face and reflows when Inter lands (~780ms at Slow-4G lab):
+   measured CLS 0.0225 pricing / 0.0219 download / 0.0097 home at
+   390px — over the 0.01 pin the unthrottled e2e cannot see, because
+   locally the font arrives before first paint. Scaling local Arial to
+   Inter's metrics (size-adjust + ascent/descent overrides, the values
+   fontaine/Next derive from the two faces' hmtx/hhea tables) makes
+   the fallback occupy Inter's box, so the swap stops moving text. */
+@font-face {
+  font-family: 'Inter Fallback';
+  src: local('Arial'), local('Helvetica Neue'), local('Roboto');
+  size-adjust: 107.4%;
+  ascent-override: 90.49%;
+  descent-override: 22.56%;
+  line-gap-override: 0%;
+}
+
 @import "tailwindcss";
 
 /* ── kasir.mu Design Language Tokens ─────────────────────────────
@@ -72,7 +90,7 @@
      the top of this file), then a locally-installed static copy, then the
      platform faces. The tails below are byte-identical to the app's
      --font-sans / --font-mono in ui/src/frontend/themes/tokens.css. */
-  --font: 'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+  --font: 'Inter Variable', 'Inter Fallback', 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Fira Code', ui-monospace, monospace;
   /* Spacing (4px base) */
   --sp-1: 0.25rem;  /* 4px */
