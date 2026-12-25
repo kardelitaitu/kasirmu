@@ -372,6 +372,37 @@ impl StripePaymentProcessor {
         })
     }
 
+    /// Cross-check an intent response against the request it answers.
+    ///
+    /// Mirrors the QRIS charge cross-check: a response for another
+    /// intent, or echoing a different amount/currency than requested,
+    /// must not report success — booking it records money that did not
+    /// move as requested.
+    fn verify_intent(
+        intent: &PaymentIntentResponse,
+        expected_id: Option<&str>,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if let Some(id) = expected_id {
+            if intent.id != id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "response is for intent {}, not {id}",
+                    intent.id
+                )));
+            }
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&intent.currency)?;
+            if intent.amount != expected.minor_units || currency != expected.currency {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "intent amount {} {} differs from requested {} {}",
+                    intent.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Extract success status and amount from an intent response.
     ///
     /// Success is operation-specific: one shared predicate
@@ -427,6 +458,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
+        Self::verify_intent(&intent, None, Some(&request.amount))?;
         let (success, amount) = Self::intent_result(&intent, IntentOp::Authorize)?;
 
         Ok(PaymentResult {
@@ -455,6 +487,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
         let (success, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentResult {
@@ -555,6 +588,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
         let (success, amount) = Self::intent_result(&intent, IntentOp::Void)?;
 
         Ok(PaymentResult {
@@ -576,6 +610,15 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let intent = Self::parse_intent(&body)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
+        // A receipt proves settled money; a held/canceled intent has
+        // moved nothing, so returning its amount would fabricate one.
+        if intent.status != "succeeded" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "receipt for {transaction_id} is in state {:?}, not succeeded",
+                intent.status
+            )));
+        }
         let (_, amount) = Self::intent_result(&intent, IntentOp::Capture)?;
 
         Ok(PaymentReceipt {

@@ -385,6 +385,37 @@ impl SquarePaymentProcessor {
         }
     }
 
+    /// Cross-check a payment response against the request it answers.
+    ///
+    /// Mirrors the QRIS charge cross-check: a response for another
+    /// payment, or echoing a different amount/currency than requested,
+    /// must not report success.
+    fn verify_payment(
+        payment: &PaymentData,
+        expected_id: Option<&str>,
+        expected_amount: Option<&Money>,
+    ) -> Result<(), PaymentError> {
+        if let Some(id) = expected_id {
+            if payment.id != id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "response is for payment {}, not {id}",
+                    payment.id
+                )));
+            }
+        }
+        if let Some(expected) = expected_amount {
+            let currency = Self::to_currency(&payment.amount_money.currency)?;
+            if payment.amount_money.amount != expected.minor_units || currency != expected.currency
+            {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "payment amount {} {} differs from requested {} {}",
+                    payment.amount_money.amount, currency, expected.minor_units, expected.currency
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Extract success status and amount from payment data.
     ///
     /// Success is operation-specific: one shared predicate
@@ -429,6 +460,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
+        Self::verify_payment(&payment, None, Some(&request.amount))?;
         let (success, amount) = Self::payment_result(&payment, PaymentOp::Authorize)?;
 
         Ok(PaymentResult {
@@ -449,6 +481,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
         let (success, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentResult {
@@ -536,6 +569,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
         let (success, amount) = Self::payment_result(&payment, PaymentOp::Void)?;
 
         Ok(PaymentResult {
@@ -556,6 +590,15 @@ impl PaymentProcessor for SquarePaymentProcessor {
         }
 
         let payment = Self::parse_payment(&body_text)?;
+        Self::verify_payment(&payment, Some(transaction_id), None)?;
+        // A receipt proves settled money; an APPROVED hold has moved
+        // nothing, so returning its amount would fabricate one.
+        if payment.status != "COMPLETED" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "receipt for {transaction_id} is in state {:?}, not COMPLETED",
+                payment.status
+            )));
+        }
         let (_, amount) = Self::payment_result(&payment, PaymentOp::Capture)?;
 
         Ok(PaymentReceipt {
