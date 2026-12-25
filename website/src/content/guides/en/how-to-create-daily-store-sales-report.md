@@ -113,4 +113,8 @@ Through the comprehensive [POS features](/en/features/) built into kasir.mu, dai
 
 Establishing a disciplined daily sales reporting habit is the single most effective operational practice for transforming a modest shop into a transparent, scalable, and highly profitable enterprise.
 
+A daily report tells you what sold; turning that into a bottom line takes
+one more step, worked through in
+[how to calculate daily business profit and revenue](/en/guides/calculate-daily-business-profit/).
+
 > last audited 08-12-26 by docs-auditor

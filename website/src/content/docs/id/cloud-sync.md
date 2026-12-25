@@ -51,6 +51,9 @@ Transaksi, pergerakan stok, shift, staf, produk, dan perubahan topologi semua
 tersinkron. Tenant diisolasi per akun, sehingga data tidak pernah tercampur
 antar usaha.
 
+Sinkronisasi adalah separuh cerita saat terhubung; apa yang tetap bisa
+berjualan saat koneksi putus dibahas di [Mode Offline-First](../offline-mode/).
+
 ### Diverifikasi ulang 2026-12-08 — hak akses yang tak pernah disebut halaman ini
 
 Model push/pull, tiga bidang status (kedalaman antrean, sinkron terakhir yang berhasil, item

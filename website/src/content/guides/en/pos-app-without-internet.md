@@ -95,4 +95,8 @@ If the software refuses to open, blocks user authentication, or fails to retain 
 
 Managing an independent shop demands total discipline over working capital and complete dependability at the front counter. Choosing a [POS for small shops and warungs](/en/warung/) engineered from the ground up for local-first autonomy ensures your checkout lane never shuts down, no matter what happens to the weather or the telecommunications grid outside.
 
+Connectivity is only half of the resilience story; the other half is what
+happens to queued sales when the power itself fails, covered in
+[POS data sync during power outages](/en/guides/pos-data-sync-power-outage/).
+
 > last audited 08-12-26 by docs-auditor

@@ -152,6 +152,9 @@ management. Every key rotation also emails you a notice, at most once per
 Stuck? The [support page](../../support/) reaches the team, and the rest of
 these docs cover activation, payments, sync, and more.
 
+Once the counter is running, [Settings & Data](../settings/) is the map of
+every configuration screen in one place.
+
 ---
 
 Keep reading · **Next:** [Quickstart](../quickstart/) — the 15-minute path to a working counter.

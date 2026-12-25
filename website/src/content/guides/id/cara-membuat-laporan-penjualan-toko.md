@@ -104,4 +104,8 @@ Melalui modul [fitur kasir](/id/features/) kasir.mu, seluruh proses rekapitulasi
 
 Mengembangkan kebiasaan membuat laporan penjualan harian yang disiplin adalah langkah terpenting untuk mengubah warung sederhana menjadi bisnis ritel yang terkelola secara modern, menguntungkan, dan siap berekspansi.
 
+Laporan harian menunjukkan apa yang terjual; mengubahnya menjadi laba bersih
+butuh satu langkah lagi, dibahas di
+[cara menghitung omzet dan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/).
+
 > last audited 08-12-26 by docs-auditor

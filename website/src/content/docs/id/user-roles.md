@@ -106,6 +106,10 @@ dapat dihapus.
 Karena penugasanlah yang diperiksa aplikasi, layar ini juga menampilkan
 akun mana yang memegang sebuah peran.
 
+Kunci izin yang sama juga membatasi token baca API — lihat
+[Tingkatan Baca API](../api-read-tiers/) — dan kontrol staf serta keamanan
+sehari-hari ada di [Pengaturan & Data](../settings/).
+
 ## Status implementasi
 
 Empat celah dalam rencana telah ditutup:

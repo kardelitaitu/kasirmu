@@ -85,4 +85,7 @@ If connectivity drops, cash transactions and offline queues continue processing 
 
 Integrating automated QR acceptance into your store's point-of-sale workflow eliminates payment discrepancies, shields your cash drawer from fraudulent screenshots, and delivers the frictionless digital experience modern shoppers demand.
 
+Payment speed is one bottleneck among several at a busy counter; the rest
+are covered in [cafe order management during peak rush hours](/en/guides/cafe-order-management-rush-hours/).
+
 > last audited 08-12-26 by docs-auditor

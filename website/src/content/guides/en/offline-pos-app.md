@@ -102,4 +102,9 @@ and warungs](/en/kasir-gratis/), and its offline mode is on by default with
 nothing to configure. If it does not convince you, you will know within five
 minutes rather than after a year of subscriptions.
 
+Two neighbouring questions are worth reading alongside this one: why a
+[POS without internet matters for warungs](/en/guides/pos-app-without-internet/)
+in the first place, and how [POS data sync survives a power outage](/en/guides/pos-data-sync-power-outage/)
+when the device itself loses power mid-sale.
+
 > last audited 11-10-26 by docs-auditor

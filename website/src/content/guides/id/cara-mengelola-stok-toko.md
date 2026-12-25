@@ -81,4 +81,8 @@ Melalui sistem [kasir minimarket](/id/minimarket/) kasir.mu, pengelolaan inventa
 
 Dengan menerapkan prinsip FIFO, menetapkan titik pesan ulang yang terukur, dan memanfaatkan pencatatan digital otomatis, modal usaha Anda akan terlindungi dari pemborosan barang rusak serta siap melayani setiap pelanggan yang datang dengan rak barang yang selalu terisi rapi.
 
+Disiplin stok juga menentukan angka yang paling dipantau pemilik: data harga
+pokok yang akurat adalah bahan untuk
+[menghitung omzet dan laba harian](/id/panduan/cara-hitung-omzet-laba-harian/).
+
 > last audited 08-12-26 by docs-auditor

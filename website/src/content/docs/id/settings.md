@@ -98,4 +98,7 @@ dan [Mode Offline-First](../offline-mode/). **Lisensi** menampilkan paket,
 kedaluwarsa, masa tenggang, dan batas Anda — lihat
 [Lisensi & Paket](../licensing/).
 
+Layar **Local API** adalah tempat akses baca terbatas dikelola; bentuk token
+yang dibuatnya didokumentasikan di [Tingkatan Baca API](../api-read-tiers/).
+
 > last audited 08-12-26 by docs-auditor

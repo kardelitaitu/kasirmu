@@ -100,6 +100,10 @@ would be destroyed), and a role still held by any account cannot be deleted.
 Because assignments are what the app checks, this screen also shows which accounts hold
 a role.
 
+The same permission keys also scope API read tokens — see
+[API Read Tiers](../api-read-tiers/) — and day-to-day staff and security
+controls live in [Settings & Data](../settings/).
+
 ## Implementation status
 
 The four gaps in the plan have been closed:

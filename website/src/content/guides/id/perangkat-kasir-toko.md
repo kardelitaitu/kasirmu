@@ -88,4 +88,7 @@ Untuk rincian estimasi pengeluaran total mulai dari biaya software, kertas struk
 
 Dengan memilih perangkat kasir yang tepat sesuai skala kebutuhan toko, meja kasir Anda akan bekerja cepat, rapi, dan efisien tanpa perlu membebani arus kas usaha di awal perjalanan.
 
+Perangkat hanyalah separuh konter yang cepat — alur kerja adalah separuh
+lainnya, seperti ditunjukkan [cara mengelola pesanan kafe saat jam sibuk](/id/panduan/cara-kasir-kafe-pesanan-jam-sibuk/).
+
 > last audited 08-12-26 by docs-auditor

@@ -75,4 +75,7 @@ Before migrating your store's live checkout counter, run these five practical te
 
 Selecting a point-of-sale system built on transparent, local-first engineering gives your retail business a durable foundation to expand rapidly without fear of escalating software bills.
 
+If you are weighing named systems against each other rather than pricing
+models, start from the [POS software comparison for 2026](/en/guides/pos-software-comparison-2026/).
+
 > last audited 08-12-26 by docs-auditor

@@ -157,6 +157,9 @@ sekali per 24 jam. Lihat [Instal ulang atau pemulihan lisensi](../activation/#in
 Buntu? Halaman [dukungan](../../support/) menghubungkan Anda ke tim, dan
 dokumentasi lainnya mencakup aktivasi, pembayaran, sinkron, dan lainnya.
 
+Setelah konter berjalan, [Pengaturan & Data](../settings/) adalah peta semua
+layar konfigurasi dalam satu tempat.
+
 ---
 
 Lanjut membaca · **Berikutnya:** [Mulai Cepat](../quickstart/) — jalur 15 menit menuju konter siap pakai.

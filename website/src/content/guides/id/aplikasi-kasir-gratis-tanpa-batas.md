@@ -75,4 +75,7 @@ Sebelum memindahkan seluruh sistem kasir toko Anda, lakukan 5 pengujian cepat in
 
 Memilih sistem kasir yang tepat sejak awal akan meletakkan fondasi yang kokoh bagi toko Anda untuk berkembang pesat tanpa rasa cemas akan tagihan software yang membengkak di masa depan.
 
+Jika Anda membandingkan sistem tertentu satu sama lain, bukan model harganya,
+mulailah dari [perbandingan aplikasi kasir 2026](/id/panduan/perbandingan-aplikasi-kasir-2026/).
+
 > last audited 08-12-26 by docs-auditor

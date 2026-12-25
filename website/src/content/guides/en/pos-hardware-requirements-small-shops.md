@@ -94,4 +94,7 @@ For a detailed breakdown of all recurring and one-time expenditures including so
 
 By selecting the right hardware tiers tailored to your immediate scale, your counter will deliver fast, dependable, and error-free checkout experiences without straining your company's balance sheet.
 
+Hardware is only half of a fast counter — workflow is the other half, as
+[cafe order management during rush hours](/en/guides/cafe-order-management-rush-hours/) shows.
+
 > last audited 08-12-26 by docs-auditor

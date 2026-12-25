@@ -90,4 +90,7 @@ reach the cloud — see [Cloud Sync](../cloud-sync/) and
 [Offline-First Mode](../offline-mode/). **License** shows your tier, expiry,
 grace period, and limits — see [Licensing & Plans](../licensing/).
 
+The **Local API** screen is where scoped read access is managed; the token
+shapes it mints are documented under [API Read Tiers](../api-read-tiers/).
+
 > last audited 08-12-26 by docs-auditor

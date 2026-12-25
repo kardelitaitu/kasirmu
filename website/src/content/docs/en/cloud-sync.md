@@ -49,6 +49,9 @@ Sales, stock movements, shifts, staff, products, and topology changes all
 sync. The tenant is isolated per account, so data never crosses between
 businesses.
 
+Sync is the connected half of the story; what keeps selling while the
+connection is down is covered in [Offline-First Mode](../offline-mode/).
+
 ### Re-verified 2026-12-08 — an entitlement the page never mentioned
 
 The push/pull model, the three status fields (queue depth, last successful sync, pending items) and

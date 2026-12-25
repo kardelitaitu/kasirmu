@@ -102,4 +102,7 @@ Jika internet toko terputus sementara, kasir tetap dapat melayani penjualan tuna
 
 Mengintegrasikan QRIS ke sistem kasir toko bukan hanya soal mengikuti tren modern, melainkan tentang membangun sistem pencatatan keuangan yang rapi, aman dari penipuan, dan nyaman bagi pelanggan setia Anda.
 
+Kecepatan pembayaran hanyalah satu hambatan di konter yang ramai; hambatan
+lainnya dibahas di [cara mengelola pesanan kafe saat jam sibuk](/id/panduan/cara-kasir-kafe-pesanan-jam-sibuk/).
+
 > last audited 08-12-26 by docs-auditor
