@@ -101,7 +101,7 @@ const DEFAULT_SETTINGS: SettingsState = {
     marginRight: 0,
     taxRoundingMode: 'half_up',
   },
-  store: { name: '', address: '', taxId: '', currency: 'IDR', branch: '' },
+  store: { name: '', address: '', taxId: '', currency: 'IDR', branch: '', logo: '' },
   sync: {
     serverUrl: DEFAULT_LOCAL_SYNC_SERVER_URL,
     hasApiKey: false,

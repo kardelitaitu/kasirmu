@@ -23,6 +23,7 @@ pub use kasirmu_bridge::settings::{
 
 /// Get receipt settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_receipt_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -37,6 +38,7 @@ pub async fn get_receipt_settings_scoped(
 
 /// Set receipt settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_receipt_settings_scoped(
     session_token: String,
     args: ReceiptSettingsDto,
@@ -52,6 +54,7 @@ pub async fn set_receipt_settings_scoped(
 
 /// Get store settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_store_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -66,6 +69,7 @@ pub async fn get_store_settings_scoped(
 
 /// Set store settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_store_settings_scoped(
     session_token: String,
     args: StoreSettingsDto,
@@ -81,6 +85,7 @@ pub async fn set_store_settings_scoped(
 
 /// Set credit settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_credit_settings_scoped(
     session_token: String,
     args: CreditSettingsDto,
@@ -96,6 +101,7 @@ pub async fn set_credit_settings_scoped(
 
 /// List credit sales for the store resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_credit_sales_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -108,6 +114,7 @@ pub async fn list_credit_sales_scoped(
 
 /// Settle a credit sale resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn settle_credit_scoped(
     session_token: String,
     sale_id: String,
@@ -157,6 +164,7 @@ pub async fn get_hardware_settings(
 /// since terminal hardware configuration is global across all stores.
 /// Permission checking uses the store-scoped DB from the session.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_hardware_settings_scoped(
     session_token: String,
     args: HardwareSettingsDto,
@@ -186,6 +194,7 @@ pub async fn set_hardware_settings_scoped(
 /// Get user preferences resolved from a session token. ADR #7.
 /// Uses `session.user_id` for the preference lookup.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_user_preferences_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -199,6 +208,7 @@ pub async fn get_user_preferences_scoped(
 /// Set user preferences resolved from a session token. ADR #7.
 /// Uses `session.user_id` for the preference write.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_user_preferences_scoped(
     session_token: String,
     prefs: Vec<UserPrefEntry>,
@@ -216,6 +226,7 @@ pub async fn set_user_preferences_scoped(
 ///
 /// Returns `None` when the key does not exist.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_setting(
     key: String,
     state: State<'_, AppState>,
@@ -232,6 +243,7 @@ pub async fn get_setting(
 /// credential values never leave the backend — the gateway keys are on
 /// the `SECRET_KEY_DENY_LIST`, and the renderer only ever sees booleans.
 #[tauri::command]
+#[specta::specta]
 pub async fn gateway_status(
     state: State<'_, AppState>,
 ) -> Result<Vec<GatewayStatusEntry>, AppError> {
@@ -246,6 +258,7 @@ pub async fn gateway_status(
 /// Pass an empty string to store an empty value.
 /// Writes a delta record and publishes a `SettingsUpdated` event (ADR #22).
 #[tauri::command]
+#[specta::specta]
 pub async fn set_setting_scoped(
     session_token: String,
     key: String,
@@ -266,6 +279,7 @@ pub async fn set_setting_scoped(
 /// do. A single `SettingsUpdated` event is published with all changed
 /// keys after the transaction commits.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_settings_scoped(
     session_token: String,
     entries: HashMap<String, String>,
@@ -281,6 +295,7 @@ pub async fn set_settings_scoped(
 
 /// Get credit settings resolved from a session token. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_credit_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -293,6 +308,7 @@ pub async fn get_credit_settings_scoped(
 
 /// Scoped variant of `get_setting` (ADR #7).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_setting_scoped(
     key: String,
     session_token: String,
@@ -306,6 +322,7 @@ pub async fn get_setting_scoped(
 
 /// Get hardware settings (scoped — multi-phase with session validation).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_hardware_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -322,6 +339,7 @@ pub async fn get_hardware_settings_scoped(
 /// Read-only deployment metadata for the signed-in operator. Authenticates the
 /// session and checks `settings:read` inline (category 2 unscoped command).
 #[tauri::command]
+#[specta::specta]
 pub async fn get_deployment_info(
     session_token: String,
     state: State<'_, AppState>,

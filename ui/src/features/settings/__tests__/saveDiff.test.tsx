@@ -132,7 +132,7 @@ describe('planSaveTasks plan shape', () => {
 
   it('every firing payload carries the server row, not the draft DTO', () => {
     const serverStore: StoreSettingsDto = {
-      name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD',
+      name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD', logo: 'b.png',
     };
     plan({ store: { ...STORE, name: 'Org A renamed' } }, { store: serverStore });
     const sent = byName('store').payload as unknown as StoreSettingsDto;
@@ -145,9 +145,9 @@ describe('planSaveTasks plan shape', () => {
     // merged payload keeps the NEW tenant's SGD rather than the draft's IDR.
     // Editing it is what moves it - the next describe pins that half.
     expect(sent.currency).toBe('SGD');
-    // A key the page does not carry (logo) is not in the draft, so it stays at
-    // the server's value and cannot be stamped back.
-    expect('logo' in sent).toBe(false);
+    // logo is required on the wire (generated DTO); the draft did not
+    // edit it, so the merged payload keeps the server's value.
+    expect(sent.logo).toBe('b.png');
   });
 });
 
@@ -159,7 +159,7 @@ describe('planSaveTasks fires on edited AND differs, never on differs alone', ()
   // the new tenant. That gate is exactly what this table refuses to pass.
   const ORG_B_SERVER = {
     receipt: { ...RECEIPT, taxRoundingMode: 'truncate' },
-    store: { name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD' },
+    store: { name: 'Org B', address: 'Jl. Baru 9', taxId: 'TAX-B', branch: 'B-2', currency: 'SGD', logo: 'b.png' },
     sync: { serverUrl: 'https://tenant-b.example.com', hasApiKey: false, enabled: false, resolvedOrigin: 'https://license.kasir.mu', resolvedOriginSource: 'main' },
     brand: { primary_colour: '#ff0000', store_name: 'Org B' },
   };

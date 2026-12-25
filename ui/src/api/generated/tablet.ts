@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/consistent-type-imports --
    tauri-specta emits its event-helper boilerplate with `any`; the file is generated, never edited. */
 // Specta: currency + categories + audit + customers + products + analytics + inventory + reports +
-// edc + qris + local-payment
+// edc + qris + local-payment + settings
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -611,6 +611,92 @@ export const commands = {
 	setPaymentGatewayConfigScoped: (args: SetPaymentGatewayArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PaymentGatewayConfig>("set_payment_gateway_config_scoped", { args, sessionToken }),
 	/**  Delete a payment gateway configuration for the session's store. */
 	deletePaymentGatewayScoped: (gatewayName: string, sessionToken: string) => __TAURI_INVOKE<boolean>("delete_payment_gateway_scoped", { gatewayName, sessionToken }),
+	/**  Get receipt settings resolved from a session token. ADR #7. */
+	getReceiptSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<ReceiptSettingsDto_Serialize>("get_receipt_settings_scoped", { sessionToken }),
+	/**  Set receipt settings resolved from a session token. ADR #7. */
+	setReceiptSettingsScoped: (sessionToken: string, args: ReceiptSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_receipt_settings_scoped", { sessionToken, args }),
+	/**  Get store settings resolved from a session token. ADR #7. */
+	getStoreSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<StoreSettingsDto_Serialize>("get_store_settings_scoped", { sessionToken }),
+	/**  Set store settings resolved from a session token. ADR #7. */
+	setStoreSettingsScoped: (sessionToken: string, args: StoreSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_store_settings_scoped", { sessionToken, args }),
+	/**  Get credit settings resolved from a session token. ADR #7. */
+	getCreditSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSettingsDto>("get_credit_settings_scoped", { sessionToken }),
+	/**
+	 *  Set credit settings resolved from a session token. ADR #7. A
+	 *  negative ceiling is refused by the bridge body: checkout enforces
+	 *  the ceiling only above zero, so a negative value would silently
+	 *  disable the control.
+	 */
+	setCreditSettingsScoped: (sessionToken: string, args: CreditSettingsDto) => __TAURI_INVOKE<null>("set_credit_settings_scoped", { sessionToken, args }),
+	/**  List credit sales for the store resolved from a session token. ADR #7. */
+	listCreditSalesScoped: (sessionToken: string) => __TAURI_INVOKE<CreditSaleDto_Serialize[]>("list_credit_sales_scoped", { sessionToken }),
+	/**  Settle a credit sale resolved from a session token. ADR #7. */
+	settleCreditScoped: (sessionToken: string, saleId: string) => __TAURI_INVOKE<null>("settle_credit_scoped", { sessionToken, saleId }),
+	/**
+	 *  Get hardware settings for the current terminal. The canonical
+	 *  `hardware_profiles` row is authoritative; the JSON profile and the
+	 *  legacy settings keys are one-time seeds (bridge body).
+	 */
+	getHardwareSettings: () => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings"),
+	/**  Get hardware settings resolved from a session token. ADR #7. */
+	getHardwareSettingsScoped: (sessionToken: string) => __TAURI_INVOKE<HardwareSettingsDto_Serialize>("get_hardware_settings_scoped", { sessionToken }),
+	/**
+	 *  Set hardware settings resolved from a session token. ADR #7.
+	 *  Writes the full fifteen-key profile to the canonical DB row and
+	 *  the JSON fallback, then live-reloads the hardware registry so test
+	 *  prints and the cash drawer use the new settings immediately.
+	 */
+	setHardwareSettingsScoped: (sessionToken: string, args: HardwareSettingsDto_Deserialize) => __TAURI_INVOKE<null>("set_hardware_settings_scoped", { sessionToken, args }),
+	/**
+	 *  Get user preferences resolved from a session token. ADR #7.
+	 *  Uses `session.user_id` for the preference lookup. Session-gated
+	 *  only, in the bridge twin as here — the door stays on the
+	 *  registration-gate debt ledger (see module doc).
+	 */
+	getUserPreferencesScoped: (sessionToken: string) => __TAURI_INVOKE<{ [key in string]: string }>("get_user_preferences_scoped", { sessionToken }),
+	/**
+	 *  Set user preferences resolved from a session token. ADR #7.
+	 *  Uses `session.user_id` for the preference write.
+	 */
+	setUserPreferencesScoped: (sessionToken: string, prefs: UserPrefEntry[]) => __TAURI_INVOKE<null>("set_user_preferences_scoped", { sessionToken, prefs }),
+	/**
+	 *  Read a single setting value by key. Returns `None` when the key
+	 *  does not exist; secret keys are refused by the shared deny list.
+	 */
+	getSetting: (key: string) => __TAURI_INVOKE<string | null>("get_setting", { key }),
+	/**  Scoped variant of `get_setting` (ADR #7). */
+	getSettingScoped: (sessionToken: string, key: string) => __TAURI_INVOKE<string | null>("get_setting_scoped", { sessionToken, key }),
+	/**
+	 *  Report which payment gateways have credentials configured. The
+	 *  configured/online booleans are computed server-side so raw
+	 *  credential values never leave the backend.
+	 */
+	gatewayStatus: () => __TAURI_INVOKE<GatewayStatusEntry[]>("gateway_status"),
+	/**
+	 *  Deprecated — use `set_setting_scoped` (ADR #7). The named
+	 *  `user_id` must belong to a live session (bridge body); naming a
+	 *  privileged user is not enough.
+	 */
+	setSetting: (key: string, value: string, userId: string) => __TAURI_INVOKE<null>("set_setting", { key, value, userId }),
+	/**
+	 *  Write a single setting value resolved from a session token. ADR #7.
+	 *  The replication item rides the global queue the tablet sync
+	 *  daemon drains (ctx policy; see module doc).
+	 */
+	setSettingScoped: (sessionToken: string, key: string, value: string) => __TAURI_INVOKE<null>("set_setting_scoped", { sessionToken, key, value }),
+	/**
+	 *  Write multiple settings in a single transaction, resolved from a
+	 *  session token. ADR #7. All entries land atomically; the
+	 *  replication items ride the global queue the tablet sync
+	 *  daemon drains (ctx policy; see module doc).
+	 */
+	setSettingsScoped: (sessionToken: string, entries: { [key in string]: string }) => __TAURI_INVOKE<null>("set_settings_scoped", { sessionToken, entries }),
+	/**
+	 *  Read-only deployment metadata for the signed-in operator.
+	 *  Authenticates the session and checks the settings read permission
+	 *  in the bridge body, same as the desktop shell.
+	 */
+	getDeploymentInfo: (sessionToken: string) => __TAURI_INVOKE<DeploymentInfo>("get_deployment_info", { sessionToken }),
 };
 
 /** Events */
@@ -1398,6 +1484,124 @@ export type CreateProductScopedArgs_Serialize = {
 	defaultSupplierId: string | null,
 };
 
+/**
+ *  A credit sale for the reminders list.
+ * 
+ *  Wire contract (fixed 2026-09-15, Phase 3.3 T4): camelCase. This struct
+ *  carried no `rename_all` from the Wave E extraction until tonight, so it
+ *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
+ *  `settled_at` / `cashier_name` while its only consumer — the retail credit
+ *  list — reads the camelCase names its interface declares
+ *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  in the retail POS screen). Every field but `currency` was
+ *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
+ *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
+ *  part that raised no error anywhere — a `!c.settledAt` filter that passed
+ *  every row, so a settled tab stayed on the unpaid list. Nothing caught it
+ *  because `ui/src/dev-mock/handlers/payment.ts:231-232` answers both
+ *  `list_credit_sales` variants with `[]`, and no test in the repo serialized
+ *  this type before the two that landed with the repair
+ *  (`settings_tests.rs::credit_sale_dto_emits_the_camel_case_wire_the_retail_list_reads`
+ *  and the tablet's
+ *  `settings_tests.rs::wire_pin_credit_sale_carries_every_key_the_renderer_declares`).
+ *  Outbound is the direction that crosses the boundary, so camelCase is the
+ *  only form accepted; there was no inbound snake_case caller to keep an alias
+ *  for.
+ */
+export type CreditSaleDto = CreditSaleDto_Serialize | CreditSaleDto_Deserialize;
+
+/**
+ *  A credit sale for the reminders list.
+ * 
+ *  Wire contract (fixed 2026-09-15, Phase 3.3 T4): camelCase. This struct
+ *  carried no `rename_all` from the Wave E extraction until tonight, so it
+ *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
+ *  `settled_at` / `cashier_name` while its only consumer — the retail credit
+ *  list — reads the camelCase names its interface declares
+ *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  in the retail POS screen). Every field but `currency` was
+ *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
+ *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
+ *  part that raised no error anywhere — a `!c.settledAt` filter that passed
+ *  every row, so a settled tab stayed on the unpaid list. Nothing caught it
+ *  because `ui/src/dev-mock/handlers/payment.ts:231-232` answers both
+ *  `list_credit_sales` variants with `[]`, and no test in the repo serialized
+ *  this type before the two that landed with the repair
+ *  (`settings_tests.rs::credit_sale_dto_emits_the_camel_case_wire_the_retail_list_reads`
+ *  and the tablet's
+ *  `settings_tests.rs::wire_pin_credit_sale_carries_every_key_the_renderer_declares`).
+ *  Outbound is the direction that crosses the boundary, so camelCase is the
+ *  only form accepted; there was no inbound snake_case caller to keep an alias
+ *  for.
+ */
+export type CreditSaleDto_Deserialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Customer Name. */
+	customerName: string,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Settled At. */
+	settledAt?: string | null,
+	/**  Cashier Name. */
+	cashierName: string,
+};
+
+/**
+ *  A credit sale for the reminders list.
+ * 
+ *  Wire contract (fixed 2026-09-15, Phase 3.3 T4): camelCase. This struct
+ *  carried no `rename_all` from the Wave E extraction until tonight, so it
+ *  emitted `sale_id` / `customer_name` / `total_minor` / `created_at` /
+ *  `settled_at` / `cashier_name` while its only consumer — the retail credit
+ *  list — reads the camelCase names its interface declares
+ *  (`ui/src/api/settings.ts:74`; read at the retail credit modals and filtered
+ *  in the retail POS screen). Every field but `currency` was
+ *  therefore `undefined` against a real backend: em-dash customer, NaN amount,
+ *  "Invalid Date", a Settle button that sent `sale_id: undefined`, and — the
+ *  part that raised no error anywhere — a `!c.settledAt` filter that passed
+ *  every row, so a settled tab stayed on the unpaid list. Nothing caught it
+ *  because `ui/src/dev-mock/handlers/payment.ts:231-232` answers both
+ *  `list_credit_sales` variants with `[]`, and no test in the repo serialized
+ *  this type before the two that landed with the repair
+ *  (`settings_tests.rs::credit_sale_dto_emits_the_camel_case_wire_the_retail_list_reads`
+ *  and the tablet's
+ *  `settings_tests.rs::wire_pin_credit_sale_carries_every_key_the_renderer_declares`).
+ *  Outbound is the direction that crosses the boundary, so camelCase is the
+ *  only form accepted; there was no inbound snake_case caller to keep an alias
+ *  for.
+ */
+export type CreditSaleDto_Serialize = {
+	/**  ID of the associated sale. */
+	saleId: string,
+	/**  Customer Name. */
+	customerName: string,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  Settled At. */
+	settledAt: string | null,
+	/**  Cashier Name. */
+	cashierName: string,
+};
+
+/**  Creditsettingsdto. */
+export type CreditSettingsDto = {
+	/**  Enabled. */
+	enabled: boolean,
+	/**  Reminder Interval Hours. */
+	reminderIntervalHours: number,
+	/**  Max Limit Minor. */
+	maxLimitMinor: number,
+};
+
 /**  A currency DTO returned by the `list_currencies` command. */
 export type CurrencyDto = {
 	/**  ISO-4217 alpha-3 code, e.g. "USD". */
@@ -1681,6 +1885,23 @@ export type DeleteProductScopedArgs = {
 	sku: string,
 };
 
+/**
+ *  Running deployment metadata for the operator/support "About" surface in
+ *  Diagnostics (todo-global-saas-3.md, L162 operator tooling). The version is
+ *  organization-global - the build version is identical across every store - so
+ *  there is no store to resolve; a _scoped variant would be an empty ceremony
+ *  (category 2, per scripts/verify/verify-scoped-coverage.sh, alongside
+ *  get_over_quota_report). It is still gated on settings:read inline so only
+ *  roles that can already read store/system settings see it.
+ */
+export type DeploymentInfo = {
+	/**
+	 *  The running build version (CARGO_PKG_VERSION, locked to the release
+	 *  line - 0.0.37 at this writing).
+	 */
+	appVersion: string,
+};
+
 /**  One discount code's redemption count within a date range. */
 export type DiscountCodeRow = {
 	/**  Discount label (empty label → `discount`). */
@@ -1931,6 +2152,20 @@ export type ExportSecurityEventsArgs_Serialize = {
 	dateTo: string | null,
 };
 
+/**  Status entry for one payment gateway. */
+export type GatewayStatusEntry = {
+	/**  Display name of the gateway. */
+	name: string,
+	/**  Whether a credential is configured. */
+	configured: boolean,
+	/**
+	 *  Whether the gateway is usable for charging (same as configured
+	 *  today; kept separate so reachability checks can land later without
+	 *  changing the wire shape).
+	 */
+	online: boolean,
+};
+
 /**
  *  Serializable discriminator for [`HalError`] variants.
  * 
@@ -1958,6 +2193,77 @@ export type HalErrorKind =
 "unsupported" | 
 /**  Host OS permission was denied (e.g. Android Bluetooth scan/connect). */
 "permissionDenied";
+
+/**  Full terminal hardware and local-preference configuration. */
+export type HardwareSettingsDto = HardwareSettingsDto_Serialize | HardwareSettingsDto_Deserialize;
+
+/**  Full terminal hardware and local-preference configuration. */
+export type HardwareSettingsDto_Deserialize = {
+	/**  Printer Connection. */
+	printerConnection: string,
+	/**  Printer Device Path. */
+	printerDevicePath: string,
+	/**  Printer Paper Size. */
+	printerPaperSize: string,
+	/**  ID of the associated scanner device. */
+	scannerDeviceId: string,
+	/**  Scanner Input Mode. */
+	scannerInputMode: string,
+	/**  Scale connection type: "serial", "usb", "none". */
+	scaleConnection?: string,
+	/**  Scale device path. */
+	scaleDevicePath?: string,
+	/**  Scale baud rate (default 9600). */
+	scaleBaudRate?: number,
+	/**  Zero the scale automatically on boot. */
+	scaleZeroOnBoot?: boolean,
+	/**  Sound volume percentage (0-100). */
+	soundVolume?: number,
+	/**  Dark mode enabled. */
+	darkMode?: boolean,
+	/**  Kitchen printer connection type. */
+	kitchenPrinterConnection?: string,
+	/**  Kitchen printer device path or IP. */
+	kitchenPrinterDevicePath?: string,
+	/**  Schema version of the hardware profile (for forward-compatible evolution). */
+	schemaVersion?: number,
+	/**  Scale auto-zero after each transaction. */
+	scaleAutoZero?: boolean,
+};
+
+/**  Full terminal hardware and local-preference configuration. */
+export type HardwareSettingsDto_Serialize = {
+	/**  Printer Connection. */
+	printerConnection: string,
+	/**  Printer Device Path. */
+	printerDevicePath: string,
+	/**  Printer Paper Size. */
+	printerPaperSize: string,
+	/**  ID of the associated scanner device. */
+	scannerDeviceId: string,
+	/**  Scanner Input Mode. */
+	scannerInputMode: string,
+	/**  Scale connection type: "serial", "usb", "none". */
+	scaleConnection: string,
+	/**  Scale device path. */
+	scaleDevicePath: string,
+	/**  Scale baud rate (default 9600). */
+	scaleBaudRate: number,
+	/**  Zero the scale automatically on boot. */
+	scaleZeroOnBoot: boolean,
+	/**  Sound volume percentage (0-100). */
+	soundVolume: number,
+	/**  Dark mode enabled. */
+	darkMode: boolean,
+	/**  Kitchen printer connection type. */
+	kitchenPrinterConnection: string,
+	/**  Kitchen printer device path or IP. */
+	kitchenPrinterDevicePath: string,
+	/**  Schema version of the hardware profile (for forward-compatible evolution). */
+	schemaVersion: number,
+	/**  Scale auto-zero after each transaction. */
+	scaleAutoZero: boolean,
+};
 
 /**  Hourly sales heatmap entry. */
 export type HourlyHeatmapRow = {
@@ -2975,6 +3281,88 @@ export type QrisRecentPaymentDto_Serialize = {
 	senderName: string | null,
 };
 
+/**
+ *  All receipt display options in one shot - the UI loads these on
+ *  mount and sends the whole struct back on save.
+ */
+export type ReceiptSettingsDto = ReceiptSettingsDto_Serialize | ReceiptSettingsDto_Deserialize;
+
+/**
+ *  All receipt display options in one shot - the UI loads these on
+ *  mount and sends the whole struct back on save.
+ */
+export type ReceiptSettingsDto_Deserialize = {
+	/**  Show currency symbol prefix on amounts. */
+	showCurrency: boolean,
+	/**  Decimal separator: "dot", "comma", or "none". */
+	decimalSeparator: string,
+	/**  Show the tax line. */
+	showTax: boolean,
+	/**  Footer text (empty = disabled). */
+	footer: string,
+	/**  Paper width: "standard" or "narrow". */
+	paperWidth: string,
+	/**  Show table number on cart and receipts. */
+	showTableNumber: boolean,
+	/**  Top margin (mm). */
+	marginTop: number,
+	/**  Bottom margin (mm). */
+	marginBottom: number,
+	/**  Left margin (mm). */
+	marginLeft: number,
+	/**  Right margin (mm). */
+	marginRight: number,
+	/**
+	 *  Tax rounding mode: "half_up" or "truncate".
+	 * 
+	 *  `None` means the caller did not speak to this key, and the stored value
+	 *  must be left alone. It is deliberately **not** defaulted: the restaurant
+	 *  POS settings card sends ten of these eleven keys and omits this one,
+	 *  so a serde default here silently rewrote a merchant's `truncate` back to
+	 *  `half_up` on every save from that card. The read path always answers
+	 *  `Some`.
+	 */
+	taxRoundingMode?: string | null,
+};
+
+/**
+ *  All receipt display options in one shot - the UI loads these on
+ *  mount and sends the whole struct back on save.
+ */
+export type ReceiptSettingsDto_Serialize = {
+	/**  Show currency symbol prefix on amounts. */
+	showCurrency: boolean,
+	/**  Decimal separator: "dot", "comma", or "none". */
+	decimalSeparator: string,
+	/**  Show the tax line. */
+	showTax: boolean,
+	/**  Footer text (empty = disabled). */
+	footer: string,
+	/**  Paper width: "standard" or "narrow". */
+	paperWidth: string,
+	/**  Show table number on cart and receipts. */
+	showTableNumber: boolean,
+	/**  Top margin (mm). */
+	marginTop: number,
+	/**  Bottom margin (mm). */
+	marginBottom: number,
+	/**  Left margin (mm). */
+	marginLeft: number,
+	/**  Right margin (mm). */
+	marginRight: number,
+	/**
+	 *  Tax rounding mode: "half_up" or "truncate".
+	 * 
+	 *  `None` means the caller did not speak to this key, and the stored value
+	 *  must be left alone. It is deliberately **not** defaulted: the restaurant
+	 *  POS settings card sends ten of these eleven keys and omits this one,
+	 *  so a serde default here silently rewrote a merchant's `truncate` back to
+	 *  `half_up` on every save from that card. The read path always answers
+	 *  `Some`.
+	 */
+	taxRoundingMode: string | null,
+};
+
 /**  Input for defining an ingredient row when setting a recipe. */
 export type RecipeIngredientInputDto = {
 	/**  ID of the ingredient product. */
@@ -3297,6 +3685,65 @@ export type StockThreshold_Serialize = {
 	updated_at: string,
 };
 
+/**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */
+export type StoreSettingsDto = StoreSettingsDto_Serialize | StoreSettingsDto_Deserialize;
+
+/**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */
+export type StoreSettingsDto_Deserialize = {
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	taxId: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Branch. */
+	branch: string,
+	/**  Logo. */
+	logo: string,
+	/**
+	 *  Thousands-separator vocabulary the store configured: `"comma"`, `"dot"`,
+	 *  `"space"` or `"none"`.
+	 * 
+	 *  The store setting `currency.thousands_separator` had working storage and
+	 *  accessors in core (`settings.rs:659`) and was already honoured by the printer
+	 *  through `ReceiptConfig.grouping` (`kasirmu-hal/src/drivers/receipt.rs:193`), but
+	 *  nothing exposed it to the front end — so the one formatter a customer-facing
+	 *  screen could call (`formatMoney`) grouped by locale and could not agree with the
+	 *  paper. Defaults to `"none"` so a store that never set one is unchanged.
+	 */
+	thousandsSeparator?: string | null,
+};
+
+/**  Store name, address, tax ID, currency, branch, and logo - shown on printed receipts. */
+export type StoreSettingsDto_Serialize = {
+	/**  Display name. */
+	name: string,
+	/**  Street address. */
+	address: string,
+	/**  ID of the associated tax. */
+	taxId: string,
+	/**  ISO-4217 currency code. */
+	currency: string,
+	/**  Branch. */
+	branch: string,
+	/**  Logo. */
+	logo: string,
+	/**
+	 *  Thousands-separator vocabulary the store configured: `"comma"`, `"dot"`,
+	 *  `"space"` or `"none"`.
+	 * 
+	 *  The store setting `currency.thousands_separator` had working storage and
+	 *  accessors in core (`settings.rs:659`) and was already honoured by the printer
+	 *  through `ReceiptConfig.grouping` (`kasirmu-hal/src/drivers/receipt.rs:193`), but
+	 *  nothing exposed it to the front end — so the one formatter a customer-facing
+	 *  screen could call (`formatMoney`) grouped by locale and could not agree with the
+	 *  paper. Defaults to `"none"` so a store that never set one is unchanged.
+	 */
+	thousandsSeparator: string | null,
+};
+
 /**  Completed table-bound orders per day (restaurant table-turnover source). */
 export type TableTurnoverRow = {
 	/**  ISO date `YYYY-MM-DD`. */
@@ -3554,6 +4001,14 @@ export type UpdateProductScopedArgs_Serialize = {
 	isActive: boolean | null,
 	/**  Updated default supplier — `null` clears, string sets, absent keeps. */
 	defaultSupplierId: string | null,
+};
+
+/**  One key-value pair within a user's preferences. */
+export type UserPrefEntry = {
+	/**  Key. */
+	key: string,
+	/**  Value. */
+	value: string,
 };
 
 /**  One product line found on voided sales. */

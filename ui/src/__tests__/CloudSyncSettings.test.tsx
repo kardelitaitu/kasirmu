@@ -357,7 +357,7 @@ function SyncTestHost() {
     marginTop: 0, marginBottom: 0, marginLeft: 0, marginRight: 0,
     taxRoundingMode: 'half_up',
   });
-  const [store] = useState<StoreSettingsDto>({ name: '', address: '', taxId: '', currency: 'IDR', branch: '' });
+  const [store] = useState<StoreSettingsDto>({ name: '', address: '', taxId: '', currency: 'IDR', branch: '', logo: '' });
   const [defaultCurrency, setDefaultCurrencyState] = useState<string>(ctxCurrency);
   useEffect(() => { setDefaultCurrencyState(ctxCurrency); }, [ctxCurrency]);
   const [displayCardSize] = useState(0);

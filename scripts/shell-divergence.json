@@ -317,6 +317,10 @@
       "shell": "desktop",
       "reason": "Email report schedules and AP aging are settings/back-office surfaces with no tablet equivalent."
     },
+    "set_setting": {
+      "shell": "tablet",
+      "reason": "Deprecated caller-named settings write: the desktop shell deleted its door (1244da16d, actor must come from the session, ADR #7) while the tablet still registers it for the shared wrapper; set_setting_scoped is the live door on both shells."
+    },
     "set_terminal_profile_scoped": {
       "shell": "desktop",
       "reason": "Terminal profiles are configured from the desktop's settings; the tablet consumes its own profile through a command it does register."

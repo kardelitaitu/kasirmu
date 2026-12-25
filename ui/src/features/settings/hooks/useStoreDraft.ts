@@ -41,6 +41,7 @@ const EMPTY_STORE: StoreSettingsDto = {
   taxId: '',
   currency: 'IDR',
   branch: '',
+  logo: '',
 };
 
 /** Field ids this hook validates, matching GeneralSection's own error keys. */
@@ -107,6 +108,11 @@ export function useStoreDraft(): StoreDraft {
       taxId: contextStore.taxId ?? '',
       currency: contextStore.currency ?? 'IDR',
       branch: contextStore.branch ?? '',
+      // logo is required on the wire; carry the server value through
+      // the draft so save does not send a payload missing the key
+      // (the generated DTO exposed this omission).
+      logo: contextStore.logo ?? '',
+      thousandsSeparator: contextStore.thousandsSeparator ?? null,
     });
     // contextKey is the value-level identity of contextStore; listing the object
     // would re-seed on every context render.

@@ -9,11 +9,12 @@
  * Do not copy this directive onto a file that renders or touches browser state —
  * it will fail with "document is not defined" rather than silently degrade.
  */
-// ── IPC contract tests for gateway.ts ───────────────────────────
+// ── Behaviour tests for gateway.ts ──────────────────────────────
 //
-// Verifies every exported function calls loggedInvoke with the
-// correct IPC command name and argument shape, and that the value
-// resolved by the backend is passed through untouched.
+// Specta settings slice (2026-12-26): the gateway_status wire shape
+// is generated from Rust and pinned by the verify-ipc-bindings drift
+// gate. What remains is wrapper behaviour: the backend array passes
+// through untouched and errors propagate.
 //
 // UI-1: the backend computes configured/online server-side, so this
 // module must forward the payload unchanged and must NOT swallow

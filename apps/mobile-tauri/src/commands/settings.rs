@@ -145,6 +145,7 @@ fn app_data_dir(state: &AppState) -> std::path::PathBuf {
 
 /// Get receipt settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_receipt_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -157,6 +158,7 @@ pub async fn get_receipt_settings_scoped(
 
 /// Set receipt settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn set_receipt_settings_scoped(
     session_token: String,
     args: ReceiptSettingsDto,
@@ -170,6 +172,7 @@ pub async fn set_receipt_settings_scoped(
 
 /// Get store settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_store_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -182,6 +185,7 @@ pub async fn get_store_settings_scoped(
 
 /// Set store settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn set_store_settings_scoped(
     session_token: String,
     args: StoreSettingsDto,
@@ -195,6 +199,7 @@ pub async fn set_store_settings_scoped(
 
 /// Get credit settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_credit_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -210,6 +215,7 @@ pub async fn get_credit_settings_scoped(
 /// the ceiling only above zero, so a negative value would silently
 /// disable the control.
 #[command]
+#[specta::specta]
 pub async fn set_credit_settings_scoped(
     session_token: String,
     args: CreditSettingsDto,
@@ -223,6 +229,7 @@ pub async fn set_credit_settings_scoped(
 
 /// List credit sales for the store resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn list_credit_sales_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -235,6 +242,7 @@ pub async fn list_credit_sales_scoped(
 
 /// Settle a credit sale resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn settle_credit_scoped(
     session_token: String,
     sale_id: String,
@@ -252,6 +260,7 @@ pub async fn settle_credit_scoped(
 /// `hardware_profiles` row is authoritative; the JSON profile and the
 /// legacy settings keys are one-time seeds (bridge body).
 #[command]
+#[specta::specta]
 pub async fn get_hardware_settings(
     state: State<'_, AppState>,
 ) -> Result<HardwareSettingsDto, AppError> {
@@ -264,6 +273,7 @@ pub async fn get_hardware_settings(
 
 /// Get hardware settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_hardware_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -280,6 +290,7 @@ pub async fn get_hardware_settings_scoped(
 /// the JSON fallback, then live-reloads the hardware registry so test
 /// prints and the cash drawer use the new settings immediately.
 #[command]
+#[specta::specta]
 pub async fn set_hardware_settings_scoped(
     session_token: String,
     args: HardwareSettingsDto,
@@ -310,6 +321,7 @@ pub async fn set_hardware_settings_scoped(
 /// only, in the bridge twin as here — the door stays on the
 /// registration-gate debt ledger (see module doc).
 #[command]
+#[specta::specta]
 pub async fn get_user_preferences_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -323,6 +335,7 @@ pub async fn get_user_preferences_scoped(
 /// Set user preferences resolved from a session token. ADR #7.
 /// Uses `session.user_id` for the preference write.
 #[command]
+#[specta::specta]
 pub async fn set_user_preferences_scoped(
     session_token: String,
     prefs: Vec<UserPrefEntry>,
@@ -339,6 +352,7 @@ pub async fn set_user_preferences_scoped(
 /// Read a single setting value by key. Returns `None` when the key
 /// does not exist; secret keys are refused by the shared deny list.
 #[command]
+#[specta::specta]
 pub async fn get_setting(
     key: String,
     state: State<'_, AppState>,
@@ -351,6 +365,7 @@ pub async fn get_setting(
 
 /// Scoped variant of `get_setting` (ADR #7).
 #[command]
+#[specta::specta]
 pub async fn get_setting_scoped(
     session_token: String,
     key: String,
@@ -366,6 +381,7 @@ pub async fn get_setting_scoped(
 /// configured/online booleans are computed server-side so raw
 /// credential values never leave the backend.
 #[command]
+#[specta::specta]
 pub async fn gateway_status(
     state: State<'_, AppState>,
 ) -> Result<Vec<GatewayStatusEntry>, AppError> {
@@ -379,6 +395,7 @@ pub async fn gateway_status(
 /// `user_id` must belong to a live session (bridge body); naming a
 /// privileged user is not enough.
 #[command]
+#[specta::specta]
 pub async fn set_setting(
     key: String,
     value: String,
@@ -395,6 +412,7 @@ pub async fn set_setting(
 /// The replication item rides the global queue the tablet sync
 /// daemon drains (ctx policy; see module doc).
 #[command]
+#[specta::specta]
 pub async fn set_setting_scoped(
     session_token: String,
     key: String,
@@ -412,6 +430,7 @@ pub async fn set_setting_scoped(
 /// replication items ride the global queue the tablet sync
 /// daemon drains (ctx policy; see module doc).
 #[command]
+#[specta::specta]
 pub async fn set_settings_scoped(
     session_token: String,
     entries: HashMap<String, String>,
@@ -429,6 +448,7 @@ pub async fn set_settings_scoped(
 /// Authenticates the session and checks the settings read permission
 /// in the bridge body, same as the desktop shell.
 #[command]
+#[specta::specta]
 pub async fn get_deployment_info(
     session_token: String,
     state: State<'_, AppState>,
