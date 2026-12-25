@@ -518,6 +518,169 @@ async fn one_bad_row_does_not_stop_the_good_ones() {
     );
 }
 
+// ── profile-file load error ──────────────────────────────────────────
+
+fn write_raw_profile_file(dir: &Path, terminal_id: &str, contents: &str) {
+    let path = TerminalProfile::profile_path(dir, terminal_id);
+    std::fs::create_dir_all(path.parent().expect("profile path has a parent"))
+        .expect("create profile dir");
+    std::fs::write(&path, contents).expect("write raw profile file");
+}
+
+#[test]
+fn a_corrupt_profile_file_is_none_not_a_panic() {
+    // The file is the fallback when the DB has no row; a file that exists
+    // but does not parse is a load *error*, distinct from the missing-file
+    // Ok(None) case. Startup must register nothing rather than panic or
+    // invent a default profile the operator never saved.
+    let dir = kasirmu_test_support::ScratchDir::new("startup-hardware-profile");
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    create_profiles_table(&conn);
+    write_raw_profile_file(dir.path(), "term-corrupt", "{ not json");
+
+    assert!(
+        load_profile(&conn, "term-corrupt", dir.path()).is_none(),
+        "an unparsable profile file must yield None, not a default profile"
+    );
+}
+
+#[test]
+fn corrupt_db_row_and_corrupt_file_together_are_still_none() {
+    // Both sources unparsable: the DB row falls back to the file, and the
+    // file error is the end of the chain — still None, still no panic.
+    let dir = kasirmu_test_support::ScratchDir::new("startup-hardware-profile");
+    let conn = Connection::open_in_memory().expect("in-memory db");
+    create_profiles_table(&conn);
+    put_profile(&conn, "term-both-corrupt", "{ not json either");
+    write_raw_profile_file(dir.path(), "term-both-corrupt", "{ also not json");
+
+    assert!(load_profile(&conn, "term-both-corrupt", dir.path()).is_none());
+}
+
+// ── terminal_connection loopback / simulator mapping ─────────────────
+
+#[test]
+fn a_loopback_address_prefix_maps_to_a_loopback_terminal() {
+    // The address alone decides, even with a real vendor and an otherwise
+    // wired pairing: "loopback://decline" is how a simulator scenario is
+    // named, and it must never be dialled as a serial port.
+    let conn = terminal_connection(&row("t-1", "wired", "serial", "loopback://decline"));
+    assert_eq!(
+        conn,
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Loopback {
+            address: "loopback://decline".into(),
+        })
+    );
+}
+
+#[test]
+fn a_loopback_vendor_maps_to_a_loopback_terminal() {
+    // Vendor decides even when the connection/transport pair has no HAL
+    // driver ("wired" + "tcp" is otherwise rejected): the loopback check
+    // runs before the pairing match.
+    let mut r = row("t-1", "wired", "tcp", "sim-1");
+    r.vendor = Some("loopback".into());
+    assert_eq!(
+        terminal_connection(&r),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Loopback {
+            address: "sim-1".into(),
+        })
+    );
+}
+
+#[test]
+fn a_simulator_vendor_maps_to_a_loopback_terminal() {
+    let mut r = row("t-1", "wireless", "serial", "sim-2");
+    r.vendor = Some("simulator".into());
+    assert_eq!(
+        terminal_connection(&r),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Loopback {
+            address: "sim-2".into(),
+        })
+    );
+}
+
+#[test]
+fn whitespace_around_the_address_is_trimmed_before_mapping() {
+    // Addresses are operator-typed; padding must not turn a serial port
+    // into a different port name, nor hide the loopback prefix.
+    assert_eq!(
+        terminal_connection(&row("t-1", "wired", "serial", "  COM3  ")),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wired {
+            port: "COM3".into(),
+            baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,
+        })
+    );
+    assert_eq!(
+        terminal_connection(&row("t-2", "wired", "serial", "  loopback://approve  ")),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Loopback {
+            address: "loopback://approve".into(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_simulator_row_registers_and_claims_the_default_alias() {
+    // The pure mapping is not enough: apply_config must accept the
+    // Loopback connection and bind it under both ids, or a simulator
+    // setup resolves None at the EDC commands like an unconfigured till.
+    let registry = DriverRegistry::default();
+    let mut r = row("sim-row", "wired", "tcp", "loopback://approve");
+    r.vendor = Some("simulator".into());
+    let report = register_card_terminals(&registry, &[r]).await;
+    assert!(report.ok(), "{report}");
+    let bound = registry
+        .terminal(DEFAULT_TERMINAL_ID)
+        .await
+        .expect("simulator bound as default");
+    // The loopback driver owns its identity; the row vendor that
+    // selected it does not survive into the registered info.
+    assert_eq!(bound.device_info().vendor, "loopback");
+    assert_eq!(bound.device_info().model, "LoopbackEDC");
+    assert!(registry.terminal("sim-row").await.is_some());
+}
+
+#[tokio::test]
+async fn unknown_vendor_and_model_default_in_the_registered_info() {
+    // vendor/model are nullable columns; a row without them still
+    // registers, described as unknown/card rather than empty strings a
+    // diagnostics screen would render as a blank device.
+    let registry = DriverRegistry::default();
+    let mut r = row("t-1", "wired", "serial", "COM3");
+    r.vendor = None;
+    r.model = None;
+    let report = register_card_terminals(&registry, &[r]).await;
+    assert!(report.ok(), "{report}");
+    let info = registry
+        .terminal("t-1")
+        .await
+        .expect("registered")
+        .device_info()
+        .clone();
+    assert_eq!(info.vendor, "unknown");
+    assert_eq!(info.model, "card");
+    assert_eq!(info.serial, "COM3");
+}
+
+#[tokio::test]
+async fn the_rejected_entry_names_the_terminal_and_the_exact_pairing() {
+    // The report is what an operator reads when a terminal does not come
+    // up; pin the whole entry, not a substring, so the id and the
+    // offending connection/transport cannot silently drop out.
+    let registry = DriverRegistry::default();
+    let report =
+        register_card_terminals(&registry, &[row("t-9", "wireless", "serial", "COM3")]).await;
+    assert!(!report.ok());
+    assert_eq!(
+        report.rejected,
+        vec![(
+            "terminal:t-9".to_string(),
+            "no HAL terminal driver for wireless + serial".to_string(),
+        )]
+    );
+    assert!(registry.terminal_ids().await.is_empty());
+}
+
 #[allow(dead_code)]
 fn path_arg_is_a_str_slice() {
     // Keeps the signature honest: base_dir is a &Path, not a String.
