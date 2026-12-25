@@ -628,9 +628,22 @@ describe('PricingGrid A/B persistence + outcome events (Hour-1 lane A)', () => {
     const group = container.querySelector('[role="group"]');
     const buttons = Array.from(group!.querySelectorAll('button'));
     expect(buttons).toHaveLength(2);
+    // Roving tabindex: only the selected region is a tab stop.
+    expect(buttons.map((b) => b.tabIndex)).toEqual([0, -1]);
     buttons[0].focus();
     await act(async () => {
       buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(localStorage.getItem('oz_region')).toBe('global');
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(buttons.map((b) => b.tabIndex)).toEqual([-1, 0]);
+    await act(async () => {
+      buttons[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    expect(localStorage.getItem('oz_region')).toBe('id');
+    expect(document.activeElement).toBe(buttons[0]);
+    await act(async () => {
+      buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     });
     expect(localStorage.getItem('oz_region')).toBe('global');
     expect(document.activeElement).toBe(buttons[1]);

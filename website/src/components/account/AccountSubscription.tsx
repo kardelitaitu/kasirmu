@@ -133,7 +133,16 @@ export default function AccountSubscription({
                 </p>
               )}
               {confirmingResume ? (
-                <div className="mt-3">
+                <div
+                  className="mt-3"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !resuming) {
+                      e.preventDefault();
+                      returnFocusRef.current = true;
+                      setConfirmingResume(false);
+                    }
+                  }}
+                >
                   <p className="text-sm text-muted">{t(labels, 'account.resumeConfirm')}</p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button

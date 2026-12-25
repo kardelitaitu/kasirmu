@@ -240,10 +240,15 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
               type="button"
               ref={(el) => { regionBtnRefs.current[i] = el; }}
               onClick={() => chooseRegion(def.key)}
+              // Roving tabindex: the group is one tab stop (the selected
+              // region); arrows/Home/End move selection and focus together.
+              tabIndex={effectiveRegion === def.key ? 0 : -1}
               onKeyDown={(e) => {
-                if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
                 e.preventDefault();
-                const next = (i + (e.key === 'ArrowRight' ? 1 : regionDefs.length - 1)) % regionDefs.length;
+                const next = e.key === 'Home' ? 0
+                  : e.key === 'End' ? regionDefs.length - 1
+                  : (i + (e.key === 'ArrowRight' ? 1 : regionDefs.length - 1)) % regionDefs.length;
                 chooseRegion(regionDefs[next].key, next);
               }}
               aria-pressed={effectiveRegion === def.key}

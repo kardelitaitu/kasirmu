@@ -85,7 +85,16 @@ export default function AccountSignInMethods({ locale = 'en', labels, identities
                 {method.lastLogin && <p className="text-xs text-muted">{t(labels, 'account.lastLogin').replace('{date}', fmtDate(method.lastLogin, locale))}</p>}
               </div>
               {confirmingId === method.id ? (
-                <span className="ml-2 inline-flex flex-shrink-0 items-center gap-1">
+                <span
+                  className="ml-2 inline-flex flex-shrink-0 items-center gap-1"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && unlinkingId !== method.id) {
+                      e.preventDefault();
+                      returnFocusTo.current = method.id;
+                      setConfirmingId(null);
+                    }
+                  }}
+                >
                   <button type="button" ref={(el) => { confirmButtonRefs.current[method.id] = el; }} onClick={() => { if (unlinkingId !== method.id) onUnlink(method); }} aria-disabled={unlinkingId === method.id} className={`inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger ${unlinkingId === method.id ? 'opacity-50' : ''}`}>{unlinkingId === method.id ? t(labels, 'account.unlinking') : t(labels, 'account.unlinkConfirm')}</button>
                   <button type="button" onClick={() => { if (unlinkingId !== method.id) { returnFocusTo.current = method.id; setConfirmingId(null); } }} aria-disabled={unlinkingId === method.id} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
                 </span>

@@ -1430,6 +1430,15 @@ describe('AccountView — Devices & Invoices', () => {
       expect(document.activeElement?.textContent?.trim()).toBe('Confirm unlink');
       clickButton(container, 'Cancel');
       expect(document.activeElement?.textContent?.trim()).toBe('Unlink');
+      // Esc cancels either confirm and returns focus to its trigger.
+      clickButton(container, 'Revoke');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm revoke');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Revoke');
+      clickButton(container, 'Unlink');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm unlink');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Unlink');
     } finally { act(() => root.unmount()); container.remove(); }
   });
 
@@ -2536,6 +2545,11 @@ describe('AccountView — paused subscription resume', () => {
       assertNoText(container, 'remaining pause');
       expect(document.activeElement?.textContent?.trim()).toBe('Yes, resume now');
       clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Resume now');
+      // Esc cancels the confirm and returns focus to the trigger.
+      clickButton(container, 'Resume now');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, resume now');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
       expect(document.activeElement?.textContent?.trim()).toBe('Resume now');
       clickButton(container, 'Resume now');
       clickButton(container, 'Yes, resume now');
