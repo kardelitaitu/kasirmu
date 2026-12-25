@@ -17,7 +17,7 @@ use kasirmu_core::export::email_sender::{
     LAST_SENT_KEY, resolve_now_in_timezone, should_send_scheduled_with_last_sent,
 };
 
-use crate::email::send_email;
+use crate::email::{build_email_transport, send_email_with_transport};
 
 use super::analytics::generate_filtered_report_email_pg;
 #[cfg(test)]
@@ -259,6 +259,10 @@ pub async fn try_send_scheduled_tenant_inner_pg(pool: &Pool, tenant: &str) -> Re
         let pool_send = pool.clone();
         let tenant_send = tenant.to_owned();
         let period_send = period.clone();
+        // Build the SMTP transport once for the whole remainder and
+        // reuse it per recipient; the ledger still records each
+        // delivery before the next recipient is attempted.
+        let transport = std::sync::Arc::new(build_email_transport(&smtp_config)?);
         let smtp_send = smtp_config.clone();
         let report_send = report.clone();
         let pool_stamp = pool.clone();
@@ -266,9 +270,18 @@ pub async fn try_send_scheduled_tenant_inner_pg(pool: &Pool, tenant: &str) -> Re
         deliver_and_close_pg(
             undelivered,
             move |mailbox: lettre::message::Mailbox| {
+                let transport = std::sync::Arc::clone(&transport);
                 let smtp_config = smtp_send.clone();
                 let report = report_send.clone();
-                async move { send_email(&smtp_config, &report, &[mailbox.email.to_string()]).await }
+                async move {
+                    send_email_with_transport(
+                        transport.as_ref(),
+                        &smtp_config,
+                        &report,
+                        &[mailbox.email.to_string()],
+                    )
+                    .await
+                }
             },
             move |email: String| {
                 let pool = pool_send.clone();
