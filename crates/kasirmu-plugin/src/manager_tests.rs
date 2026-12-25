@@ -1293,3 +1293,78 @@ fn unregistered_or_disabled_plugin_hook_is_skipped() {
     assert_eq!(discounts.len(), 1);
     assert_eq!(discounts[0].percent, 10);
 }
+
+// ── oz binding allowed-path pins ───────────────────────────────────
+
+#[test]
+fn oz_get_time_and_log_allowed_paths() {
+    // Granted system:time/log:write bindings must actually work, not merely
+    // exist: get_time fields are range-sane and every log level (including an
+    // unknown one, which degrades to info) is accepted without error.
+    let lua = r#"
+local t = oz.get_time()
+assert(t.wday >= 1 and t.wday <= 7, "wday out of range")
+assert(t.hour >= 0 and t.hour <= 23, "hour out of range")
+assert(t.min >= 0 and t.min <= 59, "min out of range")
+assert(t.sec >= 0 and t.sec <= 60, "sec out of range")
+assert(t.month >= 1 and t.month <= 12, "month out of range")
+assert(t.day >= 1 and t.day <= 31, "day out of range")
+assert(t.year >= 2025, "year implausible")
+oz.log("error", "e")
+oz.log("warn", "w")
+oz.log("info", "i")
+oz.log("debug", "d")
+oz.log("shouty-unknown-level", "u")
+"#;
+    let (_dir, root) = create_plugin_dir("time-log", lua, &["system:time", "log:write"]);
+    PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+        .expect("granted get_time/log bindings must run");
+}
+
+#[test]
+fn oz_apply_discount_percent_out_of_range_refused_and_not_queued() {
+    // P0-5 at the binding: percent outside 0..=100 errors in Lua and queues
+    // nothing; the boundary values themselves are legitimate.
+    let lua = r#"
+local ok_over = pcall(oz.apply_discount, "cart", 101)
+assert(not ok_over, "101 percent must be refused")
+local ok_under = pcall(oz.apply_discount, "cart", -1)
+assert(not ok_under, "-1 percent must be refused")
+oz.apply_discount("cart", 0)
+oz.apply_discount("cart", 100)
+"#;
+    let (_dir, root) = create_plugin_dir("percent-gate", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 2, "only the boundary percents may queue");
+    assert_eq!(queued[0].percent, 0);
+    assert_eq!(queued[1].percent, 100);
+}
+
+#[test]
+fn manager_debug_hash_and_discount_snapshot() {
+    // Snapshot peeks without consuming (preview door); drain then empties.
+    // Debug is non-exhaustive and must not leak sandbox internals.
+    let lua = "oz.apply_discount(\"cart\", 15)\n";
+    let (_dir, root) = create_plugin_dir("snapshot-pin", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let snap = mgr.pending_discounts_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0].percent, 15);
+    assert_eq!(
+        mgr.pending_discounts_snapshot().len(),
+        1,
+        "snapshot must not consume the queue"
+    );
+    assert_eq!(mgr.drain_pending_discounts().len(), 1);
+    assert!(mgr.pending_discounts_snapshot().is_empty());
+    assert_ne!(mgr.content_hash(), 0, "loaded set records a fingerprint");
+    let debug = format!("{mgr:?}");
+    assert!(debug.contains("PluginManager"), "got: {debug}");
+    assert!(
+        !debug.contains("env_key"),
+        "debug leaked internals: {debug}"
+    );
+}
