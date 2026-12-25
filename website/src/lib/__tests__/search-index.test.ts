@@ -139,7 +139,8 @@ describe('search index — ranking', () => {
   });
 
   it('ranks localized id titles for Indonesian queries', () => {
-    expect(filterSearch(idIndex, 'pengaturan')[0].url).toBe('/id/docs/settings');
+    expect(filterSearch(idIndex, 'pengaturan').slice(0, 2).map((r) => r.url)).toContain('/id/docs/settings');
+    expect(filterSearch(idIndex, 'printer')[0].url).toBe('/id/docs/printer-setup');
     expect(filterSearch(idIndex, 'lisensi')[0].url).toBe('/id/docs/licensing');
   });
 

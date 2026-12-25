@@ -65,7 +65,8 @@ Bluetooth address, paper size) no longer match the printer in front of you.
 
 **Contact support** if Test Print fails with the printer powered, loaded,
 and at the saved address. Tell us the connection type and paper size you
-configured.
+configured. Setting a printer up from scratch is covered in
+[Printer Setup](../printer-setup/).
 
 ## Licence activation rejected
 

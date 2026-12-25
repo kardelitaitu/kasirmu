@@ -75,7 +75,8 @@ dengan printer di depan Anda.
 
 **Hubungi dukungan** jika Uji Cetak gagal padahal printer menyala, berisi
 kertas, dan berada di alamat yang tersimpan. Beri tahu kami jenis koneksi
-dan ukuran kertas yang Anda atur.
+dan ukuran kertas yang Anda atur. Mengatur printer dari awal dibahas di
+[Pengaturan Printer](../printer-setup/).
 
 ## Aktivasi lisensi ditolak
 

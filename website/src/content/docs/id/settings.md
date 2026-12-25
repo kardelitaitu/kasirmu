@@ -57,7 +57,8 @@ dikonfigurasi di sini dan tersinkron ke setiap register. **Tarif Pajak** dan
 **Nilai Tukar** menambahkan tarif yang dipakai kasir dan laporan. Pengaturan
 nota mengontrol lebar kertas, tampilan mata uang dan pajak, pembulatan,
 footer, serta printer — per ruang kerja, sehingga setiap layar mencetak
-dengan caranya sendiri.
+dengan caranya sendiri. Lihat [Pengaturan Printer](../printer-setup/)
+untuk koneksi dan ukuran kertas.
 
 ## Preferensi perangkat
 

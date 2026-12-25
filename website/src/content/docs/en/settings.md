@@ -51,7 +51,8 @@ Business name, currency, receipt layout, and hardware defaults are configured
 here and synced to every register. **Tax Rates** and **Exchange Rates** add
 the rates the checkout and reports use. Receipt settings control paper
 width, currency and tax display, rounding, the footer, and the printer —
-per workspace, so each screen prints its own way.
+per workspace, so each screen prints its own way. See
+[Printer Setup](../printer-setup/) for connections and paper sizes.
 
 ## Device preferences
 
