@@ -502,7 +502,7 @@ async function serveStatic(request: Request, env: Env): Promise<Response> {
   const headers: Record<string, string> = {};
   resp.headers.forEach((v, k) => { headers[k] = v; });
 
-  if (url.pathname.startsWith('/_astro/')) {
+  if (resp.ok && url.pathname.startsWith('/_astro/')) {
     headers['cache-control'] = 'public, max-age=31536000, immutable';
   }
 
@@ -604,6 +604,14 @@ export default {
         // same-origin from /__oz/session, so Cookie here is pure
         // cross-service leakage.
         reqHeaders.delete('Cookie');
+        // Forwarding headers are client-spoofable; the license server must
+        // only ever see the edge-observed client IP (CF-Connecting-IP is
+        // set by Cloudflare, not the client) or none at all.
+        const cfIp = request.headers.get('CF-Connecting-IP');
+        reqHeaders.delete('X-Real-IP');
+        reqHeaders.delete('Forwarded');
+        if (cfIp) reqHeaders.set('X-Forwarded-For', cfIp);
+        else reqHeaders.delete('X-Forwarded-For');
         let res: Response;
         try {
           res = await fetch(targetUrl, {
@@ -1172,10 +1180,27 @@ export default {
       if (Number.isFinite(declaredLength) && declaredLength > MAX_CONTACT_BYTES) {
         return reply(413, { error: 'Payload too large' });
       }
-      const rawBody = await request.text();
-      if (new TextEncoder().encode(rawBody).length > MAX_CONTACT_BYTES) {
-        return reply(413, { error: 'Payload too large' });
+      // Stream with a hard cap: a chunked body carries no Content-Length,
+      // and request.text() would buffer it whole before the size check.
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      if (request.body) {
+        const reader = request.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_CONTACT_BYTES) {
+            await reader.cancel();
+            return reply(413, { error: 'Payload too large' });
+          }
+          chunks.push(value);
+        }
       }
+      const joined = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) { joined.set(c, offset); offset += c.byteLength; }
+      const rawBody = new TextDecoder().decode(joined);
       let body: { name?: unknown; email?: unknown; message?: unknown };
       try {
         body = JSON.parse(rawBody) as typeof body;
@@ -1220,7 +1245,7 @@ export default {
         discordRes = await fetch(env.CONTACT_WEBHOOK_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ embeds: [embed] }),
+          body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),
           signal: AbortSignal.timeout(6000),
         });
       } catch {

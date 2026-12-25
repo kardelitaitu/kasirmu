@@ -1042,4 +1042,28 @@ describe('Cloudflare Worker — worker.ts', () => {
       expect(res.headers.get('Location')).toBe('/evil.example/');
     });
   });
+
+  describe('worker re-audit H5 (mentions, forwarding headers, error caching)', () => {
+    it('contact webhook payload cannot ping @everyone', async () => {
+      let sent = '';
+      global.fetch = vi.fn(async (_i: string, init?: RequestInit) => { sent = String(init?.body ?? ''); return { ok: true, status: 200 } as Response; }) as typeof fetch;
+      const res = await worker.fetch(new Request('https://kasir.mu/api/contact', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://kasir.mu' }, body: JSON.stringify({ name: '@everyone', email: 'bob@example.com', message: '@everyone hi' }) }), mockEnv);
+      expect(res.status).toBe(200);
+      expect(JSON.parse(sent).allowed_mentions).toEqual({ parse: [] });
+    });
+    it('api proxy does not forward spoofed forwarding headers', async () => {
+      let hdrs: Headers | undefined;
+      global.fetch = vi.fn(async (_i: string, init?: RequestInit) => { hdrs = new Headers(init?.headers); return new Response('{}'); }) as typeof fetch;
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/login', { method: 'POST', headers: { 'X-Forwarded-For': '1.2.3.4', 'X-Real-IP': '1.2.3.4', Forwarded: 'for=1.2.3.4', 'CF-Connecting-IP': '5.6.7.8' }, body: '{}' }), mockEnv);
+      expect(hdrs?.get('X-Forwarded-For')).toBe('5.6.7.8');
+      expect(hdrs?.get('X-Real-IP')).toBeNull();
+      expect(hdrs?.get('Forwarded')).toBeNull();
+    });
+    it('does not immutable-cache an _astro error response', async () => {
+      const env = { ...mockEnv, ASSETS: { fetch: vi.fn(async () => new Response('nope', { status: 404 })) } };
+      const res = await worker.fetch(new Request('https://kasir.mu/_astro/missing.js'), env);
+      expect(res.status).toBe(404);
+      expect(res.headers.get('Cache-Control') ?? '').not.toContain('immutable');
+    });
+  });
 });
