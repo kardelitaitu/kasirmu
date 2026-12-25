@@ -719,7 +719,6 @@ fn active_market_profile_serializes_as_snake_case_json() {
         default_locale: "id-ID".into(),
         timezone: "Asia/Jakarta".into(),
         tax_regime: "PB1".into(),
-        statutory_rounding: RoundingMode::HalfUp,
         enabled_payment_rails: vec!["cash".into(), "qris".into()],
     };
     let json = serde_json::to_string(&profile).unwrap();
@@ -728,7 +727,38 @@ fn active_market_profile_serializes_as_snake_case_json() {
         "must serialize as snake_case"
     );
     assert!(json.contains("\"enabled_payment_rails\""));
-    assert!(json.contains("\"statutory_rounding\""));
+    // Phase 0 7B: no total is rounded by this mode, so the profile must
+    // not declare it. Re-add only with a regulatory market that applies it.
+    assert!(
+        !json.contains("\"statutory_rounding\""),
+        "profile must not declare statutory_rounding: {json}"
+    );
+}
+
+#[test]
+fn active_market_profile_accepts_legacy_statutory_rounding_key() {
+    // Stored/synced profiles written before Phase 0 7B carry
+    // `statutory_rounding`; deserialization must keep accepting them and
+    // simply not re-declare the field.
+    let json = r#"{
+        "location_id": "loc-1",
+        "legal_entity_id": "ent-1",
+        "country_code": "ID",
+        "currency": "IDR",
+        "default_locale": "id-ID",
+        "timezone": "Asia/Jakarta",
+        "tax_regime": "PB1",
+        "statutory_rounding": "truncate",
+        "enabled_payment_rails": ["cash"]
+    }"#;
+    let profile: ActiveMarketProfile = serde_json::from_str(json).unwrap();
+    assert_eq!(profile.location_id, "loc-1");
+    assert_eq!(profile.tax_regime, "PB1");
+    let reserialized = serde_json::to_string(&profile).unwrap();
+    assert!(
+        !reserialized.contains("statutory_rounding"),
+        "legacy key must not be re-declared: {reserialized}"
+    );
 }
 
 #[test]

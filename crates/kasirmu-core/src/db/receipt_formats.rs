@@ -127,9 +127,10 @@ pub struct ReceiptContent {
     /// Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tax_regime: Option<String>,
-    /// Statutory rounding mode (`half_up` | `truncate`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub statutory_rounding: Option<String>,
+    // No `statutory_rounding` declaration (Phase 0 7B): no receipt total
+    // is rounded by a statutory mode. A legacy stored config carrying the
+    // key is read past (unknown keys are ignored) and dropped on the next
+    // whole-record write.
 }
 
 /// The presentational layout half (workspace/terminal scope). `None` fields
@@ -300,9 +301,6 @@ impl crate::db::Store<'_> {
         if let Some(ref r) = content.tax_regime {
             config_map["tax_regime"] = serde_json::Value::String(r.clone());
         }
-        if let Some(ref s) = content.statutory_rounding {
-            config_map["statutory_rounding"] = serde_json::Value::String(s.clone());
-        }
         let config = config_map;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
@@ -455,11 +453,6 @@ impl crate::db::Store<'_> {
                             }
                         })
                     });
-                let statutory_rounding = map
-                    .get("statutory_rounding")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
-
                 content = Some(ReceiptContent {
                     required_fields: map
                         .get("required_fields")
@@ -484,7 +477,6 @@ impl crate::db::Store<'_> {
                         .to_string(),
                     tax_id_label: custom_label.or(derived_label.clone()),
                     tax_regime,
-                    statutory_rounding,
                 });
                 content_source = ReceiptSource::Entity;
             }
@@ -524,7 +516,6 @@ impl crate::db::Store<'_> {
                         platform_core::settings::Settings::get_receipt_decimal_separator(self.conn)?,
                     tax_id_label: derived_label,
                     tax_regime: None,
-                    statutory_rounding: None,
                 });
                 content_source = ReceiptSource::Legacy;
             }

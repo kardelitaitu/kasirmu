@@ -378,10 +378,9 @@ fn test_sale_execution_zero_lookups() {
     assert_eq!(profile.country_code, "ID");
     assert_eq!(profile.currency, "IDR");
     assert_eq!(profile.tax_regime, "PB1");
-    assert_eq!(
-        profile.statutory_rounding,
-        kasirmu_core::tax_rate::RoundingMode::HalfUp
-    );
+    // Phase 0 7B: the profile declares no statutory rounding; the tax
+    // arithmetic below names its mode explicitly, as the compute path
+    // reads it from the tax-rate row.
 
     // 2. Run a 100-item checkout calculation cycle using the compiled in-memory profile
     let start = std::time::Instant::now();
@@ -390,8 +389,7 @@ fn test_sale_execution_zero_lookups() {
 
     for i in 1..=100 {
         let item_price = 10_000i64 * (i % 5 + 1); // 10k to 50k IDR
-        let tax_amount = profile
-            .statutory_rounding
+        let tax_amount = kasirmu_core::tax_rate::RoundingMode::HalfUp
             .divide(item_price * 1000, 10000)
             .unwrap();
         total_gross += item_price + tax_amount;
