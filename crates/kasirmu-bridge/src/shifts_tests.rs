@@ -186,3 +186,236 @@ async fn open_shift_scoped_succeeds_end_to_end() {
     assert!(active.is_some());
     assert_eq!(active.unwrap().id, shift.id);
 }
+
+// ── State-transition refusals (coverage slice 3) ─────────────────────
+
+#[tokio::test]
+async fn open_shift_twice_for_same_user_refused_and_close_twice_refused() {
+    let bridge = TestBridge::new();
+    let open_token = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let args = OpenShiftScopedArgs {
+        terminal_id: None,
+        opening_balance_minor: 5000,
+    };
+    let shift = open_shift_scoped(&bridge.ctx(), &open_token, &args)
+        .await
+        .unwrap();
+    // Already-open is a refused transition, not a second shift.
+    let again = open_shift_scoped(&bridge.ctx(), &open_token, &args).await;
+    assert!(again.is_err(), "duplicate open must refuse: {again:?}");
+    let close_token = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let close_args = CloseShiftScopedArgs {
+        id: shift.id.clone(),
+        closing_balance_minor: 5000,
+        notes: None,
+    };
+    let closed = close_shift_scoped(&bridge.ctx(), &close_token, &close_args)
+        .await
+        .unwrap();
+    assert_eq!(closed.status, "closed");
+    let reclose = close_shift_scoped(&bridge.ctx(), &close_token, &close_args).await;
+    assert!(
+        reclose.is_err(),
+        "closing a closed shift must refuse: {reclose:?}"
+    );
+    // Expected-cash on a closed shift refuses: stored figure is final.
+    let exp = get_shift_expected_cash_scoped(
+        &bridge.ctx(),
+        &close_token,
+        &GetShiftExpectedCashArgs { id: shift.id },
+    )
+    .await;
+    assert!(
+        exp.is_err(),
+        "expected cash after close must refuse: {exp:?}"
+    );
+}
+
+#[tokio::test]
+async fn shift_commands_refuse_empty_ids_and_unknown_shift() {
+    let bridge = TestBridge::new();
+    let close_token = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let err = close_shift_scoped(
+        &bridge.ctx(),
+        &close_token,
+        &CloseShiftScopedArgs {
+            id: "  ".into(),
+            closing_balance_minor: 0,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let err = close_shift_scoped(
+        &bridge.ctx(),
+        &close_token,
+        &CloseShiftScopedArgs {
+            id: "no-such".into(),
+            closing_balance_minor: 0,
+            notes: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+    let view_token = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    assert!(matches!(
+        get_shift_scoped(&bridge.ctx(), "", &view_token)
+            .await
+            .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    assert!(
+        get_shift_scoped(&bridge.ctx(), "no-such", &view_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        get_shift_report_scoped(&bridge.ctx(), "", &view_token)
+            .await
+            .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    assert!(
+        get_shift_report_scoped(&bridge.ctx(), "no-such", &view_token)
+            .await
+            .is_err()
+    );
+    assert!(
+        list_shifts_scoped(&bridge.ctx(), &view_token)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn shift_commands_refuse_without_permission() {
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    assert!(matches!(
+        open_shift_scoped(
+            &bridge.ctx(),
+            &token,
+            &OpenShiftScopedArgs {
+                terminal_id: None,
+                opening_balance_minor: 0
+            }
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        list_shifts_scoped(&bridge.ctx(), &token).await.unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        get_shift_scoped(&bridge.ctx(), "s1", &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        create_cash_payout_scoped(
+            &bridge.ctx(),
+            &CreateCashPayoutArgs {
+                shift_id: "s1".into(),
+                amount_minor: 1,
+                reason: "x".into()
+            },
+            &token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+}
+
+#[tokio::test]
+async fn cash_payout_refuses_nonpositive_and_unknown_shift_then_lands_in_report() {
+    let bridge = TestBridge::new();
+    let cash_token = bridge.token_granting(permissions::PAYMENTS_CASH).await;
+    for amount in [0, -100] {
+        let err = create_cash_payout_scoped(
+            &bridge.ctx(),
+            &CreateCashPayoutArgs {
+                shift_id: "s1".into(),
+                amount_minor: amount,
+                reason: "drop".into(),
+            },
+            &cash_token,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+    assert!(matches!(
+        create_cash_payout_scoped(
+            &bridge.ctx(),
+            &CreateCashPayoutArgs {
+                shift_id: "".into(),
+                amount_minor: 1,
+                reason: "x".into()
+            },
+            &cash_token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    assert!(
+        create_cash_payout_scoped(
+            &bridge.ctx(),
+            &CreateCashPayoutArgs {
+                shift_id: "no-such".into(),
+                amount_minor: 1,
+                reason: "x".into()
+            },
+            &cash_token
+        )
+        .await
+        .is_err()
+    );
+    let open_token = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let shift = open_shift_scoped(
+        &bridge.ctx(),
+        &open_token,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: 10000,
+        },
+    )
+    .await
+    .unwrap();
+    let payout = create_cash_payout_scoped(
+        &bridge.ctx(),
+        &CreateCashPayoutArgs {
+            shift_id: shift.id.clone(),
+            amount_minor: 2500,
+            reason: "safe drop".into(),
+        },
+        &cash_token,
+    )
+    .await
+    .unwrap();
+    assert_eq!(payout.amount_minor, 2500);
+    let close_token = bridge.token_granting(permissions::SHIFTS_CLOSE).await;
+    let exp = get_shift_expected_cash_scoped(
+        &bridge.ctx(),
+        &close_token,
+        &GetShiftExpectedCashArgs {
+            id: shift.id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(exp.expected_cash_minor, 7500);
+    let view_token = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    let report = get_shift_report_scoped(&bridge.ctx(), &shift.id, &view_token)
+        .await
+        .unwrap();
+    assert_eq!(report.cash_payouts.len(), 1);
+}

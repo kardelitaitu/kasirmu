@@ -18,6 +18,7 @@ next: none | perf: blocking reads in spawn_blocking
 //! - Builds a complete barcode string from the key sequence
 //! - Detects line-feed / enter terminator characters to finalise the scan
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,6 +89,7 @@ const HID_KEY_TABLE: [Option<(char, char)>; 256] = {
     t[0x26] = Some(('9', '('));
     t[0x27] = Some(('0', ')'));
     t[0x28] = Some(('\n', '\n')); // Enter — barcode terminator
+    t[0x2B] = Some(('\t', '\t')); // Tab — suffix/data separator on many scanners
     t[0x2C] = Some((' ', ' ')); // Space
     t[0x2D] = Some(('-', '_'));
     t[0x2E] = Some(('=', '+'));
@@ -100,29 +102,190 @@ const HID_KEY_TABLE: [Option<(char, char)>; 256] = {
     t[0x36] = Some((',', '<'));
     t[0x37] = Some(('.', '>'));
     t[0x38] = Some(('/', '?'));
+    // Keypad usages: scanners configured for numpad output send these
+    // instead of the number row, and keypad Enter instead of 0x28.
+    t[0x54] = Some(('/', '/')); // Keypad /
+    t[0x55] = Some(('*', '*')); // Keypad *
+    t[0x56] = Some(('-', '-')); // Keypad -
+    t[0x57] = Some(('+', '+')); // Keypad +
+    t[0x58] = Some(('\n', '\n')); // Keypad Enter — barcode terminator
+    t[0x59] = Some(('1', '1'));
+    t[0x5A] = Some(('2', '2'));
+    t[0x5B] = Some(('3', '3'));
+    t[0x5C] = Some(('4', '4'));
+    t[0x5D] = Some(('5', '5'));
+    t[0x5E] = Some(('6', '6'));
+    t[0x5F] = Some(('7', '7'));
+    t[0x60] = Some(('8', '8'));
+    t[0x61] = Some(('9', '9'));
+    t[0x62] = Some(('0', '0'));
+    t[0x63] = Some(('.', '.')); // Keypad .
     t
 };
 
-/// Interpret a single HID keyboard report (8 bytes) and return the
-/// character if a non-modifier key is pressed.
-fn hid_report_to_char(report: &[u8; 8]) -> Option<char> {
-    let modifiers = report[0];
-    let key_code = report[2]; // First pressed key
+/// Modifier bits for Left Shift (0x02) and Right Shift (0x20) — the only
+/// modifiers that change what a key means in a barcode.
+const SHIFT_MODIFIERS: u8 = 0x22;
 
-    if key_code == 0x00 {
-        return None; // No key pressed (keyboard idle)
-    }
+/// Caps Lock usage. Not a character: it toggles letter case for the keys
+/// that follow, like it does on a host keyboard.
+const CAPS_LOCK_USAGE: u8 = 0x39;
 
-    let shift = (modifiers & 0x22) != 0; // LShift (0x02) or RShift (0x20)
+/// Decode one usage ID. Caps Lock inverts Shift for LETTERS only; digits
+/// and punctuation follow Shift alone, as on a real keyboard.
+fn decode_key(key_code: u8, shift: bool, caps_lock: bool) -> Option<char> {
     match HID_KEY_TABLE.get(key_code as usize) {
         Some(Some((unshifted, shifted))) => {
-            if shift {
-                Some(*shifted)
+            let use_shifted = if unshifted.is_ascii_alphabetic() {
+                shift ^ caps_lock
             } else {
-                Some(*unshifted)
-            }
+                shift
+            };
+            Some(if use_shifted { *shifted } else { *unshifted })
         }
         _ => None,
+    }
+}
+
+/// Pure HID-report → barcode state machine, extracted from the
+/// `spawn_blocking` poll closure so the decoding rules are testable
+/// without USB hardware. The driver owns one across polls: a held key,
+/// Caps Lock state, a partial code, and any code completed behind
+/// another in the same report all belong to the NEXT poll.
+///
+/// A boot-protocol report is a snapshot of up to six simultaneously held
+/// keys, not a key event. So this emits only NEWLY pressed keys (present
+/// now, absent in the previous report): a multi-key report yields every
+/// key in slot order — including an Enter in slot 2..6, which the old
+/// `report[2]`-only decoding dropped, losing the terminator — and a
+/// repeated report of a held key does not duplicate its character.
+pub(crate) struct HidScanAccumulator {
+    code: String,
+    caps_lock: bool,
+    prev_keys: [u8; 6],
+    completed: VecDeque<Barcode>,
+    max_len: usize,
+}
+
+impl Default for HidScanAccumulator {
+    fn default() -> Self {
+        Self {
+            code: String::with_capacity(32),
+            caps_lock: false,
+            prev_keys: [0; 6],
+            completed: VecDeque::new(),
+            max_len: MAX_BARCODE_LEN,
+        }
+    }
+}
+
+impl HidScanAccumulator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Accumulator with an explicit cap, so cap-boundary rules can be
+    /// pinned without feeding a kilobyte of reports.
+    #[cfg(test)]
+    fn with_cap(max_len: usize) -> Self {
+        Self {
+            max_len,
+            ..Self::default()
+        }
+    }
+
+    /// A code completed behind another in the same report, if any.
+    pub(crate) fn take_queued(&mut self) -> Option<Barcode> {
+        self.completed.pop_front()
+    }
+
+    /// Hand over the partial code (deadline / inter-key timeout: a
+    /// scanner without a terminator). Surrounding whitespace is trimmed
+    /// like the serial path; a whitespace-only partial is not a barcode.
+    pub(crate) fn finish_partial(&mut self) -> Option<Barcode> {
+        let code = self.code.trim().to_owned();
+        self.code.clear();
+        if code.is_empty() {
+            None
+        } else {
+            Some(Barcode::new(code))
+        }
+    }
+
+    fn complete_current(&mut self) {
+        if let Some(code) = self.finish_partial() {
+            self.completed.push_back(code);
+        }
+    }
+
+    /// Feed one 8-byte HID report; returns the first barcode it
+    /// completes, if any. Keys after a terminator in the same report
+    /// start (or complete) the next code instead of being dropped.
+    pub(crate) fn feed_report(&mut self, report: &[u8; 8]) -> Option<Barcode> {
+        let mut keys = [0u8; 6];
+        keys.copy_from_slice(&report[2..8]);
+        let prev_keys = self.prev_keys;
+        // Always track the snapshot, even for a suppressed chord: if
+        // Ctrl is released while A is still held, A must not then fire.
+        self.prev_keys = keys;
+
+        if report[0] & !SHIFT_MODIFIERS != 0 {
+            return self.take_queued();
+        }
+        let shift = (report[0] & SHIFT_MODIFIERS) != 0;
+
+        for (index, &key_code) in keys.iter().enumerate() {
+            if key_code == 0x00
+                || prev_keys.contains(&key_code)
+                || keys[..index].contains(&key_code)
+            {
+                continue;
+            }
+            if key_code == CAPS_LOCK_USAGE {
+                self.caps_lock = !self.caps_lock;
+                continue;
+            }
+            let Some(ch) = decode_key(key_code, shift, self.caps_lock) else {
+                continue;
+            };
+            if ch == '\n' {
+                // Enter terminator. A spurious Enter (or a whitespace-only
+                // code) completes nothing and scanning continues.
+                self.complete_current();
+                continue;
+            }
+            self.code.push(ch);
+            if self.code.len() >= self.max_len {
+                self.complete_current();
+            }
+        }
+        self.take_queued()
+    }
+}
+
+/// What the poll loop should do after a failed interrupt read.
+enum PollStep {
+    /// Keep reading (inter-key timeout with nothing accumulated).
+    Continue,
+    /// Stop and return this.
+    Done(Result<Option<Barcode>, HalError>),
+}
+
+/// Classify a `read_interrupt` error. Pure, so the timeout / disconnect /
+/// transport-error rules are testable without a device. The `bool` says
+/// the caller must drop the device handle (it is gone).
+fn on_read_error(error: rusb::Error, scan: &mut HidScanAccumulator) -> (PollStep, bool) {
+    match error {
+        rusb::Error::Timeout => {
+            // Timeout between keys — if we have data, the barcode might
+            // be complete (scanner without terminator).
+            match scan.finish_partial() {
+                Some(code) => (PollStep::Done(Ok(Some(code))), false),
+                None => (PollStep::Continue, false),
+            }
+        }
+        rusb::Error::NoDevice => (PollStep::Done(Err(HalError::Disconnected)), true),
+        e => (PollStep::Done(Err(HalError::Usb(e.to_string()))), false),
     }
 }
 
@@ -133,6 +296,9 @@ fn hid_report_to_char(report: &[u8; 8]) -> Option<char> {
 /// A barcode scanner driven through a USB HID interrupt endpoint.
 pub struct UsbHidBarcodeScanner {
     handle: Arc<Mutex<Option<rusb::DeviceHandle<rusb::Context>>>>,
+    /// Report-decoding state, shared with the connected clone and kept
+    /// across polls (held keys, Caps Lock, queued codes).
+    scan: Arc<Mutex<HidScanAccumulator>>,
     info: DeviceInfo,
     usb_info: UsbDeviceInfo,
 }
@@ -147,6 +313,7 @@ impl UsbHidBarcodeScanner {
 
         Self {
             handle: Arc::new(Mutex::new(None)),
+            scan: Arc::new(Mutex::new(HidScanAccumulator::new())),
             info: device_info,
             usb_info: info,
         }
@@ -170,6 +337,7 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
         if guard.is_some() {
             return Ok(Box::new(Self {
                 handle: self.handle.clone(),
+                scan: self.scan.clone(),
                 info: self.info.clone(),
                 usb_info: self.usb_info.clone(),
             }));
@@ -185,6 +353,7 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
 
         Ok(Box::new(Self {
             handle: self.handle.clone(),
+            scan: self.scan.clone(),
             info: self.info.clone(),
             usb_info: self.usb_info.clone(),
         }))
@@ -192,26 +361,28 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
 
     async fn poll(&mut self, timeout_ms: u32) -> Result<Option<Barcode>, HalError> {
         let handle_arc = self.handle.clone();
+        let scan_arc = self.scan.clone();
         let ep_in = self.usb_info.endpoint_in;
         let total_timeout = Duration::from_millis(timeout_ms as u64);
 
         spawn_blocking(move || {
             let mut guard = handle_arc.blocking_lock();
-            let handle = guard
-                .as_mut()
-                .ok_or(HalError::NotFound("not connected".into()))?;
+            let mut scan = scan_arc.blocking_lock();
+            if guard.is_none() {
+                return Err(HalError::NotFound("not connected".into()));
+            }
+            // A code completed behind another in one report is served
+            // before touching the device again.
+            if let Some(code) = scan.take_queued() {
+                return Ok(Some(code));
+            }
 
             let deadline = std::time::Instant::now() + total_timeout;
-            let mut code = String::with_capacity(32);
             let read_timeout = Duration::from_millis(50);
 
             loop {
                 if std::time::Instant::now() >= deadline {
-                    return if code.is_empty() {
-                        Ok(None)
-                    } else {
-                        Ok(Some(Barcode::new(&code)))
-                    };
+                    return Ok(scan.finish_partial());
                 }
 
                 let mut buf = [0u8; 8];
@@ -220,37 +391,26 @@ impl BarcodeScanner for UsbHidBarcodeScanner {
                     deadline.saturating_duration_since(std::time::Instant::now()),
                 );
 
-                match handle.read_interrupt(ep_in, &mut buf, timeout) {
+                let result = match guard.as_mut() {
+                    Some(handle) => handle.read_interrupt(ep_in, &mut buf, timeout),
+                    None => return Err(HalError::NotFound("not connected".into())),
+                };
+                match result {
                     Ok(_) => {
-                        match hid_report_to_char(&buf) {
-                            Some('\n') => {
-                                // Enter terminator — barcode complete.
-                                // If code is empty (spurious enter), keep reading.
-                                if !code.is_empty() {
-                                    return Ok(Some(Barcode::new(&code)));
-                                }
-                            }
-                            Some(ch) => {
-                                code.push(ch);
-                                if code.len() >= MAX_BARCODE_LEN {
-                                    return Ok(Some(Barcode::new(&code)));
-                                }
-                            }
-                            None => { /* key-up report or modifier — ignore */ }
+                        if let Some(code) = scan.feed_report(&buf) {
+                            return Ok(Some(code));
                         }
                     }
-                    Err(rusb::Error::Timeout) => {
-                        // Timeout between keys — if we have data, the barcode
-                        // might be complete (scanner without terminator).
-                        if !code.is_empty() {
-                            return Ok(Some(Barcode::new(&code)));
+                    Err(e) => {
+                        let (step, drop_handle) = on_read_error(e, &mut scan);
+                        if drop_handle {
+                            *guard = None;
+                        }
+                        match step {
+                            PollStep::Continue => {}
+                            PollStep::Done(outcome) => return outcome,
                         }
                     }
-                    Err(rusb::Error::NoDevice) => {
-                        *guard = None;
-                        return Err(HalError::Disconnected);
-                    }
-                    Err(e) => return Err(HalError::Usb(e.to_string())),
                 }
             }
         })

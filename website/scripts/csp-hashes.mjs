@@ -10,9 +10,13 @@
  * after any edit to those bodies or a bundler upgrade, so this step
  * computes sha256 over the exact inline bodies in dist HTML and
  * injects them into dist/_headers' Report-Only script-src. The
- * enforcing policy is untouched: promotion to enforcing (drop
- * 'unsafe-inline', move the hashes over) waits for report data
- * showing zero violations — see the promotion note in _headers.
+ * enforcing policy is untouched BY DEFAULT: promotion (hashes into
+ * enforcing, script 'unsafe-inline' dropped) is staged behind
+ * CSP_PROMOTE=1 at build time and waits for report data showing
+ * zero violations — see the promotion runbook in _headers. The
+ * flag owns the mode: re-running without it on a promoted dist
+ * restores 'unsafe-inline' and strips enforcing hashes (rollback
+ * is a rebuild without the flag, never a hand edit of dist).
  *
  * Guards: the distinct production body count is pinned
  * (EXPECTED_PRODUCTION_BODIES) — a new inline script fails the build
@@ -26,6 +30,7 @@
  * re-injection, so re-running on a dirty dist is always correct.
  *
  * Usage: node scripts/csp-hashes.mjs [distDir] | --self-test
+ *        CSP_PROMOTE=1 node scripts/csp-hashes.mjs [distDir]  (staged promotion)
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -84,25 +89,68 @@ export function evaluateInlineBodies(bodies, expected = EXPECTED_PRODUCTION_BODI
 }
 
 /**
- * Inject hash sources into the Report-Only script-src of _headers
- * text, stripping any previously injected sha256 tokens first.
- * Throws when no report-only script-src exists to inject into. Pure.
+ * Rewrite the script-src directive of one CSP header line. `fn`
+ * receives the directive text (hash tokens already stripped) and
+ * returns its replacement. Other directives (style-src keeps its
+ * own 'unsafe-inline') are untouched. Pure.
  */
-export function injectReportOnlyHashes(headersText, hashes) {
+function rewriteScriptSrc(line, fn) {
+  const segments = line.split(';');
+  const idx = segments.findIndex((seg) => /^\s*script-src\b/.test(seg) || /:\s*script-src\b/.test(seg));
+  if (idx === -1) return null;
+  segments[idx] = fn(segments[idx].replace(/\s*'sha256-[A-Za-z0-9+/=]+'/g, ''));
+  return segments.join(';');
+}
+
+function injectAfterSelf(segment, hashes, label) {
+  if (!/script-src\s+'self'/.test(segment)) {
+    throw new Error(`${label} script-src has no 'self' anchor to inject after`);
+  }
+  return segment.replace(/(script-src\s+'self')/, `$1 ${hashes.join(' ')}`);
+}
+
+/**
+ * Apply the hash allowlist to _headers text. Report-Only always
+ * carries the hashes. Default mode: enforcing keeps script
+ * 'unsafe-inline' and no hashes (restored if a promoted dist is
+ * re-run without the flag — that IS the rollback). Promote mode
+ * (CSP_PROMOTE=1): enforcing gains the hashes and drops script
+ * 'unsafe-inline' only. Idempotent in both modes. Pure.
+ */
+export function applyCspHashes(headersText, hashes, { promote = false } = {}) {
   const lines = headersText.split('\n');
-  const idx = lines.findIndex((l) => /^\s*Content-Security-Policy-Report-Only:/.test(l));
-  if (idx === -1 || !lines[idx].includes('script-src')) {
+  const roIdx = lines.findIndex((l) => /^\s*Content-Security-Policy-Report-Only:/.test(l));
+  if (roIdx === -1 || !lines[roIdx].includes('script-src')) {
     throw new Error('no Content-Security-Policy-Report-Only script-src in _headers');
   }
-  const stripped = lines[idx].replace(/\s*'sha256-[A-Za-z0-9+/=]+'/g, '');
-  lines[idx] = stripped.replace(
-    /(script-src\s+'self')/,
-    `$1 ${hashes.join(' ')}`,
-  );
-  if (!lines[idx].includes(hashes[0])) {
-    throw new Error("report-only script-src has no 'self' anchor to inject after");
+  lines[roIdx] = rewriteScriptSrc(lines[roIdx], (seg) => injectAfterSelf(seg, hashes, 'report-only'));
+  const enIdx = lines.findIndex((l) => /^\s*Content-Security-Policy:/.test(l));
+  if (enIdx === -1 || !lines[enIdx].includes('script-src')) {
+    if (promote) throw new Error('CSP_PROMOTE=1 but no enforcing Content-Security-Policy script-src in _headers');
+    return lines.join('\n');
   }
+  lines[enIdx] = rewriteScriptSrc(lines[enIdx], (seg) => {
+    if (promote) {
+      return injectAfterSelf(seg.replace(/\s*'unsafe-inline'/, ''), hashes, 'enforcing');
+    }
+    return seg.includes("'unsafe-inline'")
+      ? seg
+      : seg.replace(/(script-src\s+'self')/, "$1 'unsafe-inline'");
+  });
   return lines.join('\n');
+}
+
+/** Back-compat name: report-only injection is the default mode. Pure. */
+export function injectReportOnlyHashes(headersText, hashes) {
+  return applyCspHashes(headersText, hashes);
+}
+
+/** CSP_PROMOTE parsing: only '1' promotes, '0'/unset do not, rest is an error. Pure. */
+export function cspPromoteFromEnv(env = process.env) {
+  const v = env.CSP_PROMOTE;
+  if (v === undefined || v === '' || v === '0') return false;
+  if (v === '1') return true;
+  throw new Error(`CSP_PROMOTE must be 0 or 1, got ${JSON.stringify(v)}`);
 }
 
 function htmlFiles(dir, distDir) {
@@ -118,7 +166,7 @@ function htmlFiles(dir, distDir) {
   return out;
 }
 
-function main(distDir) {
+function main(distDir, promote = false) {
   const headersPath = join(distDir, '_headers');
   if (!existsSync(headersPath)) {
     console.error(`csp-hashes: ${headersPath} missing — run after astro build`);
@@ -142,9 +190,10 @@ function main(distDir) {
     return 1;
   }
   const hashes = [...bodies.keys()].sort();
-  writeFileSync(headersPath, injectReportOnlyHashes(readFileSync(headersPath, 'utf8'), hashes));
+  writeFileSync(headersPath, applyCspHashes(readFileSync(headersPath, 'utf8'), hashes, { promote }));
   console.log(
-    `csp-hashes: injected ${hashes.length} sha256 sources into dist/_headers report-only ` +
+    `csp-hashes: injected ${hashes.length} sha256 sources into dist/_headers ` +
+      `${promote ? 'report-only + ENFORCING (CSP_PROMOTE=1, script unsafe-inline dropped)' : 'report-only'} ` +
       `(${[...bodies.values()].sort().join(', ')})`,
   );
   return 0;
@@ -178,6 +227,23 @@ function selfTest() {
     threw = true;
   }
   check('missing report-only throws', threw);
+  const both = [
+    "  Content-Security-Policy: script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+    "  Content-Security-Policy-Report-Only: script-src 'self' https://x.example",
+  ].join('\n');
+  const def = applyCspHashes(both, ["'sha256-a='"]);
+  check('default keeps enforcing unsafe-inline, no hashes',
+    def.includes("Content-Security-Policy: script-src 'self' 'unsafe-inline';") &&
+    def.includes("Report-Only: script-src 'self' 'sha256-a='"));
+  const pro = applyCspHashes(both, ["'sha256-a='"], { promote: true });
+  check('promote hashes enforcing, drops script unsafe-inline only',
+    pro.includes("Content-Security-Policy: script-src 'self' 'sha256-a='; style-src 'self' 'unsafe-inline'"));
+  check('promote idempotent', applyCspHashes(pro, ["'sha256-a='"], { promote: true }) === pro);
+  check('rollback restores default', applyCspHashes(pro, ["'sha256-a='"]) === def);
+  check('env parse', cspPromoteFromEnv({}) === false && cspPromoteFromEnv({ CSP_PROMOTE: '1' }) === true);
+  let envThrew = false;
+  try { cspPromoteFromEnv({ CSP_PROMOTE: 'yes' }); } catch { envThrew = true; }
+  check('env garbage throws', envThrew);
   const failed = cases.filter(([, ok]) => !ok);
   for (const [name, ok] of cases) console.log(`${ok ? 'ok' : 'FAIL'} ${name}`);
   console.log(`csp-hashes self-test: ${cases.length - failed.length}/${cases.length} passed`);
@@ -190,5 +256,12 @@ if (invokedDirectly) {
     ? selfTest()
       ? 0
       : 1
-    : main(process.argv[2] || join(process.cwd(), 'dist'));
+    : (() => {
+        try {
+          return main(process.argv[2] || join(process.cwd(), 'dist'), cspPromoteFromEnv());
+        } catch (e) {
+          console.error(`csp-hashes: ${e.message}`);
+          return 1;
+        }
+      })();
 }

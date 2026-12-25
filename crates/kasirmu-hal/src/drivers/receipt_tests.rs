@@ -1392,3 +1392,216 @@ fn a_customer_receipt_still_honours_the_table_number_flag() {
         "a receipt must print the table when the store asked it to:\n{visible}"
     );
 }
+
+// ── HAL-2: grouping vs no-decimal rounding, blank identity fields ──
+
+#[test]
+fn hal2_grouped_no_decimal_rounds_through_the_separator() {
+    // Grouping was applied to the major part BEFORE the no-decimal rounding
+    // increment, so the increment carried through the separator character
+    // itself: USD 1999.50 with comma grouping printed "1-,000" (the comma
+    // incremented to '-'), and the round-down arm re-grouped an already
+    // grouped string into "1,,999".
+    let comma = ReceiptConfig {
+        show_currency: true,
+        decimal_separator: DecimalSeparator::None,
+        grouping: ThousandSeparator::Comma,
+        ..default_config()
+    };
+    assert_eq!(format_money(&usd_money(199_950), &comma), "$2,000");
+    assert_eq!(format_money(&usd_money(199_949), &comma), "$1,999");
+    assert_eq!(format_money(&usd_money(99_950), &comma), "$1,000");
+    assert_eq!(format_money(&usd_money(1_999_950), &comma), "$20,000");
+    assert_eq!(format_money(&usd_money(-199_950), &comma), "-$2,000");
+
+    let dot = ReceiptConfig {
+        grouping: ThousandSeparator::Dot,
+        ..comma.clone()
+    };
+    assert_eq!(format_money(&usd_money(199_950), &dot), "$2.000");
+    assert_eq!(format_money(&usd_money(199_949), &dot), "$1.999");
+
+    let space = ReceiptConfig {
+        grouping: ThousandSeparator::Space,
+        ..comma
+    };
+    assert_eq!(format_money(&usd_money(199_950), &space), "$2 000");
+    assert_eq!(format_money(&usd_money(199_949), &space), "$1 999");
+}
+
+#[test]
+fn hal2_blank_identity_fields_print_like_absent_ones() {
+    // A settings row saved blank arrives as Some("") / Some("   "), not None.
+    // It used to print "NPWP: ", a right-aligned "Table: ", "Customer: ", a
+    // footer separator over an empty line, and a QR code encoding spaces.
+    let mut blank = sample_receipt();
+    blank.store.tax_id = Some("   ".into());
+    blank.store.tax_id_label = Some("NPWP".into());
+    blank.faktur_pajak = Some(" ".into());
+    blank.table_number = Some("  ".into());
+    blank.customer_name = Some(String::new());
+    let blank_cfg = ReceiptConfig {
+        show_table_number: true,
+        footer: Some("   ".into()),
+        payment_link_template: Some("   ".into()),
+        ..default_config()
+    };
+
+    let mut absent = blank.clone();
+    absent.store.tax_id = None;
+    absent.faktur_pajak = None;
+    absent.table_number = None;
+    absent.customer_name = None;
+    let absent_cfg = ReceiptConfig {
+        show_table_number: true,
+        ..default_config()
+    };
+
+    assert_eq!(
+        format_sales_receipt(&blank, &blank_cfg),
+        format_sales_receipt(&absent, &absent_cfg),
+        "blank Some(..) identity fields must print exactly like None"
+    );
+}
+
+#[test]
+fn hal2_padded_identity_fields_print_trimmed() {
+    let mut r = sample_receipt();
+    r.store.tax_id = Some(" 12-3456789 ".into());
+    r.store.tax_id_label = Some("   ".into());
+    r.table_number = Some(" T5 ".into());
+    r.customer_name = Some(" Budi ".into());
+    let cfg = ReceiptConfig {
+        show_table_number: true,
+        footer: Some(" Thanks ".into()),
+        payment_link_template: Some(" https://pay.example.com/{receipt} ".into()),
+        ..default_config()
+    };
+    let data = format_sales_receipt(&r, &cfg);
+    let text = String::from_utf8_lossy(&data);
+    // A blank label falls back to the default rather than printing ": 12-…".
+    assert!(text.contains("Tax ID: 12-3456789"), "{text}");
+    assert!(text.contains("Table: T5"), "{text}");
+    assert!(text.contains("Customer: Budi"), "{text}");
+    assert!(text.contains("Thanks"), "{text}");
+    // The QR payload is the link, not the link wrapped in spaces.
+    let url = b"https://pay.example.com/REC-001";
+    assert!(data.windows(url.len()).any(|w| w == url), "{text}");
+    assert!(
+        !data
+            .windows(url.len() + 2)
+            .any(|w| w[0] == b' ' && &w[1..=url.len()] == url),
+        "QR payload must not carry the template's padding spaces"
+    );
+}
+
+#[test]
+fn hal2_blank_payment_and_credit_optionals_print_nothing() {
+    let mut blank = sample_receipt();
+    blank.payments = vec![
+        PaymentInfo::new("PAY_LATER", usd_money(1320), None)
+            .with_card_details(Some(" ".into()), Some(String::new())),
+    ];
+    blank.credit_terms = Some(CreditTermsInfo {
+        customer_name: "Budi".into(),
+        customer_phone: Some("  ".into()),
+        due_date: Some(String::new()),
+        outstanding_balance: None,
+    });
+    let mut absent = blank.clone();
+    absent.payments = vec![PaymentInfo::new("PAY_LATER", usd_money(1320), None)];
+    absent.credit_terms = Some(CreditTermsInfo {
+        customer_name: "Budi".into(),
+        customer_phone: None,
+        due_date: None,
+        outstanding_balance: None,
+    });
+    assert_eq!(
+        format_sales_receipt(&blank, &default_config()),
+        format_sales_receipt(&absent, &default_config()),
+        "blank card/reference/phone/due-date must print exactly like None"
+    );
+}
+
+#[test]
+fn hal2_blank_receipt_number_prints_no_barcode() {
+    let mut r = sample_receipt();
+    r.receipt_number = "   ".into();
+    let enabled = ReceiptConfig {
+        barcode_enabled: true,
+        ..default_config()
+    };
+    assert_eq!(
+        format_sales_receipt(&r, &enabled),
+        format_sales_receipt(&r, &default_config()),
+        "a blank receipt number has nothing to encode"
+    );
+}
+
+#[test]
+fn hal2_blank_slip_optionals_print_like_absent_ones() {
+    let store = StoreInfo {
+        name: "Warung Kopi Mantap".into(),
+        address: "Jl. Sudirman 45, Jakarta".into(),
+        tax_id: Some("  ".into()),
+        tax_id_label: Some("NPWP".into()),
+    };
+    let blank_edc = crate::EdcSettlementResult {
+        success: true,
+        batch_number: Some(" ".into()),
+        transaction_count: 14,
+        total_amount: None,
+        message: "   ".into(),
+    };
+    let absent_edc = crate::EdcSettlementResult {
+        success: true,
+        batch_number: None,
+        transaction_count: 14,
+        total_amount: None,
+        message: String::new(),
+    };
+    assert_eq!(
+        format_edc_settlement_slip(
+            &blank_edc,
+            &store,
+            "EDC-T1",
+            "2026-10-07",
+            &default_config()
+        ),
+        format_edc_settlement_slip(
+            &absent_edc,
+            &store,
+            "EDC-T1",
+            "2026-10-07",
+            &default_config()
+        ),
+        "blank EDC batch/message/tax-id must print exactly like absent"
+    );
+
+    let blank_kasbon = KasbonSettlementReceipt {
+        store: store.clone(),
+        date: "2026-10-21 15:30".into(),
+        settlement_number: "PAY-REC-001".into(),
+        customer_name: "Ahmad Wijaya".into(),
+        customer_phone: Some(" ".into()),
+        receivable_reference: Some(String::new()),
+        payment_method: "cash".into(),
+        previous_balance: idr_money(150_000),
+        amount_paid: idr_money(100_000),
+        remaining_balance: idr_money(50_000),
+        cashier_name: Some("  ".into()),
+        note: Some(" ".into()),
+    };
+    let absent_kasbon = KasbonSettlementReceipt {
+        customer_phone: None,
+        receivable_reference: None,
+        cashier_name: None,
+        note: None,
+        ..blank_kasbon.clone()
+    };
+    assert_eq!(
+        format_kasbon_settlement_slip(&blank_kasbon, &default_config()),
+        format_kasbon_settlement_slip(&absent_kasbon, &default_config()),
+        "blank kasbon optionals must print exactly like None"
+    );
+}

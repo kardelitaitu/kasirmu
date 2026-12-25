@@ -958,7 +958,7 @@ export async function loadBasketSize(q: AnalyticsQuery): Promise<BasketTrend> {
   for (const r of rows) {
     const key = trendKey(g, r.date);
     salesByKey.set(key, (salesByKey.get(key) ?? 0) + r.sale_count);
-    linesByKey.set(key, (linesByKey.get(key) ?? 0) + r.sale_count * r.avg_line_count);
+    linesByKey.set(key, (linesByKey.get(key) ?? 0) + r.sale_count * (r.avg_line_count ?? 0));
   }
   const buckets: Bucket[] = trendBucketKeys(g, q.from, q.to).map((key) => {
     const sales = salesByKey.get(key) ?? 0;
@@ -969,7 +969,7 @@ export async function loadBasketSize(q: AnalyticsQuery): Promise<BasketTrend> {
     };
   });
   const saleCount = rows.reduce((s, r) => s + r.sale_count, 0);
-  const lineTotal = rows.reduce((s, r) => s + r.sale_count * r.avg_line_count, 0);
+  const lineTotal = rows.reduce((s, r) => s + r.sale_count * (r.avg_line_count ?? 0), 0);
   return {
     buckets,
     sale_count: saleCount,

@@ -79,12 +79,38 @@ pub enum EdcBehaviour {
 }
 
 /// Parse a simulator address URI into an initial behaviour, status, and delay.
+///
+/// Fail-closed: an unrecognised scenario, a non-loopback address, or an
+/// invalid query value yields an offline terminal. The alternative —
+/// approving by default — turns a configuration typo such as
+/// `loopback://declin` into a terminal that approves every sale, which
+/// is the worst possible reading of a misconfiguration.
 fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, Option<Duration>) {
+    try_parse_loopback_uri(address).unwrap_or((
+        EdcBehaviour::Offline,
+        Some(TerminalStatus::Offline),
+        None,
+    ))
+}
+
+/// The strict parse behind [`parse_loopback_uri`]; `None` is any
+/// misconfiguration the caller must not guess at.
+fn try_parse_loopback_uri(
+    address: &str,
+) -> Option<(EdcBehaviour, Option<TerminalStatus>, Option<Duration>)> {
     let trimmed = address.trim();
-    let without_prefix = trimmed
-        .strip_prefix("loopback://")
-        .or_else(|| trimmed.strip_prefix("loopback:"))
-        .unwrap_or(trimmed);
+    let lower = trimmed.to_ascii_lowercase();
+    let without_prefix = if let Some(rest) = lower.strip_prefix("loopback://") {
+        // Slice the original by the prefix length so query values keep
+        // their case; only scheme and scenario are case-insensitive.
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if let Some(rest) = lower.strip_prefix("loopback:") {
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if lower == "loopback" {
+        ""
+    } else {
+        return None;
+    };
 
     let (path, query) = match without_prefix.split_once('?') {
         Some((p, q)) => (p.trim_matches('/'), Some(q)),
@@ -97,29 +123,45 @@ fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, O
     let mut delay = None;
 
     if let Some(q) = query {
+        let mut seen: Vec<&str> = Vec::new();
         for pair in q.split('&') {
-            if let Some((k, v)) = pair.split_once('=') {
-                let decoded_v = v.replace('+', " ").replace("%20", " ").replace('_', " ");
-                match k.trim() {
-                    "reason" => reason = decoded_v,
-                    "code" => {
-                        if let Ok(c) = decoded_v.parse::<u32>() {
-                            code = c;
-                        }
+            let (k, v) = pair.split_once('=')?;
+            let key = k.trim();
+            if seen.contains(&key) {
+                return None;
+            }
+            seen.push(key);
+            let decoded_v = v.replace('+', " ").replace("%20", " ").replace('_', " ");
+            match key {
+                "reason" => {
+                    if decoded_v.trim().is_empty() {
+                        return None;
                     }
-                    "msg" | "message" => message = decoded_v,
-                    "delay_ms" => {
-                        if let Ok(ms) = decoded_v.parse::<u64>() {
-                            delay = Some(Duration::from_millis(ms));
-                        }
-                    }
-                    _ => {}
+                    reason = decoded_v;
                 }
+                "code" => code = decoded_v.trim().parse::<u32>().ok()?,
+                "msg" | "message" => {
+                    if decoded_v.trim().is_empty() {
+                        return None;
+                    }
+                    message = decoded_v;
+                }
+                "delay_ms" => {
+                    // Bounded: an unbounded delay is a hung terminal,
+                    // not a scenario.
+                    let ms = decoded_v.trim().parse::<u64>().ok()?;
+                    if ms > 60_000 {
+                        return None;
+                    }
+                    delay = Some(Duration::from_millis(ms));
+                }
+                _ => return None,
             }
         }
     }
 
     let (behaviour, status) = match path.to_ascii_lowercase().as_str() {
+        "" | "approve" => (EdcBehaviour::Approve, None),
         "decline" => (EdcBehaviour::Decline { reason }, None),
         "timeout" => (EdcBehaviour::TimeoutAfterCharge, None),
         "offline" => (EdcBehaviour::Offline, Some(TerminalStatus::Offline)),
@@ -127,10 +169,47 @@ fn parse_loopback_uri(address: &str) -> (EdcBehaviour, Option<TerminalStatus>, O
         "truncated" => (EdcBehaviour::TruncatedResponse, None),
         "busy" => (EdcBehaviour::Approve, Some(TerminalStatus::Busy)),
         "paper_error" | "paper" => (EdcBehaviour::Approve, Some(TerminalStatus::PaperError)),
-        _ => (EdcBehaviour::Approve, None),
+        _ => return None,
     };
 
-    (behaviour, status, delay)
+    Some((behaviour, status, delay))
+}
+
+/// Refuse a blank identifier. Whitespace is not an id: capturing,
+/// refunding or voiding "   " would approve money movement against a
+/// transaction that cannot exist.
+fn require_id(name: &str, id: &str) -> Result<(), HalError> {
+    if id.trim().is_empty() {
+        return Err(HalError::Unsupported(format!(
+            "{name} requires a non-blank transaction id"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a non-positive amount before any scripted step is consumed,
+/// so a caller bug cannot eat the behaviour scripted for the real call.
+fn require_positive_amount(amount: Money) -> Result<(), HalError> {
+    if amount.minor_units <= 0 {
+        return Err(HalError::Unsupported(format!(
+            "amount must be positive, got {} minor units",
+            amount.minor_units
+        )));
+    }
+    Ok(())
+}
+
+/// An unsuccessful result for refund/void: the terminal answered, the
+/// money did not move, and the id is echoed for reconciliation.
+fn unsuccessful(transaction_id: &str, message: String) -> EdcPaymentResult {
+    EdcPaymentResult {
+        success: false,
+        transaction_id: Some(transaction_id.to_owned()),
+        auth_code: None,
+        card_scheme: None,
+        card_last4: None,
+        message,
+    }
 }
 
 /// A scriptable card terminal with no vendor behind it.
@@ -164,7 +243,12 @@ impl LoopbackEdcTerminal {
     /// - `"loopback://fault"` or `"loopback://fault?code=42&message=..."`: reports hardware fault.
     /// - `"loopback://truncated"`: returns truncated response frame.
     /// - `"loopback://busy"`: reports busy status.
-    /// - Optional query parameter `delay_ms`: artificial processing latency in milliseconds.
+    /// - Optional query parameter `delay_ms`: artificial processing latency in
+    ///   milliseconds (max 60000).
+    ///
+    /// Anything else — an unknown scenario, a non-loopback address, an
+    /// unknown or invalid query parameter — is a misconfiguration and
+    /// yields an **offline** terminal rather than an approving one.
     #[must_use]
     pub fn from_address(address: &str) -> Self {
         let (behaviour, status, delay) = parse_loopback_uri(address);
@@ -331,15 +415,21 @@ impl EdcTerminal for LoopbackEdcTerminal {
         Ok(TerminalStatus::Ready)
     }
 
-    async fn authorize(&self, _amount: Money, reference: Option<&str>) -> Result<String, HalError> {
+    async fn authorize(&self, amount: Money, _reference: Option<&str>) -> Result<String, HalError> {
+        require_positive_amount(amount)?;
         self.apply_delay().await;
-        self.result().map(|r| {
-            r.transaction_id.unwrap_or_else(|| {
-                reference
-                    .map(|ref_str| format!("LOOPBACK-{ref_str}"))
-                    .unwrap_or_else(|| "LOOPBACK-unknown".into())
-            })
-        })
+        // Only an approved authorisation has an id. A decline/fault must
+        // surface as an error here — fabricating an id from the reference
+        // would hand the caller a capturable transaction the issuer
+        // refused, turning a decline into a sale at capture time.
+        let result = self.result()?;
+        match (result.success, result.transaction_id) {
+            (true, Some(id)) => Ok(id),
+            _ => Err(HalError::Unsupported(format!(
+                "authorisation refused: {}",
+                result.message
+            ))),
+        }
     }
 
     /// A native one-step sale, overriding the trait's `authorize` + `capture`
@@ -358,11 +448,15 @@ impl EdcTerminal for LoopbackEdcTerminal {
     /// "this capture succeeds", so it would have hidden the bug.
     async fn sale(
         &self,
-        _amount: Money,
+        amount: Money,
         reference: Option<&str>,
     ) -> Result<EdcPaymentResult, HalError> {
+        require_positive_amount(amount)?;
         self.apply_delay().await;
         let mut res = self.result()?;
+        // A blank reference is no reference; a padded one is trimmed, so
+        // neither leaks whitespace into the transaction id.
+        let reference = reference.map(str::trim).filter(|r| !r.is_empty());
         if let Some(ref_str) = reference
             && res.success
             && res
@@ -383,53 +477,45 @@ impl EdcTerminal for LoopbackEdcTerminal {
         // expected outcome was settled when the authorisation was granted.
         // A capture with no authorisation fails closed, because capturing a
         // transaction that does not exist is how a sale gets charged twice.
-        if transaction_id.is_empty() {
-            return Err(HalError::Unsupported(
-                "capture requires a transaction id from authorize()".into(),
-            ));
-        }
+        require_id("capture", transaction_id)?;
         Ok(self.approved(self.attempts.load(Ordering::SeqCst)))
     }
 
     async fn refund(
         &self,
         transaction_id: &str,
-        _amount: Option<Money>,
+        amount: Option<Money>,
     ) -> Result<EdcPaymentResult, HalError> {
-        self.apply_delay().await;
-        if transaction_id.is_empty() {
-            return Err(HalError::Unsupported(
-                "refund requires a transaction id".into(),
-            ));
+        require_id("refund", transaction_id)?;
+        if let Some(amount) = amount {
+            require_positive_amount(amount)?;
         }
+        self.apply_delay().await;
+        // Every scripted behaviour means something here: a refund that
+        // declines, faults, times out or truncates must not report the
+        // money as returned.
         match self.next_behaviour() {
+            EdcBehaviour::Approve => Ok(self.approved(self.attempts.load(Ordering::SeqCst))),
+            EdcBehaviour::Decline { reason } => Ok(unsuccessful(transaction_id, reason)),
+            EdcBehaviour::TimeoutAfterCharge => Err(HalError::Timeout(30_000)),
+            EdcBehaviour::TruncatedResponse => Err(HalError::Protocol(
+                "loopback: refund response frame truncated".into(),
+            )),
+            EdcBehaviour::HardwareFault { code, message } => Ok(unsuccessful(
+                transaction_id,
+                format!("terminal fault {code}: {message}"),
+            )),
             EdcBehaviour::Offline => Err(HalError::NotFound(
                 "loopback terminal is unreachable".into(),
             )),
-            EdcBehaviour::HardwareFault { code, message } => Ok(EdcPaymentResult {
-                success: false,
-                transaction_id: Some(transaction_id.to_owned()),
-                auth_code: None,
-                card_scheme: None,
-                card_last4: None,
-                message: format!("terminal fault {code}: {message}"),
-            }),
-            _ => Ok(self.approved(self.attempts.load(Ordering::SeqCst))),
         }
     }
 
     async fn void(&self, transaction_id: &str) -> Result<EdcPaymentResult, HalError> {
+        require_id("void", transaction_id)?;
         self.apply_delay().await;
-        if transaction_id.is_empty() {
-            return Err(HalError::Unsupported(
-                "void requires a transaction id".into(),
-            ));
-        }
         match self.next_behaviour() {
-            EdcBehaviour::Offline => Err(HalError::NotFound(
-                "loopback terminal is unreachable".into(),
-            )),
-            _ => Ok(EdcPaymentResult {
+            EdcBehaviour::Approve => Ok(EdcPaymentResult {
                 success: true,
                 transaction_id: Some(transaction_id.to_owned()),
                 auth_code: None,
@@ -437,6 +523,18 @@ impl EdcTerminal for LoopbackEdcTerminal {
                 card_last4: None,
                 message: "voided".into(),
             }),
+            EdcBehaviour::Decline { reason } => Ok(unsuccessful(transaction_id, reason)),
+            EdcBehaviour::TimeoutAfterCharge => Err(HalError::Timeout(30_000)),
+            EdcBehaviour::TruncatedResponse => Err(HalError::Protocol(
+                "loopback: void response frame truncated".into(),
+            )),
+            EdcBehaviour::HardwareFault { code, message } => Ok(unsuccessful(
+                transaction_id,
+                format!("terminal fault {code}: {message}"),
+            )),
+            EdcBehaviour::Offline => Err(HalError::NotFound(
+                "loopback terminal is unreachable".into(),
+            )),
         }
     }
 
@@ -478,12 +576,8 @@ impl EdcTerminal for LoopbackEdcTerminal {
     }
 
     async fn inquiry(&self, invoice: &str) -> Result<EdcPaymentResult, HalError> {
+        require_id("inquiry", invoice)?;
         self.apply_delay().await;
-        if invoice.is_empty() {
-            return Err(HalError::Unsupported(
-                "inquiry requires an invoice reference".into(),
-            ));
-        }
         match self.next_behaviour() {
             EdcBehaviour::Offline => Err(HalError::NotFound(
                 "loopback terminal is unreachable".into(),
@@ -523,6 +617,7 @@ impl EdcTerminal for LoopbackEdcTerminal {
     }
 
     async fn print_receipt(&self, transaction_id: &str) -> Result<Vec<u8>, HalError> {
+        require_id("print_receipt", transaction_id)?;
         self.apply_delay().await;
         // Raw bytes, matching the trait's contract: shaping a customer-facing
         // receipt is kasirmu-payment's job. The prefix makes it obvious in a

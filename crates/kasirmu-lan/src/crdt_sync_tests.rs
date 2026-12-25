@@ -88,3 +88,35 @@ fn a_delta_belongs_only_to_a_store_with_the_same_tenant() {
     assert!(delta_belongs_to_store(Some("tenant-a"), None));
     assert!(delta_belongs_to_store(None, None));
 }
+
+/// The tag fn and the domain-event name are the demux keys peers and the
+/// event bus route on; pin both spellings, plus the handler classification.
+#[test]
+fn crdt_tag_event_name_and_handler_type_are_pinned() {
+    let event = CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+        batch: vec![],
+        origin_terminal_id: String::new(),
+        occurred_at: "2026-12-25T00:00:00Z".into(),
+    });
+    assert_eq!(event.tag(), EVENT_CRDT_DELTA_BROADCAST);
+    assert_eq!(event.tag(), "crdt.delta_broadcast");
+    assert_eq!(event.event_name(), "crdt.sync");
+    let (tx, _rx) = broadcast::channel(1);
+    assert_eq!(
+        CrdtSyncHandler { tx }.handler_type(),
+        HandlerType::PluginBridge
+    );
+}
+
+/// An empty tenant string is "not stamped", not a tenant named `""`. Both
+/// production callers filter empties to `None` before calling, and the
+/// legacy-replication rule documented on the fn must hold even if a future
+/// caller forgets: an unstamped side never refuses a batch.
+#[test]
+fn an_empty_tenant_counts_as_unstamped_not_as_a_tenant() {
+    assert!(delta_belongs_to_store(Some(""), Some("tenant-a")));
+    assert!(delta_belongs_to_store(Some("tenant-a"), Some("")));
+    assert!(delta_belongs_to_store(Some(""), Some("")));
+    // Genuinely different stamped tenants still refuse.
+    assert!(!delta_belongs_to_store(Some("tenant-b"), Some("tenant-a")));
+}

@@ -112,4 +112,6 @@ Once the cost picture is clear, the next step is seeing how the systems
 themselves stack up in our
 [POS software comparison for 2026](/en/guides/pos-software-comparison-2026/).
 
+Opening a second site changes the cost picture again — [multi-branch operations](/en/guides/multi-branch-pos-operations/) covers location quotas and what to check before signing a lease.
+
 > last audited 08-12-26 by docs-auditor

@@ -23,7 +23,7 @@ export function DiscountsCard({ q, title, expanded, compare }: { q: AnalyticsQue
     value: c.redeemed_count,
     display: `${c.redeemed_count} ${l10n.getString('analytics-card-discounts-redeemed')}`,
   }));
-  const discountShare = summary.share_percent;
+  const discountShare = summary.share_percent ?? 0;
   const redeemed = summary.codes.reduce((s, c) => s + c.redeemed_count, 0);
   const prevRedeemed = prevSummary ? prevSummary.codes.reduce((s, c) => s + c.redeemed_count, 0) : 0;
   const delta = compare ? periodDelta(redeemed, prevRedeemed) : null;

@@ -321,7 +321,12 @@ pub(crate) fn merge_refined_subscription(
                 next.station_ids
             };
             Some(PeerSubscription {
-                device_id: next.device_id.or(prev.device_id),
+                // An empty device_id is an omission, not a rename to the
+                // shared "" identity.
+                device_id: next
+                    .device_id
+                    .filter(|id| !id.is_empty())
+                    .or(prev.device_id),
                 station_ids,
             })
         }
@@ -332,6 +337,9 @@ pub(crate) fn subscription_from_wire(
     station_ids: Vec<String>,
     device_id: Option<String>,
 ) -> Option<PeerSubscription> {
+    // An empty device_id is no identity: left as Some("") every such peer
+    // would share one replay queue and one uplink identity binding.
+    let device_id = device_id.filter(|id| !id.is_empty());
     if station_ids.is_empty() && device_id.is_none() {
         None
     } else {
@@ -532,9 +540,6 @@ pub(crate) fn build_discovery_response_scoped(
     if !want_queue && !want_tables {
         return payload.to_string();
     }
-    if queue_provider.is_none() && table_provider.is_none() && lease_provider.is_none() {
-        return payload.to_string();
-    }
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(payload) else {
         tracing::warn!("KDS discovery payload is not JSON — snapshots not injected");
         return payload.to_string();
@@ -542,6 +547,31 @@ pub(crate) fn build_discovery_response_scoped(
     if !value.is_object() {
         tracing::warn!("KDS discovery payload is not a JSON object — snapshots not injected");
         return payload.to_string();
+    }
+    // A snapshot key baked into the static payload is stale by
+    // construction. For a snapshot the peer opted into, drop any baked-in
+    // key before injecting: a missing provider must mean "no snapshot",
+    // never "the stale one, served as live". Unrequested snapshots are
+    // legacy payload content and stay untouched.
+    let stale_queue = want_queue && value.get("active_queue").is_some();
+    let stale_tables = want_tables
+        && (value.get("table_states").is_some() || value.get("active_leases").is_some());
+    if queue_provider.is_none()
+        && table_provider.is_none()
+        && lease_provider.is_none()
+        && !stale_queue
+        && !stale_tables
+    {
+        return payload.to_string();
+    }
+    if let Some(object) = value.as_object_mut() {
+        if want_queue {
+            object.remove("active_queue");
+        }
+        if want_tables {
+            object.remove("table_states");
+            object.remove("active_leases");
+        }
     }
     if want_queue && let Some(provider) = queue_provider {
         let snapshot = filter_queue_snapshot(provider(), subscription);

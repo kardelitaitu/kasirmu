@@ -21,7 +21,7 @@ use crate::error::BridgeError;
 ///
 /// `sale_total_minor` is in `currency` minor units, so entries with different
 /// currencies are not addable (ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct SaleCurrencyTotalDto {
     /// ISO-4217 code of the sales folded into this entry.
     pub currency: String,
@@ -32,7 +32,7 @@ pub struct SaleCurrencyTotalDto {
 }
 
 /// Per-staff analytics row as seen by the front-end.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct StaffAnalyticsDto {
     /// Staff member id (cashier).
     pub user_id: String,
@@ -54,7 +54,7 @@ pub struct StaffAnalyticsDto {
 }
 
 /// Per-day series row for one staff member.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct StaffAnalyticsDailyDto {
     /// `YYYY-MM-DD`.
     pub day: String,

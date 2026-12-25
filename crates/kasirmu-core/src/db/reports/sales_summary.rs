@@ -172,7 +172,7 @@ pub const PIUTANG_COLLECTIONS_SQL: &str = "SELECT rp.method AS payment_method,
              ORDER BY rp.currency, total_minor DESC";
 
 /// One tender's takings from receivable repayments in a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct PiutangCollectionRow {
     /// ISO-4217 currency code (REP-06: one row per tender AND currency).
     pub currency: String,
@@ -205,7 +205,7 @@ pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(sl.product_name, p.name, sl.
              LIMIT ?3";
 
 /// Sales revenue split by payment method for a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct PaymentMethodRow {
     /// ISO-4217 currency code (REP-06: one row per method AND currency).
     pub currency: String,
@@ -220,7 +220,7 @@ pub struct PaymentMethodRow {
 }
 
 /// Voided-sale totals for a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct VoidedSummaryRow {
     /// ISO-4217 currency code (REP-06: one row per currency; the old
     /// single-row shape summed void totals across currencies).
@@ -232,7 +232,7 @@ pub struct VoidedSummaryRow {
 }
 
 /// One product line found on voided sales.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct VoidedItemRow {
     /// Product display name (SKU fallback for deleted products).
     pub name: String,
@@ -241,7 +241,7 @@ pub struct VoidedItemRow {
 }
 
 /// Average basket size for a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct BasketSizeRow {
     /// Number of completed sales.
     pub sale_count: i64,
@@ -251,7 +251,7 @@ pub struct BasketSizeRow {
 
 /// Basket size (mean line count) per day within a date range — the raw
 /// per-bucket shape behind the analytics basket-size trend card.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct BasketTrendRow {
     /// ISO date `YYYY-MM-DD`.
     pub date: String,
@@ -265,7 +265,7 @@ pub struct BasketTrendRow {
 ///
 /// A customer is "returning" when they have a completed sale before the
 /// range start; otherwise the range visit counts them as new.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CustomerSplitRow {
     /// Distinct customers whose first completed sale falls inside the range.
     pub new_count: i64,
@@ -275,7 +275,7 @@ pub struct CustomerSplitRow {
 }
 
 /// One discount code's redemption count within a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct DiscountCodeRow {
     /// Discount label (empty label → `discount`).
     pub label: String,
@@ -284,7 +284,7 @@ pub struct DiscountCodeRow {
 }
 
 /// Discount usage summary for a date range.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct DiscountsSummaryRow {
     /// Completed sales in the range.
     pub sale_count: i64,
@@ -297,7 +297,7 @@ pub struct DiscountsSummaryRow {
 }
 
 /// Completed table-bound orders per day (restaurant table-turnover source).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct TableTurnoverRow {
     /// ISO date `YYYY-MM-DD`.
     pub date: String,
@@ -307,7 +307,7 @@ pub struct TableTurnoverRow {
 
 /// Completed table-bound orders per hour of day (0–23) — the real shape
 /// behind the restaurant occupancy curve.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct HourlyOccupancyRow {
     /// Hour of day (0–23, local store time as stored in `created_at`).
     pub hour: i64,

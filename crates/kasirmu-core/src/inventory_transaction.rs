@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Newtype pattern: `String` inner, `Deref<Target=str>`, `Display`,
 /// `From<&str>` / `From<String>` for ergonomic construction from migration
 /// code + resolver return values.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct InventoryTransactionId(String);
 
 impl InventoryTransactionId {
@@ -72,7 +72,7 @@ impl From<&str> for InventoryTransactionId {
 /// Unknown values round-trip as `None` from [`Self::from_stored_str`] so a
 /// future migration adding a new type fails LOUDLY rather than silently
 /// truncating audit history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum InventoryTransactionType {
     /// A point-of-sale deduction (sale completion per ADR-19 §2).
@@ -138,7 +138,7 @@ pub struct ParseError(pub String);
 ///
 /// Groups one or more [`InventoryTransactionLine`]s under a single staff-traceable
 /// session for cashier / manager accountability.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct InventoryTransaction {
     /// UUID v7 primary key.
     pub id: InventoryTransactionId,
@@ -165,7 +165,7 @@ pub struct InventoryTransaction {
 /// Per-SKU detail line in an [`InventoryTransaction`] session (ADR-18 §9b).
 ///
 /// Maps to the `inventory_transaction_lines` table (migration `084_inventory_transaction_audit.sql`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct InventoryTransactionLine {
     /// UUID v7 primary key.
     pub id: String,

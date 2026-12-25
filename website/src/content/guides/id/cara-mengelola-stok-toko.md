@@ -87,6 +87,8 @@ pokok yang akurat adalah bahan untuk
 
 Untuk prosedur penghitungan lengkapnya — persiapan, aturan hitung ulang, pengelompokan selisih, dan jadwal bergilir — lihat panduan [cara stok opname minimarket](/id/panduan/cara-stok-opname-minimarket/).
 
-Pemindaian hanya bekerja bila setiap produk punya kode — lihat [label barcode untuk toko kecil](/id/panduan/cara-membuat-label-barcode-toko/) untuk memberi kode dan melabeli barang tanpa barcode.
+Pemindaian hanya bekerja bila setiap produk punya kode — lihat [label barcode untuk toko kecil](/id/panduan/cara-membuat-label-barcode-toko/) untuk memberi kode dan melabeli barang tanpa barcode. Retur juga menggerakkan stok — [panduan retur dan refund pelanggan](/id/panduan/cara-retur-refund-pelanggan-toko/) membahas pengembalian stok tanpa persediaan hantu.
+
+Stok yang terbagi ke beberapa lokasi butuh disiplinnya sendiri — lihat [mengelola kasir multi-cabang](/id/panduan/cara-kelola-kasir-multi-cabang/) untuk stok per lokasi dan transfer yang tercatat.
 
 > last audited 08-12-26 by docs-auditor

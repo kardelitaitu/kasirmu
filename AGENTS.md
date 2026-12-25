@@ -362,7 +362,7 @@ when `c5fee807` landed with it and could not be amended; the list in
 When §0/§2 values must be re-verified, run these — chained (E2) into a call you already
 need, never as standalone orientation:
 ```bash
-git rev-parse --abbrev-ref HEAD      # current branch (expect: 0.0.43)
+git rev-parse --abbrev-ref HEAD      # current branch (release work; main carries merged v0.0.43)
 git config --get core.hooksPath      # gates enabled? (expect: .githooks)
 git rev-parse --show-toplevel        # repo root
 ```

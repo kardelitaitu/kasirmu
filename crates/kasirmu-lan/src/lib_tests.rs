@@ -36,6 +36,95 @@ fn bind_addr_is_loopback_accepts_only_real_loopback() {
     }
 }
 
+/// Classifier edges: case and the full 127/8 range are loopback; a
+/// trailing-dot hostname, a bracketed literal with a garbage suffix and
+/// a non-digit port are not proven loopback and fail closed.
+#[test]
+fn bind_addr_is_loopback_classifier_edges_fail_closed() {
+    for ok in [
+        "LOCALHOST:9180",
+        "LocalHost",
+        "127.0.0.2:9180",
+        "127.255.255.254:9180",
+        "[::1]",
+    ] {
+        assert!(bind_addr_is_loopback(ok), "{ok} must count as loopback");
+    }
+    for not_ok in [
+        "localhost.:9180",
+        "localhost.",
+        "[::1]garbage",
+        "[::1]:garbage",
+        "[::1]:9180:extra",
+        "[::1]:",
+        "localhost:garbage",
+        "127.0.0.1:garbage",
+        " localhost:9180",
+        "127.1:9180",
+        "[::ffff:127.0.0.1]:9180",
+        "localhost.evil.example:9180",
+    ] {
+        assert!(
+            !bind_addr_is_loopback(not_ok),
+            "{not_ok} must NOT count as loopback — it would expose the event stream"
+        );
+    }
+}
+
+/// A blank PSK is not a PSK: `Some("")`/whitespace on a non-loopback
+/// bind must be refused exactly like `None`, because the noise keys
+/// derive deterministically from the PSK string — a blank key is a
+/// publicly known key. Loopback behaviour is unchanged (never
+/// refused), and a real PSK with surrounding whitespace stays usable
+/// and untrimmed, mirroring `Settings::lan_psk_state`.
+#[test]
+fn bind_must_be_refused_for_blank_psk_on_non_loopback() {
+    for addr in [
+        "0.0.0.0:9180",
+        "::",
+        ":9180",
+        "192.168.1.50:9180",
+        "localhost.:9180",
+    ] {
+        for psk in [None, Some(""), Some(" "), Some("\t \n")] {
+            assert!(
+                bind_must_be_refused(addr, psk),
+                "{addr} with psk {psk:?} must be refused"
+            );
+        }
+        for psk in [Some("secret"), Some(" secret ")] {
+            assert!(
+                !bind_must_be_refused(addr, psk),
+                "{addr} with a real psk must be served"
+            );
+        }
+    }
+    for addr in ["127.0.0.1:9180", "localhost:9180", "[::1]:9180"] {
+        for psk in [None, Some(""), Some(" "), Some("secret")] {
+            assert!(
+                !bind_must_be_refused(addr, psk),
+                "loopback {addr} with psk {psk:?} keeps existing behaviour"
+            );
+        }
+    }
+}
+
+/// Bind conflict: `run()` returns `()`, so a failed bind is log-only
+/// and unobservable to the caller. Pin the observable part — it
+/// returns promptly instead of hanging, panicking or retrying — and
+/// journal the `run() -> Result` API follow-up rather than breaking
+/// callers from this slice.
+#[tokio::test]
+async fn run_returns_promptly_on_bind_conflict() {
+    let occupier = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = occupier.local_addr().unwrap();
+    let fwd = LanEventForwarder::new(addr.to_string(), None);
+    tokio::time::timeout(std::time::Duration::from_secs(5), fwd.run())
+        .await
+        .expect("run() must return on bind conflict, not hang");
+    drop(occupier);
+}
+
 use tokio::net::TcpStream;
 use tokio::sync::broadcast;
 

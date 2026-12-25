@@ -84,6 +84,12 @@ def get_python():
         found = shutil.which(name)
         if usable(found):
             return found
+    # Homebrew prefixes are not on a hook's PATH; probe them explicitly.
+    for prefix in ("/opt/homebrew/bin", "/usr/local/bin"):
+        for name in ("python3.13", "python3.12", "python3.11", "python3.10", "python3"):
+            cand = f"{prefix}/{name}"
+            if usable(cand):
+                return cand
     return sys.executable or "python3"
 
 def get_cargo():

@@ -24,7 +24,7 @@ pub(crate) fn run_backup(conn: &Connection, output: &str, verify: bool) -> Resul
     // unable to open database file`. Create the output directory the way
     // `--db` and the GUI export already do.
     ensure_output_parent(output)?;
-    eprintln!("creating backup -> {output}...");
+    crate::output::status_line(format_args!("creating backup -> {output}..."));
     store
         .backup(output)
         .with_context(|| format!("backup to {output}"))?;
@@ -403,7 +403,7 @@ pub(crate) fn restore_database(
     if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
         // In-memory or non-WAL databases return an error here; nothing
         // to checkpoint is fine — the swap below is the load-bearing step.
-        eprintln!("  note: wal_checkpoint skipped ({e})");
+        crate::output::status_line(format_args!("  note: wal_checkpoint skipped ({e})"));
     }
     drop(conn);
 
@@ -417,10 +417,10 @@ pub(crate) fn restore_database(
         if let Err(e) = std::fs::remove_file(&snapshot)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!(
+            crate::output::status_line(format_args!(
                 "  note: could not remove the empty pre-restore snapshot {} ({e})",
                 snapshot.display()
-            );
+            ));
         }
     }
     Ok((report, destination_was_empty))
@@ -446,7 +446,7 @@ pub(crate) fn restore_database(
 /// a cwd file the caller never opened. Both cases are refused up front with a
 /// message that names the real problem.
 pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
-    eprintln!("restoring from {input}...");
+    crate::output::status_line(format_args!("restoring from {input}..."));
 
     let db_path = conn
         .path()
@@ -460,16 +460,16 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
         })?;
 
     let (report, destination_was_empty) = restore_database(conn, input)?;
-    eprintln!("  candidate accepted: {}", report.reason);
+    crate::output::status_line(format_args!("  candidate accepted: {}", report.reason));
     if destination_was_empty {
-        eprintln!(
+        crate::output::status_line(format_args!(
             "  pre-restore snapshot: none — the destination held no schema before restore, so there was nothing to preserve"
-        );
+        ));
     } else {
-        eprintln!(
+        crate::output::status_line(format_args!(
             "  pre-restore snapshot: {}",
             pre_restore_snapshot_path(&db_path).display()
-        );
+        ));
     }
     // CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01: `validate_candidate`
     // accepts an older or unmigrated candidate as `OlderButAcceptable` with

@@ -4,7 +4,9 @@
 > own acceptance command ran and passed). That plan ended 2026-12-09; this one covers the
 > window the freeze declaration actually names.
 >
-> Version locked at `0.0.42`. Branch: stay on the checked-out branch; never create or
+> Version locked at `0.0.42` when written; superseded in fact by v0.0.43 merged
+> to `main` via PR #147 on 2026-12-25 — window framing needs a successor plan
+> before 2026-12-31. Branch: stay on the checked-out branch; never create or
 > switch one. Nothing in this file is a hope: each item names the command that decides it.
 
 ---

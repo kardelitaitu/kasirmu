@@ -97,3 +97,177 @@ fn protocol_message_variants_hold_their_payloads() {
         ProtocolMessage::Raw(_)
     ));
 }
+
+// ── Loopback codec decode hardening (HAL-1) ─────────────────────────────
+//
+// The loopback codec is the only non-stub codec, so its decoder is the
+// reference for what "fail closed" means on the wire: a malformed frame
+// must never decode as an approval, a ready terminal, or a fabricated
+// fault — and must never panic on attacker/terminal-controlled lengths.
+
+use super::LoopbackCodec;
+use super::loopback::{CMD_SALE_RESP, CMD_STATUS_RESP, ETX, STX};
+use crate::error::HalErrorKind;
+
+fn assert_protocol<T>(result: Result<T, crate::error::HalError>) {
+    match result {
+        Err(e) => assert_eq!(e.kind(), HalErrorKind::Protocol, "wrong kind: {e:?}"),
+        Ok(_) => panic!("expected Protocol error, got Ok"),
+    }
+}
+
+/// A body of length 1 is just ETX: no command byte exists. The decoder
+/// must refuse it, not slice `body[1..0]` and panic.
+#[test]
+fn decode_rejects_degenerate_body_lengths_without_panicking() {
+    let codec = LoopbackCodec;
+    // STX, LEN=1, body=[ETX], LRC=ETX, one pad byte to reach the 6-byte floor.
+    assert_protocol(codec.decode(&[STX, 0, 1, ETX, ETX, 0]));
+    // STX, LEN=0: no body at all.
+    assert_protocol(codec.decode(&[STX, 0, 0, ETX, ETX, 0]));
+    // Body = CMD + ETX with an empty payload is not an approval either.
+    assert_protocol(codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, b"")));
+}
+
+/// Bytes after the LRC are a second frame or line noise; silently
+/// dropping them lets a concatenated approval ride behind a decline.
+#[test]
+fn decode_rejects_trailing_bytes_after_lrc() {
+    let codec = LoopbackCodec;
+    let mut frame = LoopbackCodec::encode_sale_declined("no");
+    frame.extend_from_slice(&LoopbackCodec::encode_sale_approved(
+        "T1", "A1", "Visa", "4242",
+    ));
+    assert_protocol(codec.decode(&frame));
+
+    let mut frame = LoopbackCodec::encode_ready();
+    frame.push(0x00);
+    assert_protocol(codec.decode(&frame));
+}
+
+/// An authorised response with no transaction id or no auth code is not
+/// an authorisation a caller can capture or reconcile.
+#[test]
+fn decode_rejects_authorised_with_blank_id_or_auth() {
+    let codec = LoopbackCodec;
+    for payload in [
+        &b"00"[..],
+        b"00||AUTH1",
+        b"00|TXN-1|",
+        b"00|   |AUTH1",
+        b"00|TXN-1|  ",
+        // A sixth field means a delimiter was injected into a field;
+        // dropping it silently rewrites the record.
+        b"00|TXN-1|AUTH1|Visa|4242|EXTRA",
+    ] {
+        assert_protocol(codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, payload)));
+    }
+}
+
+/// Only the exact READY payload means ready; any other status payload
+/// (busy, fault, empty) must not read as an idle terminal.
+#[test]
+fn decode_ready_requires_exact_ready_payload() {
+    let codec = LoopbackCodec;
+    for payload in [&b""[..], b"BUSY", b"READYX", b"ready", b" READY"] {
+        assert_protocol(codec.decode(&LoopbackCodec::encode_frame(CMD_STATUS_RESP, payload)));
+    }
+    assert!(matches!(
+        codec.decode(&LoopbackCodec::encode_ready()),
+        Ok(ProtocolMessage::Ready)
+    ));
+}
+
+/// An error frame whose code does not parse must not be reported with a
+/// fabricated code, and a fault with no message is not a diagnosis.
+#[test]
+fn decode_error_rejects_unparseable_code_or_blank_message() {
+    let codec = LoopbackCodec;
+    for payload in [&b"99|abc|boom"[..], b"99||boom", b"99|7|", b"99|7", b"99"] {
+        assert_protocol(codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, payload)));
+    }
+    // Delimiters inside the message are part of the message.
+    match codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, b"99|7|a|b")) {
+        Ok(ProtocolMessage::Error { code, message }) => {
+            assert_eq!(code, 7);
+            assert_eq!(message, "a|b");
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+}
+
+/// A decline reason may contain the delimiter; it must survive whole,
+/// and an absent/blank reason is `None`, not an empty string.
+#[test]
+fn decode_declined_preserves_reason_and_blanks_to_none() {
+    let codec = LoopbackCodec;
+    match codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, b"05|a|b")) {
+        Ok(ProtocolMessage::Declined { reason }) => assert_eq!(reason.as_deref(), Some("a|b")),
+        other => panic!("expected Declined, got {other:?}"),
+    }
+    for payload in [&b"05"[..], b"05|", b"05|   "] {
+        match codec.decode(&LoopbackCodec::encode_frame(CMD_SALE_RESP, payload)) {
+            Ok(ProtocolMessage::Declined { reason }) => assert_eq!(reason, None),
+            other => panic!("expected Declined, got {other:?}"),
+        }
+    }
+}
+
+/// Unknown commands stay `Raw` (the documented caller-interprets seam) —
+/// crucially, never `Authorised` or `Ready`.
+#[test]
+fn decode_unknown_command_is_raw_never_an_approval() {
+    let codec = LoopbackCodec;
+    let frame = LoopbackCodec::encode_frame(0x7F, b"00|TXN-1|AUTH1");
+    assert!(matches!(codec.decode(&frame), Ok(ProtocolMessage::Raw(_))));
+    let frame = LoopbackCodec::encode_frame(CMD_SALE_RESP, b"51|insufficient");
+    assert!(matches!(codec.decode(&frame), Ok(ProtocolMessage::Raw(_))));
+}
+
+/// Encoding must refuse what decoding would reject or misread: a
+/// non-positive amount, a blank identifier, or a field carrying the
+/// delimiter / framing control bytes (delimiter injection shifts every
+/// following field).
+#[test]
+fn encode_rejects_non_positive_amounts_and_injectable_fields() {
+    let codec = LoopbackCodec;
+    assert_protocol(codec.encode_sale(usd(0), "INV-1"));
+    assert_protocol(codec.encode_sale(usd(-500), "INV-1"));
+    assert_protocol(codec.encode_refund(usd(0), "TXN-1"));
+    assert_protocol(codec.encode_refund(usd(-1), "TXN-1"));
+    for bad in ["", "   ", "INV|1", "INV\n1", "INV\u{3}1", "INV\u{2}1"] {
+        assert_protocol(codec.encode_sale(usd(100), bad));
+        assert_protocol(codec.encode_refund(usd(100), bad));
+        assert_protocol(codec.encode_void(bad));
+    }
+    // The well-formed forms still encode.
+    assert!(codec.encode_sale(usd(100), "INV-1").is_ok());
+    assert!(codec.encode_refund(usd(100), "TXN-1").is_ok());
+    assert!(codec.encode_void("TXN-1").is_ok());
+}
+
+/// The length field is u16 over CMD+PAYLOAD+ETX, so a payload over
+/// 65533 bytes cannot be framed. Truncating the length would emit a
+/// corrupt frame the peer misparses; refuse instead, at the boundary.
+#[test]
+fn encode_rejects_payload_beyond_u16_frame_capacity() {
+    let codec = LoopbackCodec;
+    // Payload is "100|" + reference: 4 + 65529 = 65533 is the maximum.
+    let at_capacity = "R".repeat(65_529);
+    let frame = codec
+        .encode_sale(usd(100), &at_capacity)
+        .expect("payload at capacity encodes");
+    assert_eq!(&frame[1..3], &[0xFF, 0xFF], "body length is u16::MAX");
+
+    let over_capacity = "R".repeat(65_530);
+    assert_protocol(codec.encode_sale(usd(100), &over_capacity));
+    assert_protocol(codec.encode_void(&"T".repeat(65_534)));
+}
+
+/// The infallible frame builder used by the simulator helpers must not
+/// silently truncate an oversize payload either.
+#[test]
+#[should_panic(expected = "payload exceeds loopback frame capacity")]
+fn encode_frame_panics_rather_than_truncating_oversize_payload() {
+    let _ = LoopbackCodec::encode_frame(CMD_SALE_RESP, &vec![b'a'; 65_534]);
+}

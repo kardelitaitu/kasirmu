@@ -15,6 +15,9 @@ workspace = true
 kasirmu-core = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
+# 2026-12-25 (Specta reports migration): menu-engineering/margin row types
+# derive specta::Type for the generated IPC bindings.
+specta = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }

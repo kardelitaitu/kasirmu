@@ -767,7 +767,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ -n "$MACOS_TARGET" ]; then
-            cargo build -p kasirmu-cli --release --locked --target "$MACOS_TARGET"
+            # Plain cargo has NO `universal-apple-darwin` target — rustc answers
+            # "could not find specification for target" and the leg dies before
+            # compiling. Tauri's CLI emulates the universal build with lipo;
+            # do the same here: build both slices, then fatten them into the
+            # path matrix.bin already names.
+            cargo build -p kasirmu-cli --release --locked --target aarch64-apple-darwin
+            cargo build -p kasirmu-cli --release --locked --target x86_64-apple-darwin
+            mkdir -p target/universal-apple-darwin/release
+            lipo -create -output target/universal-apple-darwin/release/kasir \
+              target/aarch64-apple-darwin/release/kasir \
+              target/x86_64-apple-darwin/release/kasir
           else
             cargo build -p kasirmu-cli --release --locked
           fi

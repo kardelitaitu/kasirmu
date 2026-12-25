@@ -52,8 +52,17 @@ const CMD_WRITE: &[u8] = &[0x1B, b'D'];
 fn write_line(line: &str) -> Vec<u8> {
     let mut buf = Vec::with_capacity(4 + line.len());
     buf.extend_from_slice(CMD_WRITE);
-    // Truncate/pad to DISPLAY_COLS characters.
-    let truncated: String = line.chars().take(DISPLAY_COLS).collect();
+    // Truncate/pad to DISPLAY_COLS characters. Control characters are
+    // replaced with spaces, never sent raw: display text comes from
+    // cart/product strings, and a raw ESC is a command injection into
+    // the pole display (ESC Q clears, ESC D repositions) while a raw CR
+    // terminates the line early and shifts line 2 into line 1's place.
+    // Replacing rather than stripping keeps column alignment.
+    let truncated: String = line
+        .chars()
+        .take(DISPLAY_COLS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     buf.extend_from_slice(truncated.as_bytes());
     // Pad with spaces if shorter than DISPLAY_COLS.
     let pad_len = DISPLAY_COLS.saturating_sub(truncated.chars().count());
@@ -136,44 +145,84 @@ impl CustomerDisplay for SerialCustomerDisplay {
         let line1 = content.line1.clone();
         let line2 = content.line2.clone();
 
-        spawn_blocking(move || {
+        let joined = spawn_blocking(move || {
             let mut guard = port_arc.blocking_lock();
-            let port = guard
-                .as_mut()
-                .ok_or_else(|| HalError::NotFound("display not connected".into()))?;
-
             // Clear, home, then write both lines.
-            port.write_all(CMD_CLEAR).map_err(HalError::Io)?;
-            port.write_all(&write_line(&line1)).map_err(HalError::Io)?;
-            port.write_all(&write_line(&line2)).map_err(HalError::Io)?;
-
-            Ok::<_, HalError>(())
+            let result = {
+                let port = guard
+                    .as_mut()
+                    .ok_or_else(|| HalError::NotFound("display not connected".into()))?;
+                port.write_all(CMD_CLEAR)
+                    .and_then(|()| port.write_all(&write_line(&line1)))
+                    .and_then(|()| port.write_all(&write_line(&line2)))
+                    .map_err(HalError::Io)
+            };
+            if result.is_err() {
+                // The cached handle is dead. Drop it — as the serial
+                // printer does — so the next show/connect reopens
+                // instead of writing into a broken port forever while
+                // connect() keeps reporting the corpse as live.
+                *guard = None;
+            }
+            result
         })
-        .await
-        .map_err(|e| HalError::Bluetooth(format!("display spawn join: {e}")))?
+        .await;
+        match joined {
+            Ok(result) => result,
+            Err(e) => {
+                // The blocking write task panicked or was cancelled:
+                // drop the port (unknown state) and report Io — a
+                // serial display is not Bluetooth, the same
+                // misrouting the serial drawer already fixed.
+                *self.port.lock().await = None;
+                Err(HalError::Io(std::io::Error::other(format!(
+                    "display spawn join: {e}"
+                ))))
+            }
+        }
     }
 
     async fn clear(&self) -> Result<(), HalError> {
         let port_arc = self.port.clone();
 
-        spawn_blocking(move || {
+        let joined = spawn_blocking(move || {
             let mut guard = port_arc.blocking_lock();
-            let port = guard
-                .as_mut()
-                .ok_or_else(|| HalError::NotFound("display not connected".into()))?;
-
-            port.write_all(CMD_CLEAR).map_err(HalError::Io)?;
-
-            Ok::<_, HalError>(())
+            let result = {
+                let port = guard
+                    .as_mut()
+                    .ok_or_else(|| HalError::NotFound("display not connected".into()))?;
+                port.write_all(CMD_CLEAR).map_err(HalError::Io)
+            };
+            if result.is_err() {
+                // Same dead-handle drop as show(): see there.
+                *guard = None;
+            }
+            result
         })
-        .await
-        .map_err(|e| HalError::Bluetooth(format!("display spawn join: {e}")))?
+        .await;
+        match joined {
+            Ok(result) => result,
+            Err(e) => {
+                // The blocking write task panicked or was cancelled:
+                // drop the port (unknown state) and report Io — a
+                // serial display is not Bluetooth, the same
+                // misrouting the serial drawer already fixed.
+                *self.port.lock().await = None;
+                Err(HalError::Io(std::io::Error::other(format!(
+                    "display spawn join: {e}"
+                ))))
+            }
+        }
     }
 
     async fn set_brightness(&self, _level: f32) -> Result<(), HalError> {
         // CD5220-compatible pole displays typically don't support
-        // software brightness control.
-        Err(HalError::Protocol("brightness not supported".into()))
+        // software brightness control. That is Unsupported, not a
+        // Protocol (malformed packet) failure: HalErrorKind is the
+        // machine-readable field the UI branches on.
+        Err(HalError::Unsupported(
+            "brightness not supported on serial pole display".into(),
+        ))
     }
 
     fn device_info(&self) -> DeviceInfo {

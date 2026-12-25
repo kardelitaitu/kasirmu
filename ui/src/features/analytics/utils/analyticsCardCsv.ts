@@ -193,7 +193,7 @@ export function exportCategoryCsv(
       currency: r.currency,
       sales: fmtIn(r.total_minor, r.currency),
       orders: String(r.sale_count),
-      share: String(Math.round(r.percentage)),
+      share: String(Math.round(r.percentage ?? 0)),
     })),
   );
 }

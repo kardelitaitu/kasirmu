@@ -45,6 +45,10 @@ mod gate_error_mapping_tests;
 #[path = "session_revalidation_tests.rs"]
 mod session_revalidation_tests;
 
+#[cfg(test)]
+#[path = "ctx_refusal_matrix_tests.rs"]
+mod ctx_refusal_matrix_tests;
+
 /// The bridge's tauri-free stand-in for `tauri::Emitter`.
 ///
 /// Wave D commands (kds, hardware, pos) broadcast UI events, but no tauri

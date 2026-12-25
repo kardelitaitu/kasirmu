@@ -379,6 +379,19 @@ pub struct SalesReceipt {
 
 // ── Helpers ──────────────────────────────────────────────
 
+/// The trimmed value of an optional display field, or `None` when it is
+/// absent OR blank.
+///
+/// HAL-2: a settings row saved blank arrives as `Some("")` / `Some("   ")`,
+/// not `None`, and every `if let Some(..)` below used to print it — a
+/// `NPWP: ` header line, a right-aligned `Table: `, `Customer: `, a footer
+/// separator over an empty line, a QR code encoding spaces. Blank and
+/// absent are the same fact about a store, so they print the same receipt;
+/// a padded real value prints trimmed.
+fn present(value: Option<&String>) -> Option<&str> {
+    value.map(|v| v.trim()).filter(|v| !v.is_empty())
+}
+
 /// Whether this document is a production ticket (kitchen / bar / KOT) rather than a
 /// customer-facing bill.
 ///
@@ -446,7 +459,14 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
     // never be split by a separator. Ungrouped (`None`) is the default and
     // returns `major` untouched, which is why this cannot restyle an existing
     // store's receipts.
-    let major = match config.grouping.separator() {
+    //
+    // HAL-2: this grouped copy is only for the decimal arms below. The
+    // no-separator arm must round the UNGROUPED digits and group afterwards:
+    // incrementing the grouped string carried through the separator itself
+    // (USD 1999.50, comma grouping, printed "1-,000" — the comma incremented
+    // to '-'), and the round-down arm re-grouped an already grouped string
+    // into "1,,999".
+    let grouped_major = match config.grouping.separator() {
         Some(sep) => group_thousands(major, sep),
         None => major.to_owned(),
     };
@@ -466,9 +486,9 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
         // half-up instead: the nearest whole amount is the honest one.
         let round_up = fr.as_bytes().first().is_some_and(|d| *d >= b'5');
         let rounded = if round_up {
-            increment_decimal_string(&major)
+            increment_decimal_string(major)
         } else {
-            major.clone()
+            major.to_owned()
         };
         let digits = match config.grouping.separator() {
             Some(sep) => group_thousands(&rounded, sep),
@@ -478,10 +498,10 @@ fn format_money(m: &Money, config: &ReceiptConfig) -> String {
     }
 
     match (config.decimal_separator, frac) {
-        (DecimalSeparator::Comma, Some(fr)) => format!("{sign}{prefix}{major},{fr}"),
-        (DecimalSeparator::Dot, Some(fr)) => format!("{sign}{prefix}{major}.{fr}"),
+        (DecimalSeparator::Comma, Some(fr)) => format!("{sign}{prefix}{grouped_major},{fr}"),
+        (DecimalSeparator::Dot, Some(fr)) => format!("{sign}{prefix}{grouped_major}.{fr}"),
         // An exp-0 currency with nothing after the dot.
-        (_, _) => format!("{sign}{prefix}{major}"),
+        (_, _) => format!("{sign}{prefix}{grouped_major}"),
     }
 }
 
@@ -748,11 +768,11 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
             b.center(trimmed);
         }
     }
-    if let Some(ref tax_id) = r.store.tax_id {
-        let label = r.store.tax_id_label.as_deref().unwrap_or("Tax ID");
+    if let Some(tax_id) = present(r.store.tax_id.as_ref()) {
+        let label = present(r.store.tax_id_label.as_ref()).unwrap_or("Tax ID");
         b.center(&format!("{label}: {tax_id}"));
     }
-    if let Some(ref fp) = r.faktur_pajak {
+    if let Some(fp) = present(r.faktur_pajak.as_ref()) {
         b.center(&format!("Faktur Pajak: {fp}"));
     }
     b.blank();
@@ -785,7 +805,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     // where the table number is a privacy choice; a station ticket has no customer to
     // protect and only one reason to exist.
     if (ticket || config.show_table_number)
-        && let Some(ref tn) = r.table_number
+        && let Some(tn) = present(r.table_number.as_ref())
     {
         let table_line = format!("Table: {tn}");
         let table_gap = " ".repeat(w.saturating_sub(cell_width(&table_line)));
@@ -793,7 +813,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     }
 
     // ── Customer name (optional) ──────────────────────
-    if let Some(ref cust) = r.customer_name {
+    if let Some(cust) = present(r.customer_name.as_ref()) {
         let cust_line = format!("Customer: {cust}");
         b.text(&truncate(&cust_line, w));
     }
@@ -961,10 +981,10 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
             &format_money(&pmt.amount, config),
             w,
         ));
-        if let Some(ref card) = pmt.card_last_four {
+        if let Some(card) = present(pmt.card_last_four.as_ref()) {
             b.text(&format!("  Card: **** {card}"));
         }
-        if let Some(ref ref_code) = pmt.reference {
+        if let Some(ref_code) = present(pmt.reference.as_ref()) {
             b.text(&format!("  Appr: {ref_code}"));
         }
         if let Some(ref chg) = pmt.change {
@@ -1005,10 +1025,10 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
             &format!("Pelanggan   : {}", terms.customer_name),
             w,
         ));
-        if let Some(ref phone) = terms.customer_phone {
+        if let Some(phone) = present(terms.customer_phone.as_ref()) {
             b.text(&truncate(&format!("No. Telp    : {phone}"), w));
         }
-        if let Some(ref due) = terms.due_date {
+        if let Some(due) = present(terms.due_date.as_ref()) {
             b.text(&truncate(&format!("Jatuh Tempo : {due}"), w));
         }
         if let Some(ref bal) = terms.outstanding_balance {
@@ -1025,7 +1045,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         b.separator();
         b.bold_center("NOTA PIUTANG / KASBON");
         b.separator();
-        if let Some(ref cust) = r.customer_name {
+        if let Some(cust) = present(r.customer_name.as_ref()) {
             b.text(&truncate(&format!("Pelanggan   : {cust}"), w));
         }
         b.blank();
@@ -1036,7 +1056,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     }
 
     // ── Footer ────────────────────────────────────────
-    if let Some(ref footer) = config.footer {
+    if let Some(footer) = present(config.footer.as_ref()) {
         b.separator();
         b.center(footer);
     }
@@ -1044,7 +1064,7 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     b.blank();
 
     // ── Barcode (receipt number) ──────────────────
-    if config.barcode_enabled {
+    if config.barcode_enabled && !r.receipt_number.trim().is_empty() {
         let receipt_barcode = format!("#{}", r.receipt_number);
         b.barcode(escpos::BarcodeType::Code128, receipt_barcode.as_bytes());
     }
@@ -1054,6 +1074,10 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         let qr_data = template
             .replace("{receipt}", &r.receipt_number)
             .replace("{amount}", &r.total.minor_units.to_string());
+        // A blank template (or one whose placeholders resolved to nothing)
+        // has no link to encode; padding around a real link is not part of
+        // the link a customer scans.
+        let qr_data = qr_data.trim();
         if !qr_data.is_empty() {
             b.qr_code(qr_data.as_bytes(), 5);
         }
@@ -1122,7 +1146,7 @@ pub fn format_edc_settlement_slip(
     b.separator();
     b.text(&format!("Date: {date_str}"));
     b.text(&format!("Terminal: {terminal_id}"));
-    if let Some(ref batch) = settlement.batch_number {
+    if let Some(batch) = present(settlement.batch_number.as_ref()) {
         b.text(&format!("Batch: {batch}"));
     }
     b.separator();
@@ -1141,8 +1165,8 @@ pub fn format_edc_settlement_slip(
         "SETTLEMENT FAILED"
     };
     b.bold_center(status_str);
-    if !settlement.message.is_empty() {
-        b.center(&settlement.message);
+    if !settlement.message.trim().is_empty() {
+        b.center(settlement.message.trim());
     }
     b.feed(3);
     b.cut();
@@ -1197,8 +1221,8 @@ pub fn format_kasbon_settlement_slip(
             b.center(trimmed);
         }
     }
-    if let Some(ref tax_id) = slip.store.tax_id {
-        let label = slip.store.tax_id_label.as_deref().unwrap_or("Tax ID");
+    if let Some(tax_id) = present(slip.store.tax_id.as_ref()) {
+        let label = present(slip.store.tax_id_label.as_ref()).unwrap_or("Tax ID");
         b.center(&format!("{label}: {tax_id}"));
     }
     b.blank();
@@ -1218,10 +1242,10 @@ pub fn format_kasbon_settlement_slip(
         &format!("Pelanggan   : {}", slip.customer_name),
         w,
     ));
-    if let Some(ref phone) = slip.customer_phone {
+    if let Some(phone) = present(slip.customer_phone.as_ref()) {
         b.text(&truncate(&format!("No. Telp    : {phone}"), w));
     }
-    if let Some(ref rf) = slip.receivable_reference {
+    if let Some(rf) = present(slip.receivable_reference.as_ref()) {
         b.text(&truncate(&format!("No. Piutang : {rf}"), w));
     }
     b.text(&truncate(
@@ -1254,10 +1278,10 @@ pub fn format_kasbon_settlement_slip(
         b.bold_center("*** LUNAS / PAID OFF ***");
     }
 
-    if let Some(ref cashier) = slip.cashier_name {
+    if let Some(cashier) = present(slip.cashier_name.as_ref()) {
         b.text(&truncate(&format!("Kasir: {cashier}"), w));
     }
-    if let Some(ref note) = slip.note {
+    if let Some(note) = present(slip.note.as_ref()) {
         b.text(&truncate(&format!("Catatan: {note}"), w));
     }
 

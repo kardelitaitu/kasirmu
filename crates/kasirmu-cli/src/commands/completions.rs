@@ -8,8 +8,6 @@
 //! an unknown shell is a field-named validation error (exit 4) rather than
 //! clap's usage exit 2, because the value is ours, not the parser's.
 
-use std::io::Write as _;
-
 use anyhow::{Context, Result};
 use clap::CommandFactory;
 use clap_complete::Shell;
@@ -36,18 +34,18 @@ pub(crate) fn run_completions(shell: &str) -> Result<()> {
     };
 
     let mut command = crate::Cli::command();
-    let mut stdout = std::io::stdout().lock();
-    clap_complete::generate(shell, &mut command, "kasir", &mut stdout);
-    stdout.flush().context("flushing the completion script")?;
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut command, "kasir", &mut script);
+    crate::output::write_bytes(&script);
     Ok(())
 }
 
 /// Print the roff man page to stdout.
 pub(crate) fn run_man() -> Result<()> {
-    let mut stdout = std::io::stdout().lock();
+    let mut page = Vec::new();
     clap_mangen::Man::new(crate::Cli::command())
-        .render(&mut stdout)
+        .render(&mut page)
         .context("rendering the man page")?;
-    stdout.flush().context("flushing the man page")?;
+    crate::output::write_bytes(&page);
     Ok(())
 }

@@ -72,7 +72,7 @@ use serde::{Deserialize, Serialize};
 use kasirmu_core::CoreError;
 
 /// Aggregated menu engineering row for a single product.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct MenuEngineeringRow {
     /// Product unique identifier.
     pub product_id: String,
@@ -146,7 +146,7 @@ pub enum MenuQuadrant {
 /// straddle a half unit of money.
 ///
 /// Zero medians mean an empty result.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct MenuEngineeringResult {
     /// Aggregated rows sorted by total revenue descending.
     pub rows: Vec<MenuEngineeringRow>,

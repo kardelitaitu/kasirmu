@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 foundation = { workspace = true }
 kasirmu-crypto = { workspace = true }
+# 2026-12-25 (Specta inventory migration): LowStockAlert/StockAlertEvent in
+# rows.rs derive specta::Type for the generated IPC bindings.
+specta = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

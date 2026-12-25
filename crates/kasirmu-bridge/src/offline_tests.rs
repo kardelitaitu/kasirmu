@@ -203,3 +203,163 @@ fn enqueue_offline_args_debug() {
     let d = format!("{args:?}");
     assert!(d.contains("test"));
 }
+
+// ── State-transition refusals (coverage slice 3) ─────────────────────
+
+#[tokio::test]
+async fn enqueue_refuses_empty_action_and_payload() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    for args in [
+        EnqueueOfflineArgs {
+            action: "".into(),
+            payload: "{}".into(),
+            tenant_id: None,
+            priority: None,
+        },
+        EnqueueOfflineArgs {
+            action: "complete_sale".into(),
+            payload: " ".into(),
+            tenant_id: None,
+            priority: None,
+        },
+    ] {
+        let err = enqueue_offline_scoped(&bridge.ctx(), args, &token)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+}
+
+#[tokio::test]
+async fn offline_write_paths_refuse_without_sync_manage() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    assert!(matches!(
+        list_all_offline_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        retry_offline_sync_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        delete_offline_item_scoped(&bridge.ctx(), "x".into(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        requeue_remote_failure_scoped(
+            &bridge.ctx(),
+            RequeueRemoteFailureArgs {
+                item_id: "x".into()
+            },
+            &token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+}
+
+#[tokio::test]
+async fn offline_delete_and_requeue_refuse_empty_and_unknown_ids() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    assert!(matches!(
+        delete_offline_item_scoped(&bridge.ctx(), "".into(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    assert!(matches!(
+        requeue_remote_failure_scoped(
+            &bridge.ctx(),
+            RequeueRemoteFailureArgs { item_id: "".into() },
+            &token
+        )
+        .await
+        .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    // Unknown requeue is a core NotFound, never a silent success.
+    assert!(
+        requeue_remote_failure_scoped(
+            &bridge.ctx(),
+            RequeueRemoteFailureArgs {
+                item_id: "never-seen".into()
+            },
+            &token
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn offline_reads_on_empty_queue_and_retry_unconfigured_refuses() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    assert!(
+        list_pending_offline_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_all_offline_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        pending_offline_count_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap(),
+        0
+    );
+    let summary = offline_queue_status_summary_scoped(&bridge.ctx(), &token)
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            summary.pending_count,
+            summary.synced_count,
+            summary.failed_count
+        ),
+        (0, 0, 0)
+    );
+    assert!(
+        list_remote_failures_scoped(&bridge.ctx(), &token)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Retry with no sync configured refuses and leaves items pending.
+    let err = retry_offline_sync_scoped(&bridge.ctx(), &token)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn offline_scoped_refuses_invalid_session() {
+    let bridge = crate::testing::TestBridge::new();
+    assert!(matches!(
+        list_pending_offline_scoped(&bridge.ctx(), "bogus")
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+    assert!(matches!(
+        pending_offline_count_scoped(&bridge.ctx(), "bogus")
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+}

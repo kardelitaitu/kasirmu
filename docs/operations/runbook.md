@@ -429,7 +429,7 @@ docker volume prune
 | Dockerfile | `ops/docker/Dockerfile.unified` (under `ops/docker/`) |
 | Port | `80` (caddy; routes to :8080 PocketBase / :3099 Rust) |
 | Volume | single volume at `/data` (Northflank free tier = 1 volume) |
-| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:2664`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:2767` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
+| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:2677`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:2780` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
 
 **Single-volume layout (DOCKER-11):**
 
@@ -708,7 +708,7 @@ guard that keeps this table honest.
 > > **WITHDRAWN 2026-10-01 — the `release-readiness` half of that finding is not a gap.**
 > > It was carried here from AGENTS.md, which records it as a code-level finding. The
 > > workflow now answers it directly, and the answer is a decision, not an oversight
-> > (`dev-ci.yml:2699`, "FOUR jobs are left out of `needs` as decisions, not as
+> > (`dev-ci.yml:2712`, "FOUR jobs are left out of `needs` as decisions, not as
 > > oversights"):
 > >
 > >   * `release-readiness` proves the **desktop updater signing chain**; this job
@@ -731,8 +731,9 @@ guard that keeps this table honest.
 > >     mismatch should not hold a production deploy hostage.
 > >
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
-> > rather than hidden:** `main` is unprotected, so a red `release-readiness` or a red
-> > `ci-docs-drift` is still mergeable. Both fail visibly; neither fails the deploy.
+> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 21 required
+> > contexts include both `CI Docs Drift` and `Release Readiness` (verified
+> > 2026-12-25), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >
@@ -745,8 +746,8 @@ triggers a Northflank API build of the exact commit (`POST
 polls until the build concludes (a combined service auto-deploys after a
 successful build). The whole lifecycle is one auditable check on the commit — no
 dashboard clicks. **There is no post-deploy health smoke step.** The live job runs
-exactly three steps — *Check Northflank credentials* (`dev-ci.yml:2764`), *Trigger
-Northflank build* (`:2775`), *Wait for build to conclude* (`:2810`) — and
+exactly three steps — *Check Northflank credentials* (`dev-ci.yml:2777`), *Trigger
+Northflank build* (`:2788`), *Wait for build to conclude* (`:2823`) — and
 `NORTHFLANK_SERVICE_URL` has no reader outside the retired `.github/workflows/attic/deploy.yml.bak`.
 A concluded build is the only signal CI gives that the service came up.
 

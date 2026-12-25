@@ -49,7 +49,7 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             params![id, name, colour, now],
         )?;
     }
-    eprintln!("  ✅ {} categories", categories.len());
+    crate::output::status_line(format_args!("  ✅ {} categories", categories.len()));
 
     // ── Tax rates ───────────────────────────────────────────────
     tx.execute(
@@ -124,7 +124,7 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             .with_context(|| format!("demo menu item {sku} missing after its insert"))?;
         menu_ids.push(pid);
     }
-    eprintln!("  ✅ {} menu items", menu.len());
+    crate::output::status_line(format_args!("  ✅ {} menu items", menu.len()));
 
     // ── Tables ──────────────────────────────────────────────────
     for t in 1..=12 {
@@ -134,7 +134,7 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             params![tid, format!("Table {}", t)],
         )?;
     }
-    eprintln!("  ✅ 12 tables");
+    crate::output::status_line(format_args!("  ✅ 12 tables"));
 
     // ── Staff — skipped (roles stored at runtime) ──
     let staff_ids: Vec<String> = vec!["owner".into()];
@@ -226,15 +226,15 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             total_orders += 1;
         }
         if day_offset % 10 == 0 {
-            eprintln!(
+            crate::output::status_line(format_args!(
                 "  ... day {} of {} ({} orders so far)",
                 days - day_offset,
                 days,
                 total_orders
-            );
+            ));
         }
     }
-    eprintln!("  ✅ {total_orders} orders over {days} days");
+    crate::output::status_line(format_args!("  ✅ {total_orders} orders over {days} days"));
 
     tx.commit()?;
     Ok(())

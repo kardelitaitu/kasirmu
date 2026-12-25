@@ -1053,7 +1053,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
             formatMoney({ minor_units: l.unit_price_minor, currency: s.total.currency }),
             formatMoney({ minor_units: l.unit_cost_minor, currency: s.total.currency }),
             formatMoney({ minor_units: l.margin_minor, currency: s.total.currency }),
-            `${l.margin_percent.toFixed(1)}%`,
+            `${(l.margin_percent ?? 0).toFixed(1)}%`,
           ]);
         }
       }
@@ -2173,7 +2173,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
                               <>
                                 <td className="sales-history-cell-mono">{formatMoney({ minor_units: m.unit_cost_minor, currency: lineCurrency })}</td>
                                 <td className={`sales-history-cell-mono${m.margin_minor < 0 ? ' sales-history-cell-negative' : ''}`}>{formatMoney({ minor_units: m.margin_minor, currency: lineCurrency })}</td>
-                                <td className={`sales-history-cell-mono${m.margin_percent < 0 ? ' sales-history-cell-negative' : ''}`}>{m.margin_percent.toFixed(1)}%</td>
+                                <td className={`sales-history-cell-mono${(m.margin_percent ?? 0) < 0 ? ' sales-history-cell-negative' : ''}`}>{(m.margin_percent ?? 0).toFixed(1)}%</td>
                               </>
                             );
                           })()

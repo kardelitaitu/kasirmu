@@ -30,7 +30,13 @@ pub const EVENT_CRDT_DELTA_BROADCAST: &str = "crdt.delta_broadcast";
 /// behaviour), because refusing would silently stop replication for every install
 /// that has not been stamped yet. When both are known they must match.
 pub fn delta_belongs_to_store(store_tenant: Option<&str>, batch_tenant: Option<&str>) -> bool {
-    match (store_tenant, batch_tenant) {
+    // An empty string is an unstamped tenant, not a tenant named "" — both
+    // callers filter empties to None today, and the legacy rule must not
+    // depend on every future caller remembering to.
+    fn stamped(tenant: Option<&str>) -> Option<&str> {
+        tenant.filter(|t| !t.is_empty())
+    }
+    match (stamped(store_tenant), stamped(batch_tenant)) {
         (Some(store), Some(batch)) => store == batch,
         _ => true,
     }

@@ -424,3 +424,242 @@ async fn discovered_scanner_ids_are_the_ones_the_registry_holds() {
         assert!(reg.scanner(id).await.is_some(), "{id} must resolve");
     }
 }
+
+// ── identity: rank, scales snapshot, overwrite (HAL-3) ───────────────
+
+#[test]
+fn scanner_family_rank_requires_the_scanner_prefix_and_identity() {
+    // The old rank read split(':').nth(1) alone, so any id whose
+    // second segment happened to be "usb" outranked real hardware,
+    // while a genuine scanner id in another case ranked last.
+    assert_eq!(scanner_family_rank("scanner:usb:1234"), 0);
+    assert_eq!(scanner_family_rank("scanner:USB:1234"), 0);
+    assert_eq!(scanner_family_rank("Scanner:Usb:1234"), 0);
+    assert_eq!(scanner_family_rank(" scanner:usb:1234 "), 0);
+    assert_eq!(scanner_family_rank("scanner:usb:vendor:model"), 0);
+    assert_eq!(scanner_family_rank("scanner:BT:COM9"), 1);
+    assert_eq!(scanner_family_rank("scanner:Serial:COM7"), 2);
+    // Not scanner ids at all, however suggestive the middle segment.
+    assert_eq!(scanner_family_rank("foo:usb:1234"), 3);
+    assert_eq!(scanner_family_rank("printer:usb:1234"), 3);
+    assert_eq!(scanner_family_rank("usb:1234"), 3);
+    // A family with no identity names no device.
+    assert_eq!(scanner_family_rank("scanner:usb:"), 3);
+    assert_eq!(scanner_family_rank("scanner:usb:  "), 3);
+    assert_eq!(scanner_family_rank("scanner:usb"), 3);
+    assert_eq!(scanner_family_rank("scanner::1234"), 3);
+    assert_eq!(scanner_family_rank(""), 3);
+}
+
+#[tokio::test]
+async fn scales_snapshot_is_sorted_with_drivers_attached() {
+    let reg = DriverRegistry::default();
+    assert!(reg.scales().await.is_empty());
+    for (id, model) in [("back", "ScaleB"), ("front", "ScaleF")] {
+        reg.register_scale(
+            id,
+            Arc::new(crate::drivers::mock::MockWeightScale::with_info(
+                DeviceInfo::new("test", model, id),
+            )),
+        )
+        .await;
+    }
+    let snapshot = reg.scales().await;
+    assert_eq!(
+        snapshot
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["back", "front"]
+    );
+    for (id, driver) in &snapshot {
+        let driver = driver.as_ref().expect("snapshot carries the driver");
+        assert_eq!(driver.device_info().serial, *id);
+        assert!(reg.scale(id).await.is_some());
+    }
+    assert_eq!(
+        reg.scale_ids().await,
+        vec!["back".to_string(), "front".into()]
+    );
+}
+
+#[tokio::test]
+async fn duplicate_registration_overwrites_in_every_category() {
+    // Overwrite is the documented register_* contract (re-applying a
+    // config must be idempotent); pin it beyond scanners, including
+    // the companion drawer a printer registration replaces.
+    let reg = DriverRegistry::default();
+    reg.register_printer(
+        "default",
+        Arc::new(MockReceiptPrinter::with_info(DeviceInfo::new(
+            "v1", "P1", "1",
+        ))),
+    )
+    .await;
+    reg.register_printer(
+        "default",
+        Arc::new(MockReceiptPrinter::with_info(DeviceInfo::new(
+            "v2", "P2", "2",
+        ))),
+    )
+    .await;
+    assert_eq!(reg.printer_ids().await.len(), 1);
+    assert_eq!(
+        reg.printer("default").await.unwrap().device_info().model,
+        "P2"
+    );
+
+    reg.register_display(
+        "pole",
+        Arc::new(crate::drivers::mock::MockCustomerDisplay::with_info(
+            DeviceInfo::new("v1", "D1", "1"),
+        )),
+    )
+    .await;
+    reg.register_display(
+        "pole",
+        Arc::new(crate::drivers::mock::MockCustomerDisplay::with_info(
+            DeviceInfo::new("v2", "D2", "2"),
+        )),
+    )
+    .await;
+    assert_eq!(reg.display_ids().await.len(), 1);
+    assert_eq!(reg.display("pole").await.unwrap().device_info().model, "D2");
+
+    reg.register_terminal(
+        "edc",
+        Arc::new(crate::drivers::mock::MockEdcTerminal::with_info(
+            DeviceInfo::new("v1", "T1", "1"),
+        )),
+    )
+    .await;
+    reg.register_terminal(
+        "edc",
+        Arc::new(crate::drivers::mock::MockEdcTerminal::with_info(
+            DeviceInfo::new("v2", "T2", "2"),
+        )),
+    )
+    .await;
+    assert_eq!(reg.terminal_ids().await.len(), 1);
+    assert_eq!(reg.terminal("edc").await.unwrap().device_info().model, "T2");
+
+    reg.register_scale(
+        "scale",
+        Arc::new(crate::drivers::mock::MockWeightScale::with_info(
+            DeviceInfo::new("v1", "S1", "1"),
+        )),
+    )
+    .await;
+    reg.register_scale(
+        "scale",
+        Arc::new(crate::drivers::mock::MockWeightScale::with_info(
+            DeviceInfo::new("v2", "S2", "2"),
+        )),
+    )
+    .await;
+    assert_eq!(reg.scales().await.len(), 1);
+    assert_eq!(reg.scale("scale").await.unwrap().device_info().model, "S2");
+
+    // Re-registering a configured printer replaces its companion
+    // drawer rather than accumulating a second one.
+    reg.register_tcp_printer("net", "a:1", DeviceInfo::new("v", "N1", "1"))
+        .await;
+    reg.register_tcp_printer("net", "b:1", DeviceInfo::new("v", "N2", "2"))
+        .await;
+    assert_eq!(reg.drawer_ids().await, vec!["drawer:kick:net".to_string()]);
+    assert_eq!(reg.printer("net").await.unwrap().device_info().model, "N2");
+}
+
+#[tokio::test]
+async fn serial_display_and_drawer_register_with_configured_baud() {
+    // Registration half of the baud fix: the helpers take the rate
+    // (bootstrap's serial_registration pins the value passed) and a
+    // zero rate still registers instead of failing.
+    let reg = DriverRegistry::default();
+    reg.register_serial_display("pole", " COM2 ", 19200, DeviceInfo::new("v", "Pole", "1"))
+        .await;
+    reg.register_serial_drawer("till", " COM4 ", 19200, DeviceInfo::new("v", "Till", "2"))
+        .await;
+    reg.register_serial_display("pole2", "COM3", 0, DeviceInfo::new("v", "Pole2", "3"))
+        .await;
+    assert_eq!(
+        reg.display("pole").await.unwrap().device_info().model,
+        "Pole"
+    );
+    assert_eq!(
+        reg.cash_drawer("till").await.unwrap().device_info().model,
+        "Till"
+    );
+    assert!(reg.display("pole2").await.is_some());
+}
+
+#[test]
+fn usb_discovery_ids_fall_back_past_placeholder_serials() {
+    // Real serial wins, trimmed.
+    assert_eq!(
+        usb_scanner_id(&DeviceInfo::new("Honeywell", "Voyager", " SN-1 ")),
+        "scanner:usb:SN-1"
+    );
+    assert_eq!(
+        usb_printer_id(&DeviceInfo::new("Epson", "TM-T88", " SN-2 ")),
+        "printer:SN-2"
+    );
+    // Blank and placeholder serials identify nothing: fall back to
+    // vendor:model so two generic devices stay two entries. The
+    // printer branch used to accept "0000" as a real serial.
+    for serial in ["", "   ", "0000", " 0000 ", "0000-0000"] {
+        assert_eq!(
+            usb_scanner_id(&DeviceInfo::new("Honeywell", "Voyager", serial)),
+            "scanner:usb:Honeywell:Voyager",
+            "serial {serial:?}"
+        );
+        assert_eq!(
+            usb_printer_id(&DeviceInfo::new("Epson", "TM-T88", serial)),
+            "printer:Epson:TM-T88",
+            "serial {serial:?}"
+        );
+    }
+    // Whitespace around vendor/model is not identity either, and a
+    // blank segment mints "unknown" instead of a bare colon.
+    assert_eq!(
+        usb_scanner_id(&DeviceInfo::new(" Honeywell ", " Voyager ", "")),
+        "scanner:usb:Honeywell:Voyager"
+    );
+    assert_eq!(
+        usb_scanner_id(&DeviceInfo::new("", "  ", "")),
+        "scanner:usb:unknown:unknown"
+    );
+    assert_eq!(
+        usb_printer_id(&DeviceInfo::new("", "TM-T88", "0000")),
+        "printer:unknown:TM-T88"
+    );
+}
+
+#[test]
+fn port_discovery_ids_trim_and_never_end_in_a_bare_colon() {
+    assert_eq!(
+        port_device_id("scanner", "serial", " COM7 "),
+        "scanner:serial:COM7"
+    );
+    assert_eq!(port_device_id("scanner", "bt", "COM9"), "scanner:bt:COM9");
+    assert_eq!(
+        port_device_id("display", "serial", "  "),
+        "display:serial:unknown"
+    );
+    assert_eq!(port_device_id("printer", "bt", ""), "printer:bt:unknown");
+    assert_eq!(companion_drawer_id("default"), "drawer:kick:default");
+    assert_eq!(
+        companion_drawer_id(" printer:SN-2 "),
+        "drawer:kick:printer:SN-2"
+    );
+    // A minted scanner id must rank as its family, or auto-detect
+    // would offer a serial port ahead of the HID scanner.
+    assert_eq!(
+        scanner_family_rank(&usb_scanner_id(&DeviceInfo::new("v", "m", ""))),
+        0
+    );
+    assert_eq!(
+        scanner_family_rank(&port_device_id("scanner", "bt", "COM9")),
+        1
+    );
+}

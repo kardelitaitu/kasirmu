@@ -245,7 +245,10 @@ fn path_label(conn: &Connection) -> String {
 /// `set_batch_with_policy(&tx, .., TrustedLocal)` writes the same rows inside
 /// the caller's transaction.
 pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()> {
-    eprintln!("seeding database with preset: {}", args.preset);
+    crate::output::status_line(format_args!(
+        "seeding database with preset: {}",
+        args.preset
+    ));
 
     // CLI-INIT-DB-NEEDS-MIGRATE-01: this command seeds `settings`,
     // `feature_flags`, `currencies` and `roles`, and the lane guard in
@@ -283,7 +286,9 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         );
     }
     if !has_schema {
-        eprintln!("applying migrations before seeding (fresh database)");
+        crate::output::status_line(format_args!(
+            "applying migrations before seeding (fresh database)"
+        ));
         kasirmu_core::migrations::run(conn).context("applying migrations before seeding")?;
     }
 
@@ -385,10 +390,10 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         kasirmu_core::settings::IngestPolicy::TrustedLocal,
     )
     .context("saving feature flags")?;
-    eprintln!("  enabled {feature_count} feature(s)");
+    crate::output::status_line(format_args!("  enabled {feature_count} feature(s)"));
 
     // --- ISO-4217 Currencies ---
-    eprintln!("  seeding currencies...");
+    crate::output::status_line(format_args!("  seeding currencies..."));
     tx.execute_batch(
         "INSERT OR IGNORE INTO currencies (code, numeric_code, name, minor_exponent, symbol) VALUES
             ('USD', '840', 'US Dollar',               2, '$'),
@@ -439,11 +444,11 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     // table whose manager/staff grants had drifted from the presets and which
     // omitted admin, auditor and the zero-grant `role-custom` placeholder that
     // IMPORT-05's unknown-role fallback resolves to.
-    eprintln!("  seeding roles...");
+    crate::output::status_line(format_args!("  seeding roles..."));
     store.seed_default_roles().context("seeding roles")?;
 
     // --- Admin User ---
-    eprintln!("  seeding admin user...");
+    crate::output::status_line(format_args!("  seeding admin user..."));
     // CLI-2 fix: seed a REAL argon2 hash of a documented default PIN
     // ("1234") instead of the never-verifying "hashed_pin_placeholder"
     // string that locked the first-run admin out of PIN-gated flows. The
@@ -461,6 +466,11 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
 
     tx.commit().context("committing init-db transaction")?;
 
-    eprintln!("database initialised successfully");
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "preset": args.preset,
+    }))? {
+        eprintln!("database initialised successfully");
+    }
     Ok(())
 }

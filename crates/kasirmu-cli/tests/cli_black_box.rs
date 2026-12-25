@@ -420,6 +420,25 @@ fn completions_and_man_render_without_a_store() {
     assert_eq!(document["error"]["field"], "shell");
 }
 
+/// clap_complete writes straight to the stream it is given and panics on a
+/// broken pipe; the script is therefore built in memory and flushed by the
+/// broken-pipe-safe writer. The bash script (127 KB) exceeds a pipe buffer, so
+/// closing the reader makes a regression panic with exit 101.
+#[test]
+fn completion_script_survives_a_closed_stdout() {
+    let mut child = Command::new(bin())
+        .args(["completions", "bash"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn kasir completions");
+    drop(child.stdout.take());
+    let status = child.wait().expect("wait for kasir completions");
+    assert!(
+        status.success(),
+        "a closed stdout must be a normal end of output, got {status}"
+    );
+}
+
 #[test]
 fn credential_deltas_reports_counts_as_json() {
     let store = Store::new();
@@ -1272,6 +1291,100 @@ fn sale_list_reports_truncation_at_the_maximum_page() {
         "stderr: {}",
         stderr(&page)
     );
+}
+
+/// `init-db` and `seed-demo` are mutations, so JSON mode must still leave a
+/// document on stdout instead of the empty stream they used to produce.
+#[test]
+fn maintenance_mutations_report_json() {
+    let store = Store::new();
+    let init = store.run(&["init-db", "--format", "json"]);
+    assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
+    let doc: serde_json::Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["preset"], "simple-retail");
+
+    let seed = store.run(&["seed-demo", "--retail", "--days", "1", "--format", "json"]);
+    assert_eq!(code(&seed), 0, "stderr: {}", stderr(&seed));
+    let doc: serde_json::Value = serde_json::from_slice(&seed.stdout).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["slices"], serde_json::json!(["retail"]));
+    assert_eq!(doc["days"], 1);
+}
+
+/// `--quiet` suppresses progress on stderr. The maintenance lanes printed with
+/// bare `eprintln!` and ignored the flag; the security warning about the seeded
+/// PIN is not progress and stays visible.
+#[test]
+fn quiet_suppresses_progress_on_maintenance_lanes() {
+    let store = Store::new();
+
+    let migrate = store.run(&["migrate", "--quiet"]);
+    assert_eq!(code(&migrate), 0, "stderr: {}", stderr(&migrate));
+    assert!(!stderr(&migrate).contains("applying migrations..."));
+    assert!(stderr(&migrate).contains("applied"));
+
+    let init = store.run(&["init-db", "--quiet"]);
+    assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
+    assert!(!stderr(&init).contains("seeding database with preset"));
+    assert!(!stderr(&init).contains("seeding currencies"));
+    assert!(stderr(&init).contains("default admin PIN"));
+    assert!(stderr(&init).contains("database initialised successfully"));
+
+    let backup_path = std::path::Path::new(&store.db).with_file_name("quiet-backup.db");
+    let backup = store.run(&[
+        "backup",
+        "--output",
+        backup_path.to_str().unwrap(),
+        "--quiet",
+    ]);
+    assert_eq!(code(&backup), 0, "stderr: {}", stderr(&backup));
+    assert!(!stderr(&backup).contains("creating backup"));
+    assert!(stderr(&backup).contains("backup complete"));
+
+    let seed = store.run(&["seed-demo", "--retail", "--days", "1", "--quiet"]);
+    assert_eq!(code(&seed), 0, "stderr: {}", stderr(&seed));
+    assert!(!stderr(&seed).contains("Seeding retail"));
+    assert!(!stderr(&seed).contains("✅"));
+    assert!(!stderr(&seed).contains("day 1 of 1"));
+    assert!(stderr(&seed).contains("Done."));
+}
+
+/// Package export/import printed progress with bare `eprintln!` too; the
+/// export outcome line stays visible so a scripted caller sees where the file
+/// went.
+#[test]
+fn quiet_suppresses_package_progress() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let package = std::path::Path::new(&store.db).with_file_name("quiet.kasirpkg");
+
+    let export = store.run(&[
+        "export",
+        "--output",
+        package.to_str().unwrap(),
+        "--password",
+        "pw12345678",
+        "--quiet",
+    ]);
+    assert_eq!(code(&export), 0, "stderr: {}", stderr(&export));
+    assert!(!stderr(&export).contains("exporting data..."));
+    assert!(!stderr(&export).contains("encrypting"));
+    assert!(stderr(&export).contains("exported to"));
+
+    let import = store.run(&[
+        "import",
+        "--input",
+        package.to_str().unwrap(),
+        "--password",
+        "pw12345678",
+        "--dry-run",
+        "--quiet",
+    ]);
+    assert_eq!(code(&import), 0, "stderr: {}", stderr(&import));
+    assert!(!stderr(&import).contains("reading"));
+    assert!(!stderr(&import).contains("decrypting"));
 }
 
 #[test]

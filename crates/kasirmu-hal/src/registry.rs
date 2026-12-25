@@ -303,12 +303,7 @@ impl DriverRegistry {
 
         // --- USB HID barcode scanners ---
         for scanner in crate::drivers::usb_scanner::UsbHidBarcodeScanner::discover_all() {
-            let info = scanner.device_info();
-            let id = if info.serial.is_empty() || info.serial == "0000" {
-                format!("scanner:usb:{}:{}", info.vendor, info.model)
-            } else {
-                format!("scanner:usb:{}", info.serial)
-            };
+            let id = usb_scanner_id(&scanner.device_info());
             self.register_scanner(&id, Arc::new(scanner)).await;
             found.push(id);
         }
@@ -320,7 +315,7 @@ impl DriverRegistry {
             if port_is_claimed(&info.serial, claimed) {
                 continue;
             }
-            let id = format!("scanner:serial:{}", info.serial);
+            let id = port_device_id("scanner", "serial", &info.serial);
             self.register_scanner(&id, Arc::new(scanner)).await;
             found.push(id);
         }
@@ -331,7 +326,7 @@ impl DriverRegistry {
             if port_is_claimed(&info.serial, claimed) {
                 continue;
             }
-            let id = format!("scanner:bt:{}", info.serial);
+            let id = port_device_id("scanner", "bt", &info.serial);
             self.register_scanner(&id, Arc::new(scanner)).await;
             found.push(id);
         }
@@ -348,16 +343,11 @@ impl DriverRegistry {
 
         // --- USB receipt printers (and companion cash drawers) ---
         for printer in crate::drivers::usb_printer::UsbReceiptPrinter::discover_all() {
-            let info = printer.device_info();
-            let id = if info.serial.is_empty() {
-                format!("printer:{}:{}", info.vendor, info.model)
-            } else {
-                format!("printer:{}", info.serial)
-            };
+            let id = usb_printer_id(&printer.device_info());
             let printer_arc = Arc::new(printer);
             self.register_printer(&id, printer_arc.clone()).await;
             // Register a companion cash drawer that kicks through this printer.
-            let drawer_id = format!("drawer:kick:{id}");
+            let drawer_id = companion_drawer_id(&id);
             let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
             self.register_cash_drawer(&drawer_id, drawer).await;
         }
@@ -365,7 +355,7 @@ impl DriverRegistry {
         // --- Serial customer-facing pole displays ---
         for display in crate::drivers::serial_display::SerialCustomerDisplay::discover_all() {
             let info = display.device_info();
-            let id = format!("display:serial:{}", info.serial);
+            let id = port_device_id("display", "serial", &info.serial);
             self.register_display(&id, Arc::new(display)).await;
         }
 
@@ -389,11 +379,11 @@ impl DriverRegistry {
             let info = DeviceInfo::new("bluetooth", &port_info.description, &port_info.port_name);
             let printer =
                 crate::drivers::bt_printer::BtReceiptPrinter::new(&port_info.port_name, 9600, info);
-            let id = format!("printer:bt:{}", port_info.port_name);
+            let id = port_device_id("printer", "bt", &port_info.port_name);
             let printer_arc = Arc::new(printer);
             self.register_printer(&id, printer_arc.clone()).await;
             // Companion drawer for BT printers.
-            let drawer_id = format!("drawer:kick:{id}");
+            let drawer_id = companion_drawer_id(&id);
             let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
             self.register_cash_drawer(&drawer_id, drawer).await;
         }
@@ -420,7 +410,7 @@ impl DriverRegistry {
         ));
         self.register_printer(id, printer_arc.clone()).await;
         // Companion drawer for TCP printer.
-        let drawer_id = format!("drawer:kick:{id}");
+        let drawer_id = companion_drawer_id(id);
         let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
         self.register_cash_drawer(&drawer_id, drawer).await;
     }
@@ -442,7 +432,7 @@ impl DriverRegistry {
             port_name, baud_rate, info,
         ));
         self.register_printer(id, printer_arc.clone()).await;
-        let drawer_id = format!("drawer:kick:{id}");
+        let drawer_id = companion_drawer_id(id);
         let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
         self.register_cash_drawer(&drawer_id, drawer).await;
     }
@@ -469,7 +459,7 @@ impl DriverRegistry {
             port_name, baud_rate, info,
         ));
         self.register_printer(id, printer_arc.clone()).await;
-        let drawer_id = format!("drawer:kick:{id}");
+        let drawer_id = companion_drawer_id(id);
         let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
         self.register_cash_drawer(&drawer_id, drawer).await;
     }
@@ -499,17 +489,32 @@ impl DriverRegistry {
             crate::drivers::bt_android_printer::AndroidBtReceiptPrinter::new(address, info),
         );
         self.register_printer(id, printer_arc.clone()).await;
-        let drawer_id = format!("drawer:kick:{id}");
+        let drawer_id = companion_drawer_id(id);
         let drawer = Arc::new(PrinterKickCashDrawer::new_pin2(printer_arc));
         self.register_cash_drawer(&drawer_id, drawer).await;
     }
 
     /// Register a serial customer display under the given id. The setup
     /// wizard calls this when the user configures a pole display by port name.
-    pub async fn register_serial_display(&self, id: &str, port_name: &str, info: DeviceInfo) {
+    ///
+    /// `baud_rate` is the configured rate; zero means unrecorded and
+    /// falls back to [`crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD`].
+    /// It used to be ignored entirely — the helper hardcoded the
+    /// default, so a display configured at 19200 was driven at 9600.
+    pub async fn register_serial_display(
+        &self,
+        id: &str,
+        port_name: &str,
+        baud_rate: u32,
+        info: DeviceInfo,
+    ) {
         let display = Arc::new(crate::drivers::serial_display::SerialCustomerDisplay::new(
-            port_name,
-            crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD,
+            port_name.trim(),
+            if baud_rate == 0 {
+                crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD
+            } else {
+                baud_rate
+            },
             info,
         ));
         self.register_display(id, display).await;
@@ -517,9 +522,21 @@ impl DriverRegistry {
 
     /// Register a serial cash drawer under the given id. The setup wizard
     /// calls this when the user configures a standalone drawer by port name.
-    pub async fn register_serial_drawer(&self, id: &str, port_name: &str, info: DeviceInfo) {
+    ///
+    /// `baud_rate` is the configured rate; zero means unrecorded and
+    /// falls back to 9600. It used to be ignored entirely — the helper
+    /// hardcoded 9600 whatever the operator configured.
+    pub async fn register_serial_drawer(
+        &self,
+        id: &str,
+        port_name: &str,
+        baud_rate: u32,
+        info: DeviceInfo,
+    ) {
         let drawer = Arc::new(crate::drivers::drawer::SerialCashDrawer::new(
-            port_name, 9600, info,
+            port_name.trim(),
+            if baud_rate == 0 { 9600 } else { baud_rate },
+            info,
         ));
         self.register_cash_drawer(id, drawer).await;
     }
@@ -565,12 +582,95 @@ fn port_is_claimed(port: &str, claimed: &[String]) -> bool {
 /// name) rank last so they can never shadow real hardware, and surfacing
 /// them is what the saved scanner preference is for.
 fn scanner_family_rank(id: &str) -> u8 {
-    match id.split(':').nth(1).unwrap_or("") {
-        "usb" => 0,
-        "bt" => 1,
-        "serial" => 2,
-        _ => 3,
+    // The prefix and a non-blank identity are part of the scheme, not
+    // decoration: reading only the second segment let "foo:usb:x"
+    // outrank real hardware, while case made a genuine
+    // "scanner:USB:x" rank last. Family and prefix match
+    // case-insensitively because saved profiles and enumeration do
+    // not agree on case (the same reason port_is_claimed folds it).
+    let mut parts = id.trim().splitn(3, ':');
+    let (Some(prefix), Some(family), Some(identity)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return 3;
+    };
+    if !prefix.eq_ignore_ascii_case("scanner") || identity.trim().is_empty() {
+        return 3;
     }
+    if family.eq_ignore_ascii_case("usb") {
+        0
+    } else if family.eq_ignore_ascii_case("bt") {
+        1
+    } else if family.eq_ignore_ascii_case("serial") {
+        2
+    } else {
+        3
+    }
+}
+
+/// One id segment: trimmed, with a blank recorded as `"unknown"` so a
+/// minted id never ends in a bare colon or carries padding the lookup
+/// side would have to reproduce byte-for-byte.
+fn identity_segment(segment: &str) -> &str {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        "unknown"
+    } else {
+        trimmed
+    }
+}
+
+/// Whether a reported serial identifies nothing: blank, or the
+/// placeholder values generic USB firmware and the mocks report
+/// (`"0000"`, `"0000-0000"`). Two devices reporting a placeholder
+/// must not collide on it and silently overwrite each other.
+fn is_placeholder_serial(serial: &str) -> bool {
+    matches!(serial.trim(), "" | "0000" | "0000-0000")
+}
+
+/// Discovery id for a USB HID scanner: its serial when it reports a
+/// real one, else `vendor:model`.
+///
+/// Extracted pure because the enumeration branch needs real hardware
+/// to reach; the minting rule is the part that decides whether two
+/// attached scanners stay two registry entries.
+fn usb_scanner_id(info: &DeviceInfo) -> String {
+    if is_placeholder_serial(&info.serial) {
+        format!(
+            "scanner:usb:{}:{}",
+            identity_segment(&info.vendor),
+            identity_segment(&info.model)
+        )
+    } else {
+        format!("scanner:usb:{}", info.serial.trim())
+    }
+}
+
+/// Discovery id for a USB receipt printer, same identity rule as
+/// [`usb_scanner_id`] without the family segment. The printer branch
+/// used to treat only an empty serial as a placeholder, so two
+/// printers both reporting `"0000"` overwrote each other.
+fn usb_printer_id(info: &DeviceInfo) -> String {
+    if is_placeholder_serial(&info.serial) {
+        format!(
+            "printer:{}:{}",
+            identity_segment(&info.vendor),
+            identity_segment(&info.model)
+        )
+    } else {
+        format!("printer:{}", info.serial.trim())
+    }
+}
+
+/// Discovery id for a device identified by its port:
+/// `"<category>:<family>:<port>"`, trimmed, `"unknown"` when the
+/// enumeration reported no port name.
+fn port_device_id(category: &str, family: &str, port: &str) -> String {
+    format!("{category}:{family}:{}", identity_segment(port))
+}
+
+/// The companion cash-drawer id registered alongside a printer.
+fn companion_drawer_id(printer_id: &str) -> String {
+    format!("drawer:kick:{}", printer_id.trim())
 }
 
 #[cfg(test)]

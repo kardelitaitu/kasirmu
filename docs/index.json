@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1026,
+ "count": 1027,
  "docs": [
   {
    "path": "docs/README.md",
@@ -625,7 +625,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1698,
+   "lines": 1722,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -683,7 +683,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every existing features fields filter finding foreign function future global group gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir ledger line list lokasi lookup low medium modules movements multiple name needs null old opens opname partial payment pelanggan pembayaran pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolved restrict retur returns row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
+   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu ledger line list lokasi lookup low medium modules movements multiple name needs null old opens opname partial payment pelanggan pembayaran pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolve resolved restrict retur returns reverse row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1769,7 +1769,7 @@
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
    "class": "claims",
    "title": "ADR #48: Location Timezone Representation & asof Semantics",
-   "lines": 135,
+   "lines": 146,
    "headings": [
     "ADR #48: Location Timezone Representation & asof Semantics",
     "1. Context & Motivation",
@@ -1778,7 +1778,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "keywords": "already any apps asia boundary client column commands convert core crates data decided desktop dst effective exchange future indonesia instant jakarta lokasi migration must name pajak placeholder regional resolver sites src tax three write",
+   "keywords": "already apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration must name pajak political pos rate regional resolve sites src table tax three write",
    "audited": "2026-09-29"
   },
   {
@@ -3871,7 +3871,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 559,
+   "lines": 561,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3887,7 +3887,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm opname parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm opname parity path push read records release required restored retired row run rust self shell static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4089,7 +4089,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1933,
+   "lines": 1934,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4156,7 +4156,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verify volume web window without workflow yml",
+   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verified verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4336,7 +4336,7 @@
    "path": "docs/plans/_active/plan-freeze-window-0.0.42.md",
    "class": "in-flight",
    "title": "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
-   "lines": 676,
+   "lines": 678,
    "headings": [
     "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
     "1. What the freeze permits, in one paragraph",
@@ -6326,7 +6326,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 861,
+   "lines": 862,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -10236,11 +10236,12 @@
    "path": "docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
-   "lines": 21,
+   "lines": 31,
    "headings": [
-    "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md"
+    "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
+    "2026-12-25 — re-derived, Implemented confirmed"
    ],
-   "keywords": "adjust adr audited line lokasi opname products produk schema stock stok workspace",
+   "keywords": "adjust adr audited line lokasi number opname schema stock stok workspace",
    "audited": "2026-10-11"
   },
   {
@@ -10725,10 +10726,12 @@
    "path": "docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
-   "lines": 18,
+   "lines": 26,
    "headings": [
-    "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md"
+    "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
+    "2026-12-25 — re-derived, Implemented confirmed"
    ],
+   "keywords": "regional status",
    "audited": "2026-09-29"
   },
   {
@@ -14500,6 +14503,17 @@
    ],
    "keywords": "called createcategoryscoped fix gap kategori local mock produk server state",
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/root-README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from the root README.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from the root README.md"
+   ],
+   "keywords": "audited body claims match slim verify",
+   "audited": "2026-12-22"
   },
   {
    "path": "docs/records/audits/rust-gates-at-head.md",

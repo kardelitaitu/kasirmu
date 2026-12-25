@@ -93,6 +93,91 @@ impl Connection {
             Self::Network { addr } => Some(addr),
         }
     }
+
+    /// This connection with its address trimmed and a zero baud
+    /// defaulted, or `None` when it names no address.
+    ///
+    /// [`Connection::parse`] already refuses a blank address, but the
+    /// variants are `pub`, so a hand-built config could register a
+    /// driver bound to a whitespace port. `apply_config` normalises
+    /// through here so both construction paths share one identity rule.
+    fn normalized(&self) -> Option<Self> {
+        match self {
+            Self::Usb => Some(Self::Usb),
+            Self::Serial { port, baud } => Some(Self::Serial {
+                port: normalized_id(port)?.to_owned(),
+                baud: effective_baud(*baud),
+            }),
+            Self::Bluetooth { port } => Some(Self::Bluetooth {
+                port: normalized_id(port)?.to_owned(),
+            }),
+            Self::Network { addr } => Some(Self::Network {
+                addr: normalized_id(addr)?.to_owned(),
+            }),
+        }
+    }
+}
+
+/// A registry id (or port/address) with surrounding whitespace removed,
+/// or `None` when nothing but whitespace was recorded.
+///
+/// An id bound under `""` or `"  "` can never satisfy the receipt
+/// path's `printer("default")` lookup, and `" default "` misses it too,
+/// so blank means unconfigured (skip) and padding is not identity.
+fn normalized_id(id: &str) -> Option<&str> {
+    let trimmed = id.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// The baud a registration actually uses: zero means the profile did
+/// not record one, so the documented default applies.
+fn effective_baud(baud: u32) -> u32 {
+    if baud == 0 { DEFAULT_BAUD } else { baud }
+}
+
+/// The `(id, port, baud)` a serial display/drawer entry registers
+/// under, or `None` when the entry is unconfigured.
+///
+/// Extracted as a pure decision because the drivers expose no baud
+/// accessor through their traits: this is the seam that pins the
+/// configured baud being honoured instead of the hardcoded 9600 the
+/// registry helpers used to substitute.
+fn serial_registration(id: &str, port: &str, baud: u32) -> Option<(String, String, u32)> {
+    Some((
+        normalized_id(id)?.to_owned(),
+        normalized_id(port)?.to_owned(),
+        effective_baud(baud),
+    ))
+}
+
+/// A terminal connection with its address trimmed and a zero baud
+/// defaulted, or `None` when it names no address.
+///
+/// A blank loopback address is `None` too: the loopback driver
+/// approves sales, so an empty simulator address must never silently
+/// build the default approving terminal.
+fn normalized_terminal_connection(connection: &TerminalConnection) -> Option<TerminalConnection> {
+    match connection {
+        TerminalConnection::Wired { port, baud } => Some(TerminalConnection::Wired {
+            port: normalized_id(port)?.to_owned(),
+            baud: if *baud == 0 {
+                crate::drivers::edc::wired::DEFAULT_BAUD
+            } else {
+                *baud
+            },
+        }),
+        TerminalConnection::Wireless { target } => {
+            let address = normalized_id(target.address())?.to_owned();
+            let target = match target {
+                WirelessTarget::Bluetooth(_) => WirelessTarget::Bluetooth(address),
+                WirelessTarget::Network(_) => WirelessTarget::Network(address),
+            };
+            Some(TerminalConnection::Wireless { target })
+        }
+        TerminalConnection::Loopback { address } => Some(TerminalConnection::Loopback {
+            address: normalized_id(address)?.to_owned(),
+        }),
+    }
 }
 
 /// A receipt printer the operator configured.
@@ -255,6 +340,16 @@ impl BootstrapReport {
     pub fn ok(&self) -> bool {
         self.rejected.is_empty()
     }
+
+    /// Record a registration, once per key. Duplicate ids in one
+    /// config overwrite in the registry (last wins, as every
+    /// `register_*` documents), so the report must not claim two
+    /// registrations for the one entry actually held.
+    fn push_registered(&mut self, key: String) {
+        if !self.registered.contains(&key) {
+            self.registered.push(key);
+        }
+    }
 }
 
 impl fmt::Display for BootstrapReport {
@@ -300,8 +395,16 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
     };
 
     for printer in &config.printers {
-        let key = format!("printer:{}", printer.id);
-        match &printer.connection {
+        let Some(id) = normalized_id(&printer.id) else {
+            report.skipped.push("printer:".to_owned());
+            continue;
+        };
+        let key = format!("printer:{id}");
+        let Some(connection) = printer.connection.normalized() else {
+            report.skipped.push(key);
+            continue;
+        };
+        match &connection {
             Connection::Usb => {
                 // The profile said "a USB printer" without naming one, so
                 // this is the one branch that has to look at the bus. It is
@@ -316,14 +419,14 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
                 match usb_printers.as_mut().and_then(|it| it.next()) {
                     Some(found) => {
                         let driver = Arc::new(found);
-                        registry.register_printer(&printer.id, driver.clone()).await;
+                        registry.register_printer(id, driver.clone()).await;
                         registry
                             .register_cash_drawer(
-                                &format!("drawer:kick:{}", printer.id),
+                                &format!("drawer:kick:{id}"),
                                 Arc::new(PrinterKickCashDrawer::new_pin2(driver)),
                             )
                             .await;
-                        report.registered.push(key);
+                        report.push_registered(key);
                     }
                     // Nothing plugged in is a normal state, not a fault.
                     None => report.skipped.push(key),
@@ -331,98 +434,93 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
             }
             Connection::Serial { port, baud } => {
                 registry
-                    .register_serial_printer(&printer.id, port, *baud, printer.info.clone())
+                    .register_serial_printer(id, port, *baud, printer.info.clone())
                     .await;
-                report.registered.push(key);
+                report.push_registered(key);
             }
             Connection::Bluetooth { port } => {
                 #[cfg(not(target_os = "android"))]
                 {
                     registry
-                        .register_bluetooth_printer(
-                            &printer.id,
-                            port,
-                            DEFAULT_BAUD,
-                            printer.info.clone(),
-                        )
+                        .register_bluetooth_printer(id, port, DEFAULT_BAUD, printer.info.clone())
                         .await;
-                    report.registered.push(key);
+                    report.push_registered(key);
                 }
                 #[cfg(target_os = "android")]
                 {
                     registry
-                        .register_bt_android_printer(&printer.id, port, printer.info.clone())
+                        .register_bt_android_printer(id, port, printer.info.clone())
                         .await;
-                    report.registered.push(key);
+                    report.push_registered(key);
                 }
             }
             Connection::Network { addr } => {
                 registry
-                    .register_tcp_printer(&printer.id, addr, printer.info.clone())
+                    .register_tcp_printer(id, addr, printer.info.clone())
                     .await;
-                report.registered.push(key);
+                report.push_registered(key);
             }
         }
     }
 
     for display in &config.displays {
-        let key = format!("display:{}", display.id);
-        if display.port.trim().is_empty() {
-            report.skipped.push(key);
+        let Some((id, port, baud)) = serial_registration(&display.id, &display.port, display.baud)
+        else {
+            report
+                .skipped
+                .push(format!("display:{}", display.id.trim()));
             continue;
-        }
+        };
+        let key = format!("display:{id}");
         registry
-            .register_serial_display(&display.id, &display.port, display.info.clone())
+            .register_serial_display(&id, &port, baud, display.info.clone())
             .await;
-        report.registered.push(key);
+        report.push_registered(key);
     }
 
     for drawer in &config.drawers {
-        let key = format!("drawer:{}", drawer.id);
-        if drawer.port.trim().is_empty() {
-            report.skipped.push(key);
+        let Some((id, port, baud)) = serial_registration(&drawer.id, &drawer.port, drawer.baud)
+        else {
+            report.skipped.push(format!("drawer:{}", drawer.id.trim()));
             continue;
-        }
+        };
+        let key = format!("drawer:{id}");
         registry
-            .register_serial_drawer(&drawer.id, &drawer.port, drawer.info.clone())
+            .register_serial_drawer(&id, &port, baud, drawer.info.clone())
             .await;
-        report.registered.push(key);
+        report.push_registered(key);
     }
 
     for terminal in &config.terminals {
-        let key = format!("terminal:{}", terminal.id);
-        match &terminal.connection {
-            TerminalConnection::Wired { port, baud } if !port.trim().is_empty() => {
+        let Some(id) = normalized_id(&terminal.id) else {
+            report.skipped.push("terminal:".to_owned());
+            continue;
+        };
+        let key = format!("terminal:{id}");
+        let Some(connection) = normalized_terminal_connection(&terminal.connection) else {
+            report.skipped.push(key);
+            continue;
+        };
+        match &connection {
+            TerminalConnection::Wired { port, baud } => {
                 registry
-                    .register_wired_terminal(
-                        &terminal.id,
-                        port.trim(),
-                        if *baud == 0 {
-                            crate::drivers::edc::wired::DEFAULT_BAUD
-                        } else {
-                            *baud
-                        },
-                        terminal.info.clone(),
-                    )
+                    .register_wired_terminal(id, port, *baud, terminal.info.clone())
                     .await;
-                report.registered.push(key);
+                report.push_registered(key);
             }
-            TerminalConnection::Wireless { target } if !target.address().trim().is_empty() => {
+            TerminalConnection::Wireless { target } => {
                 registry
-                    .register_wireless_terminal(&terminal.id, target.clone(), terminal.info.clone())
+                    .register_wireless_terminal(id, target.clone(), terminal.info.clone())
                     .await;
-                report.registered.push(key);
+                report.push_registered(key);
             }
             TerminalConnection::Loopback { address } => {
                 let sim = Arc::new(crate::drivers::edc::LoopbackEdcTerminal::from_address(
                     address,
                 ));
-                registry
-                    .register_loopback_terminal_with(&terminal.id, sim)
-                    .await;
-                report.registered.push(key);
+                registry.register_loopback_terminal_with(id, sim).await;
+                report.push_registered(key);
             }
-            _ => report.skipped.push(key),
         }
     }
 
@@ -455,23 +553,34 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
 /// is harmless, because no scanner id can match it.
 #[must_use]
 pub fn claimed_ports(config: &HardwareConfig) -> Vec<String> {
-    let mut claimed = Vec::new();
+    let mut claimed: Vec<String> = Vec::new();
+    // Trimmed, blank-free and deduped case-insensitively (keeping the
+    // first spelling): the list is handed to scanner exclusion and
+    // logged, so a whitespace port or a blank entry from an
+    // unconfigured device must not appear as a claim.
+    let mut claim = |port: &str| {
+        if let Some(port) = normalized_id(port)
+            && !claimed.iter().any(|c| c.eq_ignore_ascii_case(port))
+        {
+            claimed.push(port.to_owned());
+        }
+    };
 
     for printer in &config.printers {
         if let Some(port) = printer.connection.address() {
-            claimed.push(port.to_owned());
+            claim(port);
         }
     }
     for display in &config.displays {
-        claimed.push(display.port.clone());
+        claim(&display.port);
     }
     for drawer in &config.drawers {
-        claimed.push(drawer.port.clone());
+        claim(&drawer.port);
     }
     for terminal in &config.terminals {
         match &terminal.connection {
-            TerminalConnection::Wired { port, .. } => claimed.push(port.clone()),
-            TerminalConnection::Wireless { target } => claimed.push(target.address().to_owned()),
+            TerminalConnection::Wired { port, .. } => claim(port),
+            TerminalConnection::Wireless { target } => claim(target.address()),
             TerminalConnection::Loopback { .. } => {}
         }
     }

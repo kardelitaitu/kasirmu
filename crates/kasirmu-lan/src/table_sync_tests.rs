@@ -240,3 +240,150 @@ fn a_normal_lease_ttl_is_kept_as_requested() {
     assert_eq!(lease.lease_ttl_ms, DEFAULT_TABLE_LEASE_TTL_MS);
     assert_eq!(lease.expires_at_epoch_ms, now + DEFAULT_TABLE_LEASE_TTL_MS);
 }
+
+/// A missing `lease_ttl_ms` on the wire takes the documented default (the
+/// serde default fn), so an older peer that never sends the field still
+/// mints a five-minute lease rather than a zero-length one.
+#[test]
+fn a_missing_lease_ttl_deserialises_to_the_default() {
+    let lock: TableLockAcquired = serde_json::from_str(
+        r#"{"table_id":"t-1","terminal_id":"term-a","acquired_at":"2026-12-25T00:00:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(lock.lease_ttl_ms, DEFAULT_TABLE_LEASE_TTL_MS);
+    assert_eq!(default_lease_ttl(), DEFAULT_TABLE_LEASE_TTL_MS);
+}
+
+/// An explicit `lease_ttl_ms: 0` is wire-supplied nonsense of the same
+/// family as the clamped `u64::MAX`: it used to return `Ok` for a lease
+/// that was already expired at the instant it was granted
+/// (`expires_at == now`, and every reader filters `expires_at > now`), so
+/// the claiming terminal believed it held the table while every peer saw
+/// it as free. Zero means "no duration stated", exactly like a missing
+/// field, so it takes the default.
+#[test]
+fn a_zero_lease_ttl_takes_the_default_instead_of_expiring_instantly() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("t-zero", "term-a");
+    lock.lease_ttl_ms = 0;
+    let lease = tracker.try_acquire(lock, now).expect("acquire");
+    assert_eq!(lease.lease_ttl_ms, DEFAULT_TABLE_LEASE_TTL_MS);
+    assert_eq!(lease.expires_at_epoch_ms, now + DEFAULT_TABLE_LEASE_TTL_MS);
+    assert!(
+        tracker.get_lease("t-zero", now).is_some(),
+        "a granted lease must be visible to its holder at grant time"
+    );
+    // And it really holds against another terminal.
+    assert!(
+        tracker
+            .try_acquire(table_lock("t-zero", "term-b"), now + 1)
+            .is_err()
+    );
+}
+
+/// Expiry is exclusive: at `now == expires_at` the lease is already gone
+/// for readers, the active list, prune, and a rival acquisition.
+#[test]
+fn a_lease_is_expired_at_its_exact_expiry_instant() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("t-exact", "term-a");
+    lock.lease_ttl_ms = 60_000;
+    tracker.try_acquire(lock, now).unwrap();
+    let expiry = now + 60_000;
+    assert!(tracker.get_lease("t-exact", expiry - 1).is_some());
+    assert!(tracker.get_lease("t-exact", expiry).is_none());
+    assert_eq!(tracker.active_leases(expiry).len(), 0);
+    // A rival acquiring at the exact expiry instant wins the table.
+    let granted = tracker
+        .try_acquire(table_lock("t-exact", "term-b"), expiry)
+        .expect("expired at the boundary means reclaimable");
+    assert_eq!(granted.terminal_id, "term-b");
+}
+
+/// Renewal by the holder replaces label/cart/expiry wholesale; a refused
+/// rival attempt leaves the held lease untouched.
+#[test]
+fn renewal_replaces_lease_fields_and_conflict_changes_nothing() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    tracker
+        .try_acquire(table_lock("t-renew", "term-a"), now)
+        .unwrap();
+
+    let mut rival = table_lock("t-renew", "term-b");
+    rival.terminal_label = Some("Rival".into());
+    assert!(tracker.try_acquire(rival, now + 1_000).is_err());
+    let held = tracker.get_lease("t-renew", now + 1_000).unwrap();
+    assert_eq!(held.terminal_id, "term-a");
+    assert_eq!(held.terminal_label, None);
+
+    let mut renew = table_lock("t-renew", "term-a");
+    renew.terminal_label = Some("Tablet A".into());
+    renew.held_cart_id = Some("cart-9".into());
+    renew.lease_ttl_ms = 120_000;
+    let renewed = tracker.try_acquire(renew, now + 2_000).unwrap();
+    assert_eq!(renewed.terminal_label.as_deref(), Some("Tablet A"));
+    assert_eq!(renewed.held_cart_id.as_deref(), Some("cart-9"));
+    assert_eq!(renewed.expires_at_epoch_ms, now + 2_000 + 120_000);
+    assert_eq!(tracker.active_leases(now + 2_000).len(), 1);
+}
+
+/// `force_release` is the manager-override path: it removes whoever holds
+/// the lease and reports what it removed; an unknown table is `None`.
+#[test]
+fn force_release_removes_any_holder_and_reports_it() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    assert!(tracker.force_release("t-none").is_none());
+    tracker
+        .try_acquire(table_lock("t-force", "term-a"), now)
+        .unwrap();
+    let removed = tracker.force_release("t-force").expect("held lease");
+    assert_eq!(removed.terminal_id, "term-a");
+    assert!(tracker.get_lease("t-force", now).is_none());
+    assert!(
+        tracker.force_release("t-force").is_none(),
+        "second force is a no-op"
+    );
+    // The table is immediately claimable by anyone.
+    tracker
+        .try_acquire(table_lock("t-force", "term-b"), now)
+        .unwrap();
+}
+
+/// Pin: `release` carries no clock, so releasing an expired-but-unpruned
+/// lease still returns `true` and cleans the entry up. Callers ignore the
+/// boolean on the wire path and broadcast the release either way, so this
+/// is harmless cleanup, not a phantom hold.
+#[test]
+fn releasing_an_expired_unpruned_lease_still_cleans_it_up() {
+    let mut tracker = TableLeaseTracker::new();
+    let now = 1_000_000u64;
+    let mut lock = table_lock("t-stale", "term-a");
+    lock.lease_ttl_ms = 1_000;
+    tracker.try_acquire(lock, now).unwrap();
+    // Long past expiry, but nothing pruned it (no acquire since).
+    assert!(tracker.get_lease("t-stale", now + 999_999).is_none());
+    let release = TableLockReleased {
+        table_id: "t-stale".into(),
+        terminal_id: "term-a".into(),
+        released_at: "2026-12-25T01:00:00Z".into(),
+    };
+    assert!(
+        tracker.release(&release),
+        "holder release cleans up even when expired"
+    );
+    assert!(!tracker.release(&release), "and only once");
+    // Wrong holder and unknown table both refuse.
+    tracker
+        .try_acquire(table_lock("t-stale", "term-a"), now)
+        .unwrap();
+    let wrong = TableLockReleased {
+        terminal_id: "term-b".into(),
+        ..release.clone()
+    };
+    assert!(!tracker.release(&wrong));
+    assert!(tracker.get_lease("t-stale", now).is_some());
+}

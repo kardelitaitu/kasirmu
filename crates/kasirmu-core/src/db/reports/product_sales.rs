@@ -143,7 +143,7 @@ pub const INVENTORY_TREND_SQL: &str = "SELECT DATE(s.created_at, ?3) AS date,
              ORDER BY date ASC";
 
 /// Stock-turnover snapshot for a date range at one location.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct InventoryTurnoverRow {
     /// Units sold across completed sales in the range.
     pub units_sold: i64,
@@ -157,7 +157,7 @@ pub struct InventoryTurnoverRow {
 }
 
 /// Units sold per day for a date range (inventory trend line).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct InventoryTrendRow {
     /// ISO date `YYYY-MM-DD`.
     pub date: String,

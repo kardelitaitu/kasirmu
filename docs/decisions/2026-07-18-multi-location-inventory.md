@@ -2,7 +2,7 @@
 num: 18
 area: inventory
 title: ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail
-status: Implemented (2026-07-19)
+status: Implemented (2026-07-19; re-derived 2026-12-25)
 ---
 
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md -->
@@ -11,9 +11,24 @@ status: Implemented (2026-07-19)
 
 <!-- Superseded audit marker (2026-07-26, body kept verbatim) · Hermes-Agent · status: ACCURATE (1 finding) · F1: §13 cites "079_workspace_types_rename.sql" / "Migration 079 adds a per-location index" but 079 is actually 079_inventory_location_id.sql; the workspace rename cascade shipped as 091_workspace_types_rename.sql and the per-location index as 080_stock_movements_location_id.sql (migration numbers off-by-actual in the doc) · verified accurate: migrations 078-091 present (078 inventory_locations, 080 stock_movements.location_id, 082 bound_location_id, 083 workspace_inventory_locations, 084 inventory_transactions, 085 inventory_transaction_id FK, 087 stock_thresholds, 089 stock_summary composite PK, 090 purchase_orders.location_id, 091 workspace rename); 035_workspaces + 060_workspace_instances + 072 archive present; adjust_stock_at_location_with_reason at crates/oz-core/src/db/products.rs:791; InventoryStockHandler at modules/inventory/src/handlers.rs; rebuild_stock_summary in products.rs; Status "Implemented" matches on-disk schema -->
 
-**Status:** Implemented (2026-07-19)
+**Status:** Implemented (2026-07-19; re-derived 2026-12-25)
 **Date:** 2026-07-18
 **Decision Record:** Reviewed and audited against current codebase (see §13)
+
+> **Implementation note (2026-12-25).** Schema/model re-derived true and
+> load-bearing (tables in `20260813_init.sql`, adjust/threshold/transfer
+> paths verified). Names that never landed under their §3/§10/§11 spelling:
+> bare `adjust_stock_at_location`, `adjust_stock_at_location_with_reason_and_tx_id`,
+> `get_stock_at_location`, `get_stock_all_locations`, `create_pending_sale`,
+> `reverse_expired_transfer`. Actual surface:
+> `adjust_stock_at_location_with_reason`
+> (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:189`),
+> `adjust_stock_in_tx` (`db/products_stock_query.rs:436`, deprecated),
+> `get_stock` (`products_stock_query.rs:20`), `low_stock_alerts_at_location`/
+> `active_stock_alerts` (`db/reports/product_sales.rs:265,321`),
+> `get_workspace_locations` (`location_resolver.rs:140`). Deleted UI
+> successors: `StockAlertPanel.tsx` → `ui/src/components/StockAlertBell.tsx`
+> + `ThresholdConfigScreen.tsx`.
 **Author:** Architecture Team & kasir.mu Contributors
 **Tags:** inventory, multi-location, stock, wholesale, workspace, retail-pos, warehouse
 
@@ -53,17 +68,17 @@ A snack wholesale business operates with **multiple inventory locations** and ne
 >    CASE expression `WHEN 'inventory' THEN 4`. *(same)*
 > 4. `ui/src/features/inventory/` — feature directory name; the front-end
 >    router (`ui/src/App.tsx` and friends) resolves workspace keys by string.
-> 5. `ui/src/locales/*.ftl` — fluent bundle IDs prefixed `inventory-…`.
+> 5. `shared-ui/locales/inventory.ftl` — fluent bundle IDs prefixed `inventory-…` (corrected 2026-12-25; `ui/src/locales/` does not exist).
 > 6. `platform/startup/src/lib.rs` — module registration by name.
 > 7. `modules/inventory/manifest.json` — `id` field literally equals `"inventory"`; the manifest is read at module-discovery time, so a rename requires this file to be patched in lockstep.
 > 8. The `modules/inventory/` Rust crate name (a public name surface that downstream code may import) — cannot be renamed without a multi-crate refactor; the ADR will keep the internal crate name and only rename the user-facing workspace key.
 >
-> Migration 079 (`079_workspace_types_rename.sql`) MUST update all six sites *(numbering per §13 finding 1 below; the cascade actually shipped as the workspace-rename migration and the whole numbered series is now retired into `20260813_init.sql`)*
+> Migration 079 (`079_workspace_types_rename.sql`) MUST update all eight sites *(numbering per §13 finding 1 below; the cascade actually shipped as the workspace-rename migration and the whole numbered series is now retired into `20260813_init.sql`)*
 > atomically inside a single transaction. Failure to coordinate causes
 > front-end routes to 404, fluent bundles to miss the rename, and POS module
-> registration to fail at startup. A clippy lint
-> (`workspace_types_key_match_runtime`) added in the same PR forbids new
-> occurrences of the literal string `'inventory'` outside the migration file.
+> registration to fail at startup. Correction (2026-12-25): no clippy lint
+> `workspace_types_key_match_runtime` exists in tree (0 hits); enforcement
+> is by review.
 
 ### Topology Diagram
 
@@ -307,7 +322,7 @@ DROP TABLE stock_summary_old;
 PRAGMA foreign_keys = ON;
 ```
 
-> **Note:** `rebuild_stock_summary()` in `products.rs` must be updated to
+> **Note:** `rebuild_stock_summary()` (now `crates/kasirmu-core/src/db/products_stock_adjust/ledger.rs:92`) must be updated to
 > `GROUP BY product_id, location_id` — the old `GROUP BY item_id` will fail
 > because `location_id` is now part of the composite PK and has no default.
 
@@ -734,8 +749,10 @@ exactly. This column is `NULL` for single-location sales.
 
 > **Partial refund of split-location line (added by post-decision review — see §13 finding 33):**
 > When a sale deducts e.g. 3 units split 2+1 across locations and the customer
-> refunds exactly 1 unit, the policy is **FIFO oldest deduction**: the refund
-> reverses the most recent deduction location. The `deduction_locations` JSON
+> refunds exactly 1 unit, the policy is stated as **FIFO oldest deduction**
+> yet described as reversing the most recent deduction location — those are
+> opposite orders. Flagged 2026-12-25 for an owner ruling; not silently
+> relabelled here. The `deduction_locations` JSON
 > column is **nested by sale_line** (so each inner array is single-SKU and
 > no per-entry `sku` is needed):
 >
@@ -776,7 +793,8 @@ exactly. This column is `NULL` for single-location sales.
   It MUST NOT be called inside an existing `BEGIN IMMEDIATE` — use `_in_tx` instead.
 
 This replaces the old `InventoryStockHandler` event-bus pattern (which is
-removed from `platform/startup` per Phase 2). Sale deduction is synchronous
+deregistered from `platform/startup`; the type is retained unsubscribed at
+`modules/inventory/src/handlers.rs:39`). Sale deduction is synchronous
 within the `complete_sale` command, not an eventually-consistent event handler.
 
 **BOM/Recipe handling:** When a composite product (one with a `product_recipes`
@@ -918,16 +936,15 @@ visibility.
 
 To prevent this:
 
-- **Transit Audit screen** (`ui/src/features/inventory/TransitAuditScreen.tsx`):
-  Shows all stock currently in the `transit` location, grouped by transfer ID.
-  Displays: SKU, quantity, source location, destination location, time in transit.
-  Provides a "Reverse Transfer" action for abandoned transfers (deduct from
-  transit, credit back to source — reuses the cancel logic from step 4 above).
+- **Transit Audit screen** (successor: in-transit audit panel in
+  `ui/src/features/stock-transfers/StockTransfersScreen.tsx:141,673`; the
+  original `TransitAuditScreen.tsx` was deleted): shows stock in the
+  `transit` location with a reverse action (`:376-390,777`).
 
-- **Auto-expiry:** Transfers in `in_transit` status for longer than
-  `TRANSIT_EXPIRY_HOURS` (configurable, default 72 hours) are flagged in the
-  Transit Audit screen with a ⚠ overdue badge. An admin can configure
-  auto-reversal for expired transfers.
+- **Auto-expiry (as built, 2026-12-25):** `TRANSIT_EXPIRY_HOURS` is a
+  constant `24` at `StockTransfersScreen.tsx:37`, not configurable;
+  auto-reversal is not implemented (`reverse_expired_transfer` has 0 hits) —
+  reversal is manual only.
 
 This is functionally similar to the current `stock_transfers` workflow but
 uses `inventory_locations` FKs instead of free-text fields.
@@ -1435,7 +1452,7 @@ this is the consolidated audit table for traceability.
 
 | # | Issue | Severity | Resolution |
 |---|-------|----------|------------|
-| 31 | Section 6's two-command flow opens `BEGIN IMMEDIATE` *after* `create_payments` — but `crates/oz-core/src/payment.rs` `Payment` carries `gateway_reference`, `gateway_status`, `gateway_response` populated by caller before `complete_sale`. Card capture has succeeded in the outside world before the server checks stock. A rollback leaves the customer's money captured with no sale row. | 🔴 Critical | New "Stock Reservation (Pending Sale)" pattern callout in §6a above. Stock must be reserved and a pending sale row created *before* payment capture to avoid stranded funds during concurrent checkout races. Belongs in a separate ADR-19 (Payment-Capture Ordering) once promotional discussion is complete. |
+| 31 | Section 6's two-command flow opens `BEGIN IMMEDIATE` *after* `create_payments` — but `crates/oz-core/src/payment.rs` `Payment` carries `gateway_reference`, `gateway_status`, `gateway_response` populated by caller before `complete_sale`. Card capture has succeeded in the outside world before the server checks stock. A rollback leaves the customer's money captured with no sale row. | 🔴 Critical | New "Stock Reservation (Pending Sale)" pattern callout in §6a above. Stock must be reserved and a pending sale row created *before* payment capture to avoid stranded funds during concurrent checkout races. Belongs in a separate ADR-20 (Payment-Capture Ordering; corrected 2026-12-25 — ADR-19 is sale-deduction) once promotional discussion is complete. |
 | 32 | Section 6d's BOM example splits burgers with integer deltas only. No rule for fractional splits (e.g. 1 burger split 0.6/0.4). Specified rounding drops 0.4 to 0, silently under-deducting. | 🟡 Medium | "BOM split-fraction rounding rule" callout in §6b: cashier specifies integer quantities per location; fractional splits rejected by the back-end with the constraint surfaced in the UI. Banker's rounding to cashier's favor when proportional ingredients must scale to integers. |
 | 33 | Section 6c `deduction_locations JSON` refund flow does not address partial refund of a split-location line (e.g. 3 units split 2+1 across locations, customer refunds exactly 1). | 🟡 Medium | "Partial refund of split-location line" callout added to §6c: **FIFO oldest deduction** policy — refund iterates `deduction_locations` array in reverse, crediting one unit at a time per location until refund-qty satisfied. JSON schema documented. |
 | 34 | Section 7 step 6 introduces `received_partial` status that conflicts with `stock_transfers` CHECK constraint `('draft','pending','in_transit','received','cancelled')` in `migrations/047_stock_transfers.sql:10`. Real DB crash on first partial-receive insert. | 🔴 Critical | Migration amendment shown in §7 above: rename-and-recreate the table with extended CHECK. FK columns get full `DEFAULT '01926b3a-0000-7000-8000-000000000001'` (canonical default-location UUID seeded by migration 078). |
@@ -1447,7 +1464,7 @@ this is the consolidated audit table for traceability.
 
 For these findings to be considered resolved before implementation begins:
 
-- **31**: ADR-19 (Payment-Capture Ordering) drafted and accepted.
+- **31**: ADR-20 (Payment-Capture Ordering) drafted and accepted (resolved; number corrected 2026-12-25).
 - **32**: Front-end validation code path documented and tested for integer inputs only.
 - **33**: `deduction_locations` JSON schema added to a JSON Schema document validated against sample sales.
 - **34**: Migration amendment compiles against current SQLite; CHECK constraint verified with a `received_partial` INSERT. **Plus Rust code change:** `crates/oz-core/src/db/stock_transfers.rs::receive_transfer` currently keeps status `'in_transit'` on partial receive instead of writing `'received_partial'`; the file's status-update branch must be updated alongside the migration amendment, otherwise the new CHECK-allowed value is never written.
@@ -1635,11 +1652,18 @@ Instead of a `location_id` column, give each location its own SQLite file.
 > `crates/kasirmu-core/migrations/20260813_init.sql`. Two entries have also moved by the
 > `products.rs` split: `adjust_stock`/`adjust_stock_with_reason` and the ledger helpers
 > are now under `crates/kasirmu-core/src/db/products_stock_adjust/` (`adjust.rs`,
-> `ledger.rs`, `movements.rs`). Verified at HEAD: `location_resolver.rs`,
-> `inventory_transactions.rs`, `inventory_shifts.rs`, `stock_transfers.rs`,
-> `stock_counts.rs` and `modules/inventory/src/handlers.rs` all resolve under their new
-> roots; `InventoryStockHandler` is at `modules/inventory/src/handlers.rs`. The list is
-> kept verbatim as the as-built record rather than rewritten.
+> `ledger.rs`, `movements.rs`). Correction (2026-12-25): the previous
+> sentence here claimed `inventory_transactions.rs`/`inventory_shifts.rs`
+> resolve under new roots — they do not exist under any root, nor do
+> `inventory_locations.rs`, `stock_alerts.rs`, or `workspace_locations.rs`;
+> they were consolidated into `crates/kasirmu-core/src/db/inventory.rs`
+> (`create_inventory_location:90`, `start_inventory_shift:449`,
+> `list_inventory_transactions:705`, `set_stock_threshold:817`) and
+> `crates/kasirmu-core/src/location_resolver.rs:140`
+> (`get_workspace_locations`). `stock_transfers.rs`/`stock_counts.rs`
+> resolve under `src/db/`; `purchase_orders.rs` as
+> `crates/kasirmu-core/src/db/purchase_orders.rs`. The list below is kept
+> verbatim as the as-built record rather than rewritten.
 
 - `crates/oz-core/migrations/081_multi_location_inventory.sql` — Schema migration (new; targets `inventory`, `stock_movements`, `stock_movements_archive`, `stock_summary`, `stock_transfers`, `purchase_orders`, `workspace_instances`, `inventory_transactions`)
 - `crates/oz-core/src/db/inventory_locations.rs` — Inventory location CRUD (new)
@@ -1650,11 +1674,11 @@ Instead of a `location_id` column, give each location its own SQLite file.
 - `crates/oz-core/src/db/workspace_locations.rs` — `get_workspace_locations` unified resolver (new)
 - `crates/oz-core/src/db/stock_transfers.rs` — FK references to `inventory_locations`, transit location logic (updated)
 - `crates/oz-core/src/db/purchase_orders.rs` — `location_id` FK (updated)
-- `modules/inventory/src/handlers.rs` — Sale deduction handler (removed in Phase 1; POS deduction moved to `complete_sale`)
+- `modules/inventory/src/handlers.rs` — Sale deduction handler (deregistered; type retained unsubscribed at `:39`; POS deduction moved to `complete_sale`)
 - `apps/desktop-client/src/commands/pos.rs` — `complete_sale` with transaction, shortfall collection, batch deduction (updated)
 - `ui/src/features/inventory/` — Inventory screens with location filter, location picker in header (updated)
 - `ui/src/features/retail/RetailPosScreen.tsx` — Multi-location stock display, stock shortfall dialog (updated)
-- `ui/src/api/inventoryLocations.ts` — New API file (new)
+- `ui/src/api/inventory.ts:80-110,185` — API surface (successor to the planned `inventoryLocations.ts`)
 - `crates/oz-core/src/db/inventory_locations.rs` — `deactivate_inventory_location` (soft-delete), transit audit queries (new)
 - `ui/src/features/inventory/TransitAuditScreen.tsx` — Transit stock visibility and manual reversal (new)
 - `ui/src/features/inventory/TransactionLogScreen.tsx` — Per-staff, per-location audit trail grouped by session (new)
@@ -1667,14 +1691,14 @@ Instead of a `location_id` column, give each location its own SQLite file.
 
 **Status:** Fixed 2026-10-04.
 
-`db/inventory.rs` has three read mappers that turn a stored `type` string back
+`crates/kasirmu-core/src/db/inventory.rs` has three read mappers that turn a stored `type` string back
 into an `InventoryTransactionType` — `list_inventory_transactions`,
 `get_inventory_transaction`, and the per-shift mapper in
 `list_inventory_transactions_for_shift`. All three used
 `from_stored_str(&type_str).unwrap_or(InventoryTransactionType::ManualAdjustment)`.
 
 That default is wrong. `InventoryTransactionType::from_stored_str`
-(`inventory_transaction.rs:72-74`) documents the opposite contract: an unknown
+(`crates/kasirmu-core/src/inventory_transaction.rs:72-74`, `from_stored_str` at `:111`) documents the opposite contract: an unknown
 value round-trips as `None` precisely so that a future migration adding a new
 transaction type fails LOUDLY rather than silently truncating audit history.
 Worse, `ManualAdjustment` is not a neutral placeholder — it is a legitimate,
@@ -1693,5 +1717,5 @@ mapper return `Err`.
 `crates/kasirmu-core/src/inventory_transaction.rs`,
 `crates/kasirmu-core/src/db/inventory_tests.rs`.
 
-> last audited 11-10-26 by docs-auditor
+> last audited 25-12-26 by docs-auditor
 

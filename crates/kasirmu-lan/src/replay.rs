@@ -69,6 +69,9 @@ impl ReplayKey {
     ) -> ReplayKey {
         subscription
             .and_then(|s| s.device_id.as_deref())
+            // An empty device_id is no identity; keying on it would make
+            // every such peer drain one shared Device("") queue.
+            .filter(|device_id| !device_id.is_empty())
             .map(|device_id| Self::Device(device_id.to_string()))
             .unwrap_or_else(|| Self::Addr(peer_addr.to_string()))
     }

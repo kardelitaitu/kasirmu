@@ -1,8 +1,11 @@
-// ── IPC contract tests for inventory.ts ───────────────────────────
+// ── Behaviour tests for inventory.ts ───────────────────────────────
 //
-// Verifies the Tauri command name and argument shape for every
-// exported function in ui/src/api/inventory.ts (24 invoke calls, 0
-// prior tests).
+// Specta migration (2026-12-25): the wire shape (command names, argument
+// names, DTO fields for all 24 inventory commands) is generated from
+// Rust and pinned by the verify-ipc-bindings drift gate, so the hand
+// shape pins that used to live here are deleted. What remains is wrapper
+// behaviour: results pass through untouched, void wrappers normalize
+// the generated `null` to `undefined`, and backend errors propagate.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -18,180 +21,37 @@ import {
   createInventoryLocation,
   listInventoryLocations,
   updateInventoryLocation,
-  deactivateInventoryLocation,
-  setWorkspaceInventoryLocations,
-  getWorkspaceInventoryLocations,
-  startInventoryShift,
-  endInventoryShift,
   getActiveInventoryShift,
-  listInventoryShifts,
-  createInventoryTransaction,
-  listInventoryTransactions,
-  setStockThreshold,
-  getStockThresholds,
-  deleteStockThreshold,
+  getInventoryTransaction,
+  finalizeSale,
 } from '@/api/inventory';
 
-describe('inventory.ts IPC contract', () => {
+describe('inventory.ts wrapper behaviour', () => {
   beforeEach(() => mockInvoke.mockReset());
 
-  // ── Inventory locations ──
-
-  it('createInventoryLocation invokes "create_inventory_location" with flat args', async () => {
+  it('returns backend results untouched', async () => {
     mockInvoke.mockResolvedValue('loc-1');
-    await createInventoryLocation('tok', 'Warehouse A', 'warehouse', 'Main storage');
-    expect(mockInvoke).toHaveBeenCalledWith('create_inventory_location', {
-      sessionToken: 'tok',
-      name: 'Warehouse A',
-      locationType: 'warehouse',
-      description: 'Main storage',
-    });
+    await expect(createInventoryLocation('tok', 'Warehouse A', 'warehouse', 'Main')).resolves.toBe(
+      'loc-1',
+    );
+    const locations = [{ id: 'loc-1', name: 'Warehouse A', type: 'warehouse' }];
+    mockInvoke.mockResolvedValue(locations);
+    await expect(listInventoryLocations('tok')).resolves.toEqual(locations);
   });
 
-  it('listInventoryLocations invokes "list_inventory_locations" with sessionToken', async () => {
-    mockInvoke.mockResolvedValue([]);
-    await listInventoryLocations('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('list_inventory_locations', {
-      sessionToken: 'tok',
-    });
-  });
-
-  it('updateInventoryLocation invokes "update_inventory_location" with flat args', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await updateInventoryLocation('tok', 'loc-1', 'Renamed', 'warehouse', 'Updated');
-    expect(mockInvoke).toHaveBeenCalledWith('update_inventory_location', {
-      sessionToken: 'tok',
-      id: 'loc-1',
-      name: 'Renamed',
-      locationType: 'warehouse',
-      description: 'Updated',
-    });
-  });
-
-  it('deactivateInventoryLocation invokes "deactivate_inventory_location" with sessionToken + id', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await deactivateInventoryLocation('tok', 'loc-1');
-    expect(mockInvoke).toHaveBeenCalledWith('deactivate_inventory_location', {
-      sessionToken: 'tok',
-      id: 'loc-1',
-    });
-  });
-
-  // ── Workspace location bindings ──
-
-  it('setWorkspaceInventoryLocations invokes "set_workspace_inventory_locations" with sessionToken + instanceId + locations', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    const locations = [{ id: 'bl-1', instance_id: 'ws-1', location_id: 'loc-1', is_primary: true, allow_negative_stock: false, sort_order: 0 }];
-    await setWorkspaceInventoryLocations('tok', 'ws-1', locations);
-    expect(mockInvoke).toHaveBeenCalledWith('set_workspace_inventory_locations', {
-      sessionToken: 'tok',
-      instanceId: 'ws-1',
-      locations,
-    });
-  });
-
-  it('getWorkspaceInventoryLocations invokes "get_workspace_inventory_locations" with sessionToken + instanceId', async () => {
-    mockInvoke.mockResolvedValue([]);
-    await getWorkspaceInventoryLocations('tok', 'ws-1');
-    expect(mockInvoke).toHaveBeenCalledWith('get_workspace_inventory_locations', {
-      sessionToken: 'tok',
-      instanceId: 'ws-1',
-    });
-  });
-
-  // ── Inventory shifts ──
-
-  it('startInventoryShift invokes "start_inventory_shift" with sessionToken + locationId + notes', async () => {
-    mockInvoke.mockResolvedValue({ id: 'shift-1', user_id: 'u1', status: 'active' });
-    await startInventoryShift('tok', 'loc-1', 'morning count');
-    expect(mockInvoke).toHaveBeenCalledWith('start_inventory_shift', {
-      sessionToken: 'tok',
-      locationId: 'loc-1',
-      notes: 'morning count',
-    });
-  });
-
-  it('endInventoryShift invokes "end_inventory_shift" with sessionToken + shiftId', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await endInventoryShift('tok', 'shift-1');
-    expect(mockInvoke).toHaveBeenCalledWith('end_inventory_shift', {
-      sessionToken: 'tok',
-      shiftId: 'shift-1',
-    });
-  });
-
-  it('getActiveInventoryShift invokes "get_active_inventory_shift" with sessionToken', async () => {
+  it('passes through null for absent shift / transaction', async () => {
     mockInvoke.mockResolvedValue(null);
-    await getActiveInventoryShift('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('get_active_inventory_shift', {
-      sessionToken: 'tok',
-    });
+    await expect(getActiveInventoryShift('tok')).resolves.toBeNull();
+    mockInvoke.mockResolvedValue(null);
+    await expect(getInventoryTransaction('tok', 'txn-1')).resolves.toBeNull();
   });
 
-  it('listInventoryShifts invokes "list_inventory_shifts" with sessionToken', async () => {
-    mockInvoke.mockResolvedValue([]);
-    await listInventoryShifts('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('list_inventory_shifts', {
-      sessionToken: 'tok',
-    });
+  it('void wrappers resolve undefined, not the generated null', async () => {
+    mockInvoke.mockResolvedValue(null);
+    await expect(updateInventoryLocation('tok', 'loc-1', 'Renamed', 'warehouse', '')).resolves.toBeUndefined();
+    mockInvoke.mockResolvedValue(null);
+    await expect(finalizeSale('tok', 'sale-1')).resolves.toBeUndefined();
   });
-
-  // ── Inventory transactions ──
-
-  it('createInventoryTransaction invokes "create_inventory_transaction" with flat args + lines', async () => {
-    mockInvoke.mockResolvedValue('txn-1');
-    const lines = [{ sku: 'SKU-1', product_name: 'Widget', qty: 5, delta: 5, barcode_scanned: null }];
-    await createInventoryTransaction('tok', 'receive', 'loc-1', 'restock', lines);
-    expect(mockInvoke).toHaveBeenCalledWith('create_inventory_transaction', {
-      sessionToken: 'tok',
-      typeStr: 'receive',
-      locationId: 'loc-1',
-      notes: 'restock',
-      lines,
-    });
-  });
-
-  it('listInventoryTransactions invokes "list_inventory_transactions" with sessionToken', async () => {
-    mockInvoke.mockResolvedValue([]);
-    await listInventoryTransactions('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('list_inventory_transactions', {
-      sessionToken: 'tok',
-    });
-  });
-
-  // ── Stock thresholds ──
-
-  it('setStockThreshold invokes "set_stock_threshold" with sessionToken + productId + locationId + threshold + enabled', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await setStockThreshold('tok', 'p1', 'loc-1', 10, true);
-    expect(mockInvoke).toHaveBeenCalledWith('set_stock_threshold', {
-      sessionToken: 'tok',
-      productId: 'p1',
-      locationId: 'loc-1',
-      threshold: 10,
-      enabled: true,
-    });
-  });
-
-  it('getStockThresholds invokes "get_stock_thresholds" with sessionToken + locationId', async () => {
-    mockInvoke.mockResolvedValue([]);
-    await getStockThresholds('tok', 'loc-1');
-    expect(mockInvoke).toHaveBeenCalledWith('get_stock_thresholds', {
-      sessionToken: 'tok',
-      locationId: 'loc-1',
-    });
-  });
-
-  it('deleteStockThreshold invokes "delete_stock_threshold" with sessionToken + id', async () => {
-    mockInvoke.mockResolvedValue(undefined);
-    await deleteStockThreshold('tok', 'thresh-1');
-    expect(mockInvoke).toHaveBeenCalledWith('delete_stock_threshold', {
-      sessionToken: 'tok',
-      id: 'thresh-1',
-    });
-  });
-
-  // ── Error propagation ──
 
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('not found'));

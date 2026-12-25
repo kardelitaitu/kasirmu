@@ -209,11 +209,20 @@ pub use table_sync::{
 /// `localhost`, so an unknown hostname fails closed.
 fn bind_addr_is_loopback(addr: &str) -> bool {
     // Split host from an optional port. IPv6 literals are bracketed: [::1]:9180.
+    // A port, when present, must be non-empty digits — the only form
+    // `TcpListener::bind` accepts. Anything else ("[::1]garbage",
+    // "localhost:garbage") is malformed and must not earn the loopback
+    // exemption on the strength of its host prefix.
+    fn port_is_well_formed(port: &str) -> bool {
+        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
+    }
     let host = if let Some(rest) = addr.strip_prefix('[') {
-        // Bracketed IPv6: [::1] or [::1]:9180.
+        // Bracketed IPv6: [::1] or [::1]:9180, nothing after the bracket
+        // except an optional well-formed port.
         match rest.split_once(']') {
-            Some((h, _)) => h,
-            None => return false,
+            Some((h, "")) => h,
+            Some((h, suffix)) if suffix.strip_prefix(':').is_some_and(port_is_well_formed) => h,
+            _ => return false,
         }
     } else if addr.matches(':').count() > 1 {
         // An UNBRACKETED IPv6 literal (e.g. "::1", "::"). It carries no port,
@@ -223,7 +232,8 @@ fn bind_addr_is_loopback(addr: &str) -> bool {
     } else {
         // IPv4 or hostname, optionally with a port.
         match addr.rsplit_once(':') {
-            Some((h, _)) => h,
+            Some((h, port)) if port_is_well_formed(port) => h,
+            Some(_) => return false,
             None => addr,
         }
     };
@@ -239,6 +249,23 @@ fn bind_addr_is_loopback(addr: &str) -> bool {
         // An unparseable hostname is not proven loopback; fail closed.
         Err(_) => false,
     }
+}
+
+/// Whether `run()` must refuse to serve this bind configuration (LAN-A).
+///
+/// A non-loopback bind is served only behind a usable PSK: present and
+/// non-blank. `Some("")` or a whitespace-only PSK is not a secret — the
+/// noise keys are derived deterministically from the PSK string, so a
+/// blank PSK is a publicly known key anyone on the LAN can reproduce.
+/// Blankness mirrors `Settings::lan_psk_state` in the desktop caller:
+/// `trim().is_empty()` counts as unset, and a set value is used
+/// untrimmed, so surrounding whitespace in a real PSK still derives the
+/// same key as the peer's. Loopback binds are never refused here: with
+/// no PSK they serve plain JSON confined to this host, and with a blank
+/// PSK the peer handshake still runs exactly as before.
+fn bind_must_be_refused(bind_addr: &str, psk: Option<&str>) -> bool {
+    let usable_psk = psk.is_some_and(|psk| !psk.trim().is_empty());
+    !usable_psk && !bind_addr_is_loopback(bind_addr)
 }
 
 /// Maximum number of pending broadcast messages before old ones are
@@ -295,6 +322,8 @@ pub struct LanEventForwarder {
     /// TCP bind address (e.g. `"127.0.0.1:9180"` or `"0.0.0.0:9180"`).
     bind_addr: String,
     /// Optional pre-shared key for external bind mode.
+    /// A blank (`""`/whitespace) PSK is not usable: `run()` refuses a
+    /// non-loopback bind behind one (see `bind_must_be_refused`).
     /// When `Some`, peers must authenticate on connect via the
     /// noise-psk-v1 handshake (first byte `0x01`) or the connection
     /// is dropped; the legacy cleartext JSON hello is refused (G2).
@@ -421,18 +450,20 @@ impl LanEventForwarder {
     /// 4. Sends heartbeat pings every 5s
     /// 5. Buffers events on write failure and exits
     pub async fn run(self) {
-        // LAN-A: refuse to serve an unauthenticated non-loopback bind. The
+        // LAN-A: refuse to serve a non-loopback bind without a usable
+        // (present, non-blank) PSK — see `bind_must_be_refused`. The
         // caller used to be trusted to pair "external address" with "a PSK" —
         // the desktop app did so with an exact-string check for `"0.0.0.0"`,
         // which any other external spelling (`"::"`, a LAN IP, `"0.0.0.0:9180"`)
         // would slip past, exposing every event as cleartext. The check belongs
         // here, where the actual bind address is known and cannot be compared
         // wrongly by a caller.
-        if self.psk.is_none() && !bind_addr_is_loopback(&self.bind_addr) {
+        if bind_must_be_refused(&self.bind_addr, self.psk.as_ref().map(|psk| psk.as_str())) {
             tracing::error!(
                 address = %self.bind_addr,
-                "refusing to serve the LAN forwarder without a PSK on a non-loopback address — \
-                 events would be readable by anyone on the network; bind 127.0.0.1 or configure a PSK"
+                "refusing to serve the LAN forwarder without a usable (non-blank) PSK on a \
+                 non-loopback address — events would be readable by anyone on the network; \
+                 bind 127.0.0.1 or configure a PSK"
             );
             return;
         }

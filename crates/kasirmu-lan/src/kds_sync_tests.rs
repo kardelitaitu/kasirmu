@@ -771,3 +771,123 @@ fn snapshot_order(id: &str) -> KdsOrder {
         priority: false,
     }
 }
+
+/// An empty `device_id` is no identity at all: two peers that both send
+/// `"device_id":""` must not collapse into one subscription identity (and,
+/// downstream, one shared replay queue). With no stations either, that is
+/// a pure legacy discover.
+#[test]
+fn an_empty_device_id_is_no_identity() {
+    assert!(subscription_from_wire(vec![], Some(String::new())).is_none());
+    let scoped = subscription_from_wire(vec!["grill".into()], Some(String::new()))
+        .expect("stations still scope the peer");
+    assert_eq!(scoped.device_id, None);
+    assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
+}
+
+/// A refinement carrying an empty device id must not erase the identity
+/// the hello established — the empty string is an omission, not a rename
+/// to a shared `""` identity.
+#[test]
+fn a_refinement_with_empty_device_id_keeps_the_hello_identity() {
+    let hello = PeerSubscription {
+        device_id: Some("kds-grill".into()),
+        station_ids: vec!["grill".into()],
+    };
+    let discover = PeerSubscription {
+        device_id: Some(String::new()),
+        station_ids: vec!["grill".into()],
+    };
+    let merged = merge_refined_subscription(Some(hello), Some(discover)).unwrap();
+    assert_eq!(merged.device_id.as_deref(), Some("kds-grill"));
+}
+
+const STALE_PAYLOAD: &str = r#"{"restaurant_pos_id":"pos-1","devices":[],"version":"0.0.37","transports":[],"active_queue":{"generated_at":"2020-01-01T00:00:00Z","tickets":[]},"table_states":[{"id":"stale"}],"active_leases":[{"table_id":"stale"}]}"#;
+
+/// A snapshot key baked into the static discovery payload is stale by
+/// construction. A peer that opts in must never be served it as if live:
+/// when the matching provider is missing the key is dropped, not retained.
+#[test]
+fn stale_snapshot_keys_are_not_served_to_an_opting_peer() {
+    // Opts into the queue, but no queue provider is configured.
+    let out = build_discovery_response(STALE_PAYLOAD, true, None, false, None, None);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        value.get("active_queue").is_none(),
+        "stale queue retained: {out}"
+    );
+    assert_eq!(value["restaurant_pos_id"], "pos-1");
+    // Opts into tables, but neither table provider is configured.
+    let out = build_discovery_response(STALE_PAYLOAD, false, None, true, None, None);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        value.get("table_states").is_none(),
+        "stale tables retained: {out}"
+    );
+    assert!(
+        value.get("active_leases").is_none(),
+        "stale leases retained: {out}"
+    );
+}
+
+/// Provider mismatch: opting into one snapshot while only the other
+/// provider exists refreshes nothing the peer asked for — the stale key
+/// for the requested snapshot is dropped, the unrequested snapshot is
+/// neither injected nor stripped (legacy payload content), and a fresh
+/// provider value always replaces a stale key.
+#[test]
+fn provider_mismatch_drops_stale_and_never_injects_unrequested() {
+    let table_provider: TableStateProvider = Arc::new(Vec::new);
+    // Wants queue; only a table provider exists.
+    let out = build_discovery_response(
+        STALE_PAYLOAD,
+        true,
+        None,
+        false,
+        Some(&table_provider),
+        None,
+    );
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        value.get("active_queue").is_none(),
+        "stale queue retained: {out}"
+    );
+    assert_eq!(
+        value["table_states"][0]["id"], "stale",
+        "unrequested snapshot keys stay as legacy payload content"
+    );
+    // Wants tables; only a queue provider exists.
+    let out = build_discovery_response(STALE_PAYLOAD, false, Some(&provider()), true, None, None);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        value.get("table_states").is_none(),
+        "stale tables retained: {out}"
+    );
+    assert!(
+        value.get("active_leases").is_none(),
+        "stale leases retained: {out}"
+    );
+    assert_eq!(
+        value["active_queue"]["generated_at"], "2020-01-01T00:00:00Z",
+        "queue was not requested, so it is neither refreshed nor stripped"
+    );
+    // Wants the queue and the provider exists: fresh replaces stale.
+    let out = build_discovery_response(STALE_PAYLOAD, true, Some(&provider()), false, None, None);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        value["active_queue"]["generated_at"],
+        "2026-09-13T09:00:00Z"
+    );
+}
+
+/// Pin the legacy side of the stale-key rule: a peer that opts into
+/// nothing gets the payload byte-identical, stale keys and all — the
+/// documented non-opting guarantee — and an opting peer with no providers
+/// and no stale keys also gets byte-identical bytes.
+#[test]
+fn non_opting_peer_keeps_payload_byte_identical_even_with_stale_keys() {
+    let out = build_discovery_response(STALE_PAYLOAD, false, Some(&provider()), false, None, None);
+    assert_eq!(out, STALE_PAYLOAD);
+    let out = build_discovery_response(BASE_PAYLOAD, true, None, true, None, None);
+    assert_eq!(out, BASE_PAYLOAD);
+}

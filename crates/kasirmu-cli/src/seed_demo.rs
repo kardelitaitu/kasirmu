@@ -206,11 +206,15 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
 
     // ── Seed main database ──────────────────────────────────────
     if args.all || args.retail {
-        eprintln!("Seeding retail POS demo data ({days} days)...");
+        crate::output::status_line(format_args!(
+            "Seeding retail POS demo data ({days} days)..."
+        ));
         seed_retail(conn, days)?;
     }
     if args.all || args.restaurant {
-        eprintln!("Seeding restaurant POS demo data ({days} days)...");
+        crate::output::status_line(format_args!(
+            "Seeding restaurant POS demo data ({days} days)..."
+        ));
         seed_restaurant(conn, days)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -236,7 +240,21 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     let db_dir = store_db_directory(db_path);
     seed_store_databases(&db_dir, args, db_path)?;
 
-    eprintln!("Done.");
+    let slices: Vec<&str> = [
+        (args.retail, "retail"),
+        (args.restaurant, "restaurant"),
+        (args.all, "all"),
+    ]
+    .into_iter()
+    .filter_map(|(selected, name)| selected.then_some(name))
+    .collect();
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "slices": slices,
+        "days": args.days,
+    }))? {
+        eprintln!("Done.");
+    }
     Ok(())
 }
 
@@ -406,7 +424,7 @@ fn seed_store_databases(
         }
 
         found = true;
-        eprintln!("\nSeeding per-store DB: {fname}");
+        crate::output::status_line(format_args!("\nSeeding per-store DB: {fname}"));
 
         let store_conn = rusqlite::Connection::open(&path)
             .with_context(|| format!("opening store db {}", path.display()))?;
@@ -431,19 +449,19 @@ fn seed_store_databases(
         // Run the same baseline over the copied per-store stock.
         let baseline = seed_opening_stock_baseline(&store_conn)
             .with_context(|| format!("seeding opening stock for store db {fname}"))?;
-        eprintln!(
+        crate::output::status_line(format_args!(
             "  opening stock baseline: {baseline} product(s) recorded in stock_movements/stock_summary"
-        );
+        ));
 
         store_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        eprintln!("  ✅ store DB seeded");
+        crate::output::status_line(format_args!("  ✅ store DB seeded"));
     }
 
     if !found {
-        eprintln!(
+        crate::output::status_line(format_args!(
             "\nNote: no store-*.sqlite files found in {} — per-store databases will be\ncreated lazily when the app runs. Run `kasir seed-demo --all --days 90` again after\nopening a workspace in the app to populate newly-created store databases.",
             db_dir.display()
-        );
+        ));
     }
     let _ = &args; // args consumed for future slicing per-store
     Ok(())

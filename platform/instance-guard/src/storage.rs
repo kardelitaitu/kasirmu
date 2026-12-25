@@ -31,7 +31,18 @@ pub fn get_disk_space(path: &Path) -> Result<DiskSpace, String> {
 
 /// Checks whether storage on `path` is below the critical 500 MB threshold.
 pub fn is_storage_low(path: &Path) -> bool {
-    match get_disk_space(path) {
+    storage_is_low(get_disk_space(path))
+}
+
+/// The low-storage decision over an already-measured volume, split from the
+/// platform query so the threshold boundary is testable without filling a
+/// disk. A failed measurement reads as not low: that fail-open choice is
+/// preserved exactly as it stood, not endorsed here. `is_storage_low` has no
+/// caller outside this crate today, so whether an unmeasurable volume should
+/// warn instead is a decision for whoever wires it up; the test pinning the
+/// current behaviour says so explicitly.
+fn storage_is_low(space: Result<DiskSpace, String>) -> bool {
+    match space {
         Ok(space) => space.available_bytes < LOW_STORAGE_THRESHOLD_BYTES,
         Err(_) => false,
     }

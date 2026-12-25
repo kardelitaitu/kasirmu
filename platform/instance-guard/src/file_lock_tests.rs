@@ -63,3 +63,56 @@ fn creates_the_lock_file_and_preserves_existing_contents() {
     drop(second);
     assert_eq!(std::fs::read(&path).expect("read lock file"), b"keep me");
 }
+
+/// Assert that locking `path` is refused as Unusable — with the path and the
+/// open failure named in the reason — and never as Held. The distinction is
+/// the caller's whole decision: Held means another process owns the claim
+/// and this one must stand down, while Unusable means the claim could not
+/// even be attempted and the failure must surface. Reporting an unopenable
+/// path as Held would silently masquerade a broken lock location as a
+/// competing process.
+fn assert_unusable(path: &Path) {
+    match try_lock_exclusive(path) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("cannot open lock file"),
+                "the reason must name the open failure, got: {reason}"
+            );
+            assert!(
+                reason.contains(&path.display().to_string()),
+                "the reason must name the lock path {}, got: {reason}",
+                path.display()
+            );
+        }
+        Err(FileLockError::Held) => {
+            panic!(
+                "an unopenable lock path must not report Held: {}",
+                path.display()
+            )
+        }
+        Ok(_lock) => panic!(
+            "an unopenable lock path must not be acquired: {}",
+            path.display()
+        ),
+    }
+}
+
+/// A lock path that cannot be opened at all — the path is a directory, its
+/// parent directory does not exist, or a regular file sits where a parent
+/// directory would have to be — is Unusable, not Held.
+#[test]
+fn unopenable_lock_paths_report_unusable_not_held() {
+    let dir = scratch();
+
+    // The lock path itself is a directory: it cannot be opened read-write.
+    assert_unusable(dir.path());
+
+    // The parent directory does not exist, so the lock file cannot be
+    // created inside it.
+    assert_unusable(&dir.path().join("no-such-dir").join("kasir.lock"));
+
+    // A regular file where a parent directory would have to be.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").expect("write blocker file");
+    assert_unusable(&blocker.join("kasir.lock"));
+}

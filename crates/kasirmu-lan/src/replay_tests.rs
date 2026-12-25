@@ -543,3 +543,82 @@ async fn replay_after_eviction_reports_exactly_the_survivors() {
     assert_eq!(again.source_addr, None);
     buffer.assert_invariants().await;
 }
+
+/// An empty `device_id` is not an identity: peers presenting `""` must
+/// fall back to their own address queues, never share one `Device("")`
+/// queue where each drains the other's missed events.
+#[tokio::test]
+async fn empty_device_id_peers_do_not_share_a_queue() {
+    let empty = PeerSubscription {
+        device_id: Some(String::new()),
+        station_ids: vec![],
+    };
+    let key_a = ReplayKey::from_subscription(Some(&empty), "10.0.0.1:1000");
+    let key_b = ReplayKey::from_subscription(Some(&empty), "10.0.0.2:2000");
+    assert_eq!(key_a, addr("10.0.0.1:1000"));
+    assert_eq!(key_b, addr("10.0.0.2:2000"));
+
+    let buffer = OfflineReplayBuffer::new();
+    buffer.push(&key_a, "10.0.0.1:1000", "for-a".into()).await;
+    buffer.push(&key_b, "10.0.0.2:2000", "for-b".into()).await;
+    assert_eq!(buffer.queue_count().await, 2);
+    assert_eq!(buffer.event_count().await, 2);
+    assert_eq!(buffer.drain(&key_a).await.events, vec!["for-a".to_string()]);
+    assert_eq!(
+        buffer.len_for(&key_b).await,
+        1,
+        "a's drain must not take b's event"
+    );
+    assert_eq!(buffer.queue_count().await, 1);
+    assert_eq!(buffer.event_count().await, 1);
+    buffer.assert_invariants().await;
+}
+
+/// Counts must track eviction exactly: per-peer drops keep the total at
+/// the cap, a global eviction that empties a queue removes the queue from
+/// the count, and draining returns both counts to zero.
+#[tokio::test]
+async fn counts_track_per_peer_and_global_eviction() {
+    let buffer = OfflineReplayBuffer::new();
+    // Per-peer cap: one queue, total pinned at the cap.
+    push_n(
+        &buffer,
+        &dev("solo"),
+        "s",
+        MAX_OFFLINE_BUFFER_PER_PEER + 10,
+        "127.0.0.1:1",
+    )
+    .await;
+    assert_eq!(buffer.event_count().await, MAX_OFFLINE_BUFFER_PER_PEER);
+    assert_eq!(buffer.queue_count().await, 1);
+    buffer.drain(&dev("solo")).await;
+    assert_eq!(buffer.event_count().await, 0);
+    assert_eq!(buffer.queue_count().await, 0);
+
+    // Global cap: a one-event oldest queue is evicted whole by later
+    // traffic, so the queue count drops as its last event goes.
+    buffer
+        .push(&dev("oldest"), "127.0.0.1:2", "old".into())
+        .await;
+    let queues = MAX_OFFLINE_BUFFER_TOTAL / MAX_OFFLINE_BUFFER_PER_PEER;
+    for q in 0..queues {
+        push_n(
+            &buffer,
+            &dev(&format!("f{q}")),
+            "f",
+            MAX_OFFLINE_BUFFER_PER_PEER,
+            "127.0.0.1:3",
+        )
+        .await;
+    }
+    // Total was capped: the single oldest event was evicted, its queue
+    // removed, and the eight full queues remain.
+    assert_eq!(buffer.event_count().await, MAX_OFFLINE_BUFFER_TOTAL);
+    assert_eq!(buffer.len_for(&dev("oldest")).await, 0);
+    assert_eq!(buffer.queue_count().await, queues);
+    buffer.assert_invariants().await;
+    // Eviction labels name the identity kind for the log line.
+    let order = buffer.eviction_order().await;
+    assert_eq!(order.len(), MAX_OFFLINE_BUFFER_TOTAL);
+    assert!(order[0].1.starts_with("device:f"), "{:?}", order[0]);
+}

@@ -36,17 +36,33 @@
 #   script-src below in dist/_headers only; this source file stays
 #   hash-free. Distinct production body count is pinned in the
 #   script; a new inline script fails the build. verify-deploy
-#   asserts hash sources are present live. PROMOTION STEP (after
-#   report data shows zero violations): move the injected hashes
-#   into the enforcing script-src and drop its 'unsafe-inline',
-#   keeping report-only as the next-stricter trial or removing it.
+#   asserts hash sources are present live.
+# - PROMOTION RUNBOOK (staged 2026-12-25, default OFF): do NOT flip
+#   until worker csp-report logs show zero production violations
+#   over a representative window (checkout + account included;
+#   third-party inline injection by Paddle/Midtrans would surface
+#   there, and the /dev/ prototype WILL break under enforcing —
+#   decide its fate first). Then, exactly:
+#     1. CSP_PROMOTE=1 npm run build   (postbuild injects hashes
+#        into enforcing too, drops script 'unsafe-inline' only;
+#        style-src keeps its own)
+#     2. deploy that dist (npm run deploy) — no source edit
+#     3. CSP_PROMOTE=1 node scripts/verify-deploy.mjs
+#        (mode-aware: fails if live policy is not promoted)
+#     4. watch csp-report + checkout/account smoke for a day
+#   ROLLBACK: npm run build (no flag) && npm run deploy &&
+#   node scripts/verify-deploy.mjs — the flag owns the mode, a
+#   plain rebuild restores 'unsafe-inline' and strips enforcing
+#   hashes; never hand-edit dist/_headers. Report-Only stays in
+#   both modes as the violation sensor.
 # - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
 #   the enforcing policy minus script 'unsafe-inline', reporting to
 #   worker /__oz/csp-report (minimal log: directive/blocked/doc
 #   path, capped). It breaks nothing; it measures what enforcing
 #   the stricter policy would block. Promotion path: collect,
 #   then externalise or hash the survivors, then enforce.
-#   Do NOT remove 'unsafe-inline' from the ENFORCING policy yet.
+#   Do NOT remove 'unsafe-inline' from the ENFORCING policy by hand;
+#   promotion is the CSP_PROMOTE=1 runbook above.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
 # - frame-src/connect-src cover the Paddle.js checkout overlay and the
@@ -113,6 +129,8 @@
   Cache-Control: public, max-age=0, must-revalidate
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'
-  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(self)
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
   Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"

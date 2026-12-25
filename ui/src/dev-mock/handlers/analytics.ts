@@ -443,7 +443,7 @@ export const analyticsHandlers: Record<string, MockHandler> = {
   // ONE ROW PER CURRENCY — the real command returns Vec<VoidedSummaryRow>
   // (kasirmu-core/src/db/reports/sales_summary.rs:354, pinned by
   // voided_sales_summary_groups_by_currency asserting rows.len() === 2) and the TS
-  // signature is Promise<VoidedSummaryRow[]> (api/reports.ts:330). This handler
+  // signature is Promise<VoidedSummaryRow[]> (api/reports.ts:218). This handler
   // returned a bare OBJECT, which is not what either side declares.
   //
   // It was not cosmetic: RefundsCard calls rows.reduce(...) (RefundsCard.tsx:35), so

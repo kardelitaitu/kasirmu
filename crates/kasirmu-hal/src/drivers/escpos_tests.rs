@@ -155,16 +155,13 @@ fn qr_code_module_size_clamps() {
 }
 
 #[test]
-fn qr_code_empty_data_produces_command() {
-    let cmd = qr_code(b"", 4);
-    // Should still produce a valid command with zero-length data
-    assert!(cmd.len() >= 17);
-    // The store data command should have pL=3 (3 extra bytes for header)
-    // so the total command length is 8 (header) + 3 (extra) + 0 (data) + 8 (print) = 19
-    assert!(
-        cmd.len() >= 15,
-        "empty QR data should produce a valid command sequence"
-    );
+fn hal2_empty_barcode_and_qr_emit_no_command() {
+    // HAL-2: this pin used to assert the opposite — an empty QR still
+    // emitted model/size/store/print commands, and an empty barcode a
+    // GS k with n=0. There is nothing to encode, so the honest output is
+    // no command at all rather than asking the printer to render nothing.
+    assert!(barcode(BarcodeType::Code128, b"").is_empty());
+    assert!(qr_code(b"", 4).is_empty());
 }
 
 // ── HAL-1 regression: column widths are character cells, not bytes ────
@@ -215,4 +212,59 @@ fn default_print_job_timeout_is_bounded() {
     // default must sit inside a sane window, and this fails the BUILD if it does not.
     const _: () = assert!(DEFAULT_PRINT_JOB_TIMEOUT_SECS >= 5);
     const _: () = assert!(DEFAULT_PRINT_JOB_TIMEOUT_SECS <= 60);
+}
+
+#[test]
+fn hal2_qr_store_length_never_wraps() {
+    // pL/pH are a u16 length (data + 3). Past 65_532 data bytes the length
+    // wrapped, so the printer consumed only the wrapped prefix as QR data
+    // and read the remaining payload bytes as fresh ESC/POS commands —
+    // a long payment link could inject a cut or drawer kick.
+    let cmd = qr_code(&vec![b'A'; 70_000], 4);
+    // Model (9) + size (8) + store header (8) + capped data + print (8).
+    assert_eq!(cmd.len(), 9 + 8 + 8 + 65_532 + 8);
+    assert_eq!(
+        &cmd[17..25],
+        &[0x1D, 0x28, 0x6B, 0xFF, 0xFF, 0x31, 0x50, 0x30],
+        "store length must saturate at 0xFFFF, not wrap"
+    );
+    assert!(cmd[25..25 + 65_532].iter().all(|b| *b == b'A'));
+    assert_eq!(
+        &cmd[cmd.len() - 8..],
+        &[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x51, 0x30],
+        "print command must follow the stored data"
+    );
+    // Exactly at the cap nothing is dropped.
+    assert_eq!(qr_code(&vec![b'B'; 65_532], 4).len(), cmd.len());
+}
+
+#[test]
+fn hal2_legacy_receipt_neutralises_control_bytes() {
+    // format_receipt is the plain-text path (print_receipt, as opposed to
+    // print_raw): body text was copied verbatim, so a product name or note
+    // carrying GS V 0 cut the paper and ESC p kicked the drawer. The
+    // structured receipt builder already filters this; the legacy path
+    // must not be the unfiltered back door.
+    let data = format_receipt("Tea\x1d\x56\x00\nDrawer\x1b\x70\x00\x19\x32\nBell\x07Tab\tEnd\x7f");
+    assert!(data.starts_with(ESC_INIT));
+    assert!(!data.contains(&0x1D), "no GS command may be injected");
+    // FONT_A (ESC M 0) is the one legitimate NUL in the stream; the
+    // injected NULs must not add to it.
+    assert_eq!(data.iter().filter(|b| **b == 0x00).count(), 1);
+    assert!(!data.contains(&0x07), "BEL must not reach the printer");
+    assert!(!data.contains(&0x7F), "DEL must not reach the printer");
+    assert!(
+        !data.windows(2).any(|w| w == [0x1B, 0x70]),
+        "drawer kick must not be injectable"
+    );
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.contains("TeaV"), "visible characters survive: {text}");
+    assert!(
+        text.contains("Drawerp"),
+        "visible characters survive: {text}"
+    );
+    assert!(
+        text.contains("BellTabEnd"),
+        "visible characters survive: {text}"
+    );
 }

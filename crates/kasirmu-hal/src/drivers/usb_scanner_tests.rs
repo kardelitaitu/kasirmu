@@ -1,42 +1,33 @@
 use super::*;
 
 #[test]
-fn hid_report_parses_letter() {
-    // Report: no modifiers, key code 0x04 = 'a'
-    let report = [0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('a'));
+fn hid_key_parses_letter() {
+    assert_eq!(decode_key(0x04, false, false), Some('a'));
 }
 
 #[test]
-fn hid_report_with_shift_gives_uppercase() {
-    // Report: LShift (0x02), key code 0x04 = 'A'
-    let report = [0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('A'));
+fn hid_key_with_shift_gives_uppercase() {
+    assert_eq!(decode_key(0x04, true, false), Some('A'));
 }
 
 #[test]
-fn hid_report_no_key_returns_none() {
-    let report = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), None);
+fn hid_key_no_key_returns_none() {
+    assert_eq!(decode_key(0x00, false, false), None);
 }
 
 #[test]
-fn hid_report_enter_is_newline() {
-    let report = [0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('\n'));
+fn hid_key_enter_is_newline() {
+    assert_eq!(decode_key(0x28, false, false), Some('\n'));
 }
 
 #[test]
-fn hid_report_digit_shifted_gives_symbol() {
-    // RShift (0x20), key code 0x1E = '1' → '!'
-    let report = [0x20, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('!'));
+fn hid_key_digit_shifted_gives_symbol() {
+    assert_eq!(decode_key(0x1E, true, false), Some('!'));
 }
 
 #[test]
-fn hid_report_space() {
-    let report = [0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some(' '));
+fn hid_key_space() {
+    assert_eq!(decode_key(0x2C, false, false), Some(' '));
 }
 
 /// `MAX_BARCODE_LEN`'s doc must keep stating BYTES, in every copy that survives.
@@ -86,4 +77,326 @@ fn max_barcode_len_docs_agree_on_the_unit_across_all_copies() {
             "{name} must define MAX_BARCODE_LEN = 1024"
         );
     }
+}
+
+// ── HAL-4: modifier / keypad decoding ───────────────────────────
+
+#[test]
+fn hid_report_ctrl_or_alt_or_gui_combo_is_not_a_character() {
+    // Ctrl+A, Alt+A, GUI+A, Ctrl+Enter: control combos must not leak
+    // plain characters (or a terminator) into a barcode.
+    for modifiers in [0x01u8, 0x04, 0x08, 0x10, 0x40, 0x80, 0x03] {
+        let mut acc = HidScanAccumulator::new();
+        tap(&mut acc, modifiers, 0x04);
+        tap(&mut acc, 0, 0x05); // b
+        assert_eq!(
+            tap(&mut acc, 0, 0x28).expect("code").code,
+            "b",
+            "modifiers {modifiers:#04x}"
+        );
+    }
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0, 0x04); // a
+    assert!(
+        tap(&mut acc, 0x01, 0x28).is_none(),
+        "Ctrl+Enter must not terminate"
+    );
+    tap(&mut acc, 0, 0x05); // b
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "ab");
+}
+
+#[test]
+fn hid_report_both_shifts_still_shift() {
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0x22, 0x04);
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "A");
+}
+
+#[test]
+fn hid_key_keypad_digits_and_enter_decode() {
+    // Scanners in numpad mode send keypad usages, not the number row.
+    for (usage, expected) in [
+        (0x59u8, '1'),
+        (0x5A, '2'),
+        (0x5B, '3'),
+        (0x5C, '4'),
+        (0x5D, '5'),
+        (0x5E, '6'),
+        (0x5F, '7'),
+        (0x60, '8'),
+        (0x61, '9'),
+        (0x62, '0'),
+        (0x63, '.'),
+        (0x54, '/'),
+        (0x55, '*'),
+        (0x56, '-'),
+        (0x57, '+'),
+        (0x58, '\n'),
+    ] {
+        assert_eq!(
+            decode_key(usage, false, false),
+            Some(expected),
+            "usage {usage:#04x}"
+        );
+    }
+}
+
+#[test]
+fn hid_key_tab_decodes() {
+    assert_eq!(decode_key(0x2B, false, false), Some('\t'));
+}
+
+#[test]
+fn hid_key_rollover_and_unknown_usages_are_none() {
+    for usage in [0x01u8, 0x02, 0x03, 0x29, 0x3A, 0x39, 0xFF] {
+        assert_eq!(decode_key(usage, false, false), None, "usage {usage:#04x}");
+    }
+}
+
+// ── HAL-4: pure accumulator (extracted from spawn_blocking) ────
+
+fn report(modifiers: u8, keys: &[u8]) -> [u8; 8] {
+    let mut r = [0u8; 8];
+    r[0] = modifiers;
+    r[2..2 + keys.len()].copy_from_slice(keys);
+    r
+}
+
+/// Feed a press+release pair for one usage, like a real scanner.
+fn tap(acc: &mut HidScanAccumulator, modifiers: u8, key: u8) -> Option<Barcode> {
+    let out = acc.feed_report(&report(modifiers, &[key]));
+    acc.feed_report(&report(0, &[]));
+    out
+}
+
+#[test]
+fn accumulator_multi_key_report_yields_every_key_in_slot_order() {
+    let mut acc = HidScanAccumulator::new();
+    // 'a','b','c' in ONE report: report[2]-only decoding kept just 'a'.
+    assert!(acc.feed_report(&report(0, &[0x04, 0x05, 0x06])).is_none());
+    acc.feed_report(&report(0, &[]));
+    let code = tap(&mut acc, 0, 0x28).expect("enter completes");
+    assert_eq!(code.code, "abc");
+}
+
+#[test]
+fn accumulator_enter_in_later_slot_terminates() {
+    let mut acc = HidScanAccumulator::new();
+    let code = acc
+        .feed_report(&report(0, &[0x04, 0x05, 0x28]))
+        .expect("enter in slot 3 must terminate");
+    assert_eq!(code.code, "ab");
+}
+
+#[test]
+fn accumulator_keys_after_terminator_start_next_code() {
+    let mut acc = HidScanAccumulator::new();
+    let first = acc
+        .feed_report(&report(0, &[0x04, 0x28, 0x05, 0x06]))
+        .expect("first code");
+    assert_eq!(first.code, "a");
+    acc.feed_report(&report(0, &[]));
+    let second = tap(&mut acc, 0, 0x28).expect("second code");
+    assert_eq!(second.code, "bc", "keys behind the terminator are retained");
+}
+
+#[test]
+fn accumulator_two_codes_in_one_report_queue_in_order() {
+    // Cap completes "ab"; the Enter behind it completes "c" in the same
+    // report. The second code queues for the next poll, in order.
+    let mut acc = HidScanAccumulator::with_cap(2);
+    let first = acc
+        .feed_report(&report(0, &[0x04, 0x05, 0x06, 0x28]))
+        .expect("first");
+    assert_eq!(first.code, "ab");
+    let second = acc.take_queued().expect("second queued for next poll");
+    assert_eq!(second.code, "c");
+    assert!(acc.take_queued().is_none());
+}
+
+#[test]
+fn accumulator_held_key_report_repeat_does_not_duplicate() {
+    let mut acc = HidScanAccumulator::new();
+    acc.feed_report(&report(0, &[0x04]));
+    acc.feed_report(&report(0, &[0x04])); // same snapshot again: still held
+    acc.feed_report(&report(0, &[0x04, 0x05])); // b joins, a still held
+    acc.feed_report(&report(0, &[]));
+    let code = tap(&mut acc, 0, 0x28).expect("code");
+    assert_eq!(code.code, "ab");
+}
+
+#[test]
+fn accumulator_same_key_twice_with_release_between_repeats() {
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0, 0x1E); // '1'
+    tap(&mut acc, 0, 0x1E); // '1' again
+    let code = tap(&mut acc, 0, 0x28).expect("code");
+    assert_eq!(code.code, "11");
+}
+
+#[test]
+fn accumulator_caps_lock_toggles_letters_and_shift_inverts() {
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0, 0x39); // Caps Lock on
+    tap(&mut acc, 0, 0x04); // A
+    tap(&mut acc, 0x02, 0x05); // Shift+B under caps -> b
+    tap(&mut acc, 0, 0x1E); // caps does not shift digits -> 1
+    tap(&mut acc, 0x02, 0x1E); // shift+digit -> !
+    tap(&mut acc, 0, 0x39); // Caps Lock off
+    tap(&mut acc, 0, 0x06); // c
+    let code = tap(&mut acc, 0, 0x28).expect("code");
+    assert_eq!(code.code, "Ab1!c");
+}
+
+#[test]
+fn accumulator_caps_lock_held_report_does_not_retoggle() {
+    let mut acc = HidScanAccumulator::new();
+    acc.feed_report(&report(0, &[0x39]));
+    acc.feed_report(&report(0, &[0x39])); // held, not a second press
+    acc.feed_report(&report(0, &[]));
+    tap(&mut acc, 0, 0x04);
+    let code = tap(&mut acc, 0, 0x28).expect("code");
+    assert_eq!(code.code, "A");
+}
+
+#[test]
+fn accumulator_ctrl_chord_leaks_nothing_and_release_does_not_fire() {
+    let mut acc = HidScanAccumulator::new();
+    acc.feed_report(&report(0x01, &[0x04])); // Ctrl+A
+    acc.feed_report(&report(0, &[0x04])); // Ctrl released, A still held
+    acc.feed_report(&report(0, &[]));
+    tap(&mut acc, 0, 0x05); // b
+    let code = tap(&mut acc, 0, 0x28).expect("code");
+    assert_eq!(code.code, "b");
+}
+
+#[test]
+fn accumulator_spurious_enter_and_whitespace_only_code_are_skipped() {
+    let mut acc = HidScanAccumulator::new();
+    assert!(tap(&mut acc, 0, 0x28).is_none(), "spurious enter");
+    tap(&mut acc, 0, 0x2C); // space
+    tap(&mut acc, 0, 0x2C); // space
+    assert!(
+        tap(&mut acc, 0, 0x28).is_none(),
+        "whitespace-only is not a barcode"
+    );
+    tap(&mut acc, 0, 0x04);
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "a");
+}
+
+#[test]
+fn accumulator_finish_partial_trims_and_rejects_whitespace_only() {
+    let mut acc = HidScanAccumulator::new();
+    assert!(acc.finish_partial().is_none());
+    tap(&mut acc, 0, 0x2C);
+    tap(&mut acc, 0, 0x04);
+    tap(&mut acc, 0, 0x2C);
+    assert_eq!(acc.finish_partial().expect("partial").code, "a");
+    assert!(acc.finish_partial().is_none(), "handed over exactly once");
+    tap(&mut acc, 0, 0x2C);
+    assert!(acc.finish_partial().is_none());
+}
+
+#[test]
+fn accumulator_cap_completes_code_and_retains_following_keys() {
+    let mut acc = HidScanAccumulator::with_cap(3);
+    let code = acc
+        .feed_report(&report(0, &[0x04, 0x05, 0x06, 0x07]))
+        .expect("cap completes");
+    assert_eq!(code.code, "abc");
+    acc.feed_report(&report(0, &[]));
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("next").code, "d");
+}
+
+#[test]
+fn accumulator_rollover_report_adds_nothing() {
+    let mut acc = HidScanAccumulator::new();
+    assert!(
+        acc.feed_report(&report(0, &[0x01, 0x01, 0x01, 0x01, 0x01, 0x01]))
+            .is_none()
+    );
+    acc.feed_report(&report(0, &[]));
+    tap(&mut acc, 0, 0x04);
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "a");
+}
+
+#[test]
+fn read_error_timeout_with_partial_returns_it() {
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0, 0x04);
+    let (step, drop_handle) = on_read_error(rusb::Error::Timeout, &mut acc);
+    assert!(!drop_handle);
+    match step {
+        PollStep::Done(Ok(Some(code))) => assert_eq!(code.code, "a"),
+        _ => panic!("timeout with partial data must return the partial code"),
+    }
+}
+
+#[test]
+fn read_error_timeout_without_partial_continues() {
+    let mut acc = HidScanAccumulator::new();
+    let (step, drop_handle) = on_read_error(rusb::Error::Timeout, &mut acc);
+    assert!(!drop_handle);
+    assert!(matches!(step, PollStep::Continue));
+}
+
+#[test]
+fn read_error_no_device_disconnects_and_drops_handle() {
+    let mut acc = HidScanAccumulator::new();
+    let (step, drop_handle) = on_read_error(rusb::Error::NoDevice, &mut acc);
+    assert!(drop_handle);
+    assert!(matches!(step, PollStep::Done(Err(HalError::Disconnected))));
+}
+
+#[test]
+fn read_error_other_is_usb_error_and_keeps_handle() {
+    let mut acc = HidScanAccumulator::new();
+    let (step, drop_handle) = on_read_error(rusb::Error::Busy, &mut acc);
+    assert!(!drop_handle);
+    assert!(matches!(step, PollStep::Done(Err(HalError::Usb(_)))));
+}
+
+#[test]
+fn usb_scanner_try_new_device_info_and_cancel() {
+    let scanner = UsbHidBarcodeScanner::try_new(UsbDeviceInfo {
+        vid: 0x1234,
+        pid: 0x5678,
+        manufacturer: "Acme".into(),
+        product: "Scanner".into(),
+        serial: "SN1".into(),
+        interface_number: 0,
+        endpoint_in: 0x81,
+        endpoint_out: None,
+        category: crate::transport::usb::DeviceCategory::Scanner,
+        label: "Acme Scanner".into(),
+    });
+    let info = scanner.device_info();
+    assert_eq!(info.vendor, "Acme");
+    assert_eq!(info.model, "Scanner");
+    assert_eq!(info.serial, "SN1");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    rt.block_on(scanner.cancel()).expect("cancel ok");
+}
+
+#[test]
+fn usb_scanner_poll_without_connect_is_not_found() {
+    let mut scanner = UsbHidBarcodeScanner::try_new(UsbDeviceInfo {
+        vid: 0x1234,
+        pid: 0x5678,
+        manufacturer: "Acme".into(),
+        product: "Scanner".into(),
+        serial: "SN1".into(),
+        interface_number: 0,
+        endpoint_in: 0x81,
+        endpoint_out: None,
+        category: crate::transport::usb::DeviceCategory::Scanner,
+        label: "Acme Scanner".into(),
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let out = rt.block_on(scanner.poll(10));
+    assert!(matches!(out, Err(HalError::NotFound(_))));
 }

@@ -29,7 +29,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 14 | release | [ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline](../decisions/2026-07-16-release-automation.md) | Implemented (amended 2026-12-08) |
 | 15 | theming | [ADR #15: Shadow Banding Mitigation — Single-Layer Uniform Blur & CSS Noise Dithering](../decisions/2026-07-18-shadow-banding-css-dither.md) | Implemented (2026-07-26) — partially superseded 2026-08-27 (shadow tokens + gradient reverted; noise dither kept) |
 | 17 | kds | [ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences](../decisions/2026-07-18-kds-multi-layout-system.md) | Implemented (2026-07-26) — layout half retired 2026-07, successor kds-redesign-ux.md |
-| 18 | inventory | [ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail](../decisions/2026-07-18-multi-location-inventory.md) | Implemented (2026-07-19) |
+| 18 | inventory | [ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail](../decisions/2026-07-18-multi-location-inventory.md) | Implemented (2026-07-19; re-derived 2026-12-25) |
 | 19 | inventory | [ADR #19: Sale-Deduction Flow for Multi-Location Inventory](../decisions/2026-07-19-sale-deduction-multi-location.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-sale-deduction-multi-location.status.md)) |
 | 20 | payments | [ADR #20: Payment-Capture Ordering — Stock Reservation Before Payment Capture](../decisions/2026-07-19-payment-capture-ordering.md) | Implemented (2026-07-19) (see [status](../decisions/2026-07-19-payment-capture-ordering.status.md)) |
 | 21 | sync | [ADR #21: Sync Conflict Resolution Strategy](../decisions/2026-07-20-sync-conflict-resolution-strategy.md) | Approved — Phase 1 implemented (2026-07-20; re-audited 2026-08-08 by docs-auditor) |
@@ -661,6 +661,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [A double-click on Hold issued two hold writes for one sale](audits/retail-hold-double-click-two-writes.md) | — |
 | general | [The optimistic EDIT, not rolled back — the third copy of the same defect](audits/retail-optimistic-edit-not-rolled-back.md) | — |
 | general | [Retail: an optimistic add that was never rolled back, and a category that was never saved](audits/retail-optimistic-writes-not-rolled-back.md) | — |
+| general | [Audit stamps relocated from the root README.md](audits/root-README-audit-stamps.md) | — |
 | general | [Rust-side CI gates, re-verified at HEAD (2026-10-13, round 75)](audits/rust-gates-at-head.md) | — |
 | general | [Round 18's in-flight Rust run: slow, and the first explanation was wrong (round 306)](audits/rust-suite-slow-by-design.md) | — |
 | general | [A failed sale-detail open was a dead tap — the one read settleRead never covered](audits/sale-detail-open-failure-was-silent.md) | — |

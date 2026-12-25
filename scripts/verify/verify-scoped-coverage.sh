@@ -436,7 +436,7 @@ violations=0
 #      edc_refund, edc_void.
 #      `edc_inquiry` and `edc_settle` are category 3 on exactly that reasoning,
 #      and they are the same EDC lane as the five above them: both DO take a
-#      session_token (apps/desktop-tauri/src/commands/edc.rs:141 and :128 pass it
+#      session_token (apps/desktop-tauri/src/commands/edc.rs:137 and :123 pass it
 #      to kasirmu_bridge::edc), so they are already session-authenticated — what
 #      they lack is the _scoped SUFFIX, not the security property the suffix
 #      exists to buy. The terminal, not the store, is what scopes an EDC batch

@@ -30,6 +30,11 @@ tracing = { workspace = true }
 # the alternative that was rejected (make the writers stamp instead: ten production insert paths across
 # five crates, with a silently empty `created_at` as the failure mode) and keeps this revisitable.
 chrono = { workspace = true }
+# 2026-12-25 (Specta inventory migration): the inventory wire types below
+# derive specta::Type so the generated IPC bindings own their TS shape.
+# Like serde, specta is a pure data-shape derive: no IO, no toolkit, so the
+# foundation tier rule (no database driver) is untouched.
+specta = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 # 2026-12-25 (core-ceiling policy E, topology extraction): `topology::validate_semantic_json`
 # validates the topology graph as `serde_json::Value` nodes/wires against the vendored

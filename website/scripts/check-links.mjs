@@ -222,6 +222,10 @@ for (const p of pages) {
   }
 }
 
+if (pages.length < 50) {
+  console.log(`check-links: page population below floor (50): ${pages.length} — empty/stale dist cannot pass`);
+  process.exit(1);
+}
 console.log(
   `pages checked: ${pages.length} · files in dist: ${all.length} · portal staged: ${portalPresent ? 'yes' : 'no'}`,
 );

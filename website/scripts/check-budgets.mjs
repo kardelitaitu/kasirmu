@@ -25,6 +25,10 @@ const BUDGETS = [
   // Per-file JS ceiling: react-dom is 64.6 KB gzip today; a new chunk
   // heavier than that is a deliberate decision, not an accident.
   { label: 'JS chunk gzip', pattern: /\.js$/, max: 70_000 },
+  // Brand/logo assets: the Android wordmark SVG gzipped to 32 KB at a
+  // 120 CSS px display size before the 360px WebP raster (5 KB). Any
+  // _astro image over this is an unoptimized asset, not a design need.
+  { label: 'image asset gzip', pattern: /^_astro\/.*\.(svg|webp|png|jpg|jpeg|avif)$/, max: 12_000 },
 ];
 
 // Per-page JS totals (sum of referenced _astro chunks, gzip): marketing
@@ -251,6 +255,11 @@ function main() {
     return;
   }
   const files = walk(DIST);
+  if (files.filter((f) => f.endsWith('.html')).length < 50) {
+    console.log('check-budgets: dist population below floor (50 HTML) — empty/stale dist cannot pass');
+    process.exitCode = 1;
+    return;
+  }
   const entries = files.map((path) => ({ rel: relative(DIST, path), gzip: gzipSync(readFileSync(path)).length }));
   const gzipByRel = Object.fromEntries(entries.map((e) => [e.rel, e.gzip]));
   const htmlByRel = Object.fromEntries(

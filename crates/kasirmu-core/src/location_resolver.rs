@@ -98,7 +98,7 @@ pub fn invalidate_location_cache() {
 ///
 /// Returned by [`get_workspace_locations`] for use in front-end location
 /// pickers and sale-deduction flows (ADR-19 §10).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct WorkspaceLocationBinding {
     /// Inventory location UUID.
     pub location_id: String,

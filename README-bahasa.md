@@ -93,7 +93,7 @@ lisensi Go. Detail arsitektur, perintah, dan angka terverifikasi ada di
 [`README-technical.md`](./README-technical.md) dan
 [`docs/architecture/`](./docs/architecture/) (Bahasa Inggris).
 
-- **12.762 fungsi tes Rust** dan **910 berkas tes frontend**, dengan batas
+- **13.000+ fungsi tes Rust** dan **900+ berkas tes frontend**, dengan batas
   bawah cakupan per-crate yang ditegakkan di CI
   ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json)).
 - **Mesin aturan Lua** untuk harga, happy hour, dan pajak lokal, dimuat

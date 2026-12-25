@@ -116,3 +116,7 @@ impl EventHandler<CourseFired> for CourseFiredHandler {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "handlers_tests.rs"]
+mod tests;

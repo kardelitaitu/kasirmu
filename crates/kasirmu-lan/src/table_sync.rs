@@ -156,13 +156,23 @@ impl TableLeaseTracker {
         // `MAX_REMOTE_LEASE_TTL_MS`) and is clamped before it becomes an expiry. The
         // clamped value is what the lease reports, so a caller comparing
         // `lease_ttl_ms` against `expires_at - now` still agrees.
-        let lease_ttl_ms = lock.lease_ttl_ms.min(MAX_REMOTE_LEASE_TTL_MS);
+        // A zero TTL states no duration at all — the same omission a missing
+        // field spells, which serde already defaults. Granting it as-is
+        // returned Ok for a lease expired at the grant instant
+        // (expires_at == now, readers filter expires_at > now), so the
+        // holder believed it owned the table while peers saw it free.
+        let requested_ttl_ms = if lock.lease_ttl_ms == 0 {
+            DEFAULT_TABLE_LEASE_TTL_MS
+        } else {
+            lock.lease_ttl_ms
+        };
+        let lease_ttl_ms = requested_ttl_ms.min(MAX_REMOTE_LEASE_TTL_MS);
         if lease_ttl_ms != lock.lease_ttl_ms {
             tracing::warn!(
                 table_id = %lock.table_id,
                 requested_ms = lock.lease_ttl_ms,
                 clamped_ms = lease_ttl_ms,
-                "clamped an over-long lease TTL from a LAN peer"
+                "normalised a lease TTL from a LAN peer (zero defaults, over-long clamps)"
             );
         }
         let lease = TableLease {

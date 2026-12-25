@@ -135,3 +135,91 @@ fn sha256_hex16_is_stable_and_16_chars() {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     );
 }
+
+// ── State-transition refusals (coverage slice 3) ─────────────────────
+
+#[tokio::test]
+async fn ingest_refuses_empty_missing_and_garbage_source() {
+    let dir = std::env::temp_dir();
+    assert!(matches!(
+        ingest_to_store("", &dir).await.unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    assert!(matches!(
+        ingest_to_store("/nonexistent/nope.png", &dir)
+            .await
+            .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
+    let garbage = dir.join("kasirmu-bridge-garbage-image.bin");
+    std::fs::write(&garbage, vec![0x47u8; 256]).unwrap();
+    let err = ingest_to_store(garbage.to_str().unwrap(), &dir)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let _ = std::fs::remove_file(&garbage);
+}
+
+#[tokio::test]
+async fn ingest_refuses_oversized_file_before_sniffing() {
+    let dir = std::env::temp_dir();
+    let big = dir.join("kasirmu-bridge-oversized-image.bin");
+    std::fs::write(&big, vec![0x89u8; (MAX_INPUT_BYTES as usize) + 1]).unwrap();
+    let err = ingest_to_store(big.to_str().unwrap(), &dir)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds")),
+        "{err:?}"
+    );
+    let _ = std::fs::remove_file(&big);
+}
+
+#[tokio::test]
+async fn set_image_refuses_bad_slot_and_without_permission() {
+    let bridge = crate::testing::TestBridge::new();
+    let dir = std::env::temp_dir();
+    let token = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    for slot in [0, 6, -1] {
+        let err = set_image_scoped(&bridge.ctx(), &token, "p1", slot, "x.png", &dir)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("slot must be")),
+            "slot {slot}: {err:?}"
+        );
+    }
+    let read_token = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    assert!(matches!(
+        set_image_scoped(&bridge.ctx(), &read_token, "p1", 1, "x.png", &dir)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        clear_image_scoped(&bridge.ctx(), &read_token, "p1", 1)
+            .await
+            .unwrap_err(),
+        BridgeError::PermissionDenied(_)
+    ));
+    assert!(matches!(
+        set_image_scoped(&bridge.ctx(), "bogus", "p1", 1, "x.png", &dir)
+            .await
+            .unwrap_err(),
+        BridgeError::InvalidSession
+    ));
+}
+
+#[tokio::test]
+async fn list_and_clear_images_unknown_product() {
+    let bridge = crate::testing::TestBridge::new();
+    let read_token = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    // Unknown product lists empty or refuses in core — never invents rows.
+    match list_images_scoped(&bridge.ctx(), &read_token, "no-such-product").await {
+        Ok(images) => assert!(images.is_empty()),
+        Err(e) => assert!(matches!(e, BridgeError::Core { .. }), "{e:?}"),
+    }
+    let update_token = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    // Clearing an unassigned slot is refused or a no-op, never a panic.
+    let _ = clear_image_scoped(&bridge.ctx(), &update_token, "no-such-product", 1).await;
+}

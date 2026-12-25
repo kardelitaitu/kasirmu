@@ -101,7 +101,13 @@ pub enum BarcodeType {
 ///
 /// If `data` exceeds 255 bytes, it is clamped to 255 to prevent length byte
 /// truncation and protocol desync on hardware (O-L16).
+///
+/// Empty `data` emits no command at all (HAL-2): there is nothing to encode,
+/// and a GS k with n=0 only asks the printer to render nothing.
 pub fn barcode(barcode_type: BarcodeType, data: &[u8]) -> Vec<u8> {
+    if data.is_empty() {
+        return Vec::new();
+    }
     let slice = if data.len() > 255 { &data[..255] } else { data };
     let n = slice.len() as u8;
     let mut buf = Vec::with_capacity(4 + slice.len());
@@ -124,7 +130,19 @@ pub fn barcode(barcode_type: BarcodeType, data: &[u8]) -> Vec<u8> {
 /// 2. Set module size (3–8 dots, default 4)
 /// 3. Store data bytes
 /// 4. Print QR code
+///
+/// Empty `data` emits no command at all (HAL-2), like [`barcode`]. Data
+/// longer than 65_532 bytes is clamped to that cap: the store length is a
+/// u16 (`data + 3`), so past the cap pL/pH wrapped and the printer read the
+/// remaining payload bytes as fresh ESC/POS commands — a long payment link
+/// could inject a cut or a drawer kick. Clamping mirrors the barcode
+/// 255-byte rule (O-L16): the stream stays in sync even when the payload
+/// itself is more than a QR symbol can hold.
 pub fn qr_code(data: &[u8], module_size: u8) -> Vec<u8> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    let data = &data[..data.len().min(65_532)];
     let module_size = module_size.clamp(3, 8);
     let len = data.len();
     let pl = len + 3; // pL = (len + 3) & 0xFF
@@ -183,7 +201,25 @@ pub(crate) fn cell_width(s: &str) -> usize {
 
 // ── Legacy formatter ─────────────────────────────────────
 
+/// Drop control characters from caller-supplied text.
+///
+/// Every ESC/POS command starts with `0x1B` or `0x1D`, and those bytes are
+/// legal inside a UTF-8 string a caller hands in — a product named
+/// `Tea\x1d\x56\x00` is a paper-cut command if it reaches the buffer
+/// verbatim. Plain-text paths (the legacy formatter, the KDS chit) route
+/// user text through here; deliberate commands travel through `print_raw`
+/// and the command builders, never through a text body.
+pub(crate) fn sanitize_text(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Build an ESC/POS byte buffer from a plain-text receipt body.
+///
+/// The body is TEXT (the `print_receipt` path, as opposed to `print_raw`):
+/// control characters are dropped per line via [`sanitize_text`], so a body
+/// carrying `GS V 0` or `ESC p` cannot cut the paper or kick the drawer
+/// (HAL-2 — the structured receipt builder already filtered this, and the
+/// legacy path was the unfiltered back door to the same printer).
 pub fn format_receipt(body: &str) -> Vec<u8> {
     let mut buf = Vec::with_capacity(body.len() + 64);
 
@@ -192,7 +228,7 @@ pub fn format_receipt(body: &str) -> Vec<u8> {
     buf.extend_from_slice(FONT_A);
 
     for line in body.lines() {
-        buf.extend_from_slice(line.as_bytes());
+        buf.extend_from_slice(sanitize_text(line).as_bytes());
         buf.extend_from_slice(LF);
     }
 
