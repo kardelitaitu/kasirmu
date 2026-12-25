@@ -144,6 +144,7 @@ check "release doc (both)"  "rust=false ui=false i18n=false website=false docs=t
 check "release doc (legacy)" "rust=false ui=false i18n=false website=false docs=true release=true"  "docs/releases/checklist.md"
 check "gate manifest"       "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/gates.json"
 check "drift checker"       "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/verify/verify-ci-docs-drift.py"
+check "gate matrix gen"     "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/dev/generate-ci-gate-matrix.py"
 # Release toolchain. Each of these can break a shipped auto-update while every
 # other CI job stays green, which is the whole reason this bucket exists.
 check "updater compat"      "rust=false ui=false i18n=false website=false docs=false release=true" "scripts/checks/check-updater-compat.mjs"

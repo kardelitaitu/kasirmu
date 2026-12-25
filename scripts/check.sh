@@ -1736,6 +1736,16 @@ step "records index freshness" "node scripts/dev/generate-records-index.mjs --ch
 # one or expect a sibling lane's edit to be the red.
 # Gate: scripts/gates.json -> "docs-index".
 step "docs index freshness" "node scripts/dev/generate-docs-index.mjs --check" node scripts/dev/generate-docs-index.mjs --check
+# Same shape again, for the gate matrix mirror: the Pre-Merge Validation Gates
+# table in docs/operations/ci-pipeline.md is generated from scripts/gates.json
+# by scripts/dev/generate-ci-gate-matrix.py, and --check fails when the two
+# disagree. The self-test plants drift on both sides (doc cell, manifest row)
+# and requires the guard to go red, because a --check that only ever agrees
+# with its own generator proves nothing. Grades the working tree, so a sibling
+# lane's uncommitted gates.json edit is the red -- regenerate after it lands.
+# Gate: scripts/gates.json -> "ci-gate-matrix".
+step "ci gate matrix freshness" "$PYTHON scripts/dev/generate-ci-gate-matrix.py --check" "$PYTHON" scripts/dev/generate-ci-gate-matrix.py --check
+step "ci gate matrix self-test" "$PYTHON scripts/dev/generate-ci-gate-matrix.py --self-test" "$PYTHON" scripts/dev/generate-ci-gate-matrix.py --self-test
 # The generator above RUNS, so it cannot say anything about whether its cell
 # sanitizer still bites: --check is happy with whatever the generator writes. That
 # guard is scripts/tests/test-records-index-escaping.sh, and it ran in no runner at all --

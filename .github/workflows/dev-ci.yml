@@ -190,7 +190,7 @@ jobs:
           # the CI documentation lie, and before this output existed it ran
           # nothing at all.
           grep -qE \
-            '^docs/|^\.github/workflows/|^scripts/(gates\.json|check\.sh)$|^scripts/verify/verify-ci-docs-drift\.py$|^scripts/checks/check-ui\.mjs$' \
+            '^docs/|^\.github/workflows/|^scripts/(gates\.json|check\.sh)$|^scripts/verify/verify-ci-docs-drift\.py$|^scripts/checks/check-ui\.mjs$|^scripts/dev/generate-ci-gate-matrix\.py$' \
             "$files_file" \
             && echo "docs=true" >> "$GITHUB_OUTPUT" || echo "docs=false" >> "$GITHUB_OUTPUT"
 
@@ -1291,6 +1291,14 @@ jobs:
         run: node scripts/dev/generate-records-index.mjs --check
       - name: Docs index freshness
         run: node scripts/dev/generate-docs-index.mjs --check
+      # The Pre-Merge gate matrix in ci-pipeline.md is generated from
+      # gates.json; --check fails on drift, --self-test plants drift on
+      # both sides and requires the guard to go red.
+      # Gate: scripts/gates.json -> "ci-gate-matrix".
+      - name: CI gate matrix freshness
+        run: python3 scripts/dev/generate-ci-gate-matrix.py --check
+      - name: CI gate matrix self-test
+        run: python3 scripts/dev/generate-ci-gate-matrix.py --self-test
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
       # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the

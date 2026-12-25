@@ -2944,6 +2944,28 @@
           "ipc bindings self-test"
         ]
       }
+    },
+    {
+      "id": "ci-gate-matrix",
+      "label": "CI gate matrix freshness",
+      "status": "required",
+      "_note": "Added 2026-12-25. The Pre-Merge Validation Gates table in docs/operations/ci-pipeline.md was a hand-maintained subset of this manifest, and no checker compared it cell-for-cell against gates.json: a gate could be added here and absent there, or quote a renamed runner, indefinitely. scripts/dev/generate-ci-gate-matrix.py now renders the whole table (every gate, manifest order) between GENERATED markers; --check is the drift guard and --self-test plants doc-side and manifest-side drift and requires both to go red. Generating it exposed cargo-nextest-gate as a live job documented only in the hand table (no gate maps to that aggregator), which gained a Job Matrix row in the same change. Wired blocking in check.sh and dev-ci.yml#ci-docs-drift from day one because the table was regenerated in the same change, so the baseline is green.",
+      "budget_note": "net-new: no existing gate compares the Pre-Merge Validation Gates table against gates.json -- verify-ci-docs-drift grades the Job Matrix narrative and manifest-vs-workflow claims, so the hand mirror could rot in the one direction nothing checked; this gate makes the table a generated artifact with a drift guard, the same shape as records-index and docs-index for their generated files",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "ci-docs-drift",
+        "steps": [
+          "CI gate matrix freshness",
+          "CI gate matrix self-test"
+        ]
+      },
+      "runners": {
+        "check.sh": [
+          "ci gate matrix freshness",
+          "ci gate matrix self-test"
+        ]
+      },
+      "self_test": "python3 scripts/dev/generate-ci-gate-matrix.py --self-test"
     }
   ],
   "classified_check_sh_steps": {

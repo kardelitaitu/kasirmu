@@ -61,6 +61,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `sync-slow-tests` | ❌ Runs nowhere | ci.yml | Platform-sync integration suite. gates.json: **retired**, no runner — "advisory" still implied it executed somewhere |
 | `cargo-nextest` | ✅ Required | dev-ci.yml | gates.json maps this gate to `dev-ci.yml/cargo-nextest`, which runs `cargo nextest run --workspace --all-features` on every PR — not push-only |
 | `cargo-nextest` | ✅ Required | dev-ci.yml | App-crate tests run inside the same workspace nextest invocation (no `--exclude`) |
+| `cargo-nextest-gate` | ✅ Required | dev-ci.yml | Aggregator over the `cargo-nextest` shards: `needs: [changes, cargo-nextest]`, `if: always()`, grades the shard result (success/skipped pass, anything else fails) under the single "Cargo Nextest" status-context name the branch ruleset requires. **Row added 2026-12-25**: this live job was documented only in the hand-maintained Pre-Merge table, and generating that table from `scripts/gates.json` — which maps no gate to this aggregator — exposed it to `verify-ci-docs-drift.py` as an undocumented live job |
 | `ui-test` | ✅ Required | dev-ci.yml | step `npm run lint` (was job `ui-lint`) |
 | `ui-test` | ✅ Required | dev-ci.yml | step `npm run typecheck` (was job `ui-typecheck`) |
 | `ui-test` | ✅ Required | dev-ci.yml | step "Run Vitest" in the live `ui-test` job. The `ci.yml` row described the 4-shard layout; the shards are gone, the coverage is not |
@@ -122,76 +123,205 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 ## Pre-Merge Validation Gates
 
+> **Generated, not hand-maintained.** The table below is rendered from
+> `scripts/gates.json` by `scripts/dev/generate-ci-gate-matrix.py` — every
+> gate in the manifest, in manifest order. It used to be a hand-picked
+> subset edited by hand, so a gate could exist in the manifest and be
+> absent here (or quote a renamed runner) with nothing comparing the two.
+> Do not hand-edit between the GENERATED markers: change `gates.json`,
+> then run `python3.12 scripts/dev/generate-ci-gate-matrix.py` in the same
+> change (`--check` is the drift guard; `--self-test` plants drift and
+> proves the guard can fail). Per-gate rationale lives in the manifest's
+> `_note` fields; the Job Matrix above stays hand-written because it is
+> narrative history, not a mirror.
+
+<!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
+
+179 gates in `scripts/gates.json`: 150 required, 13 advisory, 16 retired. 146 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
+
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
-| UI lint | `ui-test` (dev-ci.yml step) | Required | `check.sh` (ui lint), `check:all` (eslint) |
-| UI typecheck | `ui-test` (dev-ci.yml step) | Required | `check.sh` (ui typecheck), `check:all` (type check) |
-| UI unit tests | `ui-test` | Required | `check.sh` (ui test), `check:all` (unit tests) |
-| i18n lint | `i18n` | Required | `check.sh` (i18n lint), `check:all` (i18n lint) |
-| FTL dedupe | `i18n` | Required | `check.sh` (ftl dedupe), `check:all` (ftl dedupe) |
-| Rust fmt | `rust-fmt` (dev-ci.yml) | Required | `check.sh` (cargo fmt) |
-| Clippy | `cargo-clippy` (dev-ci.yml) | Required | `check.sh` (clippy workspace, `scripts/check.sh:125`), `scripts/release/release.sh` (:61-62), and **`cargo-clippy`** in dev-ci.yml. CHANGED 2026-09-25 (C25): this row used to read "— (no CI job) / Required (local policy, CI-unrun)" and cited `grep -c clippy .github/workflows/...` = 0 and 0. That is no longer true — clippy now runs in CI as its own job, keeping the same `changes.outputs.rust` path gate and the same system-dependency/rust-cache shape as `cargo-check`. It is a separate job rather than a `cargo-check` step so a lint failure and a compile failure stay distinguishable verdicts. Enabling it found four real errors across three crates, all fixed in the enabling commit, so the job starts green |
-| Rust tests | `cargo-nextest` | Required | `check.sh` (test workspace, test doctests) |
-| Rust tests gate | `cargo-nextest-gate` | Required | Aggregates the three `cargo-nextest` shards into the single required "Cargo Nextest" status context (added 2026-12-25, `e87f62927`) |
-| Go (license-server) | `go-gate` | Required | `check.sh` (go fmt, go vet, go test (short)) |
-| Website unit tests | `website` (dev-ci.yml) | Required | `check.sh` (website test) |
-| Architecture boundaries | `static-gates` | Required | `check.sh` (architecture boundaries) |
-| No raw params (ADR #7 Phase 4) | `static-gates` | Required | `check.sh` (no-raw-params) |
-| Root policy (P8) | `static-gates` | Required | `check.sh` (root policy) — fails when the repo root gains a file outside the folder-restructure plan's section-5 allowlist, and sweeps empty directories, the one junk class no git-based check can see |
-| No hardcoded money format | `static-gates` | Required | `check.sh` (hardcoded-money-format) |
-| Docker build smoke | — | Required | `check.sh` (docker build) |
-| Migration smoke | `migration` | Required | `check.sh` (migration) |
-| Skill drift guard | `static-gates` | Required | `check.sh` (skill-drift) |
-| Skill drift guard self-tests | `static-gates` | Required | `check.sh` (skill-drift-guard-tests) |
-| Panic inventory | `static-gates` | Required | `check.sh` (panic-inventory) |
-| Debt markers | `static-gates` | Required | `check.sh` (debt markers) — every `TODO <id>` must resolve to a plan definition that is not already ticked done. Added 2026-09-30 with the 12-finding repair (gates.json `debt-markers`). A marker whose work shipped is a dead pointer; a marker whose id resolves nowhere is a citation to a document nobody can open |
-| Debt marker checker self-test | `static-gates` | Required | `check.sh` (debt markers self-test) — eight planted cases, including the one this checker was written for: a definition already ticked done must NOT retire a marker aimed at it. Same principle as the PG row: a checker whose own rules can rot is decoration |
-| PowerShell syntax | `static-gates` | Required | `check.sh` (powershell syntax) — every tracked `*.ps1` must parse under the PowerShell AST parser. Added 2026-09-30 as the twin of the shell-syntax gate: PowerShell has no shebang, so `is_shell()` cannot see it, and `scripts/dev/profile.ps1` shipped a backtick inside a double-quoted string that escaped its own closing quote and broke every documented entry point. Refuses with exit 2 where no host exists, because a clean report from a machine that could not look is the most expensive false green in the set (gates.json `ps-syntax`) |
-| PowerShell syntax self-test | `static-gates` | Required | `check.sh` (powershell syntax self-test) — five planted cases, including the exact backtick defect above and its single-quoted fix, so the case pins the parser rather than the fixture. One case pins what the gate CANNOT see: `[int]$PID` parses cleanly and fails only at runtime, because `$PID` is PowerShell's read-only process id |
-| PG receipt checker self-test | `static-gates` | Required | `check.sh` (pg receipt self-test) — the checker's own census and grading rules against planted fixtures. Added 2026-09-27 (P0-2): its VERDICT had always run per JUnit file, but the self-test ran in neither CI nor check.sh, and when first run it was RED (tree at 88 skip arms, `ARM_BASELINE` still 84). A checker that cannot run is indistinguishable from one that found nothing |
-| Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) — compiles all seven targets under `tools/fuzz` with `--all-features`. Added 2026-09-27 (P0-3). Does NOT run the fuzzers: libFuzzer + AddressSanitizer has no MSVC runtime in the nightly toolchain, so the linked build is Linux-only. It exists because all four of the fuzz crate's path dependencies pointed at a non-existent `tools/foundation`, which killed `cargo fuzz build` at manifest load and left every target uncompiled with nothing to report it |
-| Per-crate coverage floors | `coverage-floors` (dev-ci.yml) | Required | `check.sh` (coverage floors) — grades a `cargo llvm-cov` report against `scripts/coverage-floors.json`. Added 2026-09-27 (P1-2). Coverage instrumentation existed (`scripts/dev/coverage.sh`) while enforcement did not: the script prints a percentage and exits 0 whatever it is. Floors are a RATCHET two points below measurement, per-crate because a workspace average hides the risky crate. Targets (2026-12-25): Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97; enforced floors — foundation 97.0, kasirmu-core 81.0, modules-inventory 76.0, platform-sync 56.6, kasirmu-payment 57.9, qris-core 68.3, kasirmu-crypto 91.7, modules-sales 89.7, modules-tax 91.5, modules-currency 94.3, kasirmu-notification 48.9, kasirmu-plugin 60.4 (`scripts/coverage-floors.json`, re-baselined 2026-12-25 as a recorded act: denominator expansion, covered lines rose). kasirmu-security/-api/-lua are deliberately unfloored with reasons in the same file |
-| IPC parity | `ipc-parity` | Required | `check.sh` (ipc parity) |
-| Shell registration divergence | `ipc-parity` | Required | `check.sh` (shell registration) — added 2026-10-25 |
-| IPC invoke payload parity | `static-gates` | Required | `check.sh` (ipc invoke payload parity) — token AND currency payload classes; renamed from `invoke-token-parity` 2026-10-26 |
-| A11y regression | `ui-test` | Advisory | `check.sh` (a11y) |
-| Feature registry parity | `static-gates` | Required | `check.sh` (feature registry) |
-| Plugin-guide parity | `static-gates` | Required | `check.sh` (plugin-guide parity) |
-| CI docs drift | `ci-docs-drift` | Required | `check.sh` (ci docs drift) |
-| CI path router test | `ci-docs-drift` | Required | `check.sh` (ci routing test) |
-| Records index freshness | `ci-docs-drift` | Required | `check.sh` (records index freshness) |
-| API reference surface | `ci-docs-drift` | Required | `check.sh` (api surface) — the page against both `generate_handler!` registries: registered-not-listed, listed-not-registered, listed-and-nonexistent, and wrong availability marker. Added 2026-09-29 with the page repair (gates.json `api-surface`) |
-| Docs dead references | `ci-docs-drift` | Required | `check.sh` (docs dead refs) — **flipped to blocking 2026-09-25 (C62)** once the last 9 findings were cleared to 0, and the CI step dropped `continue-on-error` in the same change; gates.json `dead-refs` records the flip condition and how it was met |
-| Plan citations | `static-gates` | Required | `check.sh` (plan citations) — open rows in `docs/plans/_active` cite repo paths as receipts; a renamed/deleted path expires the row. Historical or to-be-created citations carry a counted `plan-citation: ok` pragma. Ungated job on purpose: the rename that stales a citation sits outside the docs path router |
-| Shell size ratchet | `static-gates` | Required | `check.sh` (shell size ratchet) — bridge/desktop/mobile command ceilings (policy E); shell raises only paired with bridge extraction |
-| Sync serde-default budget | `static-gates` | Required | `check.sh` (sync serde-default budget) — per-file `#[serde(default)]` ceilings in non-test `platform/sync/src`, the silent-success class; increase or new file fails |
-| ADR status drift | `static-gates` | Required | `check.sh` (adr status drift) |
-| Website route links | `static-gates` | Required | `check.sh` (site links) |
-| Windows config drift | `static-gates` | Required | `check.sh` (windows config) |
-| Unified healthcheck | `static-gates` | Required | `check.sh` (healthcheck script test) |
-| Data-testid compliance | — (no CI job) | Advisory | `check:all` (testid) — R1 kebab-case + R2 no full `data-testid` literal produced by two files (scripts/checks/check-testid.mjs, baseline scripts/testid-baseline.json). Local-only: leg 0 of scripts/checks/check-ui.mjs; no workflow runs it |
-| Bundle budget | `ui-test` | Advisory | `check:all` (bundle budget) |
-| E2E tests | `e2e` | Required | `check:all` (e2e) |
-| Perf smoke | — | Advisory | `check:all` (perf smoke) |
-| Rust test apps | `cargo-nextest` | Required | — |
-| Rust test full | `cargo-nextest` | Required | — |
-| Sync slow tests | `sync-slow-tests` | Retired | — |
-| Docker build + scan | `docker` | Retired | — |
-| Security PR baseline | `security-pr` | Retired | — |
-| Lighthouse a11y | `lighthouse` | Retired | — |
-| Coverage | `coverage` | Retired | — |
-| Dependency audit | — (no CI job; `check.sh` leg) | Advisory (local, non-blocking) | `check.sh` (supply chain advisories) |
-| Fuzz | `fuzz` | Retired | — |
-| Flaky quarantine registry | `flaky-quarantine` | Retired | — |
-| E2E Docker image | `e2e-docker-image` | Retired | — |
-| Nightly rust test | `rust-test` (nightly.yml) | Retired | — |
-| Nightly rust doc | `rust-doc` (nightly.yml) | Retired | — |
-| Nightly UI tests | `ui-test` (nightly.yml) | Retired | — |
-| Nightly E2E | `e2e` (nightly.yml) | Retired | — |
-| Nightly flaky detection | `flaky-detect` (nightly.yml) | Retired | — |
-| Nightly flaky registry | `flaky-quarantine-registry` (nightly.yml) | Retired | — |
-| Nightly benchmarks | `benchmarks` (nightly.yml) | Retired | — |
-| Nightly license-server full Go tests | `license-server-test` (nightly.yml) | Retired | — |
+| `ui-lint` — UI lint | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui lint) · `check:all` (eslint) |
+| `ui-typecheck` — UI typecheck | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui typecheck) · `check:all` (type check) |
+| `ui-unit-tests` — UI unit tests | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui test) · `check:all` (unit tests) |
+| `analytics-tz-invariance` — Analytics timezone invariance | `ui-test` (dev-ci.yml) | Required | `check.sh` (analytics tz invariance) |
+| `i18n-lint` — i18n lint | `i18n` (dev-ci.yml) | Required | `check.sh` (i18n lint; i18n lint falsification) · `check:all` (i18n lint) |
+| `ftl-dedupe` — FTL dedupe | `i18n` (dev-ci.yml) | Required | `check.sh` (ftl dedupe (dry run)) · `check:all` (ftl dedupe) |
+| `ftl-orphans` — FTL orphan lint | `i18n` (dev-ci.yml) | Required | `check.sh` (ftl orphans) |
+| `rust-fmt` — Rust fmt | `rust-fmt` (dev-ci.yml) | Required | `check.sh` (cargo fmt) |
+| `go` — Go (license-server) | `go-gate` (dev-ci.yml) | Required | `check.sh` (go fmt; go vet; go test (short)) |
+| `website-tests` — Website unit tests | `website` (dev-ci.yml) | Required | `check.sh` (website test) |
+| `website-assets` — Website asset hygiene | `website` (dev-ci.yml) | Required | `check.sh` (website assets; website assets self-test) |
+| `website-links` — Website link checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website link checker self-test) |
+| `website-links-live` — Website internal link check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-seo-live` — Website SEO/head check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-budget-live` — Website budget check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-size-live` — Website file-size check (live, post-build) | `website` (dev-ci.yml) | Required | — |
+| `website-coverage-floors` — Website coverage floors | `website` (dev-ci.yml) | Required | — |
+| `website-admin-types` — Website admin type check | `website` (dev-ci.yml) | Required | — |
+| `website-e2e` — Website E2E + accessibility smoke (post-build) | `website` (dev-ci.yml) | Required | — |
+| `rust-clippy` — Clippy | `cargo-clippy` (dev-ci.yml) | Required | `check.sh` (clippy workspace) |
+| `rust-tests` — Rust tests | `cargo-nextest` (dev-ci.yml) | Required | `check.sh` (test workspace; test doctests) |
+| `release-bridge-tests` — Release-profile bridge tests | `release-bridge-test` (dev-ci.yml) | Required | — |
+| `architecture-boundaries` — Architecture boundaries | `static-gates` (dev-ci.yml) | Required | `check.sh` (architecture boundaries; architecture boundaries self-test) |
+| `db-script-self-tests` — DB script self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (db backup script self-test; db restore script self-test) |
+| `root-policy` — Root policy (P8) | `static-gates` (dev-ci.yml) | Required | `check.sh` (root policy; root policy self-test) |
+| `component-docs` — Component docs (every workspace member has a README) | `static-gates` (dev-ci.yml) | Required | `check.sh` (component docs; component docs self-test; codebase map freshness) |
+| `docs-budget` — Docs budget (B1 line cap, B3 record retention) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs budget; docs budget self-test) |
+| `mojibake-scan` — Mojibake scan (double-encoded UTF-8, repo-wide) | `static-gates` (dev-ci.yml) | Required | `check.sh` (mojibake scan; mojibake scan self-test) |
+| `dockerfile-workspace` — Dockerfile workspace parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (dockerfile workspace) |
+| `docker-digests` — Docker digest drift | — | Advisory | `check.sh` (docker digests self-test) |
+| `docker-persistence` — Docker volume persistence | — | Advisory | `check.sh` (docker persistence self-test) |
+| `query-plan-formatter` — Query-plan report formatters | `static-gates` (dev-ci.yml) | Required | `check.sh` (query plan formatter self-test) |
+| `sabotage-mutator` — Sabotage mutator (the harness itself) | — | Advisory | `check.sh` (sabotage mutator self-test) |
+| `docker-all` — Docker sector (all four stages) | — | Advisory | `check.sh` (docker all self-test) |
+| `website-deploy-probe` — Website deployment probe | — | Advisory | `check.sh` (verify deploy self-test) |
+| `website-seo-self-test` — Website SEO auditor self-test | — | Advisory | `check.sh` (website seo self-test) |
+| `no-raw-params` — No raw params (ADR #7 Phase 4) | `static-gates` (dev-ci.yml) | Required | `check.sh` (no-raw-params (ADR #7 Phase 4); no-raw-params falsification; no-raw-params self-test) |
+| `scoped-coverage` — Scoped coverage (H-1) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped coverage (H-1); scoped coverage self-test) |
+| `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
+| `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
+| `shell-registration` — Shell registration divergence | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (shell registration; shell registration self-test) |
+| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity) |
+| `invoke-payload-parity` — IPC invoke payload parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (invoke payload parity) |
+| `scoped-ambient-reads-self-test` — Scoped ambient reads self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls self-test) |
+| `unguarded-ambient-ipc-calls` — Unguarded ambient IPC call sites | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls) |
+| `no-hardcoded-money-format` — No hardcoded exp-2 money formatting | `static-gates` (dev-ci.yml) | Required | `check.sh` (hardcoded-money-format) |
+| `test-shadow-copies` — Test shadow copies | `static-gates` (dev-ci.yml) | Required | `check.sh` (test shadow copies) |
+| `docker-dry-run` — Docker build smoke (--docker-dry-run) | — | Required | `check.sh` (docker build) |
+| `migration` — Migration smoke | `migration` (dev-ci.yml) | Required | `check.sh` (migration smoke test; migration idempotency) |
+| `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
+| `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
+| `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
+| `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
+| `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |
+| `font-claims` — Font claims | `static-gates` (dev-ci.yml) | Required | `check.sh` (font-claims; font bundle self-test; font-claims self-test) |
+| `panic-inventory` — Panic inventory | `static-gates` (dev-ci.yml) | Required | `check.sh` (panic-inventory; panic inventory self-test) |
+| `pg-receipt-selftest` — PG receipt checker self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (pg receipt self-test) |
+| `a11y-advisory` — A11y regression (advisory) | — | Advisory | `check.sh` (a11y) |
+| `feature-registry` — Feature registry parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (feature registry parity) |
+| `plugin-guide-parity` — Plugin-guide parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (plugin-guide parity) |
+| `ci-docs-drift` — CI docs drift | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci docs drift; ci docs drift self-test) |
+| `ci-routing-test` — CI path router regression test | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci routing test) |
+| `windows-config` — Windows config drift (NSIS installMode + asInvoker manifests) | `static-gates` (dev-ci.yml) | Required | `check.sh` (windows config drift) |
+| `unified-healthcheck` — Unified healthcheck script test | `static-gates` (dev-ci.yml) | Required | `check.sh` (healthcheck script test) |
+| `bundle-budget` — Bundle budget | `ui-test` (dev-ci.yml) | Required | `check.sh` (bundle budget self-test) · `check:all` (bundle budget; bundle budget (mobile)) |
+| `data-testid-compliance` — Data-testid compliance | — | Advisory | `check:all` (testid) |
+| `e2e` — E2E tests | — | Required | `check:all` (e2e) |
+| `perf-smoke` — Perf smoke | — | Advisory | `check:all` (perf smoke) |
+| `rust-test-apps` — Rust test apps | `cargo-nextest` (dev-ci.yml) | Required | — |
+| `rust-test-full` — Rust test full | `cargo-nextest` (dev-ci.yml) | Required | — |
+| `sync-slow-tests` — Sync slow tests | — | Retired | — |
+| `docker-build-scan` — Docker build + blocking scan | — | Retired | — |
+| `security-pr` — Security PR baseline | — | Retired | — |
+| `lighthouse` — Lighthouse a11y | — | Retired | — |
+| `coverage` — Coverage | — | Retired | — |
+| `audit` — Dependency audit (cargo-deny, advisory) | — | Advisory | `check.sh` (supply chain advisories) |
+| `fuzz` — Fuzz | — | Retired | — |
+| `fuzz-typecheck` — Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) |
+| `unsafe-safety` — Unsafe constructs carry a SAFETY comment | `static-gates` (dev-ci.yml) | Required | `check.sh` (unsafe safety comments; unsafe safety comments (tree)) |
+| `debt-ledger` — Every commit that closes a debt entry has a journal section | `static-gates` (dev-ci.yml) | Required | `check.sh` (debt ledger; debt ledger self-test) |
+| `state-closure-after-await` — No setter replacing state from a pre-await closure | — | Advisory | `check.sh` (state closure after await (self-test); state closure after await (report)) |
+| `reentry-guards` — List write handlers whose only busy-guard is state | — | Advisory | `check.sh` (reentry guards (self-test); reentry guards (report)) |
+| `rust-doc` — Rustdoc (deny warnings) | `rust-doc` (dev-ci.yml) | Required | `check.sh` (rustdoc (deny warnings)) |
+| `coverage-floors` — Per-crate coverage floors | `coverage-floors` (dev-ci.yml) | Required | `check.sh` (coverage floors) |
+| `flaky-quarantine` — Flaky quarantine registry | — | Retired | — |
+| `e2e-docker-image` — E2E Docker image | — | Retired | — |
+| `nightly-rust-test` — Nightly rust test | — | Retired | — |
+| `nightly-rust-doc` — Nightly rust doc | — | Retired | — |
+| `nightly-ui-test` — Nightly UI tests | — | Retired | — |
+| `nightly-e2e` — Nightly E2E | — | Retired | — |
+| `nightly-flaky-detect` — Nightly flaky detection | — | Retired | — |
+| `nightly-flaky-registry` — Nightly flaky quarantine registry | — | Retired | — |
+| `nightly-benchmarks` — Nightly benchmarks | — | Retired | — |
+| `release-version` — Release version gate | `release-readiness` (dev-ci.yml) | Required | `check.sh` (release version self-test) |
+| `updater-signature` — Updater signature verifier | `release-readiness` (dev-ci.yml) | Required | `check.sh` (updater signature self-test) |
+| `android-updater-manifest` — Android updater manifest generator | `release-readiness` (dev-ci.yml) | Required | `check.sh` (android updater manifest generator) |
+| `release-workflow` — Release workflow validation | `static-gates` (dev-ci.yml) | Required | `check.sh` (release workflow validation) |
+| `release-readiness` — Release readiness | `release-readiness` (dev-ci.yml) | Required | — |
+| `doc-uniqueness` — Doc uniqueness | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc uniqueness) |
+| `eol-guard` — EOL guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (eol guard) |
+| `typecheck-gate` — typecheck gate | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck gate) |
+| `typecheck-tripwire` — typecheck tripwire | `static-gates` (dev-ci.yml) | Required | `check.sh` (typecheck tripwire) |
+| `records-index-escaping` — records index escaping | `static-gates` (dev-ci.yml) | Required | `check.sh` (records index escaping) |
+| `wtree-guard` — wtree guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (wtree guard) |
+| `agents-mirrors` — AGENTS.md mirror truthfulness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (agents mirrors; agents mirrors self-test) |
+| `commit-subjects` — Conventional-commit subjects | `static-gates` (dev-ci.yml) | Required | `check.sh` (commit subjects; commit subjects self-test) |
+| `pg-schema-drift` — PG schema drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (pg schema drift; pg schema drift self-test) |
+| `clippy-allow-budget` — clippy allow budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (clippy allow budget self-test) |
+| `rls-cutover-acceptance` — RLS cutover acceptance | `rls-cutover-acceptance` (dev-ci.yml) | Required | — |
+| `migration-column-types` — Migration column types | `static-gates` (dev-ci.yml) | Required | `check.sh` (migration column types) |
+| `bundle-parity` — i18n bundle parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (bundle parity) |
+| `ftl-attrs` — ftl attribute requests | `static-gates` (dev-ci.yml) | Required | `check.sh` (ftl attribute requests; ftl attribute requests self-test) |
+| `runner-labels` — Runner label integrity | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (runner labels) |
+| `exhaustive-deps-ratchet` — Exhaustive-deps ratchet | `ui-test` (dev-ci.yml) | Required | `check.sh` (exhaustive-deps ratchet) |
+| `server-origins` — Server origin consistency | `static-gates` (dev-ci.yml) | Required | `check.sh` (server origins; server origins self-test) |
+| `env-docs` — Environment variables are documented | `static-gates` (dev-ci.yml) | Required | `check.sh` (env docs) |
+| `unified-routes` — Unified image routes the licence server | `static-gates` (dev-ci.yml) | Required | `check.sh` (unified routes; unified routes self-test) |
+| `auditor-selftests` — Docs-auditor checkers still run | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (auditor self-tests) |
+| `api-surface` — API reference surface | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api surface) |
+| `records-index` — Records index freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (records index freshness) |
+| `docs-index` — Docs index freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs index freshness) |
+| `adr-status` — ADR status-table drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (adr status drift) |
+| `site-links` — Website route links | `static-gates` (dev-ci.yml) | Required | `check.sh` (site links) |
+| `dead-refs` — Docs dead references | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (docs dead refs; rust doc paths; rust doc paths self-test) |
+| `plan-citations` — Plan citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (plan citations; plan citations self-test) |
+| `shell-syntax` — shell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell syntax; shell syntax self-test) |
+| `ps-syntax` — powershell syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (powershell syntax; powershell syntax self-test) |
+| `workflow-syntax` — workflow syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (workflow syntax; workflow syntax self-test) |
+| `selftests-wired` — self-tests wired | `static-gates` (dev-ci.yml) | Required | `check.sh` (self-tests wired; self-tests wired self-test) |
+| `settled-read-copies` — settled-read copies | `static-gates` (dev-ci.yml) | Required | `check.sh` (settled-read copies; settled-read copies self-test) |
+| `checker-selftest-companions` — checker self-test companions | — | Required | `check.sh` (bundle parity self-test; exhaustive-deps ratchet self-test; plugin-guide parity self-test; topology contract parity self-test; ipc invoke payload parity self-test; dockerfile workspace self-test; no-hardcoded-money-format self-test; test shadow copies self-test; feature registry parity self-test; windows config drift self-test; migration column types self-test; coverage floors self-test; deployment verification self-test; flaky quarantine self-test; chokepoints self-test; doc uniqueness self-test; release workflow self-test; tz invariance self-test; runner commands self-test; runner claims self-test; testid self-test; updater compat self-test; updater key from seed self-test; quota coverage self-test; selftest sweep self-test) |
+| `local-matrix-checkers` — local matrix checkers | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc invoke payload parity; no-hardcoded-money-format; flaky quarantine; deployment verification; chokepoints; runner commands; runner claims; selftest sweep; fluent dynamic families; fluent dynamic families self-test; dead controls; dead controls self-test; orphan prototype files; orphan prototype files self-test) |
+| `local-matrix-unlisted-gates` — local-matrix unlisted gates | — | Required | `check.sh` (skill-drift-guard) |
+| `debt-markers` — Debt markers resolve to a plan | `static-gates` (dev-ci.yml) | Required | `check.sh` (debt markers; debt markers self-test) |
+| `client-type-drift` — Browser SDK types vs published OpenAPI | — | Retired | — |
+| `query-plan-gate` — Query-plan regression (no probe scans a LARGE table) | `static-gates` (dev-ci.yml) | Required | `check.sh` (query plan gate) |
+| `mapper-alignment` — Positional row-mapper alignment | `static-gates` (dev-ci.yml) | Required | `check.sh` (mapper alignment; mapper alignment self-test) |
+| `replay-fork` — COR-7 replay fork control set | `static-gates` (dev-ci.yml) | Required | `check.sh` (replay fork; replay fork self-test) |
+| `gate-roster-runners` — Gate roster runner claims | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate roster; gate roster self-test) |
+| `namespace-governance` — Module namespace governance (soft) | `static-gates` (dev-ci.yml) | Required | `check.sh` (namespace governance; namespace governance self-test) |
+| `capability-parity` — Capability parity (manifest capabilities) | `static-gates` (dev-ci.yml) | Required | `check.sh` (capability parity) |
+| `ownership-map-parity` — Ownership map parity (single source) | `static-gates` (dev-ci.yml) | Required | `check.sh` (ownership map parity; ownership map generate check) |
+| `core-size-ratchet` — Core size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (core size ratchet; core size ratchet self-test) |
+| `shell-size-ratchet` — Shell size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell size ratchet; shell size ratchet self-test) |
+| `sync-serde-default-budget` — Sync serde-default budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (sync serde-default budget; sync serde-default budget self-test) |
+| `merged-lines` — Merged source lines | `static-gates` (dev-ci.yml) | Required | `check.sh` (merged lines; merged lines self-test) |
+| `docs-orphans` — Docs orphans (unreachable documents) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs orphans) |
+| `audit-stamps` — Audit stamp / footer agreement | `static-gates` (dev-ci.yml) | Required | `check.sh` (audit stamps) |
+| `nav-paths` — Customer-doc navigation paths | `static-gates` (dev-ci.yml) | Required | `check.sh` (nav paths) |
+| `ci-claims` — CI claims in documentation | `static-gates` (dev-ci.yml) | Required | `check.sh` (ci claims) |
+| `cite-lines` — path:line citations resolve to the cited symbol | `static-gates` (dev-ci.yml) | Required | `check.sh` (cite lines) |
+| `doc-parity` — website content: every en page has an id twin | `static-gates` (dev-ci.yml) | Required | `check.sh` (doc parity; doc parity self-test) |
+| `gate-runners` — every required gate names a runner the tree can reach | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate runners) |
+| `scratch-leak-gate` — Scratch-directory leaks and dropped guards | `static-gates` (dev-ci.yml) | Required | `check.sh` (scratch leak gate; scratch leak gate self-test) |
+| `hardcoded-copy-gate` — Hardcoded English copy in ui/src | `static-gates` (dev-ci.yml) | Required | `check.sh` (hardcoded copy gate; hardcoded copy gate self-test) |
+| `rbac-citation-gate` — Docs reading the permission inventory as a role preset | `static-gates` (dev-ci.yml) | Required | `check.sh` (rbac citation gate; rbac citation gate self-test) |
+| `pipeline-verdicts` — Pipeline exit-code verdicts | `static-gates` (dev-ci.yml) | Required | `check.sh` (pipeline verdicts; pipeline verdicts self-test) |
+| `finding-reachability` — Finding reachability classification | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (finding reachability; finding reachability self-test) |
+| `orphan-census` — Orphan component census | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (orphan module census; orphan module census self-test) |
+| `l10n-test-maps` — Vitest l10n stub maps that leak raw FTL keys | `static-gates` (dev-ci.yml) | Required | `check.sh` (l10n test maps; l10n test maps self-test) |
+| `raw-key-assertions` — Tests asserting on a translation key instead of copy | `static-gates` (dev-ci.yml) | Required | `check.sh` (raw key assertions; raw key assertions self-test) |
+| `page-headings` — Page headings | `static-gates` (dev-ci.yml) | Required | `check.sh` (page headings; page headings self-test) |
+| `fixture-ftl-keys` — Fixture FTL keys | `static-gates` (dev-ci.yml) | Required | `check.sh` (fixture ftl keys; fixture ftl keys self-test) |
+| `api-drift-table` — API drift table | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api drift table; api drift table self-test) |
+| `status-fallbacks` — Status fallbacks | `static-gates` (dev-ci.yml) | Required | `check.sh` (status fallbacks; status fallbacks self-test) |
+| `ui-coverage-floors` — UI coverage floors | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui coverage floors; ui coverage floors self-test) |
+| `flake-receipt-junit` — test workspace flake receipt (junit) | `cargo-nextest` (dev-ci.yml) | Required | `check.sh` (test workspace flake receipt (junit)) |
+| `entry-point-guard` — Entry-point guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (entry-point guard; entry-point guard self-test) |
+| `citation-drift` — Citation drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (citation drift; citation drift self-test) |
+| `comment-citations` — Comment citations | `static-gates` (dev-ci.yml) | Required | `check.sh` (comment citations; comment citations self-test) |
+| `ci-python-pin` — CI python pin | `static-gates` (dev-ci.yml) | Required | `check.sh` (ci python pin; ci python pin self-test) |
+| `comment-script-names` — Comment script names | — | Advisory | `check.sh` (comment script names; comment script names self-test) |
+| `write-transactions` — Write transactions | `static-gates` (dev-ci.yml) | Required | `check.sh` (write transactions; write transactions self-test; write transactions callers (advisory); write transactions chains (advisory)) |
+| `money-exponent-parity` — Money minor-unit exponent parity (rust map / UI map / SQL seeds) | `static-gates` (dev-ci.yml) | Required | `check.sh` (money exponent parity; money exponent parity self-test) |
+| `website-budget-selftest` — Website budget checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website budget checker self-test) |
+| `website-size-selftest` — Website file-size checker self-test | `website` (dev-ci.yml) | Required | `check.sh` (website size checker self-test) |
+| `website-seo-parse-selftest` — Website SEO parser self-test | `website` (dev-ci.yml) | Required | `check.sh` (website seo parser self-test) |
+| `ipc-bindings` — IPC Specta bindings drift | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc bindings; ipc bindings self-test) |
+| `ci-gate-matrix` — CI gate matrix freshness | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (ci gate matrix freshness; ci gate matrix self-test) |
+
+<!-- END GENERATED gate matrix -->
 
 ---
 
@@ -355,7 +485,7 @@ a `budget_note`.
 1. Add entry to `scripts/gates.json` with `id`, `label`, `status`, `runners`, and `ci` mapping — plus a `budget_note` if it will be required (see above)
 2. Add the gate declaration to `scripts/check.sh` and/or `scripts/checks/check-ui.mjs`
 3. Add the corresponding job to the appropriate workflow (`.github/workflows/*.yml`)
-4. Update this document (`docs/operations/ci-pipeline.md`) — the Job Matrix and Pre-Merge Validation Gates tables
+4. Update this document (`docs/operations/ci-pipeline.md`): add or adjust the Job Matrix narrative row by hand, then regenerate the Pre-Merge Validation Gates table with `python3.12 scripts/dev/generate-ci-gate-matrix.py` — never hand-edit between its GENERATED markers
 5. Update the job list in `docs/records/releases/checklist.md` — it is checked too, and omitting a live job is a finding. ⚠️ **This path read `docs/releases/checklist.md` until 2026-10-11**; the directory was moved to `docs/records/releases/` on 2026-10-02 by the docs restructure, so the instruction pointed at a file that no longer existed. The finding it describes was real — the checklist does carry a job list — but **nothing mechanically grades that list today**: neither `scripts/verify/verify-ci-docs-drift.py` nor `scripts/verify/verify-agents-mirrors.py` carries a checklist job-list rule, so keeping it current is a human obligation.
 6. Run `python3 scripts/verify/verify-ci-docs-drift.py` and `python3 scripts/verify/verify-gate-completeness.py` locally to verify — the second grades the gate budget as well as roster completeness
 
@@ -386,7 +516,7 @@ flip the status, and delete the `_note`.
 1. Remove from `scripts/gates.json`
 2. Remove from `scripts/check.sh` and/or `scripts/checks/check-ui.mjs`
 3. Remove or disable the corresponding workflow job
-4. Update this document
+4. Update this document: remove or retire the Job Matrix narrative row by hand, then regenerate the Pre-Merge Validation Gates table with `python3.12 scripts/dev/generate-ci-gate-matrix.py`
 5. Update the job list in `docs/records/releases/checklist.md`
 6. Run `python3 scripts/verify/verify-ci-docs-drift.py` to verify
 
