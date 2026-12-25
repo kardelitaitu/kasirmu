@@ -710,9 +710,25 @@ fn update_pg_sync_settings_data_none_clears_optional_fields() {
     assert!(dto.port.is_none());
     assert!(dto.dbname.is_none());
     assert!(dto.user.is_none());
-    // require_tls is written on every update; the second save's None
-    // defaults to false.
-    assert!(!dto.require_tls);
+    // An absent require_tls is not an explicit false: a partial update
+    // must preserve the stored TLS requirement, never silently strip it.
+    assert!(dto.require_tls);
+
+    // An explicit false is still honoured.
+    update_pg_sync_settings_data(
+        &conn,
+        &UpdatePgSyncSettingsArgs {
+            enabled: false,
+            host: None,
+            port: None,
+            dbname: None,
+            user: None,
+            password: None,
+            require_tls: Some(false),
+        },
+    )
+    .unwrap();
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().require_tls);
 }
 
 #[test]

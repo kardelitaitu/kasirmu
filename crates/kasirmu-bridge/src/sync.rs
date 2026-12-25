@@ -234,7 +234,9 @@ pub struct UpdatePgSyncSettingsArgs {
     /// HTTP sync API-key handling).
     pub password: Option<String>,
     /// Whether the transport requires a TLS connection to PostgreSQL.
-    /// Written on every update (defaults to `false` when absent).
+    /// Written only when present, so a partial update that omits the
+    /// field preserves the stored requirement instead of silently
+    /// stripping TLS (mirror of the password handling above).
     pub require_tls: Option<bool>,
 }
 
@@ -312,8 +314,12 @@ pub fn update_pg_sync_settings_data(
     if let Some(ref password) = args.password {
         Settings::set_pg_sync_password(&tx, password)?;
     }
-    // Write require_tls on every update (defaults to false when absent).
-    Settings::set_pg_sync_require_tls(&tx, args.require_tls.unwrap_or(false))?;
+    // Absent require_tls preserves the stored value: defaulting it to
+    // false wrote an explicit 0 on any unrelated PG settings save and
+    // silently stripped the TLS requirement.
+    if let Some(require_tls) = args.require_tls {
+        Settings::set_pg_sync_require_tls(&tx, require_tls)?;
+    }
     tx.commit()?;
     Ok(())
 }
