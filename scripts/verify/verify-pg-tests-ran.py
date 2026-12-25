@@ -134,7 +134,20 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # (the shared pg_router helper behind the two PG router round-trips; one
 # helper, one arm, however many callers). Membership unchanged -- the arm
 # sits in a crate the census already walks -- so the floor stays put.
-ARM_BASELINE = 112  # measured 2026-12-26 -- see the census history above for the +5, the +1 and the +1s
+# +16 measured 2026-12-26: the kasirmu-api gap-closure lanes landed their
+# throwaway-PG cases after the 112 pin (5e3b476e1): pg/sales_tests.rs
+# 0 -> 11 (b58a38e64), and one arm each in pg/categories_tests.rs and
+# pg/settings_tests.rs (b91889159), pg/products_tests.rs (526d4985f),
+# pg/tax_rates_tests.rs (e82d99daf) and routes/memos_tests.rs (a4305b6fb).
+# Every arm is the loud shape this census exists to count -- an eprintln!
+# skip line, then return without pg-tests and panic! with it -- so the
+# silent channel still measures 0 and nothing was weakened to get here.
+# Attribution was per-file at 5e3b476e1 (112) vs HEAD (128) vs the
+# worktree (128): the whole delta is committed api test code, uncommitted
+# lanes in other crates contribute none of it. Membership is unchanged --
+# all six files sit in crates/kasirmu-api, a crate the census already
+# walks -- so this is population size, not scope, and the floor stays put.
+ARM_BASELINE = 128  # measured 2026-12-26 -- see the census history above for the +5, the +1, the +1s and the +16
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
