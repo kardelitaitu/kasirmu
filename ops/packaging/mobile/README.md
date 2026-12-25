@@ -25,9 +25,11 @@
 > verified until the scaffold exists. Prefer discovery over a hardcoded name:
 > `find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj"`.
 
+> **Out for beta (ADR-79, 2026-12-25).** iOS/iPad is not part of the beta or pilot: no build, no TestFlight track, no support promise. The iOS sections below are revival documentation only and describe no current pipeline. Pilot Android distribution is a signed APK via sideload or a closed track — not Play Store production.
+
 # kasir.mu Mobile Build & Deployment Guide
 
-> Build kasir.mu for Android tablets and iPads using Tauri v2 mobile.
+> Build kasir.mu for Android tablets using Tauri v2 mobile. (iOS/iPad: out for beta, ADR-79 — revival sections only.)
 
 ---
 
@@ -146,7 +148,7 @@ cd apps/mobile-tauri && cargo tauri android build --apk
 # Release build (signed, requires keystore)
 cd apps/mobile-tauri && cargo tauri android build --apk --target aarch64
 
-# Android App Bundle (Google Play Store)
+# Android App Bundle (future Play option — pilot is signed-APK sideload/closed track, ADR-79 G7.3)
 cd apps/mobile-tauri && cargo tauri android build --aab
 ```
 
@@ -218,7 +220,7 @@ Pipeline steps (re-read from `.github/workflows/android.yml`, 2026-10-08):
 3. Install **Android NDK 30.0.14904198** explicitly and export `ANDROID_NDK_HOME`
 4. Install the `aarch64-linux-android` Rust target
 5. Build via the Tauri CLI, which runs `npm run build:mobile --prefix ../ui` as its `beforeBuildCommand` — the tablet UI is **not** built as a separate step
-6. Decode the keystore from `ANDROID_KEYSTORE_BASE64` (only when that secret is set; an absent keystore yields an **UNSIGNED** APK that still proves the target compiles)
+6. On a `v*` tag the G7.2 gate fails pre-build without the keystore secrets and the APK must pass `apksigner verify` (no debug cert); only `workflow_dispatch` may build unsigned. Decode the keystore from `ANDROID_KEYSTORE_BASE64` (only when that secret is set; an absent keystore yields an **UNSIGNED** APK that still proves the target compiles)
 7. Upload the artifact (`kasirmu-tablet-aarch64`)
 8. On a `v*` tag only: first run `check-release-version.mjs` against the pushed tag
    (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the

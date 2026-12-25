@@ -22,7 +22,7 @@ codebase from a flat monolith to the modular architecture described below.
 - **Offline First** — POS works without internet. Cloud is optional, sync is eventual.
 - **Modular** — Every feature is a self-contained module with its own backend + frontend.
 - **Rust First** — Core business logic, database, and API are all Rust.
-- **Multi-Platform** — Windows, Linux, Android Tablet, iPad.
+- **Multi-Platform** — Windows, Linux, Android Tablet. iOS/iPad is out for beta (ADR-79): no build, TestFlight track or support promise.
 - **Feature Toggle System** — Modules are enabled/disabled at runtime.
 - **Multi-Store Ready** — Architecture supports single store, multi-store, and franchise.
 - **Sync Ready** — Offline-first with eventual consistency.
@@ -118,7 +118,7 @@ kasir.mu/
 │   ├─ cloud-server/    Cloud HTTP API (axum, for hosted tenants)
 │   ├─ desktop-tauri/   Windows + Linux (keyboard/mouse, Tauri v2)
 │   ├─ license-server/  License activation & validation (Go)
-│   ├─ mobile-tauri/    Android + iPad (touch, Tauri v2)
+│   ├─ mobile-tauri/    Android tablet (touch, Tauri v2; iOS out for beta, ADR-79)
 │   └─ unified/         Containerized all-in-one deployment (Caddy + supervisord)
 │
 ├─ platform/          System infrastructure
@@ -427,7 +427,7 @@ kasir.mu/
 │   ├─ kasirmu-core/        Database migrations, domain types, Store, sync_client, events
 │   ├─ kasirmu-api/         HTTP API server (axum) — now injects config via AppState
 │   ├─ kasirmu-bridge/      Headless command middleware (BridgeCtx, BridgeError) shared by the desktop and tablet IPC shims
-│   ├─ kasirmu-cli/         CLI tool for data import/export and maintenance
+│   ├─ kasirmu-cli/         Internal CLI tool (ADR-79 G7.4: not promised externally; see ci-pipeline cli-package tension) for data import/export and maintenance
 │   ├─ kasirmu-crypto/      Cryptographic primitives (key generation, hashing, encryption)
 │   ├─ kasirmu-hal/         Hardware abstraction layer (printers, scanners, cash drawers, customer displays, scales, EDC payment terminals)
 │   ├─ kasirmu-lan/         Headless LAN event forwarder to KDS tablet peers (legacy-psk-v1 + noise-psk-v1)
@@ -712,7 +712,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
    > but still runs `beforeDevCommand`, so it fails the same way. Proof of the ENOENT and the
    > only working form: [`docs/guides/developer/QUICKSTART.md`](./docs/guides/developer/QUICKSTART.md).
 
-5. **Run on Android/iPad** — Use Tauri's mobile targets (requires Android SDK / Xcode).
+5. **Run on Android** — Use Tauri's Android mobile target (requires Android SDK). iOS/iPad is out for beta (ADR-79); see the revival guides under docs/guides/platform/.
 
 ---
 

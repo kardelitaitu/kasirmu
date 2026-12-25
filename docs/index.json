@@ -2489,7 +2489,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 560,
+   "lines": 563,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2784,7 +2784,7 @@
    "path": "docs/guides/platform/android-install-test.md",
    "class": "claims",
    "title": "Android APK Install Test — kasir.mu",
-   "lines": 696,
+   "lines": 698,
    "headings": [
     "Android APK Install Test — kasir.mu",
     "Prerequisites",
@@ -2822,7 +2822,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action back button camera cargo cashier check code criteria expected external feedback field file gen guide item list mobile ndk opens pass pembayaran pin product returns shows src tap tauri ticket version webview works",
+   "keywords": "action back button camera cargo cashier check code criteria expected external feedback field file gen guide item list mobile ndk opens pass path pembayaran pin product returns src tap tauri ticket version webview works",
    "audited": "2026-12-08"
   },
   {
@@ -3008,20 +3008,20 @@
    "path": "docs/guides/product/APP_STORE_REGISTRATION_GUIDE.md",
    "class": "claims",
    "title": "App Store Registration & Distribution Guide",
-   "lines": 125,
+   "lines": 127,
    "headings": [
     "App Store Registration & Distribution Guide",
     "🪟 1. Microsoft Store (Windows Desktop Client)",
     "Step 1: Create a Microsoft Partner Center Account",
     "Step 2: Build Release Packages",
     "Step 3: Create App Submission on Partner Center",
-    "🤖 2. Google Play Store (Android Tablet Client)",
+    "🤖 2. Google Play Store (future/optional — not the pilot channel)",
     "Step 1: Create a Google Play Console Account",
     "Step 2: Generate a Signed Android Build",
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab apk artifact bak branches bundle bundler cabang cashier click complete conf data dev file github json kasir keystore main mobile msi name never policy pos push retired runs screenshots tauri toko upload version yml",
+   "keywords": "aab apk artifact bak bundle cashier click complete conf dev file github ios json kasir keystore main mobile msi name never policy pos production push retired runs screenshots tablet tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3712,7 +3712,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "any api cadangan cashier cloud compose config data database default directory fails file generate health host kasirmu licence lisensi name network never open ops ozpos password pos private project read secret server set src unset yml",
+   "keywords": "any api apply cadangan cashier cloud compose config data database default directory fails file generate health host kasirmu licence lisensi name network never ops ozpos password pos private project read secret server set src unset yml",
    "audited": "2026-10-11"
   },
   {
@@ -3752,7 +3752,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 192,
+   "lines": 194,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
@@ -3822,7 +3822,7 @@
    "path": "docs/operations/pilot-merchant-onboarding.md",
    "class": "claims",
    "title": "Pilot Merchant Onboarding & Verification Playbook",
-   "lines": 127,
+   "lines": 129,
    "headings": [
     "Pilot Merchant Onboarding & Verification Playbook",
     "1. Executive Summary & Goals",
@@ -3840,14 +3840,14 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn cannot cart cashier code confirm core crates desktop destination features flow free kasir kasirmu merge offline open pajak pembayaran penjualan pos ppn printing provisionable rate receipt retail row select src stock stok struk tables text toko",
+   "keywords": "account android apps asia automatically btn build cannot cart code confirm core crates desktop destination features free kasirmu merge offline open pajak pembayaran penjualan ppn printing provisionable rate receipt retail row select src stock stok struk tables tablet text toko",
    "audited": "2026-12-08"
   },
   {
    "path": "docs/operations/rls-cutover.md",
    "class": "claims",
    "title": "RLS cutover — apply, accept, roll back",
-   "lines": 190,
+   "lines": 192,
    "headings": [
     "RLS cutover — apply, accept, roll back",
     "1. What \"cut over\" means",
@@ -3942,7 +3942,7 @@
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 204,
+   "lines": 207,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -3951,7 +3951,7 @@
     "2. Upgrade Procedure (v0.0.42 → Next Version)",
     "Step 1: Pre-Upgrade State & Database Snapshot",
     "Step 2: Executing the Binary Upgrade",
-    "Step 3: First-Boot Migration & State Preservation",
+    "Step 3",
     "Step 4: Post-Upgrade Verification",
     "3. Rollback Procedure (Emergency Reversion to v0.0.42)",
     "Step 1: Terminate the Application Process",
@@ -3959,7 +3959,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "app appdata build candidate cashier core data dir exe exits install installer json kasir kasirmu lock msi nsis open path plugin pos rather request run schema settings sqlite src tauri update updater windows without",
+   "keywords": "app appdata boot build candidate cashier core data dir exe exits install installer json kasir kasirmu lock migrations msi nsis path plugin pos request run schema settings sqlite src tauri update updater windows without",
    "audited": "2026-12-18"
   },
   {

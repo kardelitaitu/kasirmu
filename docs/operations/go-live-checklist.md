@@ -189,3 +189,5 @@ a broken relay or rotated secret pages someone.
 - **Auto-deploy wiring — LIVE.** A push to **`main`** deploys via `dev-ci.yml#northflank-deploy` (`dev-ci.yml:1886`): the job is gated (`dev-ci.yml:1976`) on `push`/`workflow_dispatch` to `refs/heads/main` and consumes `secrets.NORTHFLANK_API_TOKEN` (`dev-ci.yml:1989`), with the project/service ids held on the Northflank side (see runbook §8.5). The retired `deploy.yml` ships as `.github/workflows/attic/deploy.yml.bak`. So land code on `main` and the backend ships itself; the Northflank **Redeploy** button is only needed for **env-only** changes (the §2/§3 secret-group vars — no hot reload), as §3 already says.
 
 > last audited 08-12-26 by docs-auditor
+
+- [ ] Pilot schema freeze (ADR-79 G6.1): this deploy carries no cloud PG schema change.

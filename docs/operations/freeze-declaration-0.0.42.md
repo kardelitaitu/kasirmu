@@ -104,7 +104,7 @@ Each names its owner; none is silently waived.
   host carries only the macOS target and no NSIS, so §4.3's re-verification belongs to
   that lane (owner: release engineering).
 - **Post-freeze schema work** — O-M68 and O-M69 (the two measured index migrations) and
-  the §11CR read-repair decision are parked past 2026-12-31 by design, with their
+  the §11CR read-repair decision are parked past 2026-12-31 (local/SQLite scope only: the pilot **cloud** schema remains frozen under ADR-79 G6.1 regardless of this date) by design, with their
   measurements recorded in the ledger journal (owner: crate-campaign lane).
 - **Owner decisions** — the pricing-model document
   (`docs/plans/_active/todo-pricing-model.md`) and the ARCH-01 offline-queue drain call

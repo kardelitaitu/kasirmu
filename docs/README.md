@@ -87,7 +87,7 @@
 - [Data Residency & Retention](./security/data-residency-and-retention.md) — where data lives, retention schedule, deletion/export handling
 - [Security Audit Completion](./records/audits/security/security-audit-completion.md) — final report
 - [Architecture](../ARCHITECTURE.md) — system overview (canonical; the former `guides/` copy was merged into it 2026-09-23 and is now a pointer stub)
-- [Extending kasir.mu](./guides/developer/EXTENDING.md) — scripting & integration surfaces (REST API, Lua plugins, CLI)
+- [Extending kasir.mu](./guides/developer/EXTENDING.md) — scripting & integration surfaces (REST API, Lua plugins; CLI is internal-only for beta, ADR-79)
 - [Quickstart](./guides/developer/QUICKSTART.md) — getting started
 
 ## Conventions

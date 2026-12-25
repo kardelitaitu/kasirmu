@@ -7,6 +7,8 @@
 
 This guide provides end-to-end instructions for registering, signing, building, and publishing **kasir.mu** on the **Microsoft Store (Windows Desktop)** and **Google Play Store (Android Tablet)**.
 
+> **Pilot distribution (ADR-79 G7.3): Android is a signed APK via sideload or a closed track; Play Store production is not a pilot requirement and §2 is future/optional. iOS/iPad is out for beta (ADR-79 G7.1).**
+
 ---
 
 ## 🪟 1. Microsoft Store (Windows Desktop Client)
@@ -42,7 +44,7 @@ with `scripts/release/updater-key-from-seed.py`). For a local unsigned build pas
 
 ---
 
-## 🤖 2. Google Play Store (Android Tablet Client)
+## 🤖 2. Google Play Store (future/optional — not the pilot channel)
 
 ### Step 1: Create a Google Play Console Account
 1. Go to the [Google Play Console](https://play.google.com/console).
@@ -77,7 +79,7 @@ cargo tauri android build --apk --target aarch64
    - Complete Content Rating survey.
    - Declare Data Safety details (kasir.mu stores data locally on edge SQLite, zero tracking cookies).
    - Provide Privacy Policy URL.
-5. Create a **Production Release**:
+5. **Pilot release instead:** distribute the signed APK by sideload or closed track (ADR-79 G7.3). A Play **Production Release** is a post-pilot option, not a pilot step — create one only then:
    - Go to **Release** → **Production** → **Create New Release**.
    - Upload `kasirmu-mobile.aab` (the bundler's AAB name; `oz-pos-tablet.aab` was the pre-rebrand name).
    - Add Release Notes: *"Version <version> - Multi-store topology, KDS, Kiosk, and offline SQLite sync."* (`<version>` is the release lock, `0.0.42` at `apps/desktop-tauri/tauri.conf.json:4` — this example carried `0.0.41` until 2026-12-08.)

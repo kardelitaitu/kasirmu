@@ -507,7 +507,7 @@ docker compose --project-directory . -f ops/docker/docker-compose.yml exec redis
 
 ### Run Migrations Manually
 
-The cloud server applies its schema **on startup** (\`OZ_APPLY_SCHEMA\`, on by default); it has
+The cloud server applies its schema **on startup** (\`OZ_APPLY_SCHEMA\`, on by default). **Pilot freeze (ADR-79 G6.1):** no cloud schema change ships to the pilot cohort until the incremental PG migration series exists; a deploy must not carry a changed PG schema to pilot, and `OZ_APPLY_SCHEMA` must not be used to apply one; it has
 no \`--migrate\` subcommand. Its only CLI flag is \`--validate-config\`, which runs the
 configuration checks and exits without starting the server:
 

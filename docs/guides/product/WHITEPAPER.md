@@ -48,7 +48,7 @@ kasirmu-logging      →  structured logging (tracing)
 kasirmu-api          →  HTTP API server (axum)
 kasirmu-notification →  email & push notification dispatching
 kasirmu-plugin       →  plugin sandbox & lifecycle (Lua scripting bridge)
-kasirmu-cli          →  command-line tools (migrations, backup, export)
+kasirmu-cli          →  command-line tools (migrations, backup, export; internal-only for beta, ADR-79)
 kasirmu-crypto       →  AES-256-GCM encryption helpers (data at rest)
 kasirmu-media        →  image processing (thumbnails, compression, auto-crop) — implemented, wired to nothing
 ```

@@ -25,7 +25,9 @@
 > The two iOS guides in this directory already carry an equivalent caveat for the
 > same reason; this one did not, and that asymmetry is what this note closes.
 >
-> **Related:** [Mobile Build Guide](https://github.com/kardelitaitu/kasirmu/tree/main/ops/packaging/mobile) · [Tauri Tablet Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/mobile-tauri/tauri.conf.json) · [Windows Launch Test](./windows-launch-test.md) · [Linux Launch Test](./linux-launch-test.md)
+> **Related
+> **Pilot distribution (ADR-79 G7.3):** signed APK via sideload or a closed track. Play Store production is not a pilot requirement; the adb steps below are the QA path, not a store channel.
+:** [Mobile Build Guide](https://github.com/kardelitaitu/kasirmu/tree/main/ops/packaging/mobile) · [Tauri Tablet Config](https://github.com/kardelitaitu/kasirmu/blob/main/apps/mobile-tauri/tauri.conf.json) · [Windows Launch Test](./windows-launch-test.md) · [Linux Launch Test](./linux-launch-test.md)
 
 This guide covers building, installing, and testing the kasir.mu tablet app
 on a physical Android device (phone or tablet).

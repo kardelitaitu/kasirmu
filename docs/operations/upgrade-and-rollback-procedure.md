@@ -95,7 +95,10 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
   1. Download the verified installer `kasir.mu_<version>_x64-setup.exe`.
   2. Run the installer. NSIS automatically detects existing installations, replaces executable files, and preserves `%APPDATA%\mu.kasir.app` untouched.
 
-### Step 3: First-Boot Migration & State Preservation
+### Step 3
+
+Local SQLite migrations advancing on upgrade are expected; the **cloud PostgreSQL schema is frozen for the pilot** (ADR-79 G6.1) — no cloud schema change ships to the pilot cohort until incremental PG migrations exist.
+: First-Boot Migration & State Preservation
 1. Launch the updated application.
 2. During initialization, `kasirmu-core` inspects and advances the schema:
    - The migration runner refuses a database that records migrations newer than this

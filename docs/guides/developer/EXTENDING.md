@@ -16,7 +16,7 @@ status of each (what is live today vs. wired-but-not-started).
 |---|---|---|
 | Change discounts / tax / order validation **inside** the register flow | Lua plugin (`crates/kasirmu-lua` + `crates/kasirmu-plugin`) | Stable — see [plugin-guide.md](./plugin-guide.md) |
 | Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback-only behind Settings → Local API (off by default, §2.1); tablet: not started |
-| Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Stable — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
+| Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Internal-only for beta (ADR-79 G7.4) — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
 | Drive custom hardware (printer, scanner, drawer, display) | Rust HAL traits (`crates/kasirmu-hal`) | Stable — plugin-guide §HAL |
 | Call the app's internals (Tauri IPC commands — the current surface is **527 distinct commands: 510 registered in the desktop shell, 437 in the tablet**, re-measured 2026-12-08 (was 519/500/428 on 2026-10-11)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=510 tablet=437 distinct=527`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-08 from the checker's own first line: 510 + 437 − 527) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
 
@@ -492,6 +492,9 @@ at startup. Full reference: [plugin-guide.md](./plugin-guide.md); runtime
 details: [crates/kasirmu-lua/README.md](../../../crates/kasirmu-lua/README.md).
 
 ## 9. `kasir` CLI (local batch scripting)
+
+> **Internal-only for beta (ADR-79 G7.4).** The CLI is not promised externally; this section documents the internal/operator tool. (A `cli-package` release job exists — tension with G7.4 flagged in ci-pipeline.md, owner decision pending.)
+
 
 Migrations, backup/restore, CSV export, encrypted `.kasirpkg` export/import,
 and product/category/inventory/sale/customer/user CRUD straight against the
