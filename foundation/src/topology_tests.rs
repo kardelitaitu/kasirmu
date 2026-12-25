@@ -969,3 +969,675 @@ fn a_single_ticket_source_does_not_trip_the_cardinality_rule() {
         );
     }
 }
+
+// ── Coverage-floor repair (2026-12-25): refusal paths of the semantic gates ──
+//
+// The topology engine moved from kasirmu-core into foundation, and its
+// happy paths plus a handful of refusals came with it — but most
+// `validate_semantic_json` error branches had no test at this tier, which
+// is what dropped foundation below its 97% floor. Each test below pins a
+// refusal (code + the ids a caller surfaces) or an accepted shape the
+// gates deliberately allow, through the public validator wherever the
+// branch is reachable that way. The two direct-gate tests say why they
+// cannot go through the validator.
+
+fn branch_with_profile() -> Value {
+    semantic_node("branch", "branch-location", Some("default"))
+}
+
+fn workspace_with_purpose(id: &str, type_key: &str, purpose_key: &str) -> Value {
+    let mut node = typed_node(id, "workspace", Some(type_key));
+    node["metadata"]["purposeKey"] = json!(purpose_key);
+    node
+}
+
+fn operation_wire(id: &str, from_node_id: &str, to_node_id: &str) -> Value {
+    json!({
+        "id": id,
+        "from_node_id": from_node_id,
+        "to_node_id": to_node_id,
+        "direction": "one-way",
+        "from_port_id": "operation-out",
+        "to_port_id": "operation-in",
+        "relationship_type": "generic",
+    })
+}
+
+#[test]
+fn multiple_branch_locations_are_refused_with_the_count() {
+    // The `store` alias counts as a Branch Location too: a graph carrying
+    // one of each spelling still has two branch roots, and location wires
+    // would have no single owner.
+    let nodes = vec![
+        branch_with_profile(),
+        semantic_node("branch-2", "store", Some("other")),
+        semantic_node("ws-1", "workspace", None),
+    ];
+    let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+    let err =
+        validate_semantic_json(&nodes, &wires).expect_err("two branch roots must not validate");
+    assert_eq!(validation_code(&err), "multiple-branch-locations");
+    assert!(
+        err.message.contains("found 2"),
+        "the count is the guidance the UI shows, got: {}",
+        err.message
+    );
+    assert_eq!(err.node_id, None);
+}
+
+#[test]
+fn branch_location_without_a_profile_identity_is_refused() {
+    for branch in [
+        semantic_node("branch", "branch-location", None),
+        semantic_node("branch", "branch-location", Some("")),
+    ] {
+        let nodes = vec![branch, semantic_node("ws-1", "workspace", None)];
+        let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+        let err = validate_semantic_json(&nodes, &wires)
+            .expect_err("a branch with no store_profile_id has no identity to own wires");
+        assert_eq!(validation_code(&err), "branch-location-missing-identity");
+        assert_eq!(err.node_id.as_deref(), Some("branch"));
+    }
+
+    // No id at all is the same refusal, not a panic or a silent pass: the
+    // branch cannot be the target of any location wire.
+    let id_less = json!({ "type": "branch-location", "store_profile_id": "default" });
+    let nodes = vec![id_less, semantic_node("ws-1", "workspace", None)];
+    let err =
+        validate_semantic_json(&nodes, &[]).expect_err("a branch with no id must not validate");
+    assert_eq!(validation_code(&err), "branch-location-missing-identity");
+}
+
+#[test]
+fn branch_profile_id_may_come_from_metadata() {
+    // The canvas writes `metadata.storeProfileId`; the validator must
+    // accept that spelling as the branch identity, not only the
+    // top-level `store_profile_id` the desktop Apply path writes.
+    let mut branch = typed_node("branch", "branch-location", None);
+    branch["metadata"] = json!({ "storeProfileId": "default" });
+    let nodes = vec![branch, semantic_node("ws-1", "workspace", None)];
+    let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+    validate_semantic_json(&nodes, &wires).expect("metadata storeProfileId is a branch identity");
+}
+
+#[test]
+fn duplicate_location_wire_is_refused() {
+    let nodes = vec![
+        branch_with_profile(),
+        semantic_node("ws-1", "workspace", None),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "ws-1"),
+        semantic_location_wire("loc-2", "ws-1"),
+    ];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("the same location edge twice is a duplicate, not two inputs");
+    assert_eq!(validation_code(&err), "duplicate-wire");
+    assert_eq!(err.wire_id.as_deref(), Some("loc-2"));
+}
+
+#[test]
+fn invalid_location_connections_are_refused() {
+    let nodes = vec![
+        branch_with_profile(),
+        semantic_node("ws-1", "workspace", None),
+        typed_node("printer", "hardware", None),
+    ];
+    let variant = |id: &str, from: &str, from_port: &str, to: &str, to_port: &str| {
+        json!({
+            "id": id,
+            "from_node_id": from,
+            "to_node_id": to,
+            "direction": "one-way",
+            "from_port_id": from_port,
+            "to_port_id": to_port,
+            "relationship_type": "location",
+        })
+    };
+    // Each variant breaks exactly one clause of the location gate: source
+    // is not the branch, wrong source port, wrong target port, target is
+    // hardware, target does not exist.
+    for wire in [
+        variant("bad-source", "ws-1", "location-out", "ws-1", "location-in"),
+        variant(
+            "bad-from-port",
+            "branch",
+            "generic-out",
+            "ws-1",
+            "location-in",
+        ),
+        variant(
+            "bad-to-port",
+            "branch",
+            "location-out",
+            "ws-1",
+            "operation-in",
+        ),
+        variant(
+            "bad-target-kind",
+            "branch",
+            "location-out",
+            "printer",
+            "location-in",
+        ),
+        variant(
+            "bad-target-missing",
+            "branch",
+            "location-out",
+            "ghost",
+            "location-in",
+        ),
+    ] {
+        let wire_id = wire["id"].as_str().unwrap().to_owned();
+        let err = validate_semantic_json(&nodes, &[wire])
+            .expect_err("an invalid location wire must not validate");
+        assert_eq!(
+            validation_code(&err),
+            "invalid-location-connection",
+            "{wire_id}"
+        );
+        assert_eq!(err.wire_id.as_deref(), Some(wire_id.as_str()));
+    }
+}
+
+#[test]
+fn location_wire_direction_is_presentation_only() {
+    // Direction is deliberately not gated (frontend contract): cycling a
+    // location wire's direction in the editor must not make a valid graph
+    // unpersistable.
+    for direction in ["one-way", "reverse", "two-way"] {
+        let nodes = vec![
+            branch_with_profile(),
+            semantic_node("ws-1", "workspace", None),
+        ];
+        let mut wire = semantic_location_wire("loc-1", "ws-1");
+        wire["direction"] = json!(direction);
+        validate_semantic_json(&nodes, &[wire])
+            .unwrap_or_else(|err| panic!("direction {direction} must pass: {err}"));
+    }
+}
+
+#[test]
+fn ambiguous_legacy_wire_is_refused_by_the_validator() {
+    let nodes = vec![
+        typed_node("ws-1", "workspace", Some("store-pos")),
+        typed_node("ws-2", "workspace", Some("store-pos")),
+    ];
+    let wire = json!({
+        "id": "g-1",
+        "from_node_id": "ws-1",
+        "to_node_id": "ws-2",
+        "direction": "one-way",
+    });
+    let err = validate_semantic_json(&nodes, &[wire])
+        .expect_err("a geometric workspace-to-workspace wire has no semantic migration");
+    assert_eq!(validation_code(&err), "ambiguous-legacy-wire");
+    assert_eq!(err.wire_id.as_deref(), Some("g-1"));
+    assert!(err.message.contains("g-1"), "got: {}", err.message);
+
+    // An id-less legacy wire is refused the same way, reported as
+    // `<unknown>` rather than panicking on the missing id.
+    let anonymous = json!({
+        "from_node_id": "ws-1",
+        "to_node_id": "ws-2",
+        "direction": "one-way",
+    });
+    let err = validate_semantic_json(&nodes, &[anonymous])
+        .expect_err("an anonymous ambiguous wire must not validate");
+    assert_eq!(validation_code(&err), "ambiguous-legacy-wire");
+    assert_eq!(err.wire_id, None);
+    assert!(err.message.contains("<unknown>"), "got: {}", err.message);
+}
+
+#[test]
+fn known_legacy_identities_are_not_ambiguous() {
+    // The deterministic legacy migrations: each of these geometric wires
+    // has exactly one semantic reading, so the migration path must keep
+    // accepting them.
+    let pairs: Vec<(Value, Value)> = vec![
+        (
+            typed_node("a", "branch-location", None),
+            typed_node("b", "workspace", Some("store-pos")),
+        ),
+        (
+            typed_node("a", "store", None),
+            typed_node("b", "warehouse", None),
+        ),
+        (
+            typed_node("a", "workspace", Some("store-pos")),
+            typed_node("b", "warehouse", None),
+        ),
+        (
+            typed_node("a", "workspace", Some("restaurant-pos")),
+            typed_node("b", "workspace", Some("kds")),
+        ),
+        (
+            typed_node("a", "workspace", Some("kds")),
+            typed_node("b", "hardware", None),
+        ),
+    ];
+    for (from, to) in &pairs {
+        let nodes = [from.clone(), to.clone()];
+        let node_by_id: std::collections::HashMap<&str, &Value> = nodes
+            .iter()
+            .filter_map(|node| value_string(node, "id").map(|id| (id, node)))
+            .collect();
+        let wire = json!({ "id": "g-1", "from_node_id": "a", "to_node_id": "b" });
+        assert!(
+            !ambiguous_legacy_wire(&node_by_id, &wire),
+            "{} -> {} is a known legacy identity",
+            node_kind_token(from),
+            node_kind_token(to)
+        );
+    }
+
+    // A wire whose endpoint is not in the graph is not "ambiguous" — this
+    // predicate only judges wires between two known nodes. (Whether a
+    // dangling wire should validate at all is a separate question; this
+    // pins only that the ambiguity gate does not claim it.)
+    let ws = typed_node("ws-1", "workspace", Some("store-pos"));
+    let node_by_id: std::collections::HashMap<&str, &Value> = [("ws-1", &ws)].into_iter().collect();
+    for wire in [
+        json!({ "id": "g-2", "from_node_id": "ghost", "to_node_id": "ws-1" }),
+        json!({ "id": "g-3", "from_node_id": "ws-1", "to_node_id": "ghost" }),
+    ] {
+        assert!(!ambiguous_legacy_wire(&node_by_id, &wire));
+    }
+
+    // And a purely legacy geometric graph remains readable end to end.
+    let nodes = vec![
+        typed_node("branch", "branch-location", None),
+        typed_node("ws-1", "workspace", Some("store-pos")),
+    ];
+    let wire = json!({ "id": "g-4", "from_node_id": "branch", "to_node_id": "ws-1" });
+    validate_semantic_json(&nodes, &[wire])
+        .expect("legacy geometric payloads remain readable during migration");
+}
+
+#[test]
+fn cycle_finder_ignores_dangling_and_id_less_wires() {
+    let nodes = vec![json!({ "id": "a" }), json!({ "id": "b" })];
+    let wires = vec![
+        json!({ "id": "w1" }),
+        json!({ "id": "w2", "from_node_id": "a" }),
+        json!({ "id": "w3", "from_node_id": "ghost", "to_node_id": "a" }),
+        json!({ "id": "w4", "from_node_id": "a", "to_node_id": "ghost" }),
+        json!({ "id": "w5", "from_node_id": "a", "to_node_id": "b" }),
+    ];
+    assert_eq!(find_directed_cycle_node(&nodes, &wires), None);
+
+    // A self-loop is a cycle of length one.
+    let self_loop = vec![json!({ "id": "w6", "from_node_id": "a", "to_node_id": "a" })];
+    assert_eq!(
+        find_directed_cycle_node(&nodes, &self_loop).as_deref(),
+        Some("a")
+    );
+}
+
+#[test]
+fn semantic_wire_gate_refuses_missing_fields_and_unknown_triples() {
+    let resto = typed_node("resto", "workspace", Some("restaurant-pos"));
+    let kds = typed_node("kds", "workspace", Some("kds"));
+    // Missing relationship_type: the triple cannot be looked up, so the
+    // wire fails closed instead of being waved through as legacy.
+    let incomplete = json!({
+        "id": "w1",
+        "from_node_id": "resto",
+        "to_node_id": "kds",
+        "from_port_id": "operation-out",
+        "to_port_id": "operation-in",
+    });
+    assert!(!semantic_wire_matches_contract(&incomplete, &resto, &kds));
+    // A triple the contract does not declare at all.
+    let unknown = wire_between(&resto, &kds, "made-up-out", "made-up-in", "generic");
+    assert!(!semantic_wire_matches_contract(&unknown, &resto, &kds));
+}
+
+#[test]
+fn node_kind_token_for_untyped_and_unknown_nodes() {
+    // No `type` at all: the empty token, which no endpoint admits.
+    assert_eq!(node_kind_token(&json!({ "id": "x" })), "");
+    assert!(!pairing_admits_kinds(
+        "location-out",
+        "location-in",
+        "",
+        "warehouse"
+    ));
+    // An undeclared type passes through verbatim and is refused by the
+    // endpoint table, not silently mapped to a known kind.
+    assert_eq!(node_kind_token(&typed_node("x", "kiosk", None)), "kiosk");
+    assert!(!pairing_admits_kinds(
+        "location-out",
+        "location-in",
+        "kiosk",
+        "warehouse"
+    ));
+}
+
+#[test]
+fn hardware_node_without_an_id_is_not_ticket_checked() {
+    // The split-input index skips id-less hardware (it cannot be the
+    // target of a ticket wire) instead of refusing the whole graph at
+    // index time; identified hardware is still indexed.
+    let nodes = vec![
+        json!({ "type": "hardware" }),
+        typed_node("printer", "hardware", None),
+    ];
+    let index = index_nodes_and_reject_split_inputs(&nodes, &[])
+        .expect("id-less hardware must not fail indexing");
+    assert_eq!(index.len(), 1);
+    assert!(index.contains_key("printer"));
+}
+
+#[test]
+fn restaurant_pos_operation_feed_satisfies_a_kds() {
+    // The canonical restaurant graph: the KDS takes its one primary
+    // input from the Restaurant POS operation feed, not from a location
+    // wire. Both KDS purposes are accepted.
+    for purpose in ["general", "kitchen-hot-line"] {
+        let nodes = vec![
+            branch_with_profile(),
+            workspace_with_purpose("resto", "restaurant-pos", "dining-room"),
+            workspace_with_purpose("kds-1", "kds", purpose),
+        ];
+        let wires = vec![
+            semantic_location_wire("loc-1", "resto"),
+            operation_wire("op-1", "resto", "kds-1"),
+        ];
+        validate_semantic_json(&nodes, &wires)
+            .unwrap_or_else(|err| panic!("KDS purpose {purpose} must pass: {err}"));
+    }
+}
+
+#[test]
+fn kds_fed_by_a_store_pos_is_refused_as_invalid_operation_source() {
+    // A Store POS operation feed reaches the KDS-specific gate (the wire
+    // loop defers workspace-sourced operation feeds to it) and is refused
+    // there with the specific code, not the broad semantic one.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("pos", "workspace", Some("store-pos")),
+        typed_node("kds-1", "workspace", Some("kds")),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "pos"),
+        operation_wire("op-1", "pos", "kds-1"),
+    ];
+    let err =
+        validate_semantic_json(&nodes, &wires).expect_err("a KDS must be fed by a Restaurant POS");
+    assert_eq!(validation_code(&err), "invalid-operation-source");
+    assert_eq!(err.node_id.as_deref(), Some("kds-1"));
+    assert_eq!(err.wire_id.as_deref(), Some("op-1"));
+    assert_eq!(err.port_id.as_deref(), Some("operation-in"));
+    assert!(
+        err.message.contains("Restaurant POS"),
+        "got: {}",
+        err.message
+    );
+
+    // A feed from a node that is not in the graph is refused the same
+    // way: an unknown source is not a Restaurant POS.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("kds-1", "workspace", Some("kds")),
+    ];
+    let wires = vec![operation_wire("op-1", "ghost", "kds-1")];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("a KDS fed from nowhere must not validate");
+    assert_eq!(validation_code(&err), "invalid-operation-source");
+}
+
+#[test]
+fn workspace_input_cardinality_refusals_name_the_missing_or_extra_input() {
+    // Non-KDS workspace with no location wire.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("ws-1", "workspace", Some("store-pos")),
+    ];
+    let err = validate_semantic_json(&nodes, &[])
+        .expect_err("a workspace needs exactly one location input");
+    assert_eq!(validation_code(&err), "missing-location-input");
+    assert_eq!(err.node_id.as_deref(), Some("ws-1"));
+    assert_eq!(err.port_id.as_deref(), Some("location-in"));
+    assert!(err.message.contains("Location In"), "got: {}", err.message);
+    assert!(err.message.contains("found 0"), "got: {}", err.message);
+
+    // KDS with no operation feed.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("kds-1", "workspace", Some("kds")),
+    ];
+    let err =
+        validate_semantic_json(&nodes, &[]).expect_err("a KDS needs exactly one operation input");
+    assert_eq!(validation_code(&err), "missing-operation-input");
+    assert_eq!(err.port_id.as_deref(), Some("operation-in"));
+    assert!(err.message.contains("Operation In"), "got: {}", err.message);
+
+    // KDS with two operation feeds: routing would depend on wire order.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("resto-1", "workspace", Some("restaurant-pos")),
+        typed_node("resto-2", "workspace", Some("restaurant-pos")),
+        typed_node("kds-1", "workspace", Some("kds")),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "resto-1"),
+        semantic_location_wire("loc-2", "resto-2"),
+        operation_wire("op-1", "resto-1", "kds-1"),
+        operation_wire("op-2", "resto-2", "kds-1"),
+    ];
+    let err =
+        validate_semantic_json(&nodes, &wires).expect_err("a KDS takes exactly one operation feed");
+    assert_eq!(validation_code(&err), "multiple-operation-inputs");
+    assert!(err.message.contains("found 2"), "got: {}", err.message);
+}
+
+#[test]
+fn workspace_gate_refuses_two_location_inputs() {
+    // Direct-gate test: through `validate_semantic_json` the duplicate-
+    // wire gate fires first on two identical location edges, so this
+    // branch is defence in depth. Pin the gate's own contract anyway —
+    // if the upstream gate is ever loosened, a workspace with two
+    // location inputs must still be refused here.
+    let branch = branch_with_profile();
+    let ws = typed_node("ws-1", "workspace", Some("store-pos"));
+    let nodes = vec![branch, ws];
+    let node_by_id: std::collections::HashMap<&str, &Value> = nodes
+        .iter()
+        .filter_map(|node| value_string(node, "id").map(|id| (id, node)))
+        .collect();
+    let loc_a = semantic_location_wire("loc-1", "ws-1");
+    let loc_b = semantic_location_wire("loc-2", "ws-1");
+    let incoming: std::collections::HashMap<&str, Vec<&Value>> =
+        [("ws-1", vec![&loc_a, &loc_b])].into_iter().collect();
+    let err = check_workspaces(&nodes, &node_by_id, &incoming, &["ws-1"])
+        .expect_err("two location inputs must be refused");
+    assert_eq!(validation_code(&err), "multiple-location-inputs");
+    assert_eq!(err.port_id.as_deref(), Some("location-in"));
+}
+
+#[test]
+fn declared_purpose_type_pairs_are_accepted() {
+    // Every (purpose, type) pair the matrix declares for a location-fed
+    // workspace. KDS pairs are covered by the restaurant graph test,
+    // which is the only shape a KDS validates in.
+    for (type_key, purpose) in [
+        ("store-pos", "general"),
+        ("store-pos", "checkout"),
+        ("store-pos", "returns"),
+        ("restaurant-pos", "general"),
+        ("restaurant-pos", "dining-room"),
+        ("warehouse", "general"),
+        ("warehouse", "stock-control"),
+        ("warehouse", "receiving"),
+    ] {
+        let nodes = vec![
+            branch_with_profile(),
+            workspace_with_purpose("ws-1", type_key, purpose),
+        ];
+        let wires = vec![semantic_location_wire("loc-1", "ws-1")];
+        validate_semantic_json(&nodes, &wires)
+            .unwrap_or_else(|err| panic!("{purpose} for {type_key} must pass: {err}"));
+    }
+}
+
+#[test]
+fn undeclared_purpose_type_pairs_are_refused() {
+    for (type_key, purpose) in [
+        ("kds", "checkout"),
+        ("warehouse", "dining-room"),
+        ("store-pos", "stock-control"),
+        ("restaurant-pos", "receiving"),
+        ("admin", "general"),
+        ("inventory", "general"),
+        ("store-pos", "bogus-purpose"),
+    ] {
+        let nodes = vec![
+            branch_with_profile(),
+            workspace_with_purpose("ws-1", type_key, purpose),
+        ];
+        let err = validate_semantic_json(&nodes, &[])
+            .expect_err("an undeclared purpose/type pair must not validate");
+        assert_eq!(
+            validation_code(&err),
+            "invalid-purpose",
+            "{purpose}/{type_key}"
+        );
+        assert!(
+            err.message.contains(purpose) && err.message.contains(type_key),
+            "the message must name both keys, got: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn warehouse_without_a_primary_input_is_refused() {
+    let nodes = vec![branch_with_profile(), typed_node("wh", "warehouse", None)];
+    let err = validate_semantic_json(&nodes, &[]).expect_err("a warehouse needs one primary input");
+    assert_eq!(validation_code(&err), "missing-warehouse-input");
+    assert_eq!(err.node_id.as_deref(), Some("wh"));
+    assert_eq!(err.port_id.as_deref(), Some("location-in"));
+}
+
+#[test]
+fn warehouse_operation_feed_from_store_pos_is_accepted() {
+    // The Retail POS operation feed is a warehouse's primary input in
+    // place of a location wire — no location edge to the warehouse.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("pos", "workspace", Some("store-pos")),
+        typed_node("wh", "warehouse", None),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "pos"),
+        operation_wire("op-1", "pos", "wh"),
+    ];
+    validate_semantic_json(&nodes, &wires)
+        .expect("store-pos operation feed is a declared warehouse primary input");
+}
+
+#[test]
+fn warehouse_with_two_primary_inputs_is_refused() {
+    // Location plus operation: two primary scopes for one stock room.
+    // The operation wire is the one reported as the extra input.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("pos", "workspace", Some("store-pos")),
+        typed_node("wh", "warehouse", None),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "pos"),
+        semantic_location_wire("loc-2", "wh"),
+        operation_wire("op-1", "pos", "wh"),
+    ];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("a warehouse accepts only one primary input");
+    assert_eq!(validation_code(&err), "multiple-warehouse-inputs");
+    assert_eq!(err.node_id.as_deref(), Some("wh"));
+    assert_eq!(err.wire_id.as_deref(), Some("op-1"));
+    assert_eq!(err.port_id.as_deref(), Some("operation-in"));
+
+    // Two operation feeds are refused the same way, reporting the first.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("pos-1", "workspace", Some("store-pos")),
+        typed_node("pos-2", "workspace", Some("store-pos")),
+        typed_node("wh", "warehouse", None),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "pos-1"),
+        semantic_location_wire("loc-2", "pos-2"),
+        operation_wire("op-1", "pos-1", "wh"),
+        operation_wire("op-2", "pos-2", "wh"),
+    ];
+    let err =
+        validate_semantic_json(&nodes, &wires).expect_err("two operation feeds must not validate");
+    assert_eq!(validation_code(&err), "multiple-warehouse-inputs");
+    assert_eq!(err.wire_id.as_deref(), Some("op-1"));
+}
+
+#[test]
+fn warehouse_gate_refuses_two_location_inputs() {
+    // Direct-gate test, same reasoning as the workspace twin: two
+    // identical location edges trip `duplicate-wire` first through the
+    // validator, so the location-only arm of this gate is defence in
+    // depth. It must still refuse, reporting the second wire.
+    let warehouse = typed_node("wh", "warehouse", None);
+    let nodes = vec![warehouse];
+    let node_by_id: std::collections::HashMap<&str, &Value> = nodes
+        .iter()
+        .filter_map(|node| value_string(node, "id").map(|id| (id, node)))
+        .collect();
+    let loc_a = semantic_location_wire("loc-1", "wh");
+    let loc_b = semantic_location_wire("loc-2", "wh");
+    let incoming: std::collections::HashMap<&str, Vec<&Value>> =
+        [("wh", vec![&loc_a, &loc_b])].into_iter().collect();
+    let err = check_warehouses(&nodes, &node_by_id, &incoming)
+        .expect_err("two location inputs must be refused");
+    assert_eq!(validation_code(&err), "multiple-warehouse-inputs");
+    assert_eq!(err.wire_id.as_deref(), Some("loc-2"));
+    assert_eq!(err.port_id.as_deref(), Some("location-in"));
+}
+
+#[test]
+fn warehouse_operation_feed_from_restaurant_pos_is_refused() {
+    // Only the Retail (store) POS may feed a warehouse operation-in; a
+    // Restaurant POS feed reaches this gate and is refused specifically.
+    let nodes = vec![
+        branch_with_profile(),
+        typed_node("resto", "workspace", Some("restaurant-pos")),
+        typed_node("wh", "warehouse", None),
+    ];
+    let wires = vec![
+        semantic_location_wire("loc-1", "resto"),
+        operation_wire("op-1", "resto", "wh"),
+    ];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("a warehouse operation feed must come from Retail POS");
+    assert_eq!(validation_code(&err), "invalid-warehouse-operation-source");
+    assert_eq!(err.node_id.as_deref(), Some("wh"));
+    assert_eq!(err.wire_id.as_deref(), Some("op-1"));
+    assert_eq!(err.port_id.as_deref(), Some("operation-in"));
+    assert!(err.message.contains("Retail POS"), "got: {}", err.message);
+
+    // A feed from a node outside the graph is not a Retail POS either.
+    let nodes = vec![branch_with_profile(), typed_node("wh", "warehouse", None)];
+    let wires = vec![operation_wire("op-1", "ghost", "wh")];
+    let err = validate_semantic_json(&nodes, &wires)
+        .expect_err("a warehouse fed from nowhere must not validate");
+    assert_eq!(validation_code(&err), "invalid-warehouse-operation-source");
+}
+
+#[test]
+fn validation_error_display_carries_the_message_verbatim() {
+    // Callers above this tier map the error field-for-field and surface
+    // `Display` as the fallback message; pin its exact shape.
+    let nodes = vec![semantic_node("ws-1", "workspace", Some("default"))];
+    let err = validate_semantic_json(&nodes, &[]).expect_err("must fail without a branch");
+    assert_eq!(
+        err.to_string(),
+        "topology validation error: semantic topology requires a Branch Location node"
+    );
+    assert_eq!(err.clone(), err);
+}

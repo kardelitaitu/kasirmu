@@ -179,3 +179,22 @@ fn stock_adjusted_positive_delta_restock() {
     assert_eq!(back.delta, 50);
     assert_eq!(back.new_qty, 150);
 }
+
+// ── ProductDeleted ────────────────────────────────────────────────
+
+#[test]
+fn product_deleted_event_name_and_serde_roundtrip() {
+    // The deletion counterpart to `product.created`: receivers key on
+    // this exact name, and the payload is the SKU alone so a terminal
+    // that never had the row can no-op.
+    let event = ProductDeleted {
+        sku: "OLD-001".into(),
+    };
+    assert_eq!(event.event_name(), "product.deleted");
+    assert_ne!(event.event_name(), "product.created");
+
+    let json = serde_json::to_string(&event).unwrap();
+    assert_eq!(json, r#"{"sku":"OLD-001"}"#);
+    let back: ProductDeleted = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.sku, "OLD-001");
+}
