@@ -90,4 +90,6 @@ For cafes, the COGS side starts at the recipe: our [cafe menu costing guide](/en
 
 Daily profit is the habit; the monthly statement is the verdict. Our [simple profit and loss statement guide](/en/guides/simple-profit-and-loss-statement/) assembles a month of revenue, COGS, and operating expenses into one page.
 
+Once daily margin is visible, a loyalty program can be priced against it instead of guessed: see [loyalty points for small shops](/en/guides/loyalty-points-small-shop/).
+
 > last audited 08-12-26 by docs-auditor

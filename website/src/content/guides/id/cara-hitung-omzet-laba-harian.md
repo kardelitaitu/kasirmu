@@ -90,4 +90,6 @@ Untuk kafe, sisi HPP dimulai dari resep: panduan [cara hitung HPP menu kafe](/id
 
 Laba harian adalah kebiasaannya; laporan bulanan adalah putusannya. [Panduan laporan laba rugi sederhana](/id/panduan/cara-membuat-laporan-laba-rugi-sederhana/) menyusun pendapatan, HPP, dan beban operasional sebulan menjadi satu halaman.
 
+Setelah margin harian terlihat, program loyalitas bisa dihitung dari angka itu, bukan ditebak: lihat [program poin member](/id/panduan/cara-membuat-program-poin-member/).
+
 > last audited 08-12-26 by docs-auditor
