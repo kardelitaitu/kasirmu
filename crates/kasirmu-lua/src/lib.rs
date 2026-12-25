@@ -55,6 +55,14 @@ const INSTRUCTION_LIMIT: u64 = 100_000;
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 
+/// Maximum `calc_line_tax` rate in basis points (1_000_000 bps = 10,000%).
+///
+/// Mirrors `kasirmu-core`'s TAX-04 `MAX_TAX_RATE_BPS` bound on authored
+/// tax rates. Duplicated here rather than imported because this crate
+/// must not depend on the core store; the parse site is the only door a
+/// plugin rate passes through, so the bound is enforced there.
+const MAX_TAX_RATE_BPS: i64 = 1_000_000;
+
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CartLineData {
@@ -379,15 +387,7 @@ impl LuaRuntime {
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 
     /// Call the `validate_order` hook defined in a specific environment.
@@ -408,19 +408,46 @@ impl LuaRuntime {
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        let mut errors = Vec::new();
-        if let mlua::Value::Table(tbl) = &result {
-            for pair in tbl.clone().pairs() {
-                let (_, val): (mlua::Value, String) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
-            }
-        }
-        Ok(errors)
+        parse_validation_errors(result)
     }
 }
 
 // ── Parsers ──────────────────────────────────────────────────────────────
+
+/// Parse a `validate_order` hook return into its error list.
+///
+/// The documented contract is `string[]` — unlike `apply_discount` and
+/// `calc_line_tax`, nil is not a documented "nothing" return; an empty
+/// table is how a hook says the order is valid. A non-table return is
+/// therefore a plugin bug, and it must fail CLOSED: treating it as an
+/// empty list (the old shape) read garbage — a stray string, a boolean,
+/// a forgotten return — as "order is valid" and let checkout proceed,
+/// which is a validation bypass for exactly the hooks (age gates, house
+/// rules) merchants rely on to refuse a sale.
+///
+/// `Err(LuaError::Script)` is the shape callers already honour: the
+/// plugin manager propagates it with `?` and the bridge refuses the
+/// sale, as for a hook that raises. A synthetic validation entry would
+/// present a plugin bug to the cashier as a merchant rule instead.
+/// Non-string entries inside a table already error the same way via the
+/// typed `pairs()` read below.
+fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
+    match val {
+        mlua::Value::Table(tbl) => {
+            let mut errors = Vec::new();
+            for pair in tbl.pairs() {
+                let (_, val): (mlua::Value, String) =
+                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
+                errors.push(val);
+            }
+            Ok(errors)
+        }
+        other => Err(LuaError::Script(format!(
+            "validate_order must return a table of error strings, got {}",
+            other.type_name()
+        ))),
+    }
+}
 
 fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
     match val {
@@ -456,6 +483,16 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
     match val {
         mlua::Value::Table(tbl) => {
             let rate_bps: i64 = tbl.get("rate_bps").ok()?;
+            // TAX-04 bound at the parse site, mirroring the discount
+            // percent range above: a rate outside `0..=MAX_TAX_RATE_BPS`
+            // is "no override" (None), so the line falls back to the
+            // DB-resolved rate. A negative rate would otherwise price
+            // negative tax (`-10_000` inclusive zeroes the
+            // `10_000 + rate_bps` divisor), and neither the plugin
+            // manager nor the bridge re-checks the range.
+            if !(0..=MAX_TAX_RATE_BPS).contains(&rate_bps) {
+                return None;
+            }
             // `is_inclusive` is REQUIRED. The key's PRESENCE is tested explicitly,
             // which is the only test that works here -- and the reason a first
             // attempt at this fix was a silent no-op.

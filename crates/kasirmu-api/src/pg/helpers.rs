@@ -36,15 +36,15 @@ pub(super) const CANONICAL_DEFAULT_LOCATION_UUID: &str = "01926b3a-0000-7000-800
 pub(super) const PG_MAX_PARAMS: usize = 65_535;
 
 /// Parameters a chunked `IN` statement binds BESIDES the chunk itself — the
-/// leading `$1` tenant id in [`list_missing_hashes`]. Placeholder numbering
+/// leading `$1` tenant id in [`crate::pg::products::list_missing_hashes`]. Placeholder numbering
 /// starts at `1 + PG_LEAD_PARAMS`, so the ceiling check has to count them too.
 pub(super) const PG_LEAD_PARAMS: usize = 1;
 
 /// How many values one data-driven `IN (…)` list in this module may bind at a
 /// time.
 ///
-/// Both data-driven lists here — [`attach_product_images`]'s product ids and
-/// [`list_missing_hashes`]'s candidate hashes — bind ONE PARAMETER PER VALUE, and
+/// Both data-driven lists here — `attach_product_images`'s product ids and
+/// [`crate::pg::products::list_missing_hashes`]'s candidate hashes — bind ONE PARAMETER PER VALUE, and
 /// their length comes from DATA (a tenant's whole catalog on
 /// `GET /api/v1/products`, a caller-supplied `?hashes=a,b,c` on
 /// `GET /api/v1/images:missing`), not from a fixed schema. Above [`PG_MAX_PARAMS`]

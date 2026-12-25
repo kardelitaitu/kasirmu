@@ -14285,3 +14285,63 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new test in `queue_tests.rs` (all three identity fields); scoped `--test empty_identity_fields` 1 passed, `--test stock_movement` 7 passed; full crate 623 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`) — the batch's four new tests over the previous 619.
 
 **Remaining risks / follow-ups:** Empty identity fields in other arms (refund/payment `id`, sale `sale_id`) are now receipt-safe via the effect-key guard but not yet refused at the arm; their durable-row probes still key on the empty id. Same-id-different-content stock movements still surface as a transient Db UNIQUE error on the atomic path (and silent keep-first on the legacy path) rather than a permanent conflict.
+
+## 2026-12-25 — pg daemon integration harness: scripted transport, first tick scenario
+
+**Problem:** platform-sync's uncovered lines concentrate in the daemon async/IO paths (pg_daemon, daemon_tick, daemon, image_push) that unit tests cannot reach, and the PG daemon's tick logic above the wire — push-outcome application, paginated pull, anchor persistence, summary rebuild, status — was only exercisable against a live PostgreSQL, so it sat outside always-run coverage. The ignored `pg_integration` suite covers the real wire (SQL, RLS GUC, snapshot decoding) but needs a disposable server and can never be canonical-coverage evidence.
+
+**Solution:** A harness seam with no production behaviour change: `run_tick` takes a `transport_override` parameter (production passes `None`, transport built from PG settings exactly as before), and `PgTransport::scripted` carries a `cfg(test)` script inside the real transport type — fixed push outcomes, FIFO pull pages, recorded pushed ids and (since, cursor) pull calls. The design (seam, script shape, always-run gating, determinism rules: fixture timestamps, no sleeps, tick driven synchronously) is recorded at the harness in `pg_daemon_tests.rs`. First scenario, mutation-proven (breaking anchor persistence fails it): one tick pushes a local pending item and marks it synced, pulls two pages (stock adjustment, then a settings change re-emitting through the sink), requests page 2 with page 1's cursor, advances the durable anchor to the newest watermark, and reports pushed/pulled/pending/dead-letter status.
+
+**Commits:** 13622e07c.
+
+**Test counts:** 1 new harness test; full crate 624 passed, 29 skipped (`CARGO_PROFILE=tdd cargo nextest run -p platform-sync --no-fail-fast`). Canonical per-crate coverage (clean profraw, `--all-features`, dev profile, run twice with identical denominators): covered lines 3967 → 4139, but the denominator expanded 6154 → 7028 (pg_daemon.rs 594 → 1113, pg_transport.rs 494 → 849), so the percentage reads 64.46% → 58.89%. Bisected: the override parameter alone expands pg_daemon's denominator — the async tick/transport bodies were previously undercounted in the test binaries, and any seam (trait/dyn, generic cycle, script) exposes the fuller spanned-line count. The percentage drop is the denominator becoming honest, not coverage regressing; covered-line delta (+172) is the progress signal, and the 90 target must now be chased against the truer base.
+
+**Remaining risks / follow-ups:** Harness slices in order: anchor-expiry → snapshot recovery through the script (snapshot answers are not yet scriptable — the fake refuses), retryable page failure retaining the anchor across two harness ticks, cursor-stall stop, push rejection/conflict outcomes, the same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end. The denominator expansion joins the comment-lines caveat: async-body spanned lines are counted differently depending on how the tick is reached, so per-file percentages for daemon files should be read with covered/total pairs, never alone.
+
+## 2026-12-25 — harness slice: anchor-expiry snapshot recovery through the script
+
+**Problem:** The daemon harness could script push outcomes and pull pages but not snapshot answers, so the anchor-expiry recovery branch in `run_tick` (fetch snapshot → import → move anchor to the oldest retained boundary) sat outside always-run coverage; only `recover_pg_snapshot` itself was unit-pinned.
+
+**Solution:** Extended `PgTransportScript` minimally: a scripted snapshot answer (`set_snapshot`) plus a call counter, with an unscripted fetch still refusing loudly. New harness scenario: pull answers `AnchorExpired`, the daemon fetches one snapshot through the same transport, imports the product, moves the durable anchor to the oldest retained boundary, does not re-pull in the same tick, and reports a clean cycle. Mutation-proven: passing `None` as the recovery anchor fails the anchor assertion (`left: None, right: Some("2026-01-01…")`); reverted exactly. A shared `seed_harness_db` helper now seeds config/anchor for harness scenarios. (Fix-forward note: the first journal commit for this slice, 81ae8cbfb, accidentally carried a truncated journal copy; the following commit restores the full journal and re-appends this entry.)
+
+**Commits:** 870903a99 (harness slice); journal restored and re-appended in the fix-forward commit.
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_tick_recovers_from_anchor_expiry` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Retryable page failure anchor retention across two ticks, cursor-stall stop, push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: retryable page failure retains anchor across ticks
+
+**Problem:** Anchor retention on a retryable page failure was pinned at the `apply_pulled_page` seam, but not through the daemon tick: nothing proved the tick stops paginating despite a handed-back cursor, re-pulls from the retained anchor on the next cycle, and advances only after the retry budget quarantines the item.
+
+**Solution:** Harness scenario driving three ticks against a scripted transient item (location FOREIGN KEY, three-attempt budget): ticks 1–2 retain the anchor, persist no cursor, land no stock delta, quarantine nothing, and make exactly one pull call each despite the cursor; tick 3 dead-letters the item and only then does the anchor advance. Mutation-proven: disabling the `!page_all_applied` retention return fails tick 1 (pagination continues, 2 pull calls); reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_retryable_page_failure` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Cursor-stall stop and push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: cursor-stall stop
+
+**Problem:** The non-advancing-cursor guard was pinned as a predicate (`cursor_stalled`) but not through the daemon tick: nothing proved the pull loop actually stops, keeps the applied pages' progress, and persists the stalled cursor for the next tick instead of re-fetching the same page forever in one cycle.
+
+**Solution:** Harness scenario: page 2 hands back the same cursor as page 1, with a third page scripted that must never be requested. The tick makes exactly two pull calls, applies both fetched pages (stock 50 → 65), keeps the anchor at page 2's watermark, persists the stalled cursor, and reports no cycle error. Mutation-proven: disabling the stall guard consumes the third page and fails the pull-call assertion; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_cursor_stall` passes. Full-crate nextest deferred to the end of this batch.
+
+**Remaining risks / follow-ups:** Push rejection/conflict outcomes through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: push rejection/conflict outcomes
+
+**Problem:** Push-outcome classification was pinned at the `apply_push_outcomes` seam, but not through the daemon tick: nothing proved a tick pushing a mixed batch lands each item in its own local state and still pulls and reports cleanly.
+
+**Solution:** Harness scenario: three pending items (created_at pinned for deterministic queue order) answered in order with a genuine rejection, a duplicate-id replay rejection, and a conflict. The tick dead-letters the first with its reason stored, marks the duplicate replay synced, resolves the conflict with its auditable marker, leaves nothing pending, and reports no cycle error. Mutation-proven: disabling the duplicate-id carve-out marks the replay `failed` and fails the test; reverted exactly.
+
+**Commits:** this slice's commit (see git log; journal committed separately).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_push_rejection` passes; full-crate nextest run before this batch's final commit (see batch summary in the goal notes).
+
+**Remaining risks / follow-ups:** The same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end.

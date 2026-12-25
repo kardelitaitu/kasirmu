@@ -299,6 +299,79 @@ fn validate_order_no_hook() {
     assert!(errors.is_empty());
 }
 
+/// A `validate_order` hook returning a non-table must fail closed.
+///
+/// The documented contract is `string[]` (`lib.rs` hook table,
+/// `crates/kasirmu-lua/README.md`, plugin guide) — unlike `apply_discount`
+/// and `calc_line_tax`, nil is NOT a documented "nothing" return here; an
+/// empty table is how a hook says the order is valid. The old parse treated
+/// every non-table as an empty error list, so a hook returning garbage
+/// (a stray string, a boolean, a forgotten return) silently read as
+/// "order is valid" and checkout proceeded — a validation bypass.
+///
+/// `Err(LuaError::Script)` is the fail-closed shape callers already honour:
+/// the plugin manager propagates it with `?` and the bridge maps it to a
+/// refused sale, exactly as for a hook that raises. A synthetic validation
+/// entry would instead present a plugin bug to the cashier as a merchant
+/// rule. Non-string entries inside a table already error this way.
+#[test]
+fn validate_order_non_table_return_fails_closed() {
+    for ret in ["\"nope\"", "42", "true", "nil"] {
+        let lua = runtime();
+        lua.load_str(&format!(
+            "function validate_order(_, _, _) return {ret} end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            matches!(result, Err(LuaError::Script(_))),
+            "returning {ret} must fail closed, got {result:?}"
+        );
+    }
+
+    // A forgotten return is nil, so it takes the same door.
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) end")
+        .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "returning nothing must fail closed, got {result:?}"
+    );
+}
+
+/// The per-plugin env door (`validate_order_in_env`, the one the plugin
+/// manager actually calls at checkout) must fail closed the same way, and
+/// a proper `string[]` through that door still works.
+#[test]
+fn validate_order_in_env_non_table_return_fails_closed() {
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env("function validate_order(_, _, _) return \"nope\" end", &env)
+        .unwrap();
+    let result = lua.validate_order_in_env(&env, &[], 0, "USD");
+    assert!(
+        matches!(result, Err(LuaError::Script(_))),
+        "non-table return via env door must fail closed, got {result:?}"
+    );
+
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt));
+    lua.load_str_in_env(
+        "function validate_order(_, _, _) return { \"house rule\" } end",
+        &env,
+    )
+    .unwrap();
+    let errors = lua.validate_order_in_env(&env, &[], 0, "USD").unwrap();
+    assert_eq!(errors, vec!["house rule".to_string()]);
+}
+
 #[test]
 fn sandbox_allows_os_date_but_blocks_execute() {
     let lua = runtime();
@@ -901,4 +974,47 @@ fn memory_limit_exceeded_aborts_cleanly_without_host_oom() {
         res.is_err(),
         "excessive allocation must fail with memory limit error"
     );
+}
+
+/// A `calc_line_tax` override outside the TAX-04 rate bound
+/// (`0..=1_000_000` bps, `kasirmu-core` `MAX_TAX_RATE_BPS`) must be
+/// treated as "no override", the same fail-safe the discount-percent
+/// parse applies (LUA-2): the line falls back to the DB-resolved rate.
+/// A negative rate otherwise prices negative tax (and `-10_000`
+/// inclusive makes the `10_000 + rate_bps` divisor zero); a rate above
+/// the ceiling is the extreme TAX-04 exists to keep out of totals.
+/// Neither the plugin manager nor the bridge re-checks the range, so
+/// the parse site is the only door.
+#[test]
+fn calc_line_tax_out_of_range_rate_bps_treated_as_no_override() {
+    let lua = runtime();
+    for rate_bps in [-1i64, -10_000, 1_000_001] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = true }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert!(
+            result.is_none(),
+            "rate_bps {rate_bps} must yield None, got {result:?}"
+        );
+    }
+}
+
+/// The TAX-04 boundaries themselves are legitimate rates: 0 bps is a
+/// real tax-free override and 1_000_000 bps is the documented ceiling,
+/// so the range guard must not tighten past either.
+#[test]
+fn calc_line_tax_boundary_rate_bps_are_accepted() {
+    let lua = runtime();
+    for rate_bps in [0i64, 1_000_000] {
+        lua.load_str(&format!(
+            "function calc_line_tax(_, _, _, _) \
+             return {{ rate_bps = {rate_bps}, is_inclusive = false }} end"
+        ))
+        .unwrap();
+        let result = lua.calc_line_tax("ANY", 1, 500, "USD").unwrap();
+        assert_eq!(result.unwrap().rate_bps, rate_bps);
+    }
 }

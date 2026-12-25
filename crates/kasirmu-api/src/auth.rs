@@ -113,7 +113,7 @@ impl SecretCache {
     }
 }
 
-/// In-memory JWT validation cache (O-L06: Arc<str> keys partitioned by secret,
+/// In-memory JWT validation cache (O-L06: `Arc<str>` keys partitioned by secret,
 /// avoiding 2 String allocations per request lookup).
 #[derive(Default)]
 pub(crate) struct JwtCache {

@@ -546,12 +546,12 @@ LIC-03, RLS-01, TAX-01, KDS-01, REP-03R), then whole-file reads of the money pat
 1. *The cloud REST branch `POST /api/v1/products` enforces no product quota.* True as stated:
    `crates/kasirmu-api/src/routes/products.rs:306-322` returns into the PG branch before the cap check at `:346`, and the
    api crate has no quota identifier in production code outside that one check. It is NOT a gap. ADR-57 §2.4
-   (`docs/decisions/2026-09-21-adr57-client-tamper-resistance.md:288-293`) states *"Quota enforcement is local — 6 bridge
+   (`docs/decisions/2026-09-21-adr57-client-tamper-resistance.md:277-282`) states *"Quota enforcement is local — 6 bridge
    call sites invoke the core quota gates"* and §2.4's response policy (`:315-318`) is deliberately *detect, never
    auto-terminate*. The cloud's only quota role is `apps/cloud-server/src/quota_detector.rs`, whose C36 pin
    (`:400-434`) measures that PG product writes arrive via `crates/kasirmu-api/src/pg/products.rs:664` deliberately.
    The device-side cap is enforced by `enforce_product_quota` (`crates/kasirmu-core/src/db/products_crud.rs:241-252`, `:409`)
-   and the published table at `docs/guides/user/subscription-tiers.md:227` names exactly that site. Removing the local
+   and the published table at `docs/guides/user/subscription-tiers.md:215` names exactly that site. Removing the local
    gate to match the cloud would invert the design.
 2. *`products_stock_query.rs:381` (`create_product_if_absent_in_tx`) inserts products with no quota check.* Also by
    design: it is the replay-tolerant sync/import path (`ON CONFLICT (tenant_id, sku) DO NOTHING`, `:385`), whose
@@ -632,7 +632,7 @@ tests plus the new one); `rustfmt --edition 2024 --check` on both paths → 0 di
 
 **Follow-ups:** the queue's `target` is otherwise IGNORED — the checkout applies whatever it drains as a
 cart-level percentage, so `oz.apply_discount("line:<SKU>", 20)` discounts the whole basket and not the line,
-even though `docs/guides/developer/plugin-guide.md:177` advertises that spelling. Either per-line discounts get
+even though `docs/guides/developer/plugin-guide.md:175` advertises that spelling. Either per-line discounts get
 implemented or the guide must stop advertising a contract the runtime does not keep; recorded OPEN as an
 owner-design decision rather than changed mid-hunt, the same treatment UPDR-01 gets.
 ### Round 9 (executed 2026-12-10) — area 3 follow-up: BR-C13, the diagnostics export serialized two zip entries inside the database guard
@@ -1111,14 +1111,14 @@ field in the money model and the receipts). Findings entry **PLG-QUEUEMONEY-01**
 entry "The queue that settled a sale by dropping the second instruction". Two commits:
 `5c2a16b59` **fix(plugin)** and `1ff5c3f3f` **fix(bridge)**.
 
-**The defect.** `docs/guides/developer/plugin-guide.md:177` publishes `oz.apply_discount(target,
+**The defect.** `docs/guides/developer/plugin-guide.md:175` publishes `oz.apply_discount(target,
 percent)` — "Queue a discount: `"cart"` or `"line:<SKU>"`; `percent` must be 0–100" — and `:213`
 shows the call an author writes. The percent has been validated at the binding since P0-5
 (`is_supported_discount_target` at `crates/kasirmu-plugin/src/manager.rs:399`, inside the `cart:write` gate); the **target never
 was**, and the money decision at `crates/kasirmu-bridge/src/pos/checkout.rs:762` was
 `if let Some(pd) = plugins.drain_pending_discounts().into_iter().next()` (now `let queued = plugins.drain_pending_discounts();`, `crates/kasirmu-bridge/src/pos/checkout.rs:774`). Four silent paths: a
 second queued discount deleted with no error and no log; a queued discount overwriting the
-legacy hook's (`docs/guides/developer/plugin-guide.md:190` — `apply_discount` returning `(lines_json) → {percent, label}` — collected at `plugins.apply_discount(&lines)`, `crates/kasirmu-bridge/src/pos/checkout.rs:743`); a `line:<SKU>` target applied to the whole
+legacy hook's (`docs/guides/developer/plugin-guide.md:188` — `apply_discount` returning `(lines_json) → {percent, label}` — collected at `plugins.apply_discount(&lines)`, `crates/kasirmu-bridge/src/pos/checkout.rs:743`); a `line:<SKU>` target applied to the whole
 basket; and any spelling accepted at the binding, so `"cartt"`, `"Cart"`, `"line:"` or `""`
 silently became a cart discount. The model has exactly one discount (`foundation/src/cart.rs:227`
 → `foundation/src/sales.rs:226-227`), so "first wins" was never a decision this code was
@@ -2194,7 +2194,7 @@ owner-design items.
 - Probe: every `run` step of dev-ci.yml#static-gates, 117 of 119, at the repo root with `bash -c`, and a bare `python3` token swapped for `python3.12` to reproduce the round-44 CI pin (host python3 is 3.9.6 and cannot parse several gate scripts). 114 green, 1 red, 1 skipped-env (bats). The probe's own two artifacts are recorded rather than repaired here: a ` && ` join corrupts a backslash-continued run block (the step is green when run verbatim), and a piped run reports the pipe's exit code.
 - The single red was the CI-required cite-lines gate. The decisive method: the working tree is not the CI view while another lane has apps/mobile-tauri/src/lib.rs mid-extraction (178 lines on disk, 1,558 at HEAD), because every row citing that file reports DRIFTED forever locally. Extract `git archive HEAD` into a scratch tree and run the checker there - it resolves its root from `__file__`, so the snapshot grades itself. HEAD view before the repair: 6 DRIFTED / 0 SYMBOL-GONE. Working-tree view: 19 DRIFTED / 14 SYMBOL-GONE. CI would have failed on six rows, not nineteen.
 - Repaired 5 of the 6 in f5429c650 `docs(citations): repoint five citations the CI cite-lines gate fails at HEAD` (4 files, 6 insertions/6 deletions), each truth re-derived with grep against the HEAD blob and never from the checker's own `actually :N` (which is itself derived from the drift it reports): EXTENDING.md:5 `topology.rs:870` -> the handler is at :883; how-to-tell-a-gate-can-fail.md:85 `check.sh:1202` -> the verify-shell-syntax --self-test step at :1259 (plain step :1258) and its neighbour clause `check.sh:808`/`:813` -> the replay-fork step at :861 with its self-test at :867; modules/inventory/README.md:2 `handlers.rs:220` -> the struct declaration at :39 and :81 `handlers.rs:218` -> the `impl EventHandler<SaleCompleted>` it names at :238.
-- The 6th (plugin-guide.md:3 `manager.rs:168-169`) is a dated 2026-10-11 audit stamp deliberately quoting the stale coordinate of a source comment it flagged, and the doc-to-code rule leaves the source to its owner: suppressed with the checker's own `dead-ref: ok:` pragma appended after the stamp, the same shape docs/architecture/CRITICAL_PATH_INVARIANTS.md:29 uses.
+- The 6th (plugin-guide.md:3 `manager.rs:168-169`) is a dated 2026-10-11 audit stamp deliberately quoting the stale coordinate of a source comment it flagged, and the doc-to-code rule leaves the source to its owner: suppressed with the checker's own `dead-ref: ok:` pragma appended after the stamp, the same shape docs/architecture/CRITICAL_PATH_INVARIANTS.md:28 uses.
 - The 6th real (ARCHITECTURE.md:1 `manager.rs:146`) is PARKED, not skipped: ARCHITECTURE.md is dirty with another lane's work and AGENTS.md 7.3 makes a pathspec commit over a dirty file a sweep of their edits. The truth is recorded for whoever gets a clean file - the claim 'takes `plugins_dir`' resolves to `pub fn new(plugins_dir: &Path)` at :162 - and the row is ALSO a borrowed-anchor row: anchors_on() takes the nearest backticked token in the citation scope, which on that 2,000-char stamp line is `name`, 338 chars earlier, so the checker grades :137 against a symbol the claim never names. :162 satisfies the truth and the WINDOW=8 window.
 - After the commit the HEAD snapshot is 509 OK / 1 DRIFTED / 0 SYMBOL-GONE with the single remaining row being the parked one, and the whole citation family is clean: check-citation-drift, check-comment-citations, check-comment-script-names, check-dead-refs, check-adr-status, check-api-surface, check-docs-budget, verify-root-policy.
 - The whole-CI probe (every run step of all 19 jobs) is running in the background; its results are recorded in the next round row. Its inventory is already written down: the gates never yet run locally this session are cargo check --workspace --all-targets --all-features, cargo clippy --workspace --all-targets -- -D warnings, cargo doc --workspace --no-deps, cargo nextest run --workspace --all-features, cargo llvm-cov nextest, the Go license-server tests, and the website job's npm check/test/build/check:links/check:seo.

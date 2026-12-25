@@ -294,6 +294,46 @@ pub(super) struct SettingsUpdatePayload {
 
 /// Payload for the `finalize_sale` sync action — the cloud webhook path
 /// enqueues `{"sale_id": …}` after payment capture so the pending sale
+/// An empty/whitespace sale_id names no sale: both sale arms would match
+/// zero rows and read that as "already satisfied", receipting a malformed
+/// payload as applied. Refuse permanently instead (same class as the
+/// empty-SKU product.deleted fix).
+pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
+    refuse_empty_identity("sale_id", sale_id)
+}
+
+/// An empty/whitespace identity field names nothing: refund/payment arms
+/// read the resulting zero-row probe as "absent sale / already applied"
+/// and receipt a malformed payload as applied (the refund arm even
+/// credits stock). Refuse permanently, naming the field.
+pub(super) fn refuse_empty_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
+    if value.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("{field} must not be empty"),
+        });
+    }
+    Ok(())
+}
+
+/// Identity gate for `refund_sale`: its own id and the sale it names.
+pub(super) fn refuse_empty_refund_identity(payload: &RefundPayload) -> Result<(), CoreError> {
+    refuse_empty_identity("id", &payload.id)?;
+    refuse_empty_sale_id(&payload.sale_id)
+}
+
+/// Identity gate for `payment.recorded`: its own id, the sale it names,
+/// and the idempotency key when present (an empty key would probe and
+/// dedupe against every other empty-key tender).
+pub(super) fn refuse_empty_payment_identity(payload: &PaymentPayload) -> Result<(), CoreError> {
+    refuse_empty_identity("id", &payload.id)?;
+    refuse_empty_sale_id(&payload.sale_id)?;
+    if let Some(key) = &payload.idempotency_key {
+        refuse_empty_identity("idempotency_key", key)?;
+    }
+    Ok(())
+}
+
 /// completes on the terminal.
 #[derive(Deserialize)]
 pub(super) struct FinalizeSalePayload {

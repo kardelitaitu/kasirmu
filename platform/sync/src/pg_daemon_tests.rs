@@ -1912,3 +1912,942 @@ fn apply_pulled_page_with_no_expected_tenant_keeps_applying() {
     apply_pulled_page(&store, &page, None, None, &noop_settings_sink()).expect("page applies");
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
 }
+
+// ── Daemon integration harness (fake transport, always-run) ─────────
+//
+// Design, so later slices build on one shape instead of inventing five:
+//
+// * SEAM: the `transport_override` parameter of `PgSyncDaemon::run_tick`
+//   plus `PgTransport::scripted` (a `cfg(test)` script inside the real
+//   transport type). Production passes `None` and builds the transport
+//   from PG settings; the harness seeds a temp SQLite DB (`fresh_db`)
+//   and passes a scripted transport, with the config/read phase running
+//   for real against the seed. The seam expands the llvm-cov
+//   denominator (async bodies previously undercounted) — measured
+//   and journaled, not hidden (see PgTransportScript). No network,
+//   no Postgres, no sleeps, no wall-clock dependence: pages, outcomes, and timestamps are
+//   all fixture literals, and the tick is driven synchronously to
+//   completion instead of via start()/interval/polling.
+// * SCRIPT SHAPE: push outcomes are a fixed vec (one per pending item,
+//   in queue order); pull pages are a FIFO queue of results, so
+//   pagination, cursor stalls, anchor expiry, and transport errors are
+//   all just scripted entries. The script records pushed ids and every
+//   (since, cursor) pull call, so "the daemon asked for the next page
+//   with the cursor it was handed" is assertable, not assumed.
+// * GATING: always-run. The real wire (SQL, RLS GUC, snapshot decoding)
+//   stays in the ignored `pg_integration` suite against a disposable
+//   PostgreSQL on OrbStack — that suite needs a live server, so it can
+//   never be canonical-coverage evidence. Everything ABOVE the wire
+//   (push-outcome application, paginated pull, anchor persistence,
+//   summary rebuild, status) is daemon logic and belongs here, where it
+//   runs in every suite and counts.
+// * DETERMINISM RULES: fixture timestamps are fixed ISO literals; the
+//   only clock read is `last_sync_at`, asserted `is_some`, never compared.
+//   A scenario that needs time to pass drives another tick, never sleeps.
+// * FOLLOW-UP SLICES, in order: anchor-expiry → snapshot recovery through
+//   the fake; retryable page failure retaining the anchor across two
+//   harness ticks; cursor-stall stop; push rejection/conflict outcomes;
+//   the same seam treatment for the HTTP daemon tick and image_push
+//   drain (both already have mock-server tests, but no scripted-tick
+//   harness), then an ignored real-PG daemon scenario to prove the
+//   settings→transport construction path end to end.
+use crate::transport::{PullResponse, PushOutcome};
+
+/// Drive one harness tick through the real `run_tick`, with the fake as
+/// the transport override. The config/read phase runs against the seeded
+/// DB; the fake override means the settings-built transport is never used.
+async fn run_harness_tick(
+    db: &DbConnection,
+    status: &Arc<RwLock<PgDaemonStatus>>,
+    sink: &SettingsChangedSink,
+    transport: &PgTransport,
+) {
+    PgSyncDaemon::run_tick(db, status, sink, Some(transport)).await;
+}
+
+/// First harness scenario, end to end through one tick: a local pending
+/// item is pushed and marked synced, then two pull pages apply in order
+/// (stock adjustment, then a settings change that re-emits through the
+/// sink), the durable anchor advances to the newest page watermark, and
+/// status reports the cycle. Pagination is part of the scenario: page 1
+/// hands back a cursor and the daemon must ask for page 2 with it.
+#[tokio::test]
+async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
+    let db = setup_db();
+    let local_id = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            seed_product_and_inventory(&conn);
+            let store = Store::new(&conn);
+            store
+                .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+                .unwrap();
+            Settings::set(&conn, "license.tenant_id", "tenant-a").unwrap();
+            // PG sync enabled with a complete target: the config phase
+            // builds pg_config and derives the pull tenant from the
+            // licence setting; the fake override means no connection is
+            // ever opened to this address.
+            Settings::set_pg_sync_enabled(&conn, true).unwrap();
+            Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+            Settings::set_pg_sync_port(&conn, "15432").unwrap();
+            Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+            Settings::set_pg_sync_user(&conn, "ozsync").unwrap();
+            Settings::set_pg_sync_password(&conn, "ozsync").unwrap();
+            store
+                .enqueue_offline_with_tenant(
+                    "settings.update",
+                    r#"{"key":"store.name","value":"Local","terminal_id":"term-local","version":1}"#,
+                    "tenant-a",
+                )
+                .unwrap()
+                .id
+        })
+        .await
+        .unwrap()
+    };
+
+    let mut stock_item = remote_stock_adjustment("pg-harness-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let mut settings_item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Remote Acme","terminal_id":"term-remote","version":3}"#,
+    );
+    settings_item.id = "pg-harness-2".into();
+    settings_item.created_at = "2026-01-03T00:00:00.000Z".into();
+    settings_item.tenant_id = "tenant-a".into();
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![
+            Ok(PullResponse {
+                items: vec![stock_item],
+                next_cursor: Some("2026-01-02T00:00:00.000Z|pg-harness-1".into()),
+            }),
+            Ok(PullResponse {
+                items: vec![settings_item],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let emitted = Arc::new(std::sync::Mutex::new(Vec::<SettingsUpdated>::new()));
+    let sink: SettingsChangedSink = {
+        let emitted = Arc::clone(&emitted);
+        Arc::new(move |event: &SettingsUpdated| emitted.lock().unwrap().push(event.clone()))
+    };
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    // Push half: the local item went out once and is marked synced.
+    assert_eq!(
+        script.pushed_ids().as_slice(),
+        [local_id.clone()],
+        "exactly the seeded pending item is pushed"
+    );
+    // Pull half: page 2 was requested with page 1's cursor, from the
+    // durable anchor the tick started with.
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (
+                Some("2026-01-02T00:00:00.000Z".to_string()),
+                Some("2026-01-02T00:00:00.000Z|pg-harness-1".to_string())
+            ),
+        ],
+        "pagination must resume from the handed-back cursor"
+    );
+
+    let db_clone = db.clone();
+    let (stock, anchor, local_status) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_stock("prod-coffee").unwrap(),
+            store.get_sync_pull_state().unwrap(),
+            status_of(&conn, &local_id),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 60, "the pulled stock adjustment applied");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "the durable anchor advances to the newest applied page"
+    );
+    assert_eq!(anchor.cursor, None, "the final page leaves no cursor");
+    assert_eq!(local_status, "synced", "the pushed item is marked synced");
+
+    let captured = emitted.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1, "the settings change re-emits once");
+    assert_eq!(captured[0].changed_keys, vec!["store.name".to_string()]);
+    assert_eq!(captured[0].terminal_id, "term-remote");
+
+    let status = status.read().await;
+    assert!(status.last_sync_at.is_some());
+    assert_eq!(status.last_pushed, 1);
+    assert_eq!(status.last_pulled, 2);
+    assert_eq!(status.pending_count, 0);
+    assert_eq!(status.dead_letter_count, 0);
+    assert!(
+        status.last_error.is_none(),
+        "a clean harness tick reports no error, got {:?}",
+        status.last_error
+    );
+}
+
+/// Seed the harness DB: product/inventory, durable anchor, and a complete
+/// PG-sync config for tenant-a (the fake override means no connection is
+/// ever opened to the configured address).
+async fn seed_harness_db(db: &DbConnection, anchor: Option<&str>) {
+    let db_clone = db.clone();
+    let anchor = anchor.map(str::to_owned);
+    tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        seed_product_and_inventory(&conn);
+        let store = Store::new(&conn);
+        store.set_sync_pull_state(anchor.as_deref(), None).unwrap();
+        Settings::set(&conn, "license.tenant_id", "tenant-a").unwrap();
+        Settings::set_pg_sync_enabled(&conn, true).unwrap();
+        Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+        Settings::set_pg_sync_port(&conn, "15432").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+        Settings::set_pg_sync_user(&conn, "ozsync").unwrap();
+        Settings::set_pg_sync_password(&conn, "ozsync").unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Anchor expiry through the harness: the pull answers AnchorExpired, the
+/// daemon fetches the snapshot through the same transport, imports it, and
+/// only then moves the durable anchor to the oldest retained boundary.
+/// The tick must report no error — recovery is the designed path, not a
+/// failed cycle — and must not pull again after recovering.
+#[tokio::test]
+async fn harness_tick_recovers_from_anchor_expiry_via_snapshot() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; recovery does not re-pull in the same tick"
+    );
+    let db_clone = db.clone();
+    let (anchor, product_name) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT name FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        (store.get_sync_pull_state().unwrap(), name)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        product_name.as_deref(),
+        Some("PG Snapshot Product"),
+        "the snapshot product is imported"
+    );
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after import"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 0);
+    assert!(
+        status.last_error.is_none(),
+        "snapshot recovery is a clean cycle, got {:?}",
+        status.last_error
+    );
+}
+
+/// Retryable page failure across harness ticks: a transiently failing item
+/// (location FOREIGN KEY — a Db error with the three-attempt budget) must
+/// retain the durable anchor and stop pagination on every tick until the
+/// budget is exhausted; only once the item dead-letters may the anchor
+/// advance past it. The stock delta must never land.
+#[tokio::test]
+async fn harness_retryable_page_failure_retains_anchor_across_ticks() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let page = |next_cursor: Option<&str>| {
+        let mut item = remote_transient_item("pg-harness-poison");
+        item.tenant_id = "tenant-a".into();
+        Ok(PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    };
+    // Pages 1-2 hand back a cursor: pagination must still stop, because
+    // the page did not apply. Page 3 (budget exhausted) ends the pull.
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            page(Some("2026-01-01T00:00:00.000Z|pg-harness-poison")),
+            page(Some("2026-01-01T00:00:00.000Z|pg-harness-poison")),
+            page(None),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    for tick in 1..=2 {
+        run_harness_tick(&db, &status, &sink, &transport).await;
+        assert_eq!(
+            script.pull_calls().len(),
+            tick,
+            "tick {tick}: a retryable page stops pagination despite the cursor"
+        );
+        let db_clone = db.clone();
+        let (anchor, stock) = tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            let store = Store::new(&conn);
+            (
+                store.get_sync_pull_state().unwrap(),
+                store.get_stock("prod-coffee").unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "tick {tick}: the anchor is retained while the item is retryable"
+        );
+        assert_eq!(anchor.cursor, None, "tick {tick}: no cursor is persisted");
+        assert_eq!(stock, 50, "tick {tick}: the failing delta never lands");
+        assert_eq!(
+            status.read().await.dead_letter_count,
+            0,
+            "tick {tick}: budget not yet exhausted, nothing quarantined"
+        );
+    }
+
+    // Third attempt exhausts the budget: the item dead-letters and only
+    // then may the anchor advance past it.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(script.pull_calls().len(), 3);
+    assert!(
+        script
+            .pull_calls()
+            .iter()
+            .all(|(since, _)| since.as_deref() == Some("2025-12-01T00:00:00.000Z")),
+        "every retry re-pulls from the retained anchor, got {:?}",
+        script.pull_calls()
+    );
+    let db_clone = db.clone();
+    let (anchor, stock, dead_lettered) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+            store
+                .is_remote_failure_dead_lettered("pg-harness-poison")
+                .unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(dead_lettered, "the third failure quarantines the item");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor advances only after quarantine"
+    );
+    assert_eq!(stock, 50, "the quarantined delta never lands");
+    assert_eq!(status.read().await.dead_letter_count, 1);
+}
+
+/// Cursor-stall stop through the harness: page 2 hands back the SAME
+/// cursor page 1 handed back. The daemon must stop paginating instead of
+/// re-fetching the same page forever in one tick — the third scripted
+/// page must never be requested or applied — while keeping the progress
+/// both applied pages made (anchor + persisted cursor).
+#[tokio::test]
+async fn harness_cursor_stall_stops_the_pull() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+
+    let page = |id: &str, delta: i64, created_at: &str, next_cursor: Option<&str>| {
+        let mut item = remote_stock_adjustment(id, delta, created_at);
+        item.tenant_id = "tenant-a".into();
+        Ok(PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    };
+    let stalled = "2026-01-02T00:00:00.000Z|pg-harness-stall-1";
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            page(
+                "pg-harness-stall-1",
+                10,
+                "2026-01-02T00:00:00.000Z",
+                Some(stalled),
+            ),
+            page(
+                "pg-harness-stall-2",
+                5,
+                "2026-01-03T00:00:00.000Z",
+                Some(stalled),
+            ),
+            // Must never be requested: without the stall guard the loop
+            // would consume this page (and keep going).
+            page("pg-harness-stall-3", 100, "2026-01-04T00:00:00.000Z", None),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (
+                Some("2026-01-02T00:00:00.000Z".to_string()),
+                Some(stalled.to_string())
+            ),
+        ],
+        "the repeated cursor stops the pull after page 2"
+    );
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 65, "both fetched pages applied; the third never did");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "progress from the applied pages is kept"
+    );
+    assert_eq!(
+        anchor.cursor.as_deref(),
+        Some(stalled),
+        "the stalled cursor is persisted, so the next tick resumes from it"
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 2);
+    assert!(
+        status.last_error.is_none(),
+        "a stall stop is logged, not a failed cycle, got {:?}",
+        status.last_error
+    );
+}
+
+/// Push rejection/conflict outcomes through the harness: one tick pushes
+/// three pending items and the script answers, in queue order, a genuine
+/// rejection, a duplicate-id replay rejection, and a conflict. Each must
+/// land in its own local state — failed with the reason, synced (the
+/// server already holds it), synced with an auditable resolution marker
+/// — and the cycle must still pull and report cleanly.
+#[tokio::test]
+async fn harness_push_rejection_and_conflict_outcomes() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let ids = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            let store = Store::new(&conn);
+            let mut ids = Vec::new();
+            for (n, created_at) in [
+                "2026-01-01T00:00:01.000Z",
+                "2026-01-01T00:00:02.000Z",
+                "2026-01-01T00:00:03.000Z",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let item = store
+                    .enqueue_offline_with_tenant(
+                        "sale.create",
+                        &format!(r#"{{"total":{}}}"#, 100 + n),
+                        "tenant-a",
+                    )
+                    .unwrap();
+                // Push order is (priority, created_at, id): pin distinct
+                // created_at values so queue order is the enqueue order,
+                // not a UUID tiebreak.
+                conn.execute(
+                    "UPDATE offline_queue SET created_at = ?1 WHERE id = ?2",
+                    rusqlite::params![created_at, item.id],
+                )
+                .unwrap();
+                ids.push(item.id);
+            }
+            ids
+        })
+        .await
+        .unwrap()
+    };
+
+    let mut server_item = OfflineQueueItem::new("sale.create", r#"{"total":102}"#);
+    server_item.id = "pg-harness-server-copy".into();
+    server_item.created_at = "2030-01-01T00:00:00.000Z".into();
+    server_item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![
+            PushOutcome::Rejected {
+                reason: "pg insert failed: deadlock detected".into(),
+            },
+            PushOutcome::Rejected {
+                reason: format!(
+                    "{}{}",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
+                    ids[1]
+                ),
+            },
+            PushOutcome::Conflict(server_item),
+        ],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(
+        script.pushed_ids(),
+        ids,
+        "all three pending items are pushed in queue order"
+    );
+    let db_clone = db.clone();
+    let ids_for_check = ids.clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        ids_for_check
+            .iter()
+            .map(|id| {
+                let err: Option<String> = conn
+                    .query_row(
+                        "SELECT last_error FROM offline_queue WHERE id = ?1",
+                        rusqlite::params![id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                (status_of(&conn, id), err)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows[0].0, "failed", "a genuine rejection dead-letters");
+    assert_eq!(
+        rows[0].1.as_deref(),
+        Some("pg insert failed: deadlock detected"),
+        "the rejection reason is stored"
+    );
+    assert_eq!(
+        rows[1].0, "synced",
+        "a duplicate-id replay is an earlier successful push, not a rejection"
+    );
+    assert_eq!(rows[2].0, "synced", "a conflict is resolved, not failed");
+    assert!(
+        rows[2]
+            .1
+            .as_deref()
+            .is_some_and(|e| e.starts_with("resolved: conflict")),
+        "the resolution leaves an auditable marker, got {:?}",
+        rows[2].1
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pushed, 3);
+    assert_eq!(status.pending_count, 0, "no outcome leaves an item pending");
+    assert!(
+        status.last_error.is_none(),
+        "per-item outcomes are not a failed cycle, got {:?}",
+        status.last_error
+    );
+}
+
+/// Rebuild failure through the harness: a page carrying a
+/// `stock.movement` applies and advances the durable anchor, then the
+/// tick-end ADR #6 summary rebuild fails (summary table dropped). The
+/// tick must restore the anchor to the value it CAPTURED at tick start
+/// — not the advanced value the page left behind — so the next tick
+/// re-pulls the page and retries the rebuild. Restoring the advanced
+/// anchor is a no-op write that strands the stale summary until some
+/// later movement page happens to arrive.
+#[tokio::test]
+async fn harness_rebuild_failure_restores_tick_start_anchor() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            // The rebuild lever the seam tests use: no summary table,
+            // no rebuild. The movement apply itself only writes the
+            // ledger, so the page still applies and advances.
+            conn.execute_batch("DROP TABLE stock_summary").unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    let mut item = remote_stock_movement(
+        "pg-harness-rebuild-1",
+        "sm-harness-rebuild-1",
+        5,
+        "2026-01-02T00:00:00.000Z",
+    );
+    item.tenant_id = "tenant-a".into();
+    let (transport, _script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![item],
+            next_cursor: None,
+        })],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    let db_clone = db.clone();
+    let anchor = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        Store::new(&conn).get_sync_pull_state().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed tick-end rebuild must restore the tick-start anchor so the next tick retries"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("anchor restored")),
+        "the cycle error must report the restore, got {:?}",
+        status.last_error
+    );
+}
+
+/// Transport-error pull through the harness: the pull answers a
+/// transport error, so the cycle must surface it, leave the durable
+/// anchor and cursor exactly where they were, and apply nothing —
+/// then the next tick, scripted a clean page, recovers from the same
+/// anchor and clears the error. A transport failure that advanced
+/// the anchor would silently skip the page it never received.
+#[tokio::test]
+async fn harness_transport_error_pull_retains_anchor_then_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+
+    let mut item = remote_stock_adjustment("pg-harness-err-1", 10, "2026-01-02T00:00:00.000Z");
+    item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            Err(crate::SyncError::Transport(
+                "pg connection failed: refused".into(),
+            )),
+            Ok(PullResponse {
+                items: vec![item],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    {
+        let status = status.read().await;
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("pull phase")),
+            "a transport-error pull must surface as the cycle error, got {:?}",
+            status.last_error
+        );
+        assert_eq!(status.last_pulled, 0, "nothing was pulled");
+    }
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed pull must not advance the anchor past a page it never received"
+    );
+    assert_eq!(anchor.cursor, None);
+    assert_eq!(stock, 50, "nothing applied on the failed tick");
+
+    // Recovery tick: same anchor, clean page, error clears.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+        ],
+        "the recovery tick re-pulls from the retained anchor"
+    );
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 60, "the recovered page applies");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-02T00:00:00.000Z"),
+        "the anchor advances only after the recovered page"
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 1);
+    assert!(
+        status.last_error.is_none(),
+        "a clean recovery tick clears the error, got {:?}",
+        status.last_error
+    );
+}
+
+/// Push transport error through the harness: the push phase answers a
+/// transport error, so the pending item must stay pending (never
+/// marked synced or failed on an outcome it never received), the
+/// cycle error must surface, and the pull phase must still run. The
+/// next tick pushes the same item cleanly and clears the error.
+#[tokio::test]
+async fn harness_push_transport_error_keeps_item_pending_then_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            Store::new(&conn)
+                .enqueue_offline_with_tenant(
+                    "settings.update",
+                    r#"{"key":"store.name","value":"Local","terminal_id":"term-local","version":1}"#,
+                    "tenant-a",
+                )
+                .unwrap()
+                .id
+        })
+        .await
+        .unwrap()
+    };
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+            Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            }),
+        ],
+    );
+    script.set_push_error("pg connection failed: refused");
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    {
+        let status = status.read().await;
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("transport error")),
+            "a push transport error must surface as the cycle error, got {:?}",
+            status.last_error
+        );
+        assert_eq!(status.last_pushed, 0, "no outcome was received");
+        assert_eq!(status.pending_count, 1, "the item stays pending");
+    }
+    assert_eq!(
+        script.pull_calls().len(),
+        1,
+        "the pull phase still runs after a push transport error"
+    );
+    let db_clone = db.clone();
+    let local_id_check = local_id.clone();
+    let row_status = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        status_of(&conn, &local_id_check)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        row_status, "pending",
+        "an item with no received outcome is neither synced nor failed"
+    );
+
+    // Recovery tick: the one-shot error is spent, the same item pushes.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(
+        script.pushed_ids().as_slice(),
+        [local_id.clone(), local_id.clone()],
+        "the same item is re-pushed on the recovery tick"
+    );
+    let db_clone = db.clone();
+    let row_status = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        status_of(&conn, &local_id)
+    })
+    .await
+    .unwrap();
+    assert_eq!(row_status, "synced", "the recovery push marks it synced");
+    let status = status.read().await;
+    assert_eq!(status.last_pushed, 1);
+    assert_eq!(status.pending_count, 0);
+    assert!(
+        status.last_error.is_none(),
+        "a clean recovery tick clears the error, got {:?}",
+        status.last_error
+    );
+}
+
+/// Snapshot-import failure through the harness: the pull answers
+/// AnchorExpired and the fetched snapshot is unimportable (schema
+/// version from the future). The durable anchor must stay at the
+/// stale value — moving it to the oldest retained boundary would
+/// claim the gap was repaired when nothing was imported — and the
+/// cycle error must say recovery failed.
+#[tokio::test]
+async fn harness_snapshot_import_failure_retains_stale_anchor() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 999,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    let db_clone = db.clone();
+    let (anchor, product_count) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (store.get_sync_pull_state().unwrap(), count)
+    })
+    .await
+    .unwrap();
+    assert_eq!(product_count, 0, "a refused snapshot imports nothing");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "a failed import must not move the anchor to the retained boundary"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery failed")),
+        "the cycle error must report the failed recovery, got {:?}",
+        status.last_error
+    );
+}
