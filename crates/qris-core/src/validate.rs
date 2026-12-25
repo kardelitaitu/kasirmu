@@ -34,6 +34,15 @@ pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
     !s.trim().is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
 }
 
+/// Postal Code (tag 61) EMVCo cap, in characters (not bytes).
+pub(crate) const POSTAL_CODE_MAX_CHARS: usize = 10;
+
+/// Postal code wire format: non-empty and within the EMVCo cap.
+/// Readers disagree on truncating overlong values, so refuse.
+pub(crate) fn is_valid_postal_code(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -138,11 +147,13 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         }
     }
 
-    if payload.postal_code.as_deref() == Some("") {
+    if let Some(pc) = &payload.postal_code
+        && !is_valid_postal_code(pc)
+    {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_POSTAL_CODE,
-            value: String::new(),
-            reason: "optional field must not be empty when set",
+            value: pc.clone(),
+            reason: "postal code must be 1-10 characters",
         });
     }
     if let Some(ad) = &payload.additional_data {

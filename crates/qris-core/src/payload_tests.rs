@@ -516,3 +516,23 @@ fn whitespace_only_merchant_identity_is_refused_at_parse() {
         "spaces-only merchant city must refuse"
     );
 }
+
+#[test]
+fn overlong_postal_code_is_refused_at_parse() {
+    let s = minimal_payload();
+    let body = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{body}611112345678901"));
+    assert!(
+        QrisPayload::parse(&forged).is_err(),
+        "11-char postal code must refuse at parse"
+    );
+    let boundary = crc::append_crc(format!("{body}61101234567890"));
+    assert_eq!(
+        QrisPayload::parse(&boundary)
+            .unwrap()
+            .postal_code
+            .as_deref(),
+        Some("1234567890"),
+        "10-char boundary parses"
+    );
+}

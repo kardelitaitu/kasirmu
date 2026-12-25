@@ -350,7 +350,15 @@ impl QrisBuilder {
         }
         refuse_empty(&self.merchant_pan, TAG_MERCHANT_INFO_START)?;
         refuse_empty(&self.criteria, TAG_MERCHANT_INFO_START)?;
-        refuse_empty(&self.postal_code, TAG_POSTAL_CODE)?;
+        if let Some(pc) = &self.postal_code
+            && !crate::validate::is_valid_postal_code(pc)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                value: pc.clone(),
+                reason: "postal code must be 1-10 characters",
+            });
+        }
         for field in [
             &self.additional_data.bill_number,
             &self.additional_data.mobile_number,

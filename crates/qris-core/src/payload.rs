@@ -515,6 +515,16 @@ impl QrisPayload {
             "merchant city must carry text and be 1-15 characters",
         )?;
 
+        if let Some(pc) = &postal_code
+            && !crate::validate::is_valid_postal_code(pc)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                value: pc.clone(),
+                reason: "postal code must be 1-10 characters",
+            });
+        }
+
         if merchant_accounts.is_empty() {
             return Err(QrisError::NoMerchantAccount);
         }

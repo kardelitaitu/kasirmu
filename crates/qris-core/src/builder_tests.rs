@@ -332,3 +332,24 @@ fn whitespace_only_merchant_identity_refuses_at_build() {
     // Surrounding spaces around real text stay legitimate.
     assert!(base().merchant_name(" Test ").build().is_ok());
 }
+
+#[test]
+fn overlong_postal_code_refuses_at_build() {
+    // EMVCo caps Postal Code (tag 61) at 10 characters; an 11-character
+    // value built a payload strict readers refuse or truncate.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(
+        base().postal_code("12345678901").build().is_err(),
+        "11-char postal code"
+    );
+    assert!(
+        base().postal_code("1234567890").build().is_ok(),
+        "10-char boundary"
+    );
+}

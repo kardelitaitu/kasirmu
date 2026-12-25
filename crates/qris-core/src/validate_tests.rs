@@ -136,3 +136,17 @@ fn whitespace_only_merchant_identity_fails_validation() {
     p.merchant_city = "\t".to_string();
     assert!(validate(&p).is_err(), "whitespace-only merchant city");
 }
+
+#[test]
+fn overlong_postal_code_fails_validation() {
+    let mut p = valid();
+    p.postal_code = Some("12345678901".to_string());
+    assert!(
+        validate(&p).is_err(),
+        "11-char postal code past the tag-61 cap"
+    );
+
+    let mut p = valid();
+    p.postal_code = Some("1234567890".to_string());
+    assert!(validate(&p).is_ok(), "10-char boundary is legitimate");
+}
