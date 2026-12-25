@@ -21,13 +21,25 @@
 # pin is absent; a wrong JAVA_HOME with a valid pin is a warning, not a
 # failure, because Gradle never sees it.
 #
-# Usage (Git Bash on Windows — never WSL):
+# Usage (macOS or Git Bash on Windows — never WSL):
 #   bash scripts/android/android-preflight.sh
+#   bash scripts/android/android-preflight.sh -- cargo tauri android build --apk
 #   or from PowerShell:
 #   & 'C:\Program Files\Git\bin\bash.exe' -c 'bash scripts/android/android-preflight.sh'
+# On macOS, unset Android variables are resolved from the installed JDK 21,
+# Android SDK, and the CI-pinned NDK 30.0.14904198. Explicit values win.
+# A project-local sdk.dir in gen/android/local.properties is authoritative;
+# if invalid, preflight fails rather than choosing a conflicting SDK.
+# Use `-- <command> [args...]` to run a build in the discovered environment;
+# values cannot be exported back to a parent shell that ran this script.
 #
 # Exit codes: 0 = all fatal checks passed (warnings may exist), 1 = fatal.
 set -o pipefail
+
+if [ "$#" -gt 0 ] && { [ "$1" != "--" ] || [ "$#" -lt 2 ]; }; then
+  printf 'Usage: %s [-- <command> [args...]]\n' "$0" >&2
+  exit 2
+fi
 
 FAILED=0
 
@@ -63,7 +75,163 @@ java_major() {
   printf ''
 }
 
+is_macos() {
+  [ "$(uname -s 2>/dev/null)" = "Darwin" ]
+}
+
+# Discover a JDK 21 only when JAVA_HOME is unset. Never mask an explicitly
+# configured but invalid path with a machine-specific fallback.
+mac_jdk21() {
+  local candidate
+  if [ -x /usr/libexec/java_home ]; then
+    candidate="$(/usr/libexec/java_home -v 21 2>/dev/null || true)"
+    if [ -n "$candidate" ] && [ "$(java_major "$candidate")" = "21" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  fi
+  for candidate in \
+    /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home \
+    /usr/local/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home; do
+    if [ -d "$candidate" ] && [ "$(java_major "$candidate")" = "21" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+sdk_has_android_prereqs() {
+  [ -x "$1/platform-tools/adb" ] \
+    && [ -f "$1/platforms/android-36/source.properties" ] \
+    && [ -f "$1/ndk/30.0.14904198/source.properties" ] \
+    && [ -d "$1/ndk/30.0.14904198/toolchains/llvm/prebuilt" ]
+}
+
+# Resolve a project-local sdk.dir exactly as Gradle does: absolute values are
+# used directly; relative values are rooted at gen/android/. A configured but
+# invalid path is an error, not permission to choose a different SDK.
+mac_local_android_sdk() {
+  local repo_root local_properties sdk_dir
+  repo_root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+  local_properties="$repo_root/apps/mobile-tauri/gen/android/local.properties"
+  [ -f "$local_properties" ] || return 1
+  sdk_dir="$(sed -n 's/^[[:space:]]*sdk\.dir[[:space:]]*=[[:space:]]*//p' "$local_properties" \
+    | head -n 1 | tr -d '\r' | sed 's/\\\\/\\/g;s/\\ / /g')"
+  [ -n "$sdk_dir" ] || return 1
+  sdk_dir="$(to_unix "$sdk_dir")"
+  case "$sdk_dir" in
+    /*) ;;
+    *) sdk_dir="$repo_root/apps/mobile-tauri/gen/android/$sdk_dir" ;;
+  esac
+  if [[ "$sdk_dir" == /* ]] && sdk_has_android_prereqs "$sdk_dir"; then
+    printf '%s' "$sdk_dir"
+    return 0
+  fi
+  printf 'Invalid sdk.dir in %s: %s\n' "$local_properties" "$sdk_dir"
+  return 3
+}
+
+# Discover a single SDK only when neither SDK environment variable is set.
+# The project-local sdk.dir wins; otherwise require the conventional macOS SDK
+# or one unambiguous /Volumes/*/sdk install.
+mac_android_sdk() {
+  local repo_root candidate sdk_dir local_rc
+  local -a candidates=()
+  if sdk_dir="$(mac_local_android_sdk)"; then
+    printf '%s' "$sdk_dir"
+    return 0
+  else
+    local_rc=$?
+    if [ "$local_rc" -eq 3 ]; then
+      printf '%s' "$sdk_dir"
+      return 3
+    fi
+  fi
+  if sdk_has_android_prereqs "$HOME/Library/Android/sdk"; then
+    printf '%s' "$HOME/Library/Android/sdk"
+    return 0
+  fi
+  for candidate in /Volumes/*/sdk; do
+    [ -d "$candidate" ] || continue
+    sdk_has_android_prereqs "$candidate" || continue
+    candidates+=("$candidate")
+  done
+  if [ "${#candidates[@]}" -eq 1 ]; then
+    printf '%s' "${candidates[0]}"
+    return 0
+  fi
+  if [ "${#candidates[@]}" -gt 1 ]; then
+    printf '%s\n' "${candidates[@]}"
+    return 2
+  fi
+  return 1
+}
+
 printf '== Android build preflight ==\n\n'
+
+# Fill only unset values for this preflight process; explicit configuration
+# remains authoritative. These values are not exported back to the caller.
+if is_macos; then
+  # Non-login shells may omit Homebrew and rustup's shim directories. Add only
+  # known local tool locations to this process so the existing prerequisite
+  # checks can see the same rustup/cargo-ndk installed for the login shell.
+  TOOL_PATH=""
+  for TOOL_DIR in /opt/homebrew/bin "$HOME/.cargo/bin" /usr/local/bin \
+    /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin; do
+    if [ -d "$TOOL_DIR" ] && [[ ":$PATH:$TOOL_PATH:" != *":$TOOL_DIR:"* ]]; then
+      TOOL_PATH="${TOOL_PATH:+$TOOL_PATH:}$TOOL_DIR"
+    fi
+  done
+  PATH="${TOOL_PATH}${PATH:+:$PATH}"
+  export PATH
+
+  if [ -z "${JAVA_HOME:-}" ]; then
+    AUTO_JAVA_HOME="$(mac_jdk21 2>/dev/null || true)"
+    if [ -n "$AUTO_JAVA_HOME" ]; then
+      JAVA_HOME="$AUTO_JAVA_HOME"
+      note "resolved JAVA_HOME from the installed JDK 21: $JAVA_HOME"
+    fi
+  fi
+  if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+    ANDROID_HOME="$ANDROID_SDK_ROOT"
+  fi
+  if [ -z "${ANDROID_HOME:-}" ]; then
+    if AUTO_SDK="$(mac_android_sdk)"; then
+      ANDROID_HOME="$AUTO_SDK"
+      note "resolved ANDROID_HOME from the installed Android SDK: $ANDROID_HOME"
+    else
+      SDK_RC=$?
+      if [ "$SDK_RC" -eq 2 ]; then
+        fail "multiple Android SDKs meet the required platform/NDK versions; set ANDROID_HOME explicitly: $AUTO_SDK"
+      elif [ "$SDK_RC" -eq 3 ]; then
+        fail "$AUTO_SDK"
+      fi
+    fi
+  fi
+  if [ -n "${ANDROID_HOME:-}" ]; then
+    if LOCAL_SDK="$(mac_local_android_sdk)"; then
+      if [ "$(to_unix "$ANDROID_HOME")" != "$LOCAL_SDK" ]; then
+        fail "ANDROID_HOME ($ANDROID_HOME) disagrees with sdk.dir in apps/mobile-tauri/gen/android/local.properties ($LOCAL_SDK); align them before building."
+      fi
+    else
+      LOCAL_SDK_RC=$?
+      if [ "$LOCAL_SDK_RC" -eq 3 ]; then
+        fail "$LOCAL_SDK"
+      fi
+    fi
+  fi
+  if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ] \
+    && [ "$(to_unix "$ANDROID_HOME")" != "$(to_unix "$ANDROID_SDK_ROOT")" ]; then
+    fail "ANDROID_HOME and ANDROID_SDK_ROOT refer to different SDKs ($ANDROID_HOME vs $ANDROID_SDK_ROOT); set both to the same SDK directory."
+  fi
+  if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -n "${ANDROID_HOME:-}" ]; then
+    if [ -d "$ANDROID_HOME/ndk/30.0.14904198" ]; then
+      ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.14904198"
+      note "resolved ANDROID_NDK_HOME from the CI-pinned NDK: $ANDROID_NDK_HOME"
+    fi
+  fi
+fi
 
 # ── 1. PATHEXT (Git Bash only; MSYSTEM is set under Git Bash, absent elsewhere) ─
 if [ -n "${MSYSTEM:-}" ] && [ -z "${PATHEXT:-}" ]; then
@@ -103,9 +271,14 @@ if [ -n "$PIN" ]; then
   fi
 else
   if [ -z "${JAVA_HOME:-}" ]; then
-    fail "JAVA_HOME is unset and no org.gradle.java.home pin exists in $GRADLE_PROPS.
+    if is_macos; then
+      fail "JAVA_HOME is unset and no org.gradle.java.home pin exists in $GRADLE_PROPS; no JDK 21 was discovered.
+      Fix: install JDK 21 (for example, brew install openjdk@21), or set JAVA_HOME to its home directory; durable alternative: pin org.gradle.java.home in $GRADLE_PROPS."
+    else
+      fail "JAVA_HOME is unset and no org.gradle.java.home pin exists in $GRADLE_PROPS.
       Fix: setx JAVA_HOME 'C:\\Users\\<you>\\AppData\\Local\\Programs\\Java\\jdk-21.0.12.1+1' (user scope), then open a new terminal.
       Durable alternative: add org.gradle.java.home=<jdk-21 path> to $GRADLE_PROPS — it takes precedence over JAVA_HOME."
+    fi
   else
     JH_MAJ="$(java_major "$JAVA_HOME")"
     if [ "$JH_MAJ" = "21" ]; then
@@ -119,8 +292,13 @@ fi
 
 # ── 3. Android SDK / NDK ───────────────────────────────────────────────────────
 if [ -z "${ANDROID_HOME:-}" ]; then
-  fail "ANDROID_HOME is unset.
+  if is_macos; then
+    fail "ANDROID_HOME and ANDROID_SDK_ROOT are unset, and no valid SDK was discovered.
+      Fix: install Android SDK platform 36 and NDK 30.0.14904198, or set ANDROID_HOME to the SDK path."
+  else
+    fail "ANDROID_HOME is unset.
       Fix: setx ANDROID_HOME 'C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk' (user scope), then open a new terminal."
+  fi
 elif [ ! -d "$(to_unix "$ANDROID_HOME")" ]; then
   # macOS: the SDK may live on an external volume (measured 2026-12-08 on this
   # machine: 3.1 GiB under /Volumes/External/sdk). An unmounted enclosure leaves
@@ -139,8 +317,13 @@ else
 fi
 
 if [ -z "${ANDROID_NDK_HOME:-}" ]; then
-  fail "ANDROID_NDK_HOME is unset (expected e.g. <SDK>\\ndk\\30.0.14904198).
+  if is_macos; then
+    fail "ANDROID_NDK_HOME is unset and the CI-pinned NDK 30.0.14904198 was not found under ANDROID_HOME.
+      Fix: install NDK 30.0.14904198 in the SDK, or set ANDROID_NDK_HOME explicitly."
+  else
+    fail "ANDROID_NDK_HOME is unset (expected e.g. <SDK>\\ndk\\30.0.14904198).
       Fix: setx ANDROID_NDK_HOME '<SDK>\\ndk\\30.0.14904198' (user scope), then open a new terminal."
+  fi
 elif [ ! -d "$(to_unix "$ANDROID_NDK_HOME")" ]; then
   fail "ANDROID_NDK_HOME points at a missing directory: $ANDROID_NDK_HOME"
 else
@@ -197,4 +380,19 @@ if [ "$FAILED" -ne 0 ]; then
   exit 1
 fi
 printf 'Preflight OK — environment is ready for the Android build.\n'
+if [ "$#" -gt 0 ]; then
+  if [ "$1" != "--" ]; then
+    printf 'Usage: %s [-- <command> [args...]]\n' "$0" >&2
+    exit 2
+  fi
+  shift
+  if [ "$#" -eq 0 ]; then
+    printf 'Expected a command after --.\n' >&2
+    exit 2
+  fi
+  export JAVA_HOME ANDROID_HOME ANDROID_NDK_HOME
+  ANDROID_SDK_ROOT="$ANDROID_HOME"
+  export ANDROID_SDK_ROOT
+  exec "$@"
+fi
 exit 0
