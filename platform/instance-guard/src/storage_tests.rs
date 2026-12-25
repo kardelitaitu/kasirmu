@@ -113,3 +113,98 @@ fn test_is_storage_low_live() {
     let space = get_disk_space(&cwd).unwrap();
     assert_eq!(is_low, space.available_bytes < LOW_STORAGE_THRESHOLD_BYTES);
 }
+
+// Direct `volume_dir` asserts. The live `get_disk_space` tests above are all
+// relative to the working directory, so a `volume_dir` that always answered
+// "." would measure the same volume and pass every one of them; pinning the
+// resolved path itself, against a scratch directory elsewhere, is what
+// separates "nearest existing ancestor" from "wherever the process happens
+// to be standing".
+#[test]
+fn volume_dir_resolves_to_nearest_existing_ancestor() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+    let root = dir.path();
+
+    // An existing directory resolves to itself.
+    assert_eq!(volume_dir(root), root);
+
+    // An existing file resolves to itself: the platform query measures the
+    // volume holding the file, so no parent step is needed or wanted.
+    let file = root.join("kasir.db");
+    std::fs::write(&file, b"x").expect("write existing file");
+    assert_eq!(volume_dir(&file), file.as_path());
+
+    // A missing leaf — the not-yet-created backup destination — resolves to
+    // its existing parent.
+    assert_eq!(volume_dir(&root.join("not-created-yet.db")), root);
+
+    // Several missing components resolve to the nearest existing ancestor,
+    // however deep the missing tail is.
+    assert_eq!(
+        volume_dir(&root.join("fresh").join("tenant").join("export.db")),
+        root
+    );
+
+    // The empty path and a bare missing relative name both mean the current
+    // directory's volume; neither may reach the platform query as "".
+    assert_eq!(volume_dir(Path::new("")), Path::new("."));
+    assert_eq!(
+        volume_dir(Path::new("definitely-not-created-kasirmu-probe.db")),
+        Path::new(".")
+    );
+
+    // The filesystem root is its own volume directory.
+    assert_eq!(volume_dir(Path::new("/")), Path::new("/"));
+}
+
+#[test]
+fn test_get_disk_space_empty_path_uses_current_volume() {
+    let cwd = std::env::current_dir().unwrap();
+    let res = get_disk_space(Path::new(""));
+    assert!(
+        res.is_ok(),
+        "an empty path must resolve to the current volume, got {res:?}"
+    );
+    assert_eq!(
+        res.unwrap().total_bytes,
+        get_disk_space(&cwd).unwrap().total_bytes
+    );
+}
+
+// The threshold decision, pinned at its boundary: strictly below 500 MiB is
+// low, exactly at the threshold is not. The error arm pins the current
+// fail-open behaviour (an unmeasurable volume reads as not low) as a
+// characterization of what the code does today, not as an endorsement:
+// `is_storage_low` currently has no caller outside this crate, and whoever
+// wires it up should decide deliberately whether unmeasurable should warn.
+#[test]
+fn storage_low_decision_pins_threshold_boundary_and_fail_open() {
+    let measured = |available_bytes| {
+        storage_is_low(Ok(DiskSpace {
+            available_bytes,
+            total_bytes: LOW_STORAGE_THRESHOLD_BYTES * 4,
+        }))
+    };
+
+    assert!(measured(0), "an empty volume is low");
+    assert!(
+        measured(LOW_STORAGE_THRESHOLD_BYTES - 1),
+        "one byte below the threshold is low"
+    );
+    assert!(
+        !measured(LOW_STORAGE_THRESHOLD_BYTES),
+        "exactly at the threshold is not low"
+    );
+    assert!(
+        !measured(LOW_STORAGE_THRESHOLD_BYTES + 1),
+        "one byte above the threshold is not low"
+    );
+
+    assert!(
+        !storage_is_low(Err("statvfs failed".to_string())),
+        "current fail-open behaviour: an unmeasurable volume reads as not low"
+    );
+}
