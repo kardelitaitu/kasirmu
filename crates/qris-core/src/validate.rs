@@ -82,23 +82,34 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         }
     }
 
-    // Amount must be a valid decimal if present
-    if let Some(ref a) = payload.amount
-        && crate::amount::parse_amount(a).is_err()
-    {
-        errors.push(QrisError::InvalidAmount(a.clone()));
+    // Amount must be a positive wire decimal if present, and a static
+    // payload must not carry one (same rules as the parser).
+    if let Some(ref a) = payload.amount {
+        if payload.is_static() {
+            errors.push(QrisError::InvalidTagValue {
+                tag: TAG_AMOUNT,
+                value: a.clone(),
+                reason: "static payload must not carry a transaction amount",
+            });
+        }
+        if !crate::amount::is_valid_wire_amount(a)
+            || crate::amount::parse_amount(a).is_ok_and(|v| v == 0)
+        {
+            errors.push(QrisError::InvalidAmount(a.clone()));
+        }
     }
 
     // Tip consistency
     if let Some(ref tip) = payload.tip {
         match tip {
+            crate::payload::Tip::Prompted => {}
             crate::payload::Tip::Fixed { amount } => {
-                if crate::amount::parse_amount(amount).is_err() {
+                if !crate::amount::is_valid_wire_amount(amount) {
                     errors.push(QrisError::InvalidAmount(amount.clone()));
                 }
             }
             crate::payload::Tip::Percentage { percent } => {
-                if !crate::amount::is_valid_percent_str(percent) {
+                if !crate::amount::is_valid_wire_percent(percent) {
                     errors.push(QrisError::InvalidAmount(percent.clone()));
                 }
             }

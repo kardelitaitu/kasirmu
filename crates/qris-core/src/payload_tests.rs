@@ -301,3 +301,142 @@ fn merchant_slot_without_guid_refuses() {
         "got {err:?}"
     );
 }
+
+fn with_segment(segment: &str) -> String {
+    // Insert a 54-57 segment in tag order (before country tag 58).
+    reforge(&minimal_partial().replace("5802ID", &format!("{segment}5802ID")))
+}
+
+#[test]
+fn tip_indicator_must_be_a_known_value() {
+    for bad in ["550204", "550299", "55011", "5502AB"] {
+        let err = QrisPayload::parse(&with_segment(bad))
+            .expect_err(&format!("{bad} must refuse, not read as no tip"));
+        assert!(
+            matches!(
+                err,
+                QrisError::InvalidTagValue {
+                    tag: TAG_TIP_INDICATOR,
+                    ..
+                }
+            ),
+            "{bad}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn tip_indicator_01_is_consumer_prompted_and_round_trips() {
+    // EMVCo tag 55 = "01": consumer is prompted to enter the tip; there is
+    // no 56/57 detail tag. This used to be silently dropped to no tip.
+    let parsed = QrisPayload::parse(&with_segment("550201")).unwrap();
+    assert_eq!(parsed.tip, Some(Tip::Prompted));
+    let raw = parsed.to_qris_string().unwrap();
+    assert!(
+        raw.contains("550201"),
+        "prompted tip must survive serialisation: {raw}"
+    );
+    assert_eq!(QrisPayload::parse(&raw).unwrap().tip, Some(Tip::Prompted));
+}
+
+#[test]
+fn fee_tags_must_pair_with_their_indicator() {
+    // Orphan fee detail, mismatched detail, and detail beside a prompted
+    // indicator are all ambiguous: one reader applies the fee, another
+    // ignores it, and the totals disagree.
+    for bad in [
+        "56041000",              // fixed fee, no indicator
+        "57030.7",               // percent fee, no indicator
+        "55020257030.7",         // fixed indicator, percent detail
+        "55020356041000",        // percent indicator, fixed detail
+        "55020156041000",        // prompted indicator with fixed detail
+        "5502025604100057030.7", // both details
+    ] {
+        assert!(
+            QrisPayload::parse(&with_segment(bad)).is_err(),
+            "{bad} must refuse"
+        );
+    }
+    // Indicator without its detail keeps the existing IncompleteTip error.
+    for incomplete in ["550202", "550203"] {
+        let err = QrisPayload::parse(&with_segment(incomplete)).unwrap_err();
+        assert!(
+            matches!(err, QrisError::IncompleteTip),
+            "{incomplete}: got {err:?}"
+        );
+    }
+    // Correct pairings still parse.
+    assert!(QrisPayload::parse(&with_segment("55020256041000")).is_ok());
+    assert!(QrisPayload::parse(&with_segment("55020357030.7")).is_ok());
+}
+
+#[test]
+fn static_must_not_carry_amount_and_dynamic_must() {
+    let err = QrisPayload::parse(&with_segment("540550000"))
+        .expect_err("static payload with embedded amount must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_AMOUNT,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let dynamic_no_amount = reforge(&minimal_partial().replace("010211", "010212"));
+    let err = QrisPayload::parse(&dynamic_no_amount)
+        .expect_err("dynamic payload without amount must refuse");
+    assert!(
+        matches!(err, QrisError::MissingTag(TAG_AMOUNT)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn amount_must_be_a_positive_wire_decimal() {
+    let dynamic = |segment: &str| {
+        reforge(
+            &minimal_partial()
+                .replace("010211", "010212")
+                .replace("5802ID", &format!("{segment}5802ID")),
+        )
+    };
+    for bad in [
+        "54010",
+        "5403abc",
+        "5406+50000",
+        "5407 50000 ",
+        "540650.000",
+        "5400",
+    ] {
+        let err = QrisPayload::parse(&dynamic(bad)).expect_err(&format!(
+            "{bad} must refuse at parse, not only in validate()"
+        ));
+        assert!(
+            matches!(err, QrisError::InvalidAmount(_)),
+            "{bad}: got {err:?}"
+        );
+    }
+    // Canonical forms still parse.
+    assert!(QrisPayload::parse(&dynamic("540550000")).is_ok());
+    assert!(QrisPayload::parse(&dynamic("540850000.00")).is_ok());
+}
+
+#[test]
+fn fee_values_must_be_wire_decimals() {
+    for bad in [
+        "5502025603abc",   // fixed fee not a number
+        "5502025606+1000", // fixed fee with sign
+        "5502035703999",   // percent over 100
+        "5502035701.",     // percent is just a dot
+        "55020357025.",    // percent trailing dot
+        "5502035702.5",    // percent leading dot
+    ] {
+        assert!(
+            QrisPayload::parse(&with_segment(bad)).is_err(),
+            "{bad} must refuse"
+        );
+    }
+}

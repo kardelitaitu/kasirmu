@@ -139,3 +139,33 @@ fn empty_or_malformed_required_fields_refuse_at_build() {
     let raw = base().build().unwrap().to_qris_string().unwrap();
     assert!(QrisPayload::parse(&raw).is_ok());
 }
+
+#[test]
+fn builder_refuses_amounts_and_fees_the_parser_would_refuse() {
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(base().amount("0").build().is_err(), "zero dynamic amount");
+    assert!(base().amount("+50000").build().is_err(), "signed amount");
+    assert!(base().amount(" 50000").build().is_err(), "spaced amount");
+    assert!(base().amount("50000").tip_fixed("abc").build().is_err());
+    assert!(base().amount("50000").tip_percent("999").build().is_err());
+    assert!(base().amount("50000").tip_percent(".").build().is_err());
+    // Prompted tip builds and round-trips.
+    let raw = base()
+        .amount("50000")
+        .tip_prompted()
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    assert!(raw.contains("550201"));
+    assert_eq!(
+        QrisPayload::parse(&raw).unwrap().tip,
+        Some(crate::payload::Tip::Prompted)
+    );
+}

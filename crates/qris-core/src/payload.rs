@@ -13,6 +13,9 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Tip {
+    /// Tag 55 = `"01"`. The consumer is prompted to enter a tip amount in
+    /// their payment app; no tag 56/57 detail is carried.
+    Prompted,
     /// Tag 55 = `"02"`. Tag 56 carries the fixed-fee amount string (e.g. `"1000"`).
     Fixed {
         /// Fixed convenience fee amount as string.
@@ -221,7 +224,10 @@ impl QrisPayload {
     /// [`QrisError::InvalidAmount`] if `amount` is not a valid decimal string.
     pub fn into_dynamic(mut self, amount: impl Into<String>) -> Result<Self, QrisError> {
         let a = amount.into();
-        crate::amount::parse_amount(&a)?; // validate before mutating
+        // Same wire rule as the parser, so the stamped payload re-parses.
+        if !crate::amount::is_valid_wire_amount(&a) || crate::amount::parse_amount(&a)? == 0 {
+            return Err(QrisError::InvalidAmount(a));
+        }
         self.amount = Some(a);
         self.initiation = InitiationMethod::Dynamic;
         Ok(self)
@@ -280,6 +286,9 @@ impl QrisPayload {
         // 55-57: Tip
         if let Some(ref tip) = self.tip {
             match tip {
+                Tip::Prompted => {
+                    out.push_str(&tlv::encode_field(TAG_TIP_INDICATOR, "01")?);
+                }
                 Tip::Fixed { amount } => {
                     out.push_str(&tlv::encode_field(TAG_TIP_INDICATOR, "02")?);
                     out.push_str(&tlv::encode_field(TAG_FEE_FIXED, amount)?);
@@ -512,17 +521,89 @@ impl QrisPayload {
             return Err(QrisError::MissingNmid);
         }
 
-        // Build Tip from indicator + detail tags
-        let tip = match tip_indicator.as_deref() {
-            Some("02") => {
-                let amount = fee_fixed.ok_or(QrisError::IncompleteTip)?;
+        // Amount/initiation consistency: static QR is reusable precisely
+        // because it carries no amount, and a dynamic QR without one (or
+        // with a zero/malformed one) charges an amount the merchant never
+        // stated. Invalid amount strings refuse here, not only in
+        // validate() — parse is where callers get protection.
+        match (&initiation, &amount) {
+            (InitiationMethod::Static, Some(a)) => {
+                return Err(QrisError::InvalidTagValue {
+                    tag: TAG_AMOUNT,
+                    value: a.clone(),
+                    reason: "static payload must not carry a transaction amount",
+                });
+            }
+            (InitiationMethod::Dynamic, None) => {
+                return Err(QrisError::MissingTag(TAG_AMOUNT));
+            }
+            (_, Some(a)) => {
+                if !crate::amount::is_valid_wire_amount(a) || crate::amount::parse_amount(a)? == 0 {
+                    return Err(QrisError::InvalidAmount(a.clone()));
+                }
+            }
+            (_, None) => {}
+        }
+
+        // Build Tip from indicator + detail tags. Every pairing other
+        // than 01/none, 02/fixed, 03/percent is ambiguous — an orphan or
+        // mismatched fee tag is applied by one reader and ignored by
+        // another, so the totals disagree. Unknown indicators refuse
+        // instead of reading as "no tip"; "01" is consumer-prompted.
+        fn invalid_tip(value: &str, reason: &'static str) -> QrisError {
+            QrisError::InvalidTagValue {
+                tag: TAG_TIP_INDICATOR,
+                value: value.to_string(),
+                reason,
+            }
+        }
+        let tip = match (tip_indicator.as_deref(), fee_fixed, fee_percent) {
+            (None, None, None) => None,
+            (None, Some(_), _) | (None, _, Some(_)) => {
+                return Err(invalid_tip(
+                    "",
+                    "fee detail tag (56/57) without a tip indicator (55)",
+                ));
+            }
+            (Some("01"), None, None) => Some(Tip::Prompted),
+            (Some("01"), _, _) => {
+                return Err(invalid_tip(
+                    "01",
+                    "consumer-prompted tip must not carry a fee detail tag",
+                ));
+            }
+            (Some("02"), Some(amount), None) => {
+                if !crate::amount::is_valid_wire_amount(&amount) {
+                    return Err(QrisError::InvalidAmount(amount));
+                }
                 Some(Tip::Fixed { amount })
             }
-            Some("03") => {
-                let percent = fee_percent.ok_or(QrisError::IncompleteTip)?;
+            (Some("02"), None, _) => return Err(QrisError::IncompleteTip),
+            (Some("02"), Some(_), Some(_)) => {
+                return Err(invalid_tip(
+                    "02",
+                    "fixed-fee indicator with a percentage detail tag",
+                ));
+            }
+            (Some("03"), None, Some(percent)) => {
+                if !crate::amount::is_valid_wire_percent(&percent) {
+                    return Err(QrisError::InvalidAmount(percent));
+                }
                 Some(Tip::Percentage { percent })
             }
-            Some(_) | None => None,
+            (Some("03"), _, None) => return Err(QrisError::IncompleteTip),
+            (Some("03"), Some(_), Some(_)) => {
+                return Err(invalid_tip(
+                    "03",
+                    "percentage-fee indicator with a fixed detail tag",
+                ));
+            }
+            (Some(other), _, _) => {
+                return Err(invalid_tip(
+                    other,
+                    "tip indicator must be \"01\", \"02\" or \"03\"",
+                ));
+            }
         };
 
         Ok(Self {

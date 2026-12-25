@@ -68,3 +68,20 @@ fn malformed_mandatory_formats_fail_validation() {
     p.merchant_category_code = "581A".to_string();
     assert!(validate(&p).is_err(), "non-numeric MCC");
 }
+
+#[test]
+fn static_with_amount_and_zero_dynamic_amount_fail_validation() {
+    let mut p = valid();
+    p.amount = Some("50000".to_string());
+    assert!(validate(&p).is_err(), "static payload carrying an amount");
+
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some("0".to_string());
+    assert!(validate(&p).is_err(), "dynamic payload with zero amount");
+
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some("+50000".to_string());
+    assert!(validate(&p).is_err(), "signed amount is not wire format");
+}

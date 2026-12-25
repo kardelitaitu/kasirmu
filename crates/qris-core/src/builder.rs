@@ -180,6 +180,12 @@ impl QrisBuilder {
         self
     }
 
+    /// Set a consumer-prompted tip (tag 55 = `"01"`, no detail tag).
+    pub fn tip_prompted(mut self) -> Self {
+        self.tip = Some(Tip::Prompted);
+        self
+    }
+
     /// Clear the convenience fee block.
     pub fn clear_tip(mut self) -> Self {
         self.tip = None;
@@ -310,9 +316,21 @@ impl QrisBuilder {
             });
         }
 
-        // Validate amount string if provided
-        if let Some(ref a) = self.amount {
-            crate::amount::parse_amount(a)?;
+        // Validate amount/tip strings in wire format, so builder output
+        // always satisfies the strict parser.
+        if let Some(ref a) = self.amount
+            && (!crate::amount::is_valid_wire_amount(a) || crate::amount::parse_amount(a)? == 0)
+        {
+            return Err(QrisError::InvalidAmount(a.clone()));
+        }
+        match &self.tip {
+            Some(Tip::Fixed { amount }) if !crate::amount::is_valid_wire_amount(amount) => {
+                return Err(QrisError::InvalidAmount(amount.clone()));
+            }
+            Some(Tip::Percentage { percent }) if !crate::amount::is_valid_wire_percent(percent) => {
+                return Err(QrisError::InvalidAmount(percent.clone()));
+            }
+            _ => {}
         }
 
         let initiation = if self.amount.is_some() {
