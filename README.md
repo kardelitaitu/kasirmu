@@ -76,6 +76,21 @@ basic operational survival. Full details at
 | **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 stores, unlimited registers, warehouses, unlimited history, customer loyalty, custom Lua scripting. |
 | **Enterprise** | Bespoke | Bespoke | Custom | Unlimited scale, white-label branding, custom hardware drivers, dedicated SLA, on-premise cloud. |
 
+## Core strengths
+
+- **Checkout never blocks.** No connection, no cloud, no permission needed
+  to sell — every sale completes on the terminal.
+- **Money is exact.** Integer minor units end to end, no floating point
+  near a price, every sale a database transaction.
+- **QRIS with no cut.** Static and dynamic QRIS on every plan including
+  Free. No transaction fee, no percentage of turnover.
+- **Hardware you already own.** Existing PCs, Macs, and Android tablets;
+  standard printers, scanners, and cash drawers. Nothing proprietary to
+  buy.
+- **Registers can't overwrite each other.** Offline sales merge
+  deterministically on reconnection — conflicts become manager
+  reconciliation events, never blocked checkouts.
+
 ## How it works
 
 The terminal is the system. Catalogue, pricing, tax, inventory, and receipt

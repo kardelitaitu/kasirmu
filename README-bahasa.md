@@ -76,6 +76,22 @@ lengkap di [kasir.mu/id/pricing](https://kasir.mu/id/pricing); acuan resminya
 | **Premium** | Rp 399.000 | $39.99 | $399.90 / Rp 3.990.000 | 5 toko, register tanpa batas, gudang, riwayat tanpa batas, loyalitas pelanggan, skrip Lua kustom. |
 | **Enterprise** | Khusus | Khusus | Khusus | Skala tanpa batas, branding white-label, driver perangkat keras kustom, SLA khusus, cloud on-premise. |
 
+## Keunggulan inti
+
+- **Kasir tidak pernah terhalang.** Tanpa koneksi, tanpa cloud, tanpa
+  izin untuk jualan — setiap penjualan selesai di terminal.
+- **Uang dihitung persis.** Satuan minor integer dari ujung ke ujung,
+  tanpa floating point di dekat harga, setiap penjualan adalah transaksi
+  database.
+- **QRIS tanpa potongan.** QRIS statis dan dinamis di semua paket
+  termasuk Gratis. Tanpa biaya transaksi, tanpa persentase omzet.
+- **Perangkat yang sudah Anda miliki.** PC, Mac, dan tablet Android yang
+  ada; printer, scanner, dan laci kas standar. Tidak ada perangkat
+  proprietary yang harus dibeli.
+- **Register tidak saling menimpa.** Penjualan offline digabung secara
+  deterministik saat tersambung kembali — konflik menjadi peristiwa
+  rekonsiliasi untuk manajer, bukan kasir yang terhalang.
+
 ## Cara kerja
 
 Terminal adalah sistemnya. Katalog, harga, pajak, stok, dan format struk
