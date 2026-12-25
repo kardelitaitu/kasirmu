@@ -72,9 +72,29 @@ fn production_requires_both_secrets() {
     assert!(validate_production(true, Some("secret"), Some("admin")).is_ok());
 }
 
+/// `validate_production` carries ONLY the requirements OZ_PRODUCTION itself
+/// adds. ADR-83 moved the admin key out of it: that one is mandatory in every
+/// environment and is enforced by `validate_posture` below.
 #[test]
-fn dev_mode_allows_missing_secrets() {
+fn validate_production_carries_only_the_production_only_requirements() {
     assert!(validate_production(false, None, None).is_ok());
+}
+
+/// ADR-83 D1: the admin key is mandatory unless the explicit waiver is set.
+#[test]
+fn validate_posture_refuses_without_key_or_waiver() {
+    let err = validate_posture(None, false).expect_err("no key and no waiver must be refused");
+    assert!(err.contains("OZ_ADMIN_KEY"), "must name the control: {err}");
+    assert!(
+        err.contains("OZ_ALLOW_OPEN_MINT"),
+        "must name the waiver: {err}"
+    );
+    assert!(
+        validate_posture(None, true).is_ok(),
+        "the waiver permits it"
+    );
+    assert!(validate_posture(Some("admin"), false).is_ok());
+    assert!(validate_posture(Some("admin"), true).is_ok());
 }
 
 #[test]
@@ -123,81 +143,85 @@ fn with_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
     }
 }
 
+/// `with_env` plus the baseline every SUCCESSFUL boot needs since ADR-83 —
+/// an admin key and no waivers — so these fixtures pin the rule under test
+/// rather than the developer's shell. Caller entries win, so a test asserting
+/// a refusal passes `("OZ_ADMIN_KEY", None)` and gets it back.
+fn with_boot_env(vars: &[(&str, Option<&str>)], f: impl FnOnce()) {
+    let mut all: Vec<(&str, Option<&str>)> = vec![
+        ("OZ_PRODUCTION", None),
+        ("OZ_ADMIN_KEY", Some("test-admin-key")),
+        ("OZ_ALLOW_OPEN_MINT", None),
+        ("OZ_ALLOW_RLS_UNENFORCED", None),
+        ("OZ_ALLOW_INERT_RLS", None),
+        ("OZ_REDIRECT_ONLY", None),
+    ];
+    for (name, value) in vars {
+        all.retain(|(existing, _)| existing != name);
+        all.push((name, *value));
+    }
+    with_env(&all, f);
+}
+
 /// The startup config gate — the first thing `main()` does before serving
 /// — must fail when `OZ_PRODUCTION=1` but a required secret is missing, so
 /// the process exits instead of falling back to the dev secret.
 #[serial]
 #[test]
 fn apply_schema_defaults_to_true_when_unset() {
-    with_env(
-        &[("OZ_APPLY_SCHEMA", None), ("OZ_REDIRECT_ONLY", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert!(
-                config.apply_schema,
-                "unset OZ_APPLY_SCHEMA must default to true"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_APPLY_SCHEMA", None)], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert!(
+            config.apply_schema,
+            "unset OZ_APPLY_SCHEMA must default to true"
+        );
+    });
 }
 
 #[serial]
 #[test]
 fn apply_schema_disabled_by_zero() {
-    with_env(
-        &[("OZ_APPLY_SCHEMA", Some("0")), ("OZ_REDIRECT_ONLY", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert!(
-                !config.apply_schema,
-                "OZ_APPLY_SCHEMA=0 must disable schema application"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_APPLY_SCHEMA", Some("0"))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert!(
+            !config.apply_schema,
+            "OZ_APPLY_SCHEMA=0 must disable schema application"
+        );
+    });
 }
 
 #[serial]
 #[test]
 fn apply_schema_disabled_by_false() {
-    with_env(
-        &[
-            ("OZ_APPLY_SCHEMA", Some("false")),
-            ("OZ_REDIRECT_ONLY", None),
-        ],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert!(
-                !config.apply_schema,
-                "OZ_APPLY_SCHEMA=false must disable it"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_APPLY_SCHEMA", Some("false"))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert!(
+            !config.apply_schema,
+            "OZ_APPLY_SCHEMA=false must disable it"
+        );
+    });
 }
 
 #[serial]
 #[test]
 fn apply_schema_explicit_one_stays_enabled() {
-    with_env(
-        &[("OZ_APPLY_SCHEMA", Some("1")), ("OZ_REDIRECT_ONLY", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert!(
-                config.apply_schema,
-                "OZ_APPLY_SCHEMA=1 must keep it enabled"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_APPLY_SCHEMA", Some("1"))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert!(
+            config.apply_schema,
+            "OZ_APPLY_SCHEMA=1 must keep it enabled"
+        );
+    });
 }
 
 #[serial]
 #[test]
 fn production_mode_fails_startup_without_api_secret() {
-    with_env(
+    with_boot_env(
         &[
             ("OZ_PRODUCTION", Some("1")),
             ("OZ_API_SECRET", None),
             ("OZ_ADMIN_KEY", Some("test-admin-key")),
-            ("OZ_REDIRECT_ONLY", None),
         ],
         || {
             let err = CloudServerConfig::from_env()
@@ -213,12 +237,11 @@ fn production_mode_fails_startup_without_api_secret() {
 #[serial]
 #[test]
 fn production_mode_fails_startup_without_admin_key() {
-    with_env(
+    with_boot_env(
         &[
             ("OZ_PRODUCTION", Some("1")),
             ("OZ_API_SECRET", Some("test-secret")),
             ("OZ_ADMIN_KEY", None),
-            ("OZ_REDIRECT_ONLY", None),
         ],
         || {
             let err = CloudServerConfig::from_env()
@@ -234,31 +257,25 @@ fn production_mode_fails_startup_without_admin_key() {
 #[serial]
 #[test]
 fn db_pool_size_defaults_to_eight_when_unset() {
-    with_env(
-        &[("OZ_DB_POOL_SIZE", None), ("OZ_REDIRECT_ONLY", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert_eq!(
-                config.db_pool_size, 8,
-                "unset OZ_DB_POOL_SIZE must default to 8"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_DB_POOL_SIZE", None)], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert_eq!(
+            config.db_pool_size, 8,
+            "unset OZ_DB_POOL_SIZE must default to 8"
+        );
+    });
 }
 
 #[serial]
 #[test]
 fn db_pool_size_respects_custom_value() {
-    with_env(
-        &[("OZ_DB_POOL_SIZE", Some("16")), ("OZ_REDIRECT_ONLY", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert_eq!(
-                config.db_pool_size, 16,
-                "custom OZ_DB_POOL_SIZE should override default"
-            );
-        },
-    );
+    with_boot_env(&[("OZ_DB_POOL_SIZE", Some("16"))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert_eq!(
+            config.db_pool_size, 16,
+            "custom OZ_DB_POOL_SIZE should override default"
+        );
+    });
 }
 
 // ── MIDTRANS_QRIS_ACQUIRER ───────────────────────────────────────────
@@ -373,9 +390,8 @@ fn qris_acquirer_is_not_case_folded_and_unknown_names_survive() {
 #[serial]
 #[test]
 fn qris_acquirer_warns_do_not_change_the_parsed_value() {
-    with_env(
+    with_boot_env(
         &[
-            ("OZ_REDIRECT_ONLY", None),
             ("OZ_PRODUCTION", Some("1")),
             ("OZ_API_SECRET", Some("test-secret")),
             ("OZ_ADMIN_KEY", Some("test-admin-key")),
@@ -391,22 +407,15 @@ fn qris_acquirer_warns_do_not_change_the_parsed_value() {
             );
         },
     );
-    with_env(
-        &[
-            ("OZ_REDIRECT_ONLY", None),
-            ("OZ_PRODUCTION", None),
-            ("MIDTRANS_QRIS_ACQUIRER", Some("shopee")),
-        ],
-        || {
-            let config =
-                CloudServerConfig::from_env().expect("an unknown acquirer is a warn, not an error");
-            assert_eq!(
-                config.midtrans_qris_acquirer.as_deref(),
-                Some("shopee"),
-                "the diagnostic must not edit the value it is warning about"
-            );
-        },
-    );
+    with_boot_env(&[("MIDTRANS_QRIS_ACQUIRER", Some("shopee"))], || {
+        let config =
+            CloudServerConfig::from_env().expect("an unknown acquirer is a warn, not an error");
+        assert_eq!(
+            config.midtrans_qris_acquirer.as_deref(),
+            Some("shopee"),
+            "the diagnostic must not edit the value it is warning about"
+        );
+    });
 }
 
 /// The whole config read: unset env → `None` (what every deployment does
@@ -414,44 +423,29 @@ fn qris_acquirer_warns_do_not_change_the_parsed_value() {
 #[serial]
 #[test]
 fn qris_acquirer_env_unset_is_generic_and_set_is_kept() {
-    with_env(
-        &[("OZ_REDIRECT_ONLY", None), ("MIDTRANS_QRIS_ACQUIRER", None)],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert_eq!(
-                config.midtrans_qris_acquirer, None,
-                "unset MIDTRANS_QRIS_ACQUIRER must stay generic"
-            );
-        },
-    );
-    with_env(
-        &[
-            ("OZ_REDIRECT_ONLY", None),
-            ("MIDTRANS_QRIS_ACQUIRER", Some("gopay")),
-        ],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert_eq!(
-                config.midtrans_qris_acquirer.as_deref(),
-                Some("gopay"),
-                "set MIDTRANS_QRIS_ACQUIRER must survive into the config"
-            );
-        },
-    );
-    with_env(
-        &[
-            ("OZ_REDIRECT_ONLY", None),
-            ("MIDTRANS_QRIS_ACQUIRER", Some("")),
-        ],
-        || {
-            let config = CloudServerConfig::from_env().expect("config should parse");
-            assert_eq!(
-                config.midtrans_qris_acquirer, None,
-                "an empty MIDTRANS_QRIS_ACQUIRER (Docker passes \"\" for an absent
+    with_boot_env(&[("MIDTRANS_QRIS_ACQUIRER", None)], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert_eq!(
+            config.midtrans_qris_acquirer, None,
+            "unset MIDTRANS_QRIS_ACQUIRER must stay generic"
+        );
+    });
+    with_boot_env(&[("MIDTRANS_QRIS_ACQUIRER", Some("gopay"))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert_eq!(
+            config.midtrans_qris_acquirer.as_deref(),
+            Some("gopay"),
+            "set MIDTRANS_QRIS_ACQUIRER must survive into the config"
+        );
+    });
+    with_boot_env(&[("MIDTRANS_QRIS_ACQUIRER", Some(""))], || {
+        let config = CloudServerConfig::from_env().expect("config should parse");
+        assert_eq!(
+            config.midtrans_qris_acquirer, None,
+            "an empty MIDTRANS_QRIS_ACQUIRER (Docker passes \"\" for an absent
                 host variable) must not become an acquirer"
-            );
-        },
-    );
+        );
+    });
 }
 
 /// OZ_ENFORCE_PLANS fails OPEN in production, and that is now visible.
@@ -511,4 +505,171 @@ fn stripe_pro_price_ids_parse_comma_list_blank_is_empty() {
         parse_price_id_list(Some(" price_a ,price_b ".into())),
         vec!["price_a".to_string(), "price_b".to_string()]
     );
+}
+
+// ── Mandatory posture (ADR-83) ───────────────────────────────────────
+//
+// These use `from_lookup` rather than the process environment: the posture
+// rules are pure config decisions, so no test needs `#[serial]` or a global
+// env mutation to pin them.
+
+/// A variable lookup built from pairs — the test-local "environment".
+fn lookup_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let map: std::collections::HashMap<String, String> = pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+        .collect();
+    move |name| map.get(name).cloned()
+}
+
+/// ADR-83 D1, the shipped shape the audit found: no OZ_PRODUCTION, no admin
+/// key, no waiver. The open mint must not be reachable by forgetting a
+/// variable, so the boot is refused and the error names the control AND the
+/// only waiver.
+#[test]
+fn boot_without_production_and_without_admin_key_is_refused() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[("OZ_DB_PATH", ":memory:")]))
+        .expect_err("a boot without OZ_ADMIN_KEY must be refused in every environment");
+
+    assert!(err.contains("OZ_ADMIN_KEY"), "must name the control: {err}");
+    assert!(
+        err.contains("OZ_ALLOW_OPEN_MINT"),
+        "must name the only waiver: {err}"
+    );
+}
+
+/// The waiver permits the boot, is resolved into the posture struct, and the
+/// posture struct reports it — the same struct `/health` serialises.
+#[test]
+fn open_mint_waiver_boots_and_is_reported() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ALLOW_OPEN_MINT", "1")]))
+        .expect("OZ_ALLOW_OPEN_MINT=1 must permit a boot without OZ_ADMIN_KEY");
+
+    assert!(
+        config.admin_key.is_none(),
+        "the waiver does not invent a key"
+    );
+    let posture = config.posture();
+    assert!(posture.open_mint_waived);
+    assert!(!posture.admin_key_configured);
+    assert!(
+        !posture.ok(),
+        "a boot with a waived control must not report posture_ok"
+    );
+
+    let banner = posture
+        .open_mint_banner()
+        .expect("an active waiver must be reported at boot");
+    assert!(
+        banner.contains("OZ_ALLOW_OPEN_MINT"),
+        "the banner must name the flag: {banner}"
+    );
+    assert!(
+        banner.contains("OZ_ADMIN_KEY"),
+        "the banner must name the weakened control: {banner}"
+    );
+}
+
+/// With the key present there is nothing to waive: the full posture, and no
+/// banner (silence is the healthy state).
+#[test]
+fn admin_key_without_waivers_boots_at_full_posture() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]))
+        .expect("an admin key satisfies the mandatory posture");
+
+    let posture = config.posture();
+    assert!(posture.admin_key_configured);
+    assert!(!posture.open_mint_waived);
+    assert!(!posture.rls_unenforced_waived);
+    assert!(posture.ok());
+    assert!(posture.open_mint_banner().is_none());
+    assert!(posture.rls_unenforced_banner().is_none());
+}
+
+/// `env_bool` truthiness, unchanged and deliberately not widened: `1`/
+/// `true` are waivers; `0`/`false`/empty (and anything else) are not. A
+/// waiver may never be enabled by an empty string — the Docker shape that
+/// passes `""` for an absent host variable.
+#[test]
+fn waiver_truthiness_matches_env_bool() {
+    for value in ["1", "true", "TRUE", "on", "ON"] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ALLOW_OPEN_MINT", value)]))
+            .unwrap_or_else(|e| panic!("{value:?} must waive the admin key: {e}"));
+        assert!(
+            config.posture().open_mint_waived,
+            "{value:?} must resolve to an active waiver"
+        );
+    }
+
+    for value in ["0", "false", "FALSE", "", "off", "no"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ALLOW_OPEN_MINT", value)]))
+            .expect_err(&format!("{value:?} must NOT waive the admin key"));
+        assert!(err.contains("OZ_ALLOW_OPEN_MINT"), "got: {err}");
+    }
+}
+
+/// The RLS waiver is equally explicit — `OZ_ALLOW_RLS_UNENFORCED=1` — and
+/// the pre-ADR-83 spelling stays readable so a service mid-cutover keeps
+/// booting through the upgrade. Neither is ever set by default.
+#[test]
+fn rls_waiver_is_explicit_and_keeps_the_legacy_alias() {
+    let none = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]))
+        .expect("full posture boots");
+    assert!(!none.allow_rls_unenforced);
+    assert!(!none.posture().rls_unenforced_waived);
+
+    for (name, value) in [
+        ("OZ_ALLOW_RLS_UNENFORCED", "1"),
+        ("OZ_ALLOW_INERT_RLS", "1"),
+        ("OZ_ALLOW_RLS_UNENFORCED", "true"),
+    ] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            (name, value),
+        ]))
+        .unwrap_or_else(|e| panic!("{name}={value:?} must be accepted: {e}"));
+
+        let posture = config.posture();
+        assert!(posture.rls_unenforced_waived, "{name}={value:?}");
+        assert!(
+            !posture.ok(),
+            "a waived RLS posture is not the full posture"
+        );
+        let banner = posture
+            .rls_unenforced_banner()
+            .expect("an active RLS waiver must be reported at boot");
+        assert!(banner.contains("OZ_ALLOW_RLS_UNENFORCED"), "got: {banner}");
+        assert!(banner.contains("RLS"), "got: {banner}");
+    }
+
+    for value in ["0", "false", ""] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_ALLOW_RLS_UNENFORCED", value),
+        ]))
+        .expect("full posture boots");
+        assert!(
+            !config.posture().rls_unenforced_waived,
+            "{value:?} must not waive the RLS posture"
+        );
+    }
+}
+
+/// ADR-83 item: `OZ_PRODUCTION=1` with both secrets must keep booting, keep
+/// implying TLS, and report the full posture — no regression for the
+/// deployments that ALREADY set it.
+#[test]
+fn production_with_both_secrets_still_boots_at_full_posture() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", "1"),
+        ("OZ_API_SECRET", "test-secret"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect("OZ_PRODUCTION=1 with both secrets must still boot");
+
+    assert!(config.production);
+    assert!(config.require_tls, "OZ_PRODUCTION=1 still implies TLS");
+    assert!(config.posture().ok());
+    assert!(config.posture().open_mint_banner().is_none());
+    assert!(config.posture().rls_unenforced_banner().is_none());
 }

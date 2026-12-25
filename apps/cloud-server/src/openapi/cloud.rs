@@ -49,7 +49,24 @@ pub(super) fn build_cloud_schemas() -> Value {
                 // catalog could not be read (the verdict already says which).
                 "rls_protected_tables": { "type": ["integer", "null"], "format": "int64", "description": "Tenant tables carrying the tenant_isolation policy, or null when not applicable/unreadable" },
                 "rls_forced_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables with FORCE ROW LEVEL SECURITY enabled, or null" },
-                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" }
+                "rls_granted_tables": { "type": ["integer", "null"], "format": "int64", "description": "Protected tenant tables the connection role holds SELECT on; below rls_protected_tables means a missing GRANT, and the posture reads incomplete_policy_set, or null" },
+                // ADR-83: the boot posture, additive to every pre-existing
+                // field. See 'HealthResponse' in main.rs.
+                "posture_ok": {
+                    "type": "boolean",
+                    "description": "Whether this process booted at the full security posture: true only when no escape hatch waived a mandatory control. False means an operator set OZ_ALLOW_OPEN_MINT and/or OZ_ALLOW_RLS_UNENFORCED, each of which is logged at ERROR at startup.",
+                    "example": true
+                },
+                "open_mint_waived": {
+                    "type": "boolean",
+                    "description": "OZ_ALLOW_OPEN_MINT=1 was set, so the process booted without OZ_ADMIN_KEY and the token mint, admin settings, plan changes and outbound webhook registry are open. Local development only.",
+                    "example": false
+                },
+                "rls_unenforced_waived": {
+                    "type": "boolean",
+                    "description": "OZ_ALLOW_RLS_UNENFORCED=1 (or the legacy OZ_ALLOW_INERT_RLS=1) was set, so the mandatory PostgreSQL tenant-isolation posture was waived. Read with rls_posture: the waiver says the gate was opened, rls_posture says what was actually found.",
+                    "example": false
+                }
             }
         },
         "SyncStatusResponse": {

@@ -431,7 +431,13 @@ fn fake_env(
 #[serial(pg_rls_cutover)]
 #[tokio::test]
 async fn from_env_defaults_to_sqlite() {
-    let lookup = fake_env(&[("DATABASE_URL", None), ("OZ_DB_PATH", Some(":memory:"))]);
+    // ADR-83: a boot needs a posture. This fixture is about DB routing, so it
+    // names a key rather than waiving the mint.
+    let lookup = fake_env(&[
+        ("DATABASE_URL", None),
+        ("OZ_DB_PATH", Some(":memory:")),
+        ("OZ_ADMIN_KEY", Some("test-admin-key")),
+    ]);
     let config = CloudServerConfig::from_lookup(lookup).expect("config should parse");
     // The detection rule itself: no DATABASE_URL is SQLite, not Postgres.
     assert!(config.database_url.is_none());
@@ -447,7 +453,10 @@ async fn from_env_defaults_to_sqlite() {
 #[serial(pg_rls_cutover)]
 #[tokio::test]
 async fn from_env_detects_postgres_url() {
-    let lookup = fake_env(&[("DATABASE_URL", Some("postgresql://localhost:5432/test"))]);
+    let lookup = fake_env(&[
+        ("DATABASE_URL", Some("postgresql://localhost:5432/test")),
+        ("OZ_ADMIN_KEY", Some("test-admin-key")),
+    ]);
     let config = CloudServerConfig::from_lookup(lookup).expect("config should parse");
     assert_eq!(
         config.database_url.as_deref(),
@@ -1498,6 +1507,10 @@ fn test_cloud_config() -> crate::config::CloudServerConfig {
         apply_schema: false,
         port: 3099,
         admin_key: None,
+        // ADR-83: no admin key here, so the fixture is a waived boot — the
+        // shape config loading actually permits.
+        allow_open_mint: true,
+        allow_rls_unenforced: false,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,

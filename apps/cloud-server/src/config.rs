@@ -23,6 +23,79 @@ pub enum LogFormat {
     Json,
 }
 
+/// Resolved security posture (ADR-83): which mandatory controls this
+/// process booted with, and which explicit escape hatch waived one.
+///
+/// Config loading refuses a boot that leaves a mandatory control unenforced
+/// without its waiver, and the RLS half is refused against the live catalog in
+/// `main::report_rls_posture`. So a running process always satisfies one of:
+/// the admin key is configured, or [`Posture::open_mint_waived`]; the
+/// PostgreSQL posture is `enforced`, or [`Posture::rls_unenforced_waived`].
+/// The struct exists so `/health` can answer "is this process at the full
+/// posture?" from the same values the boot decision used, instead of
+/// re-reading the environment and possibly disagreeing with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Posture {
+    /// `OZ_ADMIN_KEY` is configured, so token minting and the admin surface
+    /// are gated.
+    pub admin_key_configured: bool,
+    /// `OZ_ALLOW_OPEN_MINT=1` waived the mandatory admin key.
+    pub open_mint_waived: bool,
+    /// `OZ_ALLOW_RLS_UNENFORCED=1` (or the legacy `OZ_ALLOW_INERT_RLS=1`)
+    /// waived the mandatory PostgreSQL tenant-isolation posture.
+    pub rls_unenforced_waived: bool,
+}
+
+impl Posture {
+    /// Whether every mandatory control booted at full strength.
+    ///
+    /// This is the `posture_ok` field on `/health`. It aggregates the
+    /// WAIVERS, not the database's live verdict: a process without an admin
+    /// key and without the waiver cannot exist (config loading refuses it),
+    /// and whether RLS is actually enforced is reported separately by
+    /// `rls_posture` from the same endpoint.
+    pub fn ok(self) -> bool {
+        !self.open_mint_waived && !self.rls_unenforced_waived
+    }
+
+    /// The ERROR-level boot banner for the open-mint waiver, when enabled.
+    ///
+    /// A pure string so a test can pin its content; [`Posture::report`] only
+    /// emits it. It names the weakened control AND the flag that waived it, so
+    /// a reader of the log can act without consulting the source.
+    pub fn open_mint_banner(self) -> Option<&'static str> {
+        self.open_mint_waived.then_some(
+            "SECURITY POSTURE WEAKENED: OZ_ALLOW_OPEN_MINT=1 waives the mandatory \
+             OZ_ADMIN_KEY. Token minting, admin settings (including the decrypted SMTP \
+             password), plan changes and the outbound webhook registry are OPEN to any \
+             caller. Local development only: set OZ_ADMIN_KEY (openssl rand -hex 32) and \
+             unset OZ_ALLOW_OPEN_MINT before shipping.",
+        )
+    }
+
+    /// The ERROR-level boot banner for the RLS waiver, when enabled.
+    pub fn rls_unenforced_banner(self) -> Option<&'static str> {
+        self.rls_unenforced_waived.then_some(
+            "SECURITY POSTURE WEAKENED: OZ_ALLOW_RLS_UNENFORCED=1 waives the mandatory \
+             PostgreSQL tenant-isolation (RLS) posture. If the live posture is not \
+             'enforced', one tenant can read and write another tenant's rows. Cutover \
+             window or local development only: finish docs/operations/rls-cutover.md and \
+             unset the flag.",
+        )
+    }
+
+    /// One ERROR line per waived control (ADR-83 D4). Silence means the full
+    /// posture, so every weakened boot is visible in the startup log.
+    pub fn report(self) {
+        if let Some(banner) = self.open_mint_banner() {
+            tracing::error!("{banner}");
+        }
+        if let Some(banner) = self.rls_unenforced_banner() {
+            tracing::error!("{banner}");
+        }
+    }
+}
+
 /// Centralised configuration for the kasir.mu cloud sync server.
 ///
 /// Construct with [`CloudServerConfig::from_env`]; pass by reference to
@@ -62,9 +135,34 @@ pub struct CloudServerConfig {
     pub port: u16,
 
     /// Admin key for token minting and plan management.
-    /// When `None` (default), token and plan endpoints are open (dev mode).
-    /// When set, callers must pass the matching `X-Admin-Key` header.
+    ///
+    /// Mandatory since ADR-83, in every environment: when `None` the token
+    /// mint, admin settings (including the decrypted SMTP password), plan
+    /// changes and the outbound webhook registry are open to any caller, so
+    /// `from_lookup` refuses the boot unless
+    /// [`CloudServerConfig::allow_open_mint`] waives it. When set, callers
+    /// must pass the matching `X-Admin-Key` header.
     pub admin_key: Option<String>,
+
+    /// `OZ_ALLOW_OPEN_MINT=1`: explicit, loud waiver of the mandatory
+    /// [`CloudServerConfig::admin_key`] (ADR-83 D1).
+    ///
+    /// Local development only. A boot that takes it logs an ERROR banner
+    /// naming the weakened control and this flag ([see `Posture::report`]),
+    /// and `/health` reports `posture_ok: false`. `env_bool` semantics: only
+    /// `1`/`true`/`on` enable it, so `0`/`false`/empty do not.
+    pub allow_open_mint: bool,
+
+    /// `OZ_ALLOW_RLS_UNENFORCED=1` (legacy alias `OZ_ALLOW_INERT_RLS=1`):
+    /// explicit, loud waiver of the mandatory PostgreSQL tenant-isolation
+    /// posture (ADR-83 D2).
+    ///
+    /// Cutover window ([`docs/operations/rls-cutover.md`]) and local
+    /// development only. The RLS half of the posture is decided against the
+    /// live catalog in `main::report_rls_posture`, which refuses any
+    /// non-enforced verdict unless this is set; the boot logs an ERROR banner
+    /// either way.
+    pub allow_rls_unenforced: bool,
 
     /// When `true`, sync requests from tenants on the `free` plan are
     /// rejected with `403 plan_required`.
@@ -80,6 +178,13 @@ pub struct CloudServerConfig {
     /// When `true` (`OZ_PRODUCTION=1`), startup fails unless `OZ_API_SECRET`
     /// and `OZ_ADMIN_KEY` are both set — no dev-secret JWT fallback and no
     /// open token mint in production. Also implies [`CloudServerConfig::require_tls`].
+    ///
+    /// ADR-83: this flag shapes the ENVIRONMENT, not the guarantees. The admin
+    /// key and the RLS posture are mandatory regardless of it (see
+    /// [`CloudServerConfig::allow_open_mint`],
+    /// [`CloudServerConfig::allow_rls_unenforced`]); `OZ_PRODUCTION=1` keeps
+    /// only the extra requirements above, the TLS implication, and the
+    /// plan-gating warning.
     pub production: bool,
 
     /// Log output format.
@@ -190,9 +295,15 @@ impl CloudServerConfig {
     /// * `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL` to be set.
     /// * `OZ_API_PORT` must parse as a valid `u16`.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
-    ///   for absent host variables).
-    /// * `OZ_PRODUCTION=1` requires `OZ_API_SECRET` and `OZ_ADMIN_KEY` to be
-    ///   set (no dev-secret fallback / open token mint).
+    ///   for absent host variables). It is REQUIRED in every environment
+    ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
+    ///   waives it, and the waiver is echoed at ERROR.
+    /// * `OZ_PRODUCTION=1` additionally requires `OZ_API_SECRET` to be set
+    ///   (no dev-secret fallback) and implies `require_tls`.
+    /// * The PostgreSQL RLS posture is validated against the live catalog at
+    ///   startup (`main::report_rls_posture`), independent of
+    ///   `OZ_PRODUCTION`; `OZ_ALLOW_RLS_UNENFORCED=1` is its documented
+    ///   waiver.
     ///
     /// `MIDTRANS_QRIS_ACQUIRER` is never refused: `warn_qris_acquirer_pitfalls`
     /// can raise two startup warnings about it, both diagnostics and neither a
@@ -241,6 +352,17 @@ impl CloudServerConfig {
         let sync_min_app_version = parse_sync_min_app_version(lookup("OZ_SYNC_MIN_APP_VERSION"))?;
         let production = env_bool_via(&lookup, "OZ_PRODUCTION");
 
+        // ADR-83 escape hatches. Each permits exactly one weakened control,
+        // is echoed at ERROR on every boot by `Posture::report`, and uses
+        // plain `env_bool` semantics — only `1`/`true`/`on` enable a
+        // waiver, so `0`/`false`/empty do not, and nothing is enabled by
+        // default. `OZ_ALLOW_INERT_RLS` is the pre-ADR-83 spelling of the RLS
+        // waiver; it stays readable so a service mid-cutover keeps booting
+        // through the upgrade.
+        let allow_open_mint = env_bool_via(&lookup, "OZ_ALLOW_OPEN_MINT");
+        let allow_rls_unenforced = env_bool_via(&lookup, "OZ_ALLOW_RLS_UNENFORCED")
+            || env_bool_via(&lookup, "OZ_ALLOW_INERT_RLS");
+
         // An empty string must not enable key gating: `docker compose`
         // passes `OZ_ADMIN_KEY` through as `""` when the host variable
         // is absent.
@@ -268,6 +390,10 @@ impl CloudServerConfig {
         );
 
         validate_production(production, api_secret.as_deref(), admin_key.as_deref())?;
+        // ADR-83: the admin key is mandatory independent of OZ_PRODUCTION.
+        // After `validate_production` so a production boot keeps its
+        // established, more specific API_SECRET/ADMIN_KEY error messages.
+        validate_posture(admin_key.as_deref(), allow_open_mint)?;
         warn_plan_gating_disabled(production, enforce_plans);
 
         // Read the acquirer *after* the production flag exists locally, so the
@@ -305,6 +431,8 @@ impl CloudServerConfig {
             apply_schema,
             port,
             admin_key,
+            allow_open_mint,
+            allow_rls_unenforced,
             enforce_plans,
             sync_min_app_version,
             log_format,
@@ -327,6 +455,18 @@ impl CloudServerConfig {
             smtp_password,
             smtp_from,
         })
+    }
+
+    /// The resolved security posture this configuration booted with (ADR-83).
+    ///
+    /// Derived from the values the boot decision already used, so `/health`
+    /// cannot report a posture the process did not actually accept.
+    pub fn posture(&self) -> Posture {
+        Posture {
+            admin_key_configured: self.admin_key.is_some(),
+            open_mint_waived: self.allow_open_mint,
+            rls_unenforced_waived: self.allow_rls_unenforced,
+        }
     }
 
     /// Return an `SmtpConfig` if `smtp_host` is configured.
@@ -542,6 +682,31 @@ fn validate_production(
         return Err("OZ_PRODUCTION=1 requires OZ_ADMIN_KEY to be set (no open token mint)".into());
     }
     Ok(())
+}
+
+/// Validate the mandatory boot posture (ADR-83), independent of
+/// `OZ_PRODUCTION`.
+///
+/// The admin key gates token minting and the admin surface. Its absence is an
+/// open door in EVERY environment, not only under `OZ_PRODUCTION=1` — the
+/// audit found the variable in no deployment artifact, so the guarantee it
+/// used to carry did not exist on the shipped service. The boot is therefore
+/// refused unless `OZ_ALLOW_OPEN_MINT=1` says so out loud; that waiver is
+/// echoed at ERROR by [`Posture::report`] and reported on `/health`.
+///
+/// The RLS half of the posture is decided later, against the live catalog, in
+/// `main::report_rls_posture` — config parsing must not touch the database.
+fn validate_posture(admin_key: Option<&str>, allow_open_mint: bool) -> Result<(), String> {
+    if admin_key.is_some() || allow_open_mint {
+        return Ok(());
+    }
+    Err(
+        "OZ_ADMIN_KEY is required: without it token minting, admin settings, plan changes \
+         and the outbound webhook registry are open to any caller. Set OZ_ADMIN_KEY \
+         (openssl rand -hex 32), or OZ_ALLOW_OPEN_MINT=1 to accept an open mint for LOCAL \
+         DEVELOPMENT ONLY (the waiver is logged at ERROR on every boot)."
+            .into(),
+    )
 }
 
 /// Resolve whether the Postgres connection must use TLS.

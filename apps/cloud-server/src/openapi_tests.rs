@@ -343,6 +343,10 @@ fn test_full_router() -> axum::Router {
         apply_schema: true,
         port: 3099,
         admin_key: None,
+        // ADR-83: no admin key here, so the fixture is a waived boot — the
+        // shape config loading actually permits.
+        allow_open_mint: true,
+        allow_rls_unenforced: false,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,

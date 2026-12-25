@@ -15,7 +15,9 @@
 //! |---|---|---|
 //! | `OZ_DB_PATH` | `kasir.db` | Path to the SQLite database file |
 //! | `OZ_API_PORT` | `3099` | HTTP server listen port |
-//! | `OZ_ADMIN_KEY` | — | Admin key gating `POST /api/v1/tokens` (ADR sync-auth-hardening P2). When unset the token endpoint stays open (dev mode); set it in production so only callers with the matching `X-Admin-Key` header can mint tokens. |
+//! | `OZ_ADMIN_KEY` | — | Admin key gating `POST /api/v1/tokens` and the admin surface (ADR sync-auth-hardening P2). **Required in every environment** (ADR-83): startup is refused without it, so the token mint is never open by accident. |
+//! | `OZ_ALLOW_OPEN_MINT` | — | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` for LOCAL DEVELOPMENT ONLY; each such boot logs an ERROR banner and `/health` reports `posture_ok:false`. `0`/`false`/empty do not waive. |
+//! | `OZ_ALLOW_RLS_UNENFORCED` | — | `1`/`true`/`on` waives the mandatory PostgreSQL tenant-isolation (RLS) posture for the cutover window or local development (`OZ_ALLOW_INERT_RLS` is the legacy alias). Logged at ERROR, reported on `/health`. |
 //! | `OZ_ENFORCE_PLANS` | — | When `1`/`true`/`on`, sync requests from tenants on the `free` plan (or with no plan row) are rejected with `403 plan_required` (ADR sync-plan-gating). When unset, plan gating is off — dev mode keeps working as before. |
 //! | `OZ_REDIRECT_ONLY` | — | Run in redirect-only mode (ADR #11). Requires `OZ_SYNC_REDIRECT_URL`. Skips DB, prune, metrics, API — only serves the migration redirect. |
 //! | `OZ_SYNC_REDIRECT_URL` | — | New server URL for migration redirect. When set, all `/api/sync/*` requests return `{"error":"server_migrated","new_url":"<url>"}` with HTTP 421. |
@@ -228,6 +230,14 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
+    // ── Security posture (ADR-83) ────────────────────────────────────
+    // One ERROR line per waived control, on every boot. Silence means the
+    // full posture. Logged here (not in config loading) because the tracing
+    // subscriber is only installed above; a banner emitted before this point
+    // would be dropped and the waiver would be invisible — the exact failure
+    // ADR-83 exists to end.
+    config.posture().report();
+
     // One line, presence only: which portable key derivation this process
     // picked. Emitted at boot because a re-keyed deployment is silent by
     // default, and the value itself is never read or logged here.
@@ -366,9 +376,11 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             // superuser - and the table owner, absent FORCE ROW LEVEL SECURITY -
             // bypasses those policies, which leaves them inert while looking
             // present. On a shared cloud database that means one tenant can read
-            // another's rows, so under OZ_PRODUCTION=1 a bypass is fatal rather
-            // than an ERROR line nobody acts on (see report_rls_posture).
-            report_rls_posture(pg_pool, config.production)
+            // another's rows, so a non-enforced posture is fatal in EVERY
+            // environment (ADR-83 D2), not only under OZ_PRODUCTION=1, unless
+            // OZ_ALLOW_RLS_UNENFORCED=1 says so out loud (see
+            // report_rls_posture).
+            report_rls_posture(pg_pool, config.allow_rls_unenforced)
                 .await
                 .map_err(|e| format!("startup rejected: {e}"))?;
             // The kasirmu-api REST handlers dispatch on `state.pg` (Some →
@@ -428,36 +440,40 @@ async fn async_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
 /// Report the live PostgreSQL tenant-isolation posture at boot.
 ///
-/// Production requires positive evidence that the complete generated policy set
-/// exists, RLS and FORCE are enabled on every expected table, and the connection
-/// role cannot bypass RLS. Missing catalog evidence and an empty/incomplete schema
-/// fail closed just like an observed bypass. Non-production still warns rather
-/// than refusing startup. `OZ_ALLOW_INERT_RLS=1` is an explicit emergency
-/// override for either missing evidence or a non-enforced posture.
+/// The posture is MANDATORY in every environment (ADR-83 D2), not only under
+/// `OZ_PRODUCTION=1`: a run that cannot show the complete generated policy
+/// set, RLS and FORCE on every expected table, and a role that cannot bypass
+/// RLS, refuses to boot. Missing catalog evidence and an empty/incomplete
+/// schema fail closed just like an observed bypass.
+///
+/// `OZ_ALLOW_RLS_UNENFORCED=1` (legacy alias `OZ_ALLOW_INERT_RLS=1`,
+/// resolved into `config.allow_rls_unenforced`) is the explicit, loud escape
+/// hatch for the cutover window: it is echoed at ERROR on every boot by
+/// `config::Posture::report`, and again here when it actually relaxes a
+/// refusal.
 ///
 /// # Errors
 ///
-/// Returns `Err` when production is set and RLS is not positively verified,
-/// unless the emergency override is enabled.
+/// Returns `Err` when RLS is not positively verified and the waiver is not
+/// set.
 async fn report_rls_posture(
     pool: &deadpool_postgres::Pool,
-    production: bool,
+    allow_rls_unenforced: bool,
 ) -> Result<(), String> {
-    let allow_inert = allow_inert_rls();
     let facts = match pool.get().await {
         Ok(client) => match crate::db::rls_facts(&client).await {
             Ok(facts) => facts,
             Err(e) => {
                 let message =
                     format!("tenant-isolation posture unknown: could not read the catalog: {e}");
-                if rls_evidence_is_fatal(false, production, allow_inert) {
-                    tracing::error!(error = %e, "{}; refusing production startup", message);
+                if rls_evidence_is_fatal(false, allow_rls_unenforced) {
+                    tracing::error!(error = %e, "{}; refusing startup", message);
                     return Err(message);
                 }
                 tracing::warn!(error = %e, "{}", message);
-                if production {
+                if allow_rls_unenforced {
                     tracing::error!(
-                        "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                        "OZ_ALLOW_RLS_UNENFORCED=1 is set — starting without verified tenant isolation"
                     );
                 }
                 return Ok(());
@@ -466,14 +482,14 @@ async fn report_rls_posture(
         Err(e) => {
             let message =
                 format!("tenant-isolation posture unknown: no connection from the pool: {e}");
-            if rls_evidence_is_fatal(false, production, allow_inert) {
-                tracing::error!(error = %e, "{}; refusing production startup", message);
+            if rls_evidence_is_fatal(false, allow_rls_unenforced) {
+                tracing::error!(error = %e, "{}; refusing startup", message);
                 return Err(message);
             }
             tracing::warn!(error = %e, "{}", message);
-            if production {
+            if allow_rls_unenforced {
                 tracing::error!(
-                    "OZ_ALLOW_INERT_RLS=1 is set — starting without verified tenant isolation"
+                    "OZ_ALLOW_RLS_UNENFORCED=1 is set — starting without verified tenant isolation"
                 );
             }
             return Ok(());
@@ -502,29 +518,27 @@ async fn report_rls_posture(
     );
 
     // The decision is pure (rls_verdict_is_fatal); the branches below only
-    // render it. Asked ONCE so the hatch path stays reachable — an earlier
-    // shape folded allow_inert_rls() into `fatal`, which made the
-    // "starting anyway" branch below dead code (the hatch silently skipped the
-    // ERROR that is its whole purpose).
-    if !rls_verdict_is_fatal(posture, production, allow_inert) {
-        // Either production is off (dev/test connect as owner by design) or the
-        // operator opted out. Only the opt-out needs saying out loud; a
-        // non-production run is already covered by the ERROR above.
-        if production {
-            tracing::error!(
-                rls_posture = posture.as_str(),
-                "OZ_ALLOW_INERT_RLS=1 is set — starting anyway with tenant isolation NOT enforced. \
-                 Unset it once the FORCE ROW LEVEL SECURITY cutover has run."
-            );
-        }
+    // render it. Asked ONCE with the resolved waiver flag (read once by config
+    // loading) so the hatch path stays reachable — an earlier shape folded
+    // `allow_inert_rls()` into `fatal`, which made the "starting anyway"
+    // branch below dead code (the hatch silently skipped the ERROR that is its
+    // whole purpose).
+    if !rls_verdict_is_fatal(posture, allow_rls_unenforced) {
+        tracing::error!(
+            rls_posture = posture.as_str(),
+            "OZ_ALLOW_RLS_UNENFORCED=1 is set — starting anyway with tenant isolation NOT \
+             enforced. Unset it once the FORCE ROW LEVEL SECURITY cutover has run."
+        );
         return Ok(());
     }
 
     Err(format!(
         "tenant isolation is not positively verified (rls_posture={}, role={}, {}/{} protected tables FORCEd, {}/{} expected policies). \
-         OZ_PRODUCTION=1 requires all expected tenant policies, ENABLE ROW LEVEL SECURITY and FORCE ROW LEVEL SECURITY: \
-         run scripts/db/rls-cutover.sql, then scripts/db/rls-cutover-force-remaining.sql, and confirm /health \
-         reports \"rls_posture\":\"enforced\". OZ_ALLOW_INERT_RLS=1 is an explicit emergency override.",
+         Startup requires all expected tenant policies, ENABLE ROW LEVEL SECURITY and FORCE ROW LEVEL SECURITY, \
+         in every environment (ADR-83): run scripts/db/rls-cutover.sql, then \
+         scripts/db/rls-cutover-force-remaining.sql, and confirm /health reports \"rls_posture\":\"enforced\". \
+         OZ_ALLOW_RLS_UNENFORCED=1 is the explicit cutover-window override; it is logged at ERROR \
+         and reported on /health.",
         posture.as_str(),
         facts.role,
         facts.forced_tables,
@@ -534,41 +548,27 @@ async fn report_rls_posture(
     ))
 }
 
-/// Whether the operator has explicitly accepted inert tenant isolation.
-///
-/// Split out for the reason parse_worker_threads is: the env read cannot be
-/// tested without mutating process env (UB on async workers, and why db_tests.rs
-/// opts out of unsafe_code for it), so the decision keeps exactly one env access
-/// and everything else stays pure.
-fn allow_inert_rls() -> bool {
-    std::env::var("OZ_ALLOW_INERT_RLS")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-        .unwrap_or(false)
-}
-
 /// Whether a non-enforced posture must refuse startup.
 ///
 /// Pure so the policy table is unit-testable without a database — the same split
-/// parse_worker_threads and RlsPosture::from_facts use.
+/// parse_worker_threads and RlsPosture::from_facts use. The waiver is resolved
+/// ONCE, in config loading, and passed in as a plain bool; there is no second
+/// environment read on any branch (see the module docs of
+/// `config::Posture`).
 ///
-/// The rule: only a positive `Enforced` verdict is acceptable in production;
-/// unknown evidence and every other posture fail closed unless explicitly
-/// overridden by the operator.
-fn rls_verdict_is_fatal(
-    posture: crate::db::RlsPosture,
-    production: bool,
-    allow_inert: bool,
-) -> bool {
-    !posture.is_enforced() && production && !allow_inert
+/// The rule (ADR-83): only a positive `Enforced` verdict is acceptable, in
+/// every environment; unknown evidence and every other posture fail closed
+/// unless the operator explicitly accepted the weakening.
+fn rls_verdict_is_fatal(posture: crate::db::RlsPosture, allow_rls_unenforced: bool) -> bool {
+    !posture.is_enforced() && !allow_rls_unenforced
 }
 
-/// Whether missing catalog evidence must refuse production startup.
+/// Whether missing catalog evidence must refuse startup.
 ///
-/// The same emergency override that softens a concrete non-enforced posture also
-/// softens an unreadable catalog, but production otherwise requires a positive
-/// `Enforced` verdict.
-fn rls_evidence_is_fatal(evidence_available: bool, production: bool, allow_inert: bool) -> bool {
-    !evidence_available && production && !allow_inert
+/// The same waiver that softens a concrete non-enforced posture also softens an
+/// unreadable catalog; otherwise a positive `Enforced` verdict is required.
+fn rls_evidence_is_fatal(evidence_available: bool, allow_rls_unenforced: bool) -> bool {
+    !evidence_available && !allow_rls_unenforced
 }
 
 /// Start the HTTP server on the configured port with graceful shutdown.
@@ -671,6 +671,24 @@ struct HealthResponse {
     /// while its absence is what leaves them unable to explain why five
     /// credential families stopped decrypting.
     portable_derivation_uses_master_key: bool,
+
+    /// Whether this process booted at the FULL posture (ADR-83): true only
+    /// when every mandatory control is at full strength, i.e. neither
+    /// `open_mint_waived` nor `rls_unenforced_waived` is set.
+    ///
+    /// Additive to the existing payload so probes written before ADR-83 keep
+    /// working. A false value means an escape hatch is active and the startup
+    /// log carries one ERROR banner per weakened control.
+    posture_ok: bool,
+    /// `OZ_ALLOW_OPEN_MINT=1`: the process booted without `OZ_ADMIN_KEY`, so
+    /// token minting, admin settings, plan changes and the outbound webhook
+    /// registry are open. Local development only.
+    open_mint_waived: bool,
+    /// `OZ_ALLOW_RLS_UNENFORCED=1` (or the legacy `OZ_ALLOW_INERT_RLS=1`):
+    /// the process booted with the mandatory PostgreSQL tenant-isolation
+    /// posture waived. Read this together with `rls_posture` — the waiver
+    /// says the gate was opened, `rls_posture` says what was actually found.
+    rls_unenforced_waived: bool,
 }
 
 /// `GET /metrics` — Prometheus metrics endpoint.
@@ -682,13 +700,19 @@ async fn metrics_handler() -> String {
 /// `GET /health` — public health check, no auth required.
 ///
 /// Performs an actual DB ping, reports sync queue depth, last sync
-/// timestamp, and uptime. Used by the Tauri app's ConnectionStatus
-/// component and by Docker healthchecks.
+/// timestamp, uptime, and the resolved security posture (ADR-83:
+/// `posture_ok` plus the two waiver flags). Used by the Tauri app's
+/// ConnectionStatus component and by Docker healthchecks.
 ///
 /// All DB queries are performed in a single lock acquisition to
 /// minimise contention with concurrent sync handlers (P8-3).
 async fn health_handler(
     axum::extract::State(state): axum::extract::State<CloudServerState>,
+    // The posture the process actually booted with, installed once by
+    // `build_router` from the same config the boot decision used. Not read
+    // from the environment here: /health must not be able to disagree with
+    // the startup gate.
+    axum::extract::Extension(posture): axum::extract::Extension<config::Posture>,
 ) -> Json<HealthResponse> {
     let uptime = state.started_at.elapsed().as_secs();
 
@@ -872,6 +896,12 @@ async fn health_handler(
         // Read per request, never cached: the answer describes the process
         // that is answering, and it costs one env read plus one hex decode.
         portable_derivation_uses_master_key: kasirmu_core::crypto::master_key_derivation_active(),
+        // ADR-83: the posture report an operator reads after setting a
+        // deployment flag. Ops' check is `posture_ok: true` together with
+        // `rls_posture: "enforced"`.
+        posture_ok: posture.ok(),
+        open_mint_waived: posture.open_mint_waived,
+        rls_unenforced_waived: posture.rls_unenforced_waived,
     })
 }
 
@@ -1043,6 +1073,10 @@ pub fn build_router_with_plan_cache(
         .merge(webhook_router)
         .merge(payment_router)
         .merge(outbound_router)
+        // ADR-83: the boot-resolved posture, for `GET /health`. Layered
+        // after every route has been merged so the handler sees it on both
+        // `/health` and `/api/health`.
+        .layer(axum::Extension(config.posture()))
         .layer(axum::middleware::from_fn_with_state(
             config.sync_redirect_url.clone(),
             redirect::redirect_middleware,

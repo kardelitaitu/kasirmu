@@ -73,6 +73,11 @@ fn test_config() -> config::CloudServerConfig {
         apply_schema: true,
         port: 3099,
         admin_key: None,
+        // ADR-83: this fixture boots without an admin key, which config
+        // loading only permits with the waiver active. Every /health test
+        // then sees a REAL booted shape rather than an impossible one.
+        allow_open_mint: true,
+        allow_rls_unenforced: false,
         enforce_plans: false,
         sync_min_app_version: None,
         production: false,
@@ -104,6 +109,12 @@ fn fresh_db() -> Connection {
 
 /// Helper: create a test router backed by an in-memory database.
 fn test_app() -> Router {
+    test_app_with(test_config())
+}
+
+/// Helper: the same router over an explicit config, so a test can vary the
+/// resolved security posture (ADR-83) without touching the environment.
+fn test_app_with(config: config::CloudServerConfig) -> Router {
     let state = CloudServerState {
         db: Arc::new(Mutex::new(fresh_db())),
         pg: None,
@@ -117,7 +128,6 @@ fn test_app() -> Router {
         midtrans_qris_acquirer: None,
         stripe_pro_price_ids: Vec::new(),
     };
-    let config = test_config();
     build_router(
         state,
         crate::rate_limit::RateLimiterState::new(),
@@ -356,6 +366,45 @@ async fn health_payload_matches_its_published_schema() {
         documented, emitted,
         "the published HealthResponse schema and the real payload have drifted apart"
     );
+}
+
+/// GET /health against a given router, parsed. Used by the posture tests.
+async fn health_json(app: Router) -> serde_json::Value {
+    let req = Request::builder()
+        .uri("/health")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
+}
+
+/// ADR-83: /health reports the posture EXPLICITLY — the two waiver flags and
+/// an overall `posture_ok` — so an operator can verify a deployment change
+/// after setting the variable. Additive only: the schema walk above still
+/// pins every pre-existing key, so this cannot have renamed one.
+#[tokio::test]
+async fn cloud_health_reports_the_security_posture_and_its_waivers() {
+    // Full posture: an admin key, no waiver.
+    let mut full = test_config();
+    full.admin_key = Some("test-admin-key".into());
+    full.allow_open_mint = false;
+    let json = health_json(test_app_with(full)).await;
+    assert_eq!(json["posture_ok"], true);
+    assert_eq!(json["open_mint_waived"], false);
+    assert_eq!(json["rls_unenforced_waived"], false);
+
+    // Both waivers active (test_config boots without an admin key, so the
+    // open-mint waiver is the realistic dev shape).
+    let mut waived = test_config();
+    waived.allow_rls_unenforced = true;
+    let json = health_json(test_app_with(waived)).await;
+    assert_eq!(json["posture_ok"], false);
+    assert_eq!(json["open_mint_waived"], true);
+    assert_eq!(json["rls_unenforced_waived"], true);
+    // The database verdict is a separate question and stays independent.
+    assert_eq!(json["rls_posture"], "not_applicable");
 }
 
 #[tokio::test]
@@ -1011,6 +1060,9 @@ async fn multi_tenant_default_tenant_isolation() {
     assert_eq!(j_d["items"][0]["id"], def_id);
 }
 
+/// The Stripe price id the lifecycle fixture allowlists and its event carries.
+const LIFECYCLE_PRO_PRICE: &str = "price_lifecycle_pro";
+
 /// Full lifecycle: free tenant push → rejected → Stripe webhook
 /// upgrades plan → same push now accepted.
 #[tokio::test]
@@ -1027,11 +1079,15 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
         midtrans_server_key: None,
         midtrans_sandbox: false,
         midtrans_qris_acquirer: None,
-        stripe_pro_price_ids: Vec::new(),
+        // A Pro grant is bound to an allowlisted paid price (4b3db6681), so the
+        // fixture names the price its subscription event carries; leaving this
+        // empty is fail-closed and the webhook would answer "unchanged".
+        stripe_pro_price_ids: vec![LIFECYCLE_PRO_PRICE.to_string()],
     };
     let mut config = test_config();
     config.enforce_plans = true;
     config.stripe_webhook_secret = Some(secret.to_string());
+    config.stripe_pro_price_ids = vec![LIFECYCLE_PRO_PRICE.to_string()];
     let rate_limiter = crate::rate_limit::RateLimiterState::new();
     // O-H09: the plan gate caches a tenant's plan for PLAN_CACHE_TTL. This test
     // upgrades the tenant AFTER the router is built and then expects the very
@@ -1072,6 +1128,7 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
             "id": "sub_lifecycle",
             "customer": "cus_lifecycle",
             "status": "active",
+            "items": { "data": [ { "price": { "id": LIFECYCLE_PRO_PRICE } } ] },
             "metadata": { "tenant_id": tenant },
         }},
     });
@@ -1349,12 +1406,14 @@ async fn request_id_middleware_preserves_incoming_id() {
 
 // ── RLS boot gate policy (report_rls_posture's decision, pure) ──────
 //
-// Production must have positive RLS evidence; missing evidence and any
-// non-enforced posture are fatal unless the explicit emergency override is set.
+// ADR-83 D2: the PostgreSQL tenant-isolation posture is mandatory in EVERY
+// environment, not only under OZ_PRODUCTION=1. Missing evidence and any
+// non-enforced posture are fatal unless OZ_ALLOW_RLS_UNENFORCED=1 (legacy
+// alias OZ_ALLOW_INERT_RLS=1) was resolved once by config loading.
 
 use crate::db::RlsPosture;
 
-/// Every posture that does not prove production tenant isolation is enforced.
+/// Every posture that does not prove tenant isolation is enforced.
 const NON_ENFORCED: [RlsPosture; 6] = [
     RlsPosture::NoProtectedTables,
     RlsPosture::BypassedBySuperuser { tables: 29 },
@@ -1371,33 +1430,25 @@ const NON_ENFORCED: [RlsPosture; 6] = [
     },
 ];
 
+/// Without the waiver, every non-enforced posture refuses the boot — this is
+/// the ADR-83 change: it used to take OZ_PRODUCTION=1 to gate at all, and the
+/// shipped service never set that variable.
 #[test]
-fn every_non_enforced_posture_is_fatal_in_production() {
+fn every_non_enforced_posture_refuses_the_boot() {
     for posture in NON_ENFORCED {
         assert!(
-            rls_verdict_is_fatal(posture, true, false),
-            "{posture:?} must refuse a production boot"
+            rls_verdict_is_fatal(posture, false),
+            "{posture:?} must refuse the boot"
         );
     }
 }
 
 #[test]
-fn a_non_enforced_posture_never_blocks_a_non_production_boot() {
-    // Dev and test runs can use incomplete local schemas; they still warn at boot.
+fn the_rls_waiver_softens_any_non_enforced_posture() {
     for posture in NON_ENFORCED {
         assert!(
-            !rls_verdict_is_fatal(posture, false, false),
-            "{posture:?} must not block a non-production start"
-        );
-    }
-}
-
-#[test]
-fn the_escape_hatch_softens_any_non_enforced_posture() {
-    for posture in NON_ENFORCED {
-        assert!(
-            !rls_verdict_is_fatal(posture, true, true),
-            "OZ_ALLOW_INERT_RLS=1 must let {posture:?} start"
+            !rls_verdict_is_fatal(posture, true),
+            "OZ_ALLOW_RLS_UNENFORCED=1 must let {posture:?} start"
         );
     }
 }
@@ -1406,36 +1457,26 @@ fn the_escape_hatch_softens_any_non_enforced_posture() {
 fn enforced_is_never_fatal() {
     assert!(!rls_verdict_is_fatal(
         RlsPosture::Enforced { tables: 29 },
-        true,
-        false
-    ));
-}
-
-#[test]
-fn missing_catalog_evidence_is_fatal_in_production_unless_overridden() {
-    assert!(rls_evidence_is_fatal(false, true, false));
-    assert!(!rls_evidence_is_fatal(false, true, true));
-    assert!(!rls_evidence_is_fatal(false, false, false));
-    assert!(!rls_evidence_is_fatal(true, true, false));
-}
-
-#[test]
-fn empty_expected_policy_set_is_not_accepted_for_production() {
-    assert!(rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        true,
         false
     ));
     assert!(!rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        true,
+        RlsPosture::Enforced { tables: 29 },
         true
     ));
-    assert!(!rls_verdict_is_fatal(
-        RlsPosture::NoProtectedTables,
-        false,
-        false
-    ));
+}
+
+#[test]
+fn missing_catalog_evidence_is_fatal_unless_waived() {
+    assert!(rls_evidence_is_fatal(false, false));
+    assert!(!rls_evidence_is_fatal(false, true));
+    assert!(!rls_evidence_is_fatal(true, false));
+    assert!(!rls_evidence_is_fatal(true, true));
+}
+
+#[test]
+fn empty_expected_policy_set_is_not_accepted() {
+    assert!(rls_verdict_is_fatal(RlsPosture::NoProtectedTables, false));
+    assert!(!rls_verdict_is_fatal(RlsPosture::NoProtectedTables, true));
 }
 
 #[test]
@@ -1445,24 +1486,23 @@ fn the_deployed_posture_would_be_refused() {
     // This is the regression: without the gate, that state starts and serves.
     assert!(rls_verdict_is_fatal(
         RlsPosture::BypassedByOwnerRole { total: 29 },
-        true,
         false
     ));
 }
 
-/// The escape hatch must be read in EXACTLY ONE place, and that place is total.
+/// The waiver is a single boolean argument resolved once by config loading.
 ///
-/// This guards a real defect shipped and caught on review 2026-10-06:
-/// `report_rls_posture` called `allow_inert_rls()` inside `rls_verdict_is_fatal`
-/// AND again on its own error path, so the second read sat behind an early
-/// return that the first read had already made unconditional. The hatch still
-/// worked (it did not refuse the boot) but its "starting anyway" ERROR was
-/// unreachable — the operator got silence where the whole point is a record.
+/// This guards a real defect shipped and caught on review 2026-10-06: the gate
+/// read the environment twice (`allow_inert_rls()` inside the predicate AND on
+/// its own error path), so the second read sat behind an early return and the
+/// "starting anyway" ERROR was unreachable — the operator got silence where the
+/// whole purpose is a record. ADR-83 removed the second read: the flag is
+/// resolved in config loading and passed in.
 ///
-/// The pure predicate cannot see control flow, so it cannot catch that on its
-/// own. What it CAN pin is the property the double-call violated: the decision
-/// is a TOTAL function of its three arguments, defined for every combination,
-/// with no branch that a caller could reach twice to different effect.
+/// The pure predicate cannot see control flow, so what it CAN pin is the
+/// property the double read violated: the decision is a TOTAL function of its
+/// two arguments, stable under repetition, and the waiver may only ever
+/// soften.
 #[test]
 fn the_decision_matrix_is_total_and_self_consistent() {
     let postures = [
@@ -1482,40 +1522,34 @@ fn the_decision_matrix_is_total_and_self_consistent() {
         },
     ];
     for posture in postures {
-        for production in [false, true] {
-            for allow_inert in [false, true] {
-                // Calling it repeatedly must never disagree with itself — the
-                // property a second env read on a later branch would break if
-                // the environment could change mid-call.
-                let first = rls_verdict_is_fatal(posture, production, allow_inert);
-                let again = rls_verdict_is_fatal(posture, production, allow_inert);
-                assert_eq!(
-                    first, again,
-                    "{posture:?} prod={production} hatch={allow_inert} must be stable"
-                );
+        for waived in [false, true] {
+            // Calling it repeatedly must never disagree with itself — the
+            // property a second env read on a later branch would break if the
+            // environment could change mid-call.
+            let first = rls_verdict_is_fatal(posture, waived);
+            let again = rls_verdict_is_fatal(posture, waived);
+            assert_eq!(first, again, "{posture:?} waived={waived} must be stable");
 
-                // And the hatch may only ever SOFTEN: turning it on can never
-                // make a non-fatal verdict fatal.
-                if first {
-                    assert!(
-                        !rls_verdict_is_fatal(posture, production, true),
-                        "{posture:?} prod={production}: the hatch must only soften, never harden"
-                    );
-                }
+            // And the waiver may only ever SOFTEN: turning it on can never
+            // make a non-fatal verdict fatal.
+            if first {
+                assert!(
+                    !rls_verdict_is_fatal(posture, true),
+                    "{posture:?} waived={waived}: the waiver must only soften, never harden"
+                );
             }
         }
     }
 }
 
-/// Only `Enforced` is acceptable in production; all non-enforced postures are gateable.
+/// Only `Enforced` is acceptable; every non-enforced posture is gateable.
 #[test]
-fn only_non_enforced_postures_are_gateable_in_production() {
+fn only_enforced_postures_are_accepted() {
     assert!(!rls_verdict_is_fatal(
         RlsPosture::Enforced { tables: 29 },
-        true,
         false
     ));
     for posture in NON_ENFORCED {
-        assert!(rls_verdict_is_fatal(posture, true, false), "{posture:?}");
+        assert!(rls_verdict_is_fatal(posture, false), "{posture:?}");
     }
 }
