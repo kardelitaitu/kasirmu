@@ -4,7 +4,7 @@
   "files": {
     "public/admin/admin-utils.js": 90112,
     "public/admin/admin.js": 78736,
-    "scripts/check-seo.mjs": 55752,
+    "scripts/check-seo.mjs": 48951,
     "scripts/verify-deploy.mjs": 36576,
     "src/__tests__/admin-utils.test.ts": 80271,
     "src/__tests__/script-controls.test.ts": 27437,
