@@ -890,6 +890,10 @@ pub(super) struct ScriptedLicenceSource {
     >,
     status_calls: std::sync::atomic::AtomicUsize,
     crl_calls: std::sync::atomic::AtomicUsize,
+    /// `(api_key, machine_id)` each status call presented, so tests
+    /// can pin WHICH credential the ride-along sent (decrypted vs
+    /// legacy-plaintext fallback), not just that it called.
+    status_credentials: std::sync::Mutex<Vec<(String, String)>>,
     crl_public_key_pem: String,
 }
 
@@ -911,6 +915,7 @@ impl ScriptedLicenceSource {
             crl_answers: std::sync::Mutex::new(crl_answers.into()),
             status_calls: std::sync::atomic::AtomicUsize::new(0),
             crl_calls: std::sync::atomic::AtomicUsize::new(0),
+            status_credentials: std::sync::Mutex::new(Vec::new()),
             crl_public_key_pem: kasirmu_core::license_verification::LICENSE_PUBLIC_KEY_PEM
                 .to_owned(),
         }
@@ -927,6 +932,10 @@ impl ScriptedLicenceSource {
         self.status_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    pub(super) fn status_credentials(&self) -> Vec<(String, String)> {
+        self.status_credentials.lock().unwrap().clone()
+    }
+
     pub(super) fn crl_calls(&self) -> usize {
         self.crl_calls.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -936,13 +945,17 @@ impl ScriptedLicenceSource {
 impl LicenceSource for ScriptedLicenceSource {
     fn status<'a>(
         &'a self,
-        _api_key: &'a str,
-        _machine_id: &'a str,
+        api_key: &'a str,
+        machine_id: &'a str,
         _hardware_fingerprint: Option<&'a str>,
         _hardware_token: Option<&'a str>,
     ) -> LicenceStatusFuture<'a> {
         self.status_calls
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.status_credentials
+            .lock()
+            .unwrap()
+            .push((api_key.to_owned(), machine_id.to_owned()));
         let answer = self.status_answers.lock().unwrap().pop_front();
         Box::pin(async move {
             answer.unwrap_or_else(|| {

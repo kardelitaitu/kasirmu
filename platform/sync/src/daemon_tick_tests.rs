@@ -1826,3 +1826,58 @@ async fn http_harness_read_phase_failure_surfaces_and_attempts_nothing() {
         "the durable anchor is untouched by a failed read"
     );
 }
+
+/// Decrypt-failure demotion in the licence ride-along: a stored key
+/// that does not decrypt (a pre-encryption legacy plaintext install)
+/// must still be presented as-is, so the terminal is not silently
+/// denied its revocation notice. The scripted source now records
+/// the presented credential — before that, every licence test ran
+/// this fallback arm without asserting which key was sent.
+#[tokio::test]
+async fn licence_ride_along_decrypt_failure_falls_back_to_legacy_plaintext() {
+    use kasirmu_core::settings::keys;
+    let db = seed_db(|conn| {
+        // Not valid ciphertext shape: decryption must fail.
+        Settings::set(conn, "license.api_key", "legacy-plaintext-key!!!").unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+    });
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("active", false))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(source.status_calls(), 1);
+    assert_eq!(
+        source.status_credentials(),
+        vec![(
+            "legacy-plaintext-key!!!".to_string(),
+            "machine-1".to_string()
+        )],
+        "an undecryptable stored key is presented as legacy plaintext, not dropped or blanked"
+    );
+    assert_eq!(source.crl_calls(), 0, "fresh CRL stamp skips the poll");
+}
+
+/// Positive control for the demotion pin: a properly encrypted
+/// stored key is decrypted before presentation — the ciphertext
+/// itself must never be sent as the credential.
+#[tokio::test]
+async fn licence_ride_along_decrypts_stored_key_before_presenting() {
+    use kasirmu_core::settings::keys;
+    let encrypted = kasirmu_core::crypto::encrypt_api_key("real-key-123", "machine-1").unwrap();
+    assert_ne!(encrypted, "real-key-123", "fixture is actually encrypted");
+    let db = seed_db(|conn| {
+        Settings::set(conn, "license.api_key", &encrypted).unwrap();
+        Settings::set(conn, keys::MACHINE_ID, "machine-1").unwrap();
+        Settings::set(conn, keys::CRL_CHECKED_AT, &chrono::Utc::now().to_rfc3339()).unwrap();
+    });
+    let source = ScriptedLicenceSource::new(vec![Ok(licence_status("active", false))], vec![]);
+
+    run_license_ride_along_with(&db, &source).await;
+
+    assert_eq!(
+        source.status_credentials(),
+        vec![("real-key-123".to_string(), "machine-1".to_string())],
+        "the decrypted key is presented, never the stored ciphertext"
+    );
+}
