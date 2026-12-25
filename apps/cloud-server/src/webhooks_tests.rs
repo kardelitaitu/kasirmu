@@ -293,14 +293,17 @@ async fn lookup_sale_by_gateway_ref_found() {
         let conn = state.db.lock().await;
         seed_payment(&conn, "pi_test_123", "sale-001");
     }
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, "pi_test_123")
-        .await
-        .unwrap();
+    let (sale_id, tenant_id, amount_minor, currency) =
+        lookup_sale_by_gateway_reference(&state, "pi_test_123")
+            .await
+            .unwrap();
     assert_eq!(sale_id, "sale-001");
     assert_eq!(
         tenant_id, "default",
         "unscoped seeded sale belongs to default"
     );
+    assert_eq!(amount_minor, 1000);
+    assert_eq!(currency, "USD");
 }
 
 #[tokio::test]
@@ -391,7 +394,7 @@ async fn stripe_webhook_valid_signature_happy_path() {
 
     let app = webhooks_router(state.clone());
 
-    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"status":"succeeded"}}}"#;
+    let payload = br#"{"id":"evt_test_happy","type":"payment_intent.succeeded","data":{"object":{"id":"pi_3NcdefghIJklmnOPQRSTUvwx","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -421,6 +424,144 @@ async fn stripe_webhook_valid_signature_happy_path() {
             .unwrap();
         assert_eq!(count, 1, "should have enqueued one finalize_sale action");
     }
+}
+
+// ── Stripe payment-event allowlist (security audit Wave 1) ─────
+
+async fn post_stripe_payment_object(
+    state: &CloudServerState,
+    event_id: &str,
+    event_type: &str,
+    object: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let secret = state.stripe_webhook_secret.clone().unwrap();
+    let payload = serde_json::json!({
+        "id": event_id,
+        "type": event_type,
+        "data": { "object": object },
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let signature = stripe_signature(&bytes, &secret);
+    let resp = webhooks_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhooks/stripe")
+                .header("Content-Type", "application/json")
+                .header("Stripe-Signature", &signature)
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    (status, json)
+}
+
+async fn finalize_queue_count(state: &CloudServerState) -> i64 {
+    let conn = state.db.lock().await;
+    conn.query_row(
+        "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn stripe_non_payment_events_never_finalize_a_sale() {
+    // A signature authenticates the event; it does not mean "paid". Failure,
+    // creation, cancellation and refund events carrying a pi_ id must be
+    // acknowledged (200, so Stripe stops retrying) and enqueue nothing.
+    let state = test_state_with_stripe("whsec_allowlist");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_allowlist", "sale-allowlist");
+    }
+    for (i, event_type) in [
+        "payment_intent.payment_failed",
+        "payment_intent.created",
+        "payment_intent.canceled",
+        "charge.refunded",
+        "charge.failed",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            &format!("evt_allowlist_{i}"),
+            event_type,
+            serde_json::json!({
+                "id": "pi_allowlist", "amount": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{event_type} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_type} must be ignored");
+    }
+    assert_eq!(
+        finalize_queue_count(&state).await,
+        0,
+        "no non-payment event may enqueue finalize_sale"
+    );
+}
+
+#[tokio::test]
+async fn stripe_succeeded_event_with_unpaid_status_never_finalizes() {
+    let state = test_state_with_stripe("whsec_status_gate");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_status_gate", "sale-status-gate");
+    }
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_status_gate",
+        "payment_intent.succeeded",
+        serde_json::json!({
+            "id": "pi_status_gate", "amount": 1000,
+            "currency": "usd", "status": "requires_payment_method",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn stripe_amount_or_currency_mismatch_never_finalizes() {
+    let state = test_state_with_stripe("whsec_amount_gate");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_amount_gate", "sale-amount-gate");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_amount_low",
+            serde_json::json!({
+                "id": "pi_amount_gate", "amount": 1,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_currency_wrong",
+            serde_json::json!({
+                "id": "pi_amount_gate", "amount": 1000,
+                "currency": "eur", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "payment_intent.succeeded", object).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
 }
 
 // ── Subscription lifecycle → tenant plan (ADR sync-plan-gating) ──
@@ -640,7 +781,7 @@ async fn stripe_webhook_sale_not_found_returns_404() {
     let state = test_state_with_stripe(secret);
     let app = webhooks_router(state);
 
-    let payload = br#"{"id":"evt_test_404","type":"payment_intent.succeeded","data":{"object":{"id":"pi_unknown","amount":1000}}}"#;
+    let payload = br#"{"id":"evt_test_404","type":"payment_intent.succeeded","data":{"object":{"id":"pi_unknown","amount":1000,"currency":"usd","status":"succeeded"}}}"#;
     let signature = stripe_signature(payload, secret);
 
     let req = Request::builder()
@@ -806,7 +947,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
             .await
             .unwrap();
     }
-    let (found, found_tenant) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
+    let (found, found_tenant, _, _) = lookup_sale_by_gateway_reference(&state, &gateway_ref)
         .await
         .expect("sale must resolve via gateway reference");
     assert_eq!(found, sale_id);
@@ -1133,7 +1274,7 @@ async fn pg_integration_webhooks_restricted_role_after_cutover() {
 
     // ── Proof 2: payment webhook — resolve sale → enqueue under tenant ──
     let payload = format!(
-        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700}}}}}}"#
+        r#"{{"id":"{event_id}","type":"payment_intent.succeeded","data":{{"object":{{"id":"{gateway_ref}","amount":700,"currency":"usd","status":"succeeded"}}}}}}"#
     );
     let signature = stripe_signature(payload.as_bytes(), secret);
     let req = Request::builder()
@@ -1531,7 +1672,7 @@ async fn post_stripe_event(
     let payload = serde_json::json!({
         "id": event_id,
         "type": "payment_intent.succeeded",
-        "data": { "object": { "id": payment_id, "amount": 1000, "status": "succeeded" } },
+        "data": { "object": { "id": payment_id, "amount": 1000, "currency": "usd", "status": "succeeded" } },
     });
     let bytes = serde_json::to_vec(&payload).unwrap();
     let signature = stripe_signature(&bytes, &secret);

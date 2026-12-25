@@ -12,9 +12,12 @@ next: none | perf: N/A
 //!   sync plan via `set_tenant_plan` (ADR sync-plan-gating) — a paid
 //!   subscription upgrades the tenant to `pro`, cancellation downgrades
 //!   to `free`.
-//! - **Payment events** (`payment_intent.*`, `charge.*`, Square
-//!   payments) write a `finalize_sale` action to the `offline_queue` for
-//!   the local POS terminal to pick up via sync.
+//! - **Paid payment events** (Stripe `payment_intent.succeeded` /
+//!   `charge.captured` with matching status, amount and currency; Square
+//!   `payment.updated` with a COMPLETED payment) write a `finalize_sale`
+//!   action to the `offline_queue` for the local POS terminal to pick up
+//!   via sync. Every other payment event is acknowledged and ignored: a
+//!   valid signature authenticates an event, it does not mean "paid".
 //!
 //! # Endpoints
 //!
@@ -162,8 +165,8 @@ fn extract_stripe_payment_id(object: &serde_json::Value) -> Option<String> {
 
 /// Stripe event types that carry subscription lifecycle state.
 ///
-/// These update the tenant's sync plan (ADR sync-plan-gating); all other
-/// events (payment_intent.*, charge.*, …) finalise a sale.
+/// These update the tenant's sync plan (ADR sync-plan-gating). Payment
+/// events are allowlisted separately below — never by exclusion.
 fn is_subscription_event(event_type: &str) -> bool {
     matches!(
         event_type,
@@ -173,6 +176,21 @@ fn is_subscription_event(event_type: &str) -> bool {
             | "checkout.session.completed"
             | "invoice.paid"
     )
+}
+
+/// The object `status` a Stripe payment event must carry to mean "paid",
+/// or `None` when the event type can never finalise a sale.
+///
+/// Allowlist, not exclusion: `payment_intent.payment_failed`, `.created`,
+/// `.canceled`, `charge.refunded` and every future event type are
+/// acknowledged and ignored. A signature authenticates the event; only
+/// these two type+status pairs state that money was captured.
+fn stripe_paid_status(event_type: &str) -> Option<&'static str> {
+    match event_type {
+        "payment_intent.succeeded" => Some("succeeded"),
+        "charge.captured" => Some("captured"),
+        _ => None,
+    }
 }
 
 /// The sync plan a subscription event implies, from the subscription status.
@@ -595,18 +613,64 @@ async fn stripe_webhook_handler(
         return handle_subscription_event(&state, &event).await;
     }
 
-    // 6. Extract payment intent ID
-    let payment_id = extract_stripe_payment_id(&event.data.object).ok_or_else(|| {
+    // 6. Payment allowlist: only a paid event type carrying its paid
+    //    status may finalise. Everything else is recorded and ignored
+    //    with 200 so Stripe stops retrying a delivery we will never act on.
+    let object = &event.data.object;
+    let paid_status = stripe_paid_status(&event.r#type);
+    let object_status = object.get("status").and_then(|v| v.as_str());
+    if paid_status.is_none() || object_status != paid_status {
+        tracing::debug!(
+            event_type = %event.r#type,
+            object_status,
+            "stripe non-payment event ignored"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.id,
+            "event_type": event.r#type,
+        })));
+    }
+
+    // 7. Extract payment intent ID
+    let payment_id = extract_stripe_payment_id(object).ok_or_else(|| {
         (
             StatusCode::BAD_REQUEST,
             "could not extract payment intent ID from event".into(),
         )
     })?;
 
-    // 7. Look up the sale (and its owner tenant) by gateway_reference
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    // 8. Look up the sale (and its owner tenant) by gateway_reference,
+    //    then cross-check the event amount/currency against the payment
+    //    row we issued. A paid event for a different amount or currency
+    //    is not payment for this sale.
+    let (sale_id, tenant_id, expected_minor, expected_currency) =
+        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    let event_amount = object.get("amount").and_then(|v| v.as_i64());
+    let event_currency = object.get("currency").and_then(|v| v.as_str());
+    if event_amount != Some(expected_minor)
+        || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
+    {
+        tracing::warn!(
+            payment_id,
+            sale_id,
+            event_amount,
+            expected_minor,
+            event_currency,
+            expected_currency,
+            "stripe paid event amount/currency mismatch — not finalizing"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.id,
+            "event_type": event.r#type,
+            "reason": "amount_currency_mismatch",
+        })));
+    }
 
-    // 8. Queue a finalize_sale action under the sale's tenant
+    // 9. Queue a finalize_sale action under the sale's tenant
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "stripe webhook processed");
@@ -695,7 +759,8 @@ async fn square_webhook_handler(
     let payment_id = event.data.id.clone();
 
     // 7. Look up the sale (and its owner tenant) by gateway_reference
-    let (sale_id, tenant_id) = lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    let (sale_id, tenant_id, _expected_minor, _expected_currency) =
+        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
 
     // 8. Queue a finalize_sale action under the sale's tenant
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
@@ -842,10 +907,11 @@ async fn record_event_processed(
 async fn lookup_sale_by_gateway_reference(
     state: &CloudServerState,
     gateway_ref: &str,
-) -> Result<(String, String), (StatusCode, String)> {
-    // Returns `(sale_id, tenant_id)` so the caller can enqueue the
-    // finalize action under the sale's owner.
-    let row: Option<(String, String)> = if let Some(pool) = &state.pg {
+) -> Result<(String, String, i64, String), (StatusCode, String)> {
+    // Returns `(sale_id, tenant_id, amount_minor, currency)` so the caller
+    // can enqueue the finalize action under the sale's owner and cross-check
+    // the gateway event against the payment row that was issued.
+    let row: Option<(String, String, i64, String)> = if let Some(pool) = &state.pg {
         let Ok(mut client) = pool.get().await else {
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -892,7 +958,7 @@ async fn lookup_sale_by_gateway_reference(
         }
         let row = tx
             .query_opt(
-                "SELECT p.sale_id, s.tenant_id FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 1",
+                "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n                 JOIN sales s ON p.sale_id = s.id\n                 WHERE p.gateway_reference = $1 LIMIT 1",
                 &[&gateway_ref],
             )
             .await
@@ -902,7 +968,14 @@ async fn lookup_sale_by_gateway_reference(
                     format!("failed to read the gateway reference mapping: {e}"),
                 )
             })?
-            .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)));
+            .map(|r| {
+                (
+                    r.get::<_, String>(0),
+                    r.get::<_, String>(1),
+                    r.get::<_, i64>(2),
+                    r.get::<_, String>(3),
+                )
+            });
         let _ = tx.commit().await;
         row
     } else {
@@ -916,9 +989,16 @@ async fn lookup_sale_by_gateway_reference(
         // `LedgerDb::lookup` in midtrans_ledger.rs already propagate the same
         // failure, so this SQLite arm was the odd one out.
         conn.query_row(
-            "SELECT p.sale_id, s.tenant_id FROM payments p\n             JOIN sales s ON p.sale_id = s.id\n             WHERE p.gateway_reference = ?1 LIMIT 1",
+            "SELECT p.sale_id, s.tenant_id, p.amount_minor, p.currency FROM payments p\n             JOIN sales s ON p.sale_id = s.id\n             WHERE p.gateway_reference = ?1 LIMIT 1",
             params![gateway_ref],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| {
