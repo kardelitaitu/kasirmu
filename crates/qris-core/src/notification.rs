@@ -35,11 +35,20 @@ pub struct BankNotification {
     pub timestamp_ms: u64,
 }
 
-/// Known package prefixes for Indonesian banks and e-wallets.
-const BCA_PACKAGES: &[&str] = &["com.bca", "id.co.bca"];
+/// Exact package names of Indonesian banks and e-wallets.
+///
+/// Matching is exact, never prefix: Android package names are
+/// attacker-controlled (anyone can publish `com.bca.evil`), so a prefix
+/// match would let a spoofed app inherit a bank's trust and auto-confirm
+/// a sale. New legitimate packages are added here explicitly.
+const BCA_PACKAGES: &[&str] = &["com.bca", "id.co.bca", "id.co.bca.mybca"];
 const MANDIRI_PACKAGES: &[&str] = &["id.bmri.livin", "id.co.mandiri.livin"];
 const BRI_PACKAGES: &[&str] = &["id.co.bri.brimo", "id.co.bri"];
-const BANK_JATIM_PACKAGES: &[&str] = &["com.bankjatim.jatimmobile", "id.co.bankjatim"];
+const BANK_JATIM_PACKAGES: &[&str] = &[
+    "com.bankjatim.jatimmobile",
+    "id.co.bankjatim",
+    "id.co.bankjatim.mobile",
+];
 const GOPAY_PACKAGES: &[&str] = &["com.gojek.gobiz", "com.gojek.merchant", "com.gojek.app"];
 const SHOPEE_PACKAGES: &[&str] = &[
     "com.shopeepay.merchant",
@@ -89,9 +98,14 @@ const REJECT_KEYWORDS: &[&str] = &[
 /// Parse raw notification text and package name into a structured [`BankNotification`].
 ///
 /// Returns `None` if:
-/// - The package name is not recognized and the text lacks incoming payment keywords.
+/// - The package name is not an exact known bank/e-wallet package. Payment
+///   keywords in the text are never sufficient on their own: any app can
+///   post "QRIS masuk Rp 50.000", so unknown apps are refused outright
+///   (fail-safe default; widening this is an owner product decision).
+/// - The text lacks incoming payment keywords (promos and balance-info
+///   pushes from a real bank app are not payments).
 /// - The text contains outward debit or OTP keywords.
-/// - No valid IDR monetary amount could be extracted.
+/// - No unambiguous valid IDR monetary amount could be extracted.
 ///
 /// # Examples
 ///
@@ -122,10 +136,13 @@ pub fn parse_notification(
     };
     let lower_text = combined_text.to_lowercase();
 
-    // 1. Check if package is a known payment app OR text contains credit keywords
-    let is_known_app = is_known_payment_app(&lower_pkg);
-    let has_keyword = PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k));
-    if !is_known_app && !has_keyword {
+    // 1. The package must be an exact known payment app AND the text must
+    //    carry an incoming-payment keyword. Either alone is forgeable or
+    //    incidental (spoofed package, promo push).
+    if !is_known_payment_app(&lower_pkg) {
+        return None;
+    }
+    if !PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
         return None;
     }
 
@@ -141,7 +158,7 @@ pub fn parse_notification(
     }
 
     // 4. Resolve provider and sender
-    let provider = resolve_provider(&lower_pkg, &lower_text);
+    let provider = resolve_provider(&lower_pkg);
     let sender_name = extract_sender_name(&combined_text);
     let amount_formatted = format_idr(amount_minor);
 
@@ -156,61 +173,50 @@ pub fn parse_notification(
     })
 }
 
-fn is_known_payment_app(pkg: &str) -> bool {
-    BCA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || MANDIRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BANK_JATIM_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || GOPAY_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || SHOPEE_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || DANA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || OVO_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BNI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || BSI_PACKAGES.iter().any(|p| pkg.starts_with(p))
+fn package_in(pkg: &str, packages: &[&str]) -> bool {
+    packages.iter().any(|p| pkg == *p)
 }
 
-fn resolve_provider(pkg: &str, content: &str) -> String {
-    if BCA_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("bca") {
+fn is_known_payment_app(pkg: &str) -> bool {
+    package_in(pkg, BCA_PACKAGES)
+        || package_in(pkg, MANDIRI_PACKAGES)
+        || package_in(pkg, BRI_PACKAGES)
+        || package_in(pkg, BANK_JATIM_PACKAGES)
+        || package_in(pkg, GOPAY_PACKAGES)
+        || package_in(pkg, SHOPEE_PACKAGES)
+        || package_in(pkg, DANA_PACKAGES)
+        || package_in(pkg, OVO_PACKAGES)
+        || package_in(pkg, BNI_PACKAGES)
+        || package_in(pkg, BSI_PACKAGES)
+}
+
+/// Provider identity comes from the package alone. Notification text is
+/// untrusted: it can mention another bank, and substring checks misfire
+/// (e.g. "pribadi" contains "bri").
+fn resolve_provider(pkg: &str) -> String {
+    if package_in(pkg, BCA_PACKAGES) {
         "BCA".to_string()
-    } else if MANDIRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("mandiri")
-        || content.contains("livin")
-    {
+    } else if package_in(pkg, MANDIRI_PACKAGES) {
         "Mandiri".to_string()
-    } else if BRI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bri")
-        || content.contains("brimo")
-    {
+    } else if package_in(pkg, BRI_PACKAGES) {
         "BRI".to_string()
-    } else if BANK_JATIM_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bank jatim")
-    {
+    } else if package_in(pkg, BANK_JATIM_PACKAGES) {
         "Bank Jatim".to_string()
-    } else if GOPAY_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("gopay")
-        || content.contains("gobiz")
-    {
+    } else if package_in(pkg, GOPAY_PACKAGES) {
         "GoPay".to_string()
-    } else if SHOPEE_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("shopeepay")
-        || content.contains("shopee")
-    {
+    } else if package_in(pkg, SHOPEE_PACKAGES) {
         "ShopeePay".to_string()
-    } else if BNI_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("bni") {
+    } else if package_in(pkg, BNI_PACKAGES) {
         "BNI".to_string()
-    } else if BSI_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("bsi")
-        || content.contains("bank syariah indonesia")
-    {
+    } else if package_in(pkg, BSI_PACKAGES) {
         "BSI".to_string()
-    } else if OVO_PACKAGES.iter().any(|p| pkg.starts_with(p)) || content.contains("ovo") {
+    } else if package_in(pkg, OVO_PACKAGES) {
         "OVO".to_string()
-    } else if DANA_PACKAGES.iter().any(|p| pkg.starts_with(p))
-        || content.contains("dana bisnis")
-        || content.contains("akun dana")
-    {
+    } else if package_in(pkg, DANA_PACKAGES) {
         "DANA".to_string()
     } else {
+        // Unreachable through parse_notification (unknown packages are
+        // refused first); kept total for safety.
         "QRIS".to_string()
     }
 }

@@ -283,3 +283,108 @@ fn test_qris_match_engine() {
     let res_expired = engine.matches(20_000, &notif_old, 600_000, base_time + 700_000);
     assert_eq!(res_expired, MatchResult::Expired);
 }
+
+#[test]
+fn test_rejects_package_prefix_spoof_and_unknown_app() {
+    // Prefix spoof: attacker-controlled package that merely starts with a
+    // known bank package must not inherit its trust.
+    assert!(
+        parse_notification(
+            "com.bca.evil",
+            Some("BCA mobile"),
+            "QRIS Masuk: Rp 50.000 dari PENIPU",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "id.dana.fake",
+            Some("DANA"),
+            "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+            1726400000000
+        )
+        .is_none()
+    );
+    // Unknown app + payment keyword is not evidence of payment: any app can
+    // post that text. Fail-safe default: refuse (owner ruling can revisit).
+    assert!(
+        parse_notification(
+            "com.otherbank.mobile",
+            Some("OtherBank"),
+            "Transfer Masuk Rp 100.000 berhasil",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "com.whatsapp",
+            Some("Budi"),
+            "QRIS masuk Rp 50.000 berhasil diterima",
+            1726400000000
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_exact_real_package_variants_still_parse() {
+    // Package variants evidenced by the Android listener fixtures.
+    let mybca = parse_notification(
+        "id.co.bca.mybca",
+        Some("myBCA"),
+        "Transaksi QRIS sebesar Rp 75.000 berhasil",
+        1726400000000,
+    )
+    .expect("myBCA package must parse");
+    assert_eq!(mybca.provider, "BCA");
+    assert_eq!(mybca.amount_minor, 75_000);
+
+    let jatim = parse_notification(
+        "id.co.bankjatim.mobile",
+        Some("Bank Jatim"),
+        "QRIS Merchant: Transaksi Rp 45.000 berhasil",
+        1726400000000,
+    )
+    .expect("Bank Jatim mobile package must parse");
+    assert_eq!(jatim.provider, "Bank Jatim");
+    assert_eq!(jatim.amount_minor, 45_000);
+}
+
+#[test]
+fn test_known_app_without_payment_keyword_refused() {
+    // Promo / balance-info pushes from a real bank app are not payments.
+    assert!(
+        parse_notification(
+            "com.bca",
+            Some("BCA mobile"),
+            "Cashback hingga Rp 50.000 untuk transaksi pertamamu!",
+            1726400000000
+        )
+        .is_none()
+    );
+    assert!(
+        parse_notification(
+            "id.dana",
+            Some("DANA"),
+            "Saldo DANA kamu sekarang Rp 50.000",
+            1726400000000
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn test_provider_resolved_from_package_not_text() {
+    // Text mentioning another provider (or a word containing "bri") must not
+    // relabel the payment: the package is the identity, text is untrusted.
+    let notif = parse_notification(
+        "id.dana",
+        Some("DANA Bisnis"),
+        "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari BRIAN pribadi",
+        1726400000000,
+    )
+    .expect("DANA payment must parse");
+    assert_eq!(notif.provider, "DANA");
+}
