@@ -850,6 +850,8 @@ fn every_peer_named_hazard_key_is_refused_by_remote_sync() {
         "pg_sync.user",
         "pg_sync.dbname",
         "redis.cache_ttl",
+        "report_schedule",
+        "cloud_export_config",
     ];
     let declared: Vec<&str> = keys::PEER_NAMED_HAZARD_KEYS.to_vec();
     assert_eq!(
@@ -875,6 +877,63 @@ fn every_peer_named_hazard_key_is_refused_by_remote_sync() {
         assert!(
             IngestPolicy::PortablePackage.admits(key),
             "{key:?} must still ride in a package: the hazard refusal belongs to ONE lane"
+        );
+    }
+}
+
+/// Peer-named hazard FAMILIES: security/lifecycle/destination keys a
+/// tenant peer must not plant on other terminals. The exact-name list
+/// above named six transport keys; these families were admitted by
+/// exclusion — a peer could downgrade PG TLS (`pg_sync.require_tls`),
+/// clear revocation (`device.revoked`, `crl.*`), forge attestation
+/// (`machine.verified_at`, `hardware.token`), repoint media/printer
+/// destinations, raise credit ceilings, or redirect scheduled reports
+/// (`report_schedule`, `report_delivery:*`, `cloud_export_config`).
+#[test]
+fn peer_named_hazard_families_are_refused_by_remote_sync() {
+    let conn = fresh();
+    for key in [
+        "pg_sync.require_tls",
+        "pg_sync.enabled",
+        "pg_sync.port",
+        "device.revoked",
+        "crl.cache_json",
+        "crl.checked_at",
+        "machine.verified_at",
+        "hardware.token",
+        "media.root_path",
+        "media.storage_backend",
+        "printer.device_path",
+        "printer.connection",
+        "credit.enabled",
+        "credit.max_limit",
+        "report_schedule",
+        "cloud_export_config",
+        "report_delivery:2026-01",
+        // The fold applies to families too: a near-miss spelling is
+        // still the same destination.
+        " PG_SYNC.REQUIRE_TLS ",
+        "Device.Revoked",
+    ] {
+        assert!(
+            !IngestPolicy::RemoteSync.admits(key),
+            "RemoteSync must refuse hazard family key {key:?}"
+        );
+        let written =
+            Settings::set_with_policy(&conn, key, "from-peer", IngestPolicy::RemoteSync).unwrap();
+        assert!(!written, "RemoteSync must skip {key:?}, not store it");
+        assert_eq!(
+            Settings::get(&conn, key.trim()).unwrap(),
+            None,
+            "a refused hazard key must not create the {key:?} row"
+        );
+    }
+    // Ordinary store settings still sync: the refusal is scoped to the
+    // hazard families, not the namespace.
+    for key in ["store.name", "ui.locale", "tax.default_rate_bps"] {
+        assert!(
+            IngestPolicy::RemoteSync.admits(key),
+            "RemoteSync must still admit ordinary key {key:?}"
         );
     }
 }

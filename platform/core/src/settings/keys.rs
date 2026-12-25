@@ -349,7 +349,7 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// the argument it supported — exclusion decides, the payload names the key —
 /// is unchanged.) Nothing signs or MACs an item (queue.rs:10-12: the
 /// sender is not an authority), so any peer in the tenant, or the server
-/// operator, can name these six today. The sharpest is not spelled like a
+/// operator, can name these today. The sharpest is not spelled like a
 /// secret at all: crates/kasirmu-core/src/sync_auth.rs:76 sends
 /// `Authorization: Bearer <sync api key>` to whatever `sync_server_url`
 /// currently holds, so planting that one name exfiltrates a credential
@@ -371,7 +371,8 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// twelve names the UI happens to enqueue today: the reachable egress surface
 /// is unbounded, because all five queue doors take an arbitrary key string from
 /// the renderer (see .agents/egress-surface.md). The drift surface is the
-/// namespace, not this list; this list closes the six we can name.
+/// namespace, not this list; this list plus the hazard prefixes below
+/// close the families we can name.
 ///
 /// Each name here is refused at the door AND is never a queue producer, so
 /// refusing it drops no working traffic. The four writers of `sync_server_url`
@@ -401,6 +402,31 @@ pub const PEER_NAMED_HAZARD_KEYS: &[&str] = &[
     PG_SYNC_USER,
     PG_SYNC_DBNAME,
     REDIS_CACHE_TTL,
+    // Destination-bearing singletons: a peer naming either redirects
+    // scheduled-report email (recipients live in `report_schedule`) or
+    // plants a cloud-export destination carrying sealed credentials.
+    "report_schedule",
+    "cloud_export_config",
+];
+
+/// Hazard FAMILIES refused by `RemoteSync` by prefix: whole namespaces
+/// whose every member is a security, lifecycle, or destination decision
+/// a peer must not plant on other terminals — PG transport/TLS
+/// (`pg_sync.*`), revocation (`device.*`, `crl.*`), attestation
+/// (`machine.*`, `hardware.*`), media/printer destinations, credit
+/// ceilings, and report-delivery markers. Same lane asymmetry as
+/// [`PEER_NAMED_HAZARD_KEYS`]: packages still carry them, peers may not
+/// name them. Prefixes are matched against the folded candidate.
+pub const PEER_NAMED_HAZARD_PREFIXES: &[&str] = &[
+    "pg_sync.",
+    "device.",
+    "crl.",
+    "machine.",
+    "hardware.",
+    "media.",
+    "printer.",
+    "credit.",
+    "report_delivery:",
 ];
 
 /// The one predicate the `RemoteSync` arm asks: true when `key` names a
@@ -412,6 +438,9 @@ pub const PEER_NAMED_HAZARD_KEYS: &[&str] = &[
 pub fn is_peer_named_hazard_key(key: &str) -> bool {
     let candidate = normalised_candidate(key);
     PEER_NAMED_HAZARD_KEYS.contains(&candidate.as_str())
+        || PEER_NAMED_HAZARD_PREFIXES
+            .iter()
+            .any(|prefix| candidate.starts_with(prefix))
 }
 
 /// The comparison form of a candidate settings key: surrounding whitespace
