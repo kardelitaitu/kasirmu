@@ -254,12 +254,17 @@ def plan_fmt_tasks(changed_rs, rustfmt, cargo, repo_root, chunk=FMT_CHUNK_SIZE):
     can only ever fail on drift this push introduced. The workspace-wide check
     is always created, always advisory.
 
+    Deleted .rs paths are dropped: the diff names them, but rustfmt cannot
+    check a file that no longer exists (a push retiring dead modules failed
+    here with "does not exist", 2026-12-25).
+
     Returns (enforcing, advisory_labels):
       * enforcing  -- task tuples; one per chunk of <= `chunk` files, so a long
                       push parallelises instead of blowing the argv limit
                       (Windows caps a command line near 32k characters).
       * advisory_labels -- labels whose failure must be REPORTED, never counted.
     """
+    changed_rs = [f for f in changed_rs if (repo_root / f).is_file()]
     enforcing = []
     for start in range(0, len(changed_rs), chunk):
         batch = list(changed_rs[start:start + chunk])
