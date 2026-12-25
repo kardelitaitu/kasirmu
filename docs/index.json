@@ -17272,12 +17272,24 @@
    "path": "docs/records/journal/JOURNAL-part-12.md",
    "class": "records",
    "title": "Engineering Journal - part 12",
-   "lines": 12,
+   "lines": 214,
    "headings": [
     "Engineering Journal - part 12",
-    "2026-12-25 — Journal rotation: part 11 frozen, part 12 opened"
+    "2026-12-25 — Journal rotation: part 11 frozen, part 12 opened",
+    "2026-12-25 — PR #147 repair round 5 (PR manager lane)",
+    "2026-12-25 — Noise transport: truncation no longer reads as clean EOF",
+    "2026-12-25 — instance-guard coverage: Unusable refusal, volumedir, storage threshold",
+    "2026-12-25 — LAN forwarder: blank PSK no longer unlocks a non-loopback bind",
+    "2026-12-25 — LAN client stub-server matrix: bounded plain reads, honest backoff",
+    "2026-12-25 — LAN sync pure boundaries: zero TTL, empty identity, stale snapshots",
+    "2026-12-25 — LAN peer identity/discover matrix: empty deviceid binds nothing",
+    "2026-12-25 — Final verification: instance-guard and lan both clear 85",
+    "2026-12-25 — Post-merge doc round + hashless-entry correction",
+    "2026-12-25 — kasirmu-hal coverage batch: 81.85 to 90.22, clears 85",
+    "2026-12-25 — PR #156 repair round 1 (PR manager lane)",
+    "2026-12-25 — PR #156 repair round 2 (PR manager lane)"
    ],
-   "keywords": "allowlisted append budget cap check commit entries lines"
+   "keywords": "commits crate device fix lines run sinkronisasi target test"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
