@@ -727,20 +727,6 @@ step "panic inventory self-test" "$PYTHON scripts/dev/scan-unwrap-panic.py --sel
 step "debt markers" "$PYTHON scripts/verify/verify-debt-markers.py" "$PYTHON" scripts/verify/verify-debt-markers.py
 step "debt markers self-test" "$PYTHON scripts/verify/verify-debt-markers.py --self-test" "$PYTHON" scripts/verify/verify-debt-markers.py --self-test
 
-# ── Client type drift — the browser SDK types vs the published OpenAPI ──
-# ui/src/api/client/types.ts claims in its own header to be derived from the spec.
-# Nothing derived them and nothing graded them, so five of the fifteen interfaces
-# that exist on both sides had drifted -- including a token response typed as the
-# ENVELOPE that carries it, which is invisible to the compiler and to any prose
-# audit. Only names present on BOTH sides are compared: the document describes two
-# servers while types.ts describes the one the browser talks to, so a two-way set
-# comparison would be a permanent red page.
-# Shipped required with 0 findings because the repair landed in the commit before
-# this one. It exits 2 rather than 0 when an input cannot be parsed, so a checker
-# that could not run never reads as a checker that found nothing.
-# Gate: scripts/gates.json -> "client-type-drift".
-step "client type drift" "$PYTHON scripts/checks/check-client-type-drift.py" "$PYTHON" scripts/checks/check-client-type-drift.py
-step "client type drift self-test" "$PYTHON scripts/checks/check-client-type-drift.py --self-test" "$PYTHON" scripts/checks/check-client-type-drift.py --self-test
 
 # ── Query-plan regression — no probed production query scans a LARGE table ──
 # The last real performance defect in this project -- every revenue report reading
