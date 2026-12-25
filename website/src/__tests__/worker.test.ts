@@ -799,6 +799,15 @@ describe('CSP report-only collection', () => {
       expect(fn).not.toHaveBeenCalled();
     });
 
+    it('refuses encoded path segments that could decode past the allowlist upstream', async () => {
+      const fn = upstream();
+      for (const p of ['/api/v1/admin/..%2fweb/me', '/api/v1/admin/%2e%2e%2fweb/me', '/api/v1/web/login%2f..%2fme', '/api/v1/admin/%5c..%5cweb/me']) {
+        const res = await call(p, { Origin: 'https://admin.kasir.mu' }, 'POST');
+        expect(res.status, p).toBe(404);
+      }
+      expect(fn).not.toHaveBeenCalled();
+    });
+
     it('refuses a browser Origin outside the allowlist, no upstream call', async () => {
       const fn = upstream();
       const res = await call('/api/v1/web/request-otp', { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, 'POST');

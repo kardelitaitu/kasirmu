@@ -8,14 +8,7 @@ import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 // React 19 requires the act environment flag for async act() to work.
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/**
- * AuthForm tests — covers the OTP login flow, resend cooldown with i18n keys,
- * password login, forgot-password flow, open-redirect guard, session storage
- * handling, and the not-configured state.
- *
- * The component calls licenseApiUrl() at the top of the function body (moved
- * from module scope in 6c6a2737 for hydration correctness).
- */
+/** AuthForm tests: OTP/password/reset, redirect guard, session handling. */
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));
@@ -126,6 +119,13 @@ afterEach(() => {
 // ── OTP login flow ────────────────────────────────────────────────────
 
 describe('AuthForm — OTP login flow', () => {
+  it('shows OAuth failure reason from the URL, not a build-time prop', async () => {
+    Object.defineProperty(window, 'location', { value: { href: '', search: '?oauth=state', pathname: '/en/login' }, writable: true });
+    const { container, root } = await renderAuthForm('en');
+    try { expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy(); }
+    finally { act(() => root.unmount()); container.remove(); Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true }); }
+  });
+
   it('sends OTP on email submit and advances to code step', async () => {
     const { container, root } = await renderAuthForm('en');
     try {
@@ -613,13 +613,6 @@ describe('AuthForm — open redirect guard', () => {
   });
 
   it('uses the token this login just minted, not a cookie token (why the local read is exempt)', async () => {
-    // AuthForm keeps its own sessionStorage read rather than routing through the
-    // cookie-first owner (src/lib/session.ts). This test pins the reason: the
-    // read is not "is the user signed in?" but "hand the dashboard the identity
-    // I just authenticated". A stale cookie for a DIFFERENT account must not win
-    // — cookie-first resolution here would send the dashboard a session for the
-    // previous user. If this fails because the read was rerouted through
-    // getSessionToken(), fix the routing, not the assertion.
     const authHeaders: string[] = [];
     mockFetch((url, init) => {
       if (url.includes('verify-otp')) return okJson({ token: 'tok-fresh-identity' });
@@ -664,12 +657,6 @@ describe('AuthForm — open redirect guard', () => {
   });
 
   it('lands on the clean dashboard URL when the exchange fails (no token in URL)', async () => {
-    // WEB-1: if /exchange-issue errors (or returns no code), the user is
-    // never stranded, but the removed `?token=` fallback must not come
-    // back — the Worker no longer consumes `?token=`, so putting the JWT
-    // in the URL would only leak it into browser history and Referer.
-    // The clean URL makes the Worker's no-cookie gate send the user to
-    // the subdomain login page instead.
     mockFetch((url) => {
       if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-002' });
       if (url.includes('exchange-issue')) return badRequest(500);
@@ -708,12 +695,6 @@ describe('AuthForm — open redirect guard', () => {
   });
 
   it('blocks ?redirect= to a non-dashboard host (host allowlist)', async () => {
-    // The hostname allowlist (dashboard/admin.kasir.mu) is the
-    // open-redirect guard for the dashboard gate — an external host must
-    // fall through to the plain next/account handling. R1 (httpOnly cookie
-    // migration): the account-portal target still exchanges the token for a
-    // one-time code so the Worker can set the session cookie — but the
-    // redirect must NEVER leave the same origin.
     let exchangeCalled = false;
     mockFetch((url) => {
       if (url.includes('verify-otp')) return okJson({ token: 'tok-dash-003' });

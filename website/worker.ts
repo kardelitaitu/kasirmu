@@ -670,7 +670,9 @@ export default {
         const requestOrigin = request.headers.get('Origin') ?? '';
         const spaPath = url.pathname.startsWith('/api/v1/admin/')
           || /^\/api\/v1\/web\/(request-otp|verify-otp|login|exchange-issue)$/.test(url.pathname);
-        if (!spaPath) return jsonResponse({ error: 'not found' }, 404);
+        // Encoded separators/dots must not decode upstream into a path
+        // outside this allowlist (Go URL parsing decodes %2f in Path).
+        if (!spaPath || /%(?:2f|5c|2e)/i.test(url.pathname)) return jsonResponse({ error: 'not found' }, 404);
         if (requestOrigin && !ALLOWED_CORS_ORIGINS.has(requestOrigin)) {
           return jsonResponse({ error: 'origin not allowed' }, 403);
         }

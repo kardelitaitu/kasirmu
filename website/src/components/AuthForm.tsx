@@ -6,25 +6,11 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
+import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 import PasswordResetForm from './PasswordResetForm';
 
-/**
- * Sign-in form (website-plan.md §5/§11). Payment is register-first: the
- * email-code tab (request-otp → verify-otp) self-signs a new ACTIVE tenant
- * on first use, so it covers both new accounts and returning tenants; the
- * password tab signs in accounts that set a password (signup page or the
- * dashboard). A "Forgot password?" link switches to the OTP-proved reset
- * flow (request-password-reset → reset-password), which honors the
- * server's 7-day post-reset cooldown and issues a session on completion.
- *
- * The session token stays in sessionStorage (the v1 choice from §11; the
- * hardening follow-up is an httpOnly cookie). After auth the user is sent
- * to ?next= (e.g. back to the pricing page to continue checkout) or the
- * account dashboard by default. Degrades to a "not configured" notice when
- * PUBLIC_LICENSE_API_URL is unset.
- */
+/** Sign-in form: email-code + password tabs, reset flow, exchange-cookie redirect. */
 
 /**
  * Strings this island reads — itself, `PasswordField` and `PasswordStrength`.
@@ -115,7 +101,7 @@ function oauthReasonKey(reason: string): string {
   return 'login.oauthFailed';
 }
 
-export default function AuthForm({ locale, labels, oauthReason }: Props) {
+export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp }: Props) {
   // Read API at component level so window.__OZ_CONFIG__ is available after hydration
   const API = licenseApiUrl();
   // A config that lands after hydration must still reveal the form rather than
@@ -150,6 +136,9 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   // read after mount so SSR HTML and hydration agree.
   const [authSuffix, setAuthSuffix] = useState('');
   useEffect(() => setAuthSuffix(authQuerySuffix(window.location.search)), []);
+  // Static build cannot see ?oauth=; read it client-side after mount.
+  const [oauthReason, setOauthReason] = useState(oauthReasonProp);
+  useEffect(() => { setOauthReason(new URLSearchParams(window.location.search).get('oauth') ?? oauthReasonProp); }, [oauthReasonProp]);
 
   /**
    * Whether to put focus back into the sign-in OTP group once a failed
@@ -202,8 +191,8 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
     const token = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (redirect && token) {
       try {
-        const u = new URL(redirect);
-        if (u.hostname === 'dashboard.kasir.mu' || u.hostname === 'admin.kasir.mu') {
+        const u = dashboardRedirectUrl(redirect);
+        if (u) {
           const res = await fetch(`${API}/api/v1/web/exchange-issue`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },

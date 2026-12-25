@@ -127,6 +127,20 @@ export function authReturnTarget(locale: string, search: string): string {
   return target + sep + hints.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
 }
 
+/**
+ * Dashboard-gate ?redirect= target: https on the two auth subdomains
+ * only. Hostname alone would let http://admin... carry the one-time
+ * exchange code over plaintext (canonical redirect preserves query).
+ */
+export function dashboardRedirectUrl(raw: string | null): URL | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    const hostOk = u.hostname === 'dashboard.kasir.mu' || u.hostname === 'admin.kasir.mu';
+    return u.protocol === 'https:' && !u.port && hostOk ? u : null;
+  } catch { return null; }
+}
+
 /** Google start URL carrying the return target through the OAuth round-trip. */
 export function googleStartHref(api: string, locale: string, search: string): string {
   return `${api}/api/v1/web/oauth/google/start?next=${encodeURIComponent(authReturnTarget(locale, search))}`;

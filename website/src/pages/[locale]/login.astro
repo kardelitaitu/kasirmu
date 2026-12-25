@@ -28,7 +28,6 @@ const noindex = isNonPublic(Astro.url.pathname);
           client:load
           locale={locale}
           labels={formLabels}
-          oauthReason={Astro.url.searchParams.get('oauth') ?? undefined}
         />
     </div>
   </section>

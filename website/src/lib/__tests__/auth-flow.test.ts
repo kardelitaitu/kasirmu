@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { labelMap } from '../../i18n';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, dashboardRedirectUrl, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
 
 const id = labelMap('id', [...AUTH_FLOW_LABELS, 'login.errorSend', 'signup.errorRegister']);
 
@@ -42,6 +42,15 @@ describe('service-fault classification', () => {
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     expect(localizedNetworkError(id)).toContain('sedang tidak tersedia');
     if (onLine) Object.defineProperty(Navigator.prototype, 'onLine', onLine);
+  });
+});
+
+describe('dashboard redirect', () => {
+  it('only https dashboard/admin hosts may receive an exchange code', () => {
+    expect(dashboardRedirectUrl('https://admin.kasir.mu/settings')?.hostname).toBe('admin.kasir.mu');
+    expect(dashboardRedirectUrl('http://admin.kasir.mu/settings')).toBeNull();
+    expect(dashboardRedirectUrl('https://admin.kasir.mu:8443/settings')).toBeNull();
+    expect(dashboardRedirectUrl('https://evil.example/settings')).toBeNull();
   });
 });
 
