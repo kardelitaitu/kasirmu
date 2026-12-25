@@ -117,6 +117,26 @@ pub(crate) async fn send_template_with_retry(
     }
 }
 
+/// Log a completed send at the right level: an `Ok` status with
+/// `accepted == false` (e.g. a template pacing hold) is not a sent
+/// message and must not read as one in the logs.
+fn log_send_outcome(description: &str, status: &NotificationStatus) {
+    if status.accepted {
+        info!(
+            description,
+            message_id = ?status.message_id,
+            "notification accepted by WhatsApp"
+        );
+    } else {
+        warn!(
+            description,
+            message_id = ?status.message_id,
+            status = %status.status,
+            "notification NOT accepted by WhatsApp"
+        );
+    }
+}
+
 /// Handler that sends an order confirmation via WhatsApp when a sale completes.
 ///
 /// Uses the `order_confirmed` WhatsApp template, sent to `store_phone`.
@@ -191,12 +211,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             .await
             {
                 Ok(status) => {
-                    info!(
-                        sale_id = %sale_id,
-                        accepted = status.accepted,
-                        message_id = ?status.message_id,
-                        "order confirmation sent via WhatsApp"
-                    );
+                    log_send_outcome(&format!("order_confirmation sale={sale_id}"), &status)
                 }
                 Err(e) => {
                     error!(
@@ -288,12 +303,7 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
             .await
             {
                 Ok(status) => {
-                    info!(
-                        sku = %sku,
-                        new_qty = new_qty,
-                        accepted = status.accepted,
-                        "low-stock alert sent via WhatsApp"
-                    );
+                    log_send_outcome(&format!("low_stock_alert sku={sku} qty={new_qty}"), &status)
                 }
                 Err(e) => {
                     error!(
@@ -360,14 +370,7 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
             )
             .await
             {
-                Ok(status) => {
-                    info!(
-                        sale_id = %sale_id,
-                        accepted = status.accepted,
-                        message_id = ?status.message_id,
-                        "payment receipt sent via WhatsApp"
-                    );
-                }
+                Ok(status) => log_send_outcome(&format!("payment_receipt sale={sale_id}"), &status),
                 Err(e) => {
                     error!(
                         sale_id = %sale_id,

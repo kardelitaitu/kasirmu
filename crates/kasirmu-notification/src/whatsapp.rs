@@ -318,21 +318,75 @@ impl WhatsAppClient {
     /// refusal. If a real body ever carries a pacing value this comparison
     /// rejects, capture that body as a fixture first and revisit the arm.
     /// (`message_id` from `messages[0].id` is the part this crate relies on.)
-    fn parse_response(body: &serde_json::Value) -> NotificationStatus {
+    fn parse_response(body: &serde_json::Value) -> NotificationResult<NotificationStatus> {
         let message = &body["messages"][0];
-        let message_id = message["id"].as_str().map(|s| s.to_string());
+        let message_id = message["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(|s| s.to_string());
+        // A 2xx body with no message id carries no acceptance signal.
+        // Returning Ok(accepted=false) let handlers log "sent" for a
+        // message Meta never took, so this is an error, not a status.
+        let Some(message_id) = message_id else {
+            return Err(NotificationError::Api(
+                "WhatsApp API success response carried no message id".into(),
+            ));
+        };
         let message_status = message["message_status"].as_str();
         // Present `message_status` is the template arm's own signal; an absent
         // one means a non-template send, which is never a refusal.
         let accepted = match message_status {
             Some(status) => status == "accepted",
-            None => message_id.is_some(),
+            None => true,
         };
-        NotificationStatus {
-            message_id,
+        Ok(NotificationStatus {
+            message_id: Some(message_id),
             accepted,
             status: if accepted { "accepted" } else { "rejected" }.into(),
+        })
+    }
+
+    /// Shared send-response handling for template and text sends, which
+    /// previously diverged: text 429s were plain `Api` errors (so the
+    /// retry wrapper never backed off), generic code-100 errors were
+    /// labelled TemplateNotFound, and non-JSON error bodies collapsed
+    /// to "unknown error" with no HTTP status.
+    async fn handle_send_response(
+        response: reqwest::Response,
+        template_name: Option<&str>,
+    ) -> NotificationResult<NotificationStatus> {
+        let status = response.status();
+        // Capture Retry-After before the body consumes the response.
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+
+        if status.is_success() {
+            return Self::parse_response(&body);
         }
+        let error = body["error"]["message"].as_str();
+        let code = body["error"]["code"].as_i64();
+        if status.as_u16() == 429 {
+            return Err(NotificationError::RateLimited {
+                retry_after_seconds: retry_after_header.unwrap_or(60),
+                message: error.unwrap_or("rate limited").to_string(),
+            });
+        }
+        // 132001 is Meta's template-does-not-exist code; 100 is generic
+        // invalid-parameter and must not send operators template-hunting.
+        if code == Some(132001) {
+            if let Some(name) = template_name {
+                return Err(NotificationError::TemplateNotFound(name.to_string()));
+            }
+        }
+        Err(NotificationError::Api(match (error, code) {
+            (Some(msg), Some(code)) => format!("{msg} (code {code}, HTTP {status})"),
+            (Some(msg), None) => format!("{msg} (HTTP {status})"),
+            _ => format!("WhatsApp API error (HTTP {status})"),
+        }))
     }
 }
 
@@ -412,36 +466,7 @@ impl NotificationClient for WhatsAppClient {
             .send()
             .await?;
 
-        let status = response.status();
-        // N-2 fix: capture Retry-After before the body consumes the response.
-        let retry_after_header = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-
-        if status.is_success() {
-            Ok(Self::parse_response(&body))
-        } else {
-            let error = body["error"]["message"].as_str().unwrap_or("unknown error");
-
-            if status.as_u16() == 429 {
-                // N-2 fix: honour the server-supplied Retry-After header
-                // when present instead of hardcoding 60 seconds; fall back
-                // to 60 when the header is missing or unparseable.
-                Err(NotificationError::RateLimited {
-                    retry_after_seconds: retry_after_header.unwrap_or(60),
-                    message: error.to_string(),
-                })
-            } else if body["error"]["code"].as_i64() == Some(100) {
-                Err(NotificationError::TemplateNotFound(
-                    template_name.to_string(),
-                ))
-            } else {
-                Err(NotificationError::Api(error.to_string()))
-            }
-        }
+        Self::handle_send_response(response, Some(template_name)).await
     }
 
     async fn send_text(&self, to: &str, body: &str) -> NotificationResult<NotificationStatus> {
@@ -468,15 +493,7 @@ impl NotificationClient for WhatsAppClient {
             .send()
             .await?;
 
-        let status = response.status();
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-
-        if status.is_success() {
-            Ok(Self::parse_response(&body))
-        } else {
-            let error = body["error"]["message"].as_str().unwrap_or("unknown error");
-            Err(NotificationError::Api(error.to_string()))
-        }
+        Self::handle_send_response(response, None).await
     }
 
     fn verify_webhook_signature(

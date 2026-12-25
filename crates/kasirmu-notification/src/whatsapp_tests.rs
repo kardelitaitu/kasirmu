@@ -135,7 +135,7 @@ fn parse_response_reads_id_and_status_from_a_template_body() {
         }]
     });
 
-    let status = WhatsAppClient::parse_response(&body);
+    let status = WhatsAppClient::parse_response(&body).unwrap();
     assert_eq!(
         status.message_id.as_deref(),
         Some("wamid.HBgLMTY0NjcwNDM1OTUVAgARGBI1RjQyNUE3NEYxMzAzMzQ5MkEA")
@@ -157,7 +157,7 @@ fn parse_response_accepts_a_text_send_body_with_no_message_status() {
         "messages": [{"id": "wamid.HBgLMTY0NjcwNDM1OTUVAgs="}]
     });
 
-    let status = WhatsAppClient::parse_response(&body);
+    let status = WhatsAppClient::parse_response(&body).unwrap();
     assert_eq!(
         status.message_id.as_deref(),
         Some("wamid.HBgLMTY0NjcwNDM1OTUVAgs=")
@@ -182,10 +182,10 @@ fn parse_response_rejects_a_body_with_no_message() {
         "messages": []
     });
 
-    let status = WhatsAppClient::parse_response(&body);
-    assert!(status.message_id.is_none());
-    assert!(!status.accepted);
-    assert_eq!(status.status, "rejected");
+    // No message id = no acceptance signal = error, so handlers log a
+    // failure instead of "sent (accepted=false)".
+    let err = WhatsAppClient::parse_response(&body).unwrap_err();
+    assert!(matches!(err, NotificationError::Api(_)), "{err:?}");
 }
 
 #[test]
@@ -442,4 +442,92 @@ async fn invalid_text_bodies_refuse_before_network() {
         .unwrap();
     assert!(status.accepted);
     assert!(rx.await.unwrap().contains("/123456/messages"));
+}
+
+#[tokio::test]
+async fn success_without_message_id_is_an_error_not_a_quiet_rejection() {
+    // A 2xx body with no message id carries no acceptance signal.
+    // Returning Ok(accepted=false) let handlers log "sent" for a
+    // message Meta never took.
+    for body in [r#"{"messages":[]}"#, r#"{}"#, "not json"] {
+        let (base, _rx) = stub_meta("200 OK", "", body).await;
+        let client = stub_client(base);
+        let err = client
+            .send_text("+6281234567890", "hello")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, NotificationError::Api(_)),
+            "{body} -> {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn text_rate_limit_is_rate_limited_with_retry_after() {
+    let (base, _rx) = stub_meta(
+        "429 Too Many Requests",
+        "retry-after: 7\r\n",
+        r#"{"error":{"message":"rate limited","code":130429}}"#,
+    )
+    .await;
+    let client = stub_client(base);
+    let err = client
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn template_not_found_only_for_the_template_error_code() {
+    // Meta code 100 is generic "invalid parameter"; 132001 is the
+    // template-does-not-exist code. Labelling every 100 as
+    // TemplateNotFound sent operators hunting for a missing template
+    // when the request itself was malformed.
+    let (base, _rx) = stub_meta(
+        "400 Bad Request",
+        "",
+        r#"{"error":{"message":"Invalid parameter","code":100}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Api(_)), "{err:?}");
+
+    let (base, _rx) = stub_meta(
+        "400 Bad Request",
+        "",
+        r#"{"error":{"message":"Template does not exist","code":132001}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::TemplateNotFound(_)),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn non_json_error_body_still_names_the_http_status() {
+    let (base, _rx) = stub_meta("502 Bad Gateway", "", "<html>bad gateway</html>").await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("502"), "{err}");
 }
