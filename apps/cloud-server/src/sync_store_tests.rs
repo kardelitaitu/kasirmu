@@ -204,7 +204,10 @@ async fn sqlite_backend_forwards_envelope_version_opaquely() {
         .await
         .unwrap();
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].v, 99, "v must round-trip through the server unchanged");
+    assert_eq!(
+        items[0].v, 99,
+        "v must round-trip through the server unchanged"
+    );
 }
 
 /// The SQLite backend must round-trip a push → pull → snapshot through

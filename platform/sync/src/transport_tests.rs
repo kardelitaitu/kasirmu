@@ -1308,5 +1308,8 @@ async fn push_items_maps_426_upgrade_required() {
         matches!(&err, SyncError::UpgradeRequired { min_app_version: Some(v) } if v == "0.1.0"),
         "a 426 must surface as UpgradeRequired with the floor, got: {err:?}"
     );
-    assert!(err.to_string().contains("sync paused"), "clear paused state: {err}");
+    assert!(
+        err.to_string().contains("sync paused"),
+        "clear paused state: {err}"
+    );
 }
