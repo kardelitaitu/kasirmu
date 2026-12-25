@@ -458,6 +458,8 @@ describe('QrisQrDisplay — Zero-MDR QRIS Notification Listener', () => {
             amountMinor: 25000,
             amountFormatted: 'Rp 25.000',
             rawText: 'Transfer Masuk Rp 25.000 dari BUDI SANTOSO',
+            packageName: 'com.bca',
+            timestamp: Date.now(),
           },
         }),
       );
@@ -565,6 +567,9 @@ describe('QrisQrDisplay — Zero-MDR QRIS Notification Listener', () => {
           provider: 'Mandiri',
           amountMinor: 25000,
           amountFormatted: 'Rp 25.000',
+          rawText: 'Transfer Masuk Rp 25.000 via Tauri',
+          packageName: 'id.co.bankmandiri.mandirionline',
+          timestampMs: Date.now(),
         },
       });
     });
@@ -577,5 +582,142 @@ describe('QrisQrDisplay — Zero-MDR QRIS Notification Listener', () => {
     });
     expect(onPaymentConfirmed).toHaveBeenCalledTimes(1);
   });
-});
 
+  // ── Confirm guards: amount alone must never confirm ─────────────
+  // A stale or replayed notification for the same amount (previous
+  // sale, re-delivered push) must not confirm a new sale. The event
+  // carries a device timestamp (Kotlin `timestamp`, Rust
+  // `timestampMs`); auto-confirm requires it fresh and in-window.
+  const GUARD_NOW = new Date('2026-12-25T11:00:00+07:00').getTime();
+
+  function dispatchNotification(detail: Record<string, unknown>) {
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('kasirmu:qrisPaymentNotification', { detail }),
+      );
+    });
+  }
+
+  it('ignores a matching notification timestamped before the dialog opened', () => {
+    vi.setSystemTime(GUARD_NOW);
+    const onPaymentConfirmed = vi.fn();
+    render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    dispatchNotification({
+      provider: 'BCA',
+      amountMinor: 25000,
+      packageName: 'com.bca',
+      rawText: 'stale-before-open',
+      timestamp: GUARD_NOW - 60_000,
+    });
+    expect(screen.getByText('Waiting for payment...')).toBeInTheDocument();
+    expect(onPaymentConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('ignores a matching notification from beyond the future-skew allowance', () => {
+    vi.setSystemTime(GUARD_NOW);
+    const onPaymentConfirmed = vi.fn();
+    render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    dispatchNotification({
+      provider: 'BCA',
+      amountMinor: 25000,
+      packageName: 'com.bca',
+      rawText: 'future-beyond-skew',
+      timestampMs: GUARD_NOW + 121_000,
+    });
+    expect(screen.getByText('Waiting for payment...')).toBeInTheDocument();
+    expect(onPaymentConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('ignores a matching notification with no timestamp (manual path remains)', () => {
+    vi.setSystemTime(GUARD_NOW);
+    const onPaymentConfirmed = vi.fn();
+    render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    dispatchNotification({
+      provider: 'BCA',
+      amountMinor: 25000,
+      packageName: 'com.bca',
+      rawText: 'no-timestamp',
+    });
+    expect(screen.getByText('Waiting for payment...')).toBeInTheDocument();
+    expect(onPaymentConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('ignores a matching notification older than the max age at receipt', () => {
+    vi.setSystemTime(GUARD_NOW);
+    const onPaymentConfirmed = vi.fn();
+    render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    // Dialog stays open 6 minutes; a notification from 30s after open
+    // is now 330s old — past the 300s QR-validity-aligned max age.
+    act(() => {
+      vi.advanceTimersByTime(360_000);
+    });
+    dispatchNotification({
+      provider: 'BCA',
+      amountMinor: 25000,
+      packageName: 'com.bca',
+      rawText: 'aged-past-max',
+      timestamp: GUARD_NOW + 30_000,
+    });
+    expect(screen.getByText('Waiting for payment...')).toBeInTheDocument();
+    expect(onPaymentConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('the same notification cannot confirm twice across remounts', () => {
+    vi.setSystemTime(GUARD_NOW);
+    const onPaymentConfirmed = vi.fn();
+    const detail = {
+      provider: 'BCA',
+      amountMinor: 25000,
+      packageName: 'com.bca',
+      rawText: 'replay-across-remount',
+      timestamp: GUARD_NOW + 1_000,
+    };
+    const first = render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    dispatchNotification(detail);
+    expect(screen.getByText('Payment verified via BCA!')).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(onPaymentConfirmed).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    // New sale, same amount, replayed notification: must not confirm.
+    render(
+      withFluent(
+        <HostModal hostRef={makeHostRef()} onPaymentConfirmed={onPaymentConfirmed} />,
+        salesFtl,
+      ),
+    );
+    dispatchNotification(detail);
+    expect(screen.getByText('Waiting for payment...')).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(1200);
+    });
+    expect(onPaymentConfirmed).toHaveBeenCalledTimes(1);
+  });
+});
