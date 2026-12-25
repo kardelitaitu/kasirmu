@@ -4931,3 +4931,129 @@ fn product_created_with_negative_price_or_initial_stock_refuses() {
         assert!(!store.is_remote_item_applied(&remote.id).unwrap());
     }
 }
+
+/// A remote-won resolution whose applier REFUSES must not consume the
+/// local item. `apply_resolution` used to mark the local row resolved
+/// (status `synced`, "remote won" marker) BEFORE applying the winner, so
+/// a refusal propagated an error while the local row was already gone
+/// from the pending set: the conflict could never be re-presented, the
+/// winner never landed, and the marker claimed the opposite. The whole
+/// resolution — marker, winner application, receipt — is one outcome
+/// and must commit or roll back together, leaving the local item
+/// pending for the next cycle on refusal.
+#[test]
+fn apply_resolution_refusal_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at,
+                                      product_type, version)
+                 VALUES ('prod-tea', 'TEA', 'Tea', 100, 'USD',
+                         '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 'retail', 1)",
+            [],
+        )
+        .unwrap();
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0}"#,
+        )
+        .unwrap();
+    let payload = serde_json::json!({
+        "sku": "TEA",
+        "name": "Different Tea",
+        "price_minor": 999,
+        "currency": "USD",
+        "initial_stock": 0,
+        "product_type": "retail",
+    })
+    .to_string();
+    let mut remote = OfflineQueueItem::new("product.created", &payload);
+    remote.id = "remote-winner-refused-pending".into();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote.clone()),
+            winner: remote,
+        },
+    );
+
+    assert!(
+        matches!(result, Err(CoreError::Conflict { .. })),
+        "an applier refusal must propagate: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a refused winner must leave the local item pending so the          conflict is re-presented, not mark it resolved"
+    );
+    assert!(
+        row.last_error.is_none(),
+        "no resolution marker may claim a resolution that did not land: {:?}",
+        row.last_error
+    );
+}
+
+/// The CRDT arm of the same atomicity rule: if enqueueing the merged
+/// winner fails (here its id collides with an existing queue row), the
+/// local item must not already be marked resolved — that ordering lost
+/// the merged delta silently, because a synced local row is never
+/// re-pushed and the merge is never recomputed.
+#[test]
+fn apply_resolution_failed_merge_enqueue_leaves_the_local_item_pending() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":5}"#)
+        .unwrap();
+    let squatter = queue.enqueue(&store, "test", "{}").unwrap();
+    let remote = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-3}"#);
+    let mut winner = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":5},"remote":{"sku":"COFFEE","delta":-3}}"#,
+    );
+    winner.id = squatter.id.clone();
+
+    let result = queue.apply_resolution(
+        &store,
+        &ResolvedItem {
+            local: Some(local.clone()),
+            remote: Some(remote),
+            winner,
+        },
+    );
+
+    assert!(
+        result.is_err(),
+        "a merged winner that cannot be enqueued must surface: {result:?}"
+    );
+    let row = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|item| item.id == local.id)
+        .expect("the local row must still exist");
+    assert_eq!(
+        row.status,
+        OfflineQueueStatus::Pending,
+        "a failed merge enqueue must leave the local item pending,          not mark it resolved and drop the merged delta"
+    );
+    assert_eq!(
+        store.list_all_offline().unwrap().len(),
+        2,
+        "no partial winner row may be left behind"
+    );
+}

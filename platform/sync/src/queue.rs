@@ -147,6 +147,21 @@ impl SyncQueue {
     /// Marks the local item with a conflict-resolution marker in its
     /// `last_error` field so the status summary can count it. If the
     /// winner is a merged (CRDT) item, a new queue entry is created.
+    ///
+    /// The marker, the winning remote row's application (plus its
+    /// receipt), and the merged winner's enqueue commit or roll back
+    /// TOGETHER in one transaction. They used to run as separate
+    /// autocommitted writes, marker first: an applier refusal or a
+    /// failed merge enqueue then propagated an error while the local
+    /// row was already `synced`, so the conflict was never re-presented
+    /// and the winner (or merged delta) was silently dropped behind a
+    /// marker claiming the resolution had landed. Rolling the marker
+    /// back with the failure leaves the local item pending, which is
+    /// what makes the next cycle retry the conflict. Reordering alone
+    /// would not do: a crash after applying a remote winner but before
+    /// marking would re-apply a non-idempotent arm (a `complete_sale`
+    /// deduction) on the retry. Opens its own transaction, like
+    /// `apply_remote_atomic_full`; the caller must not hold one.
     pub fn apply_resolution(
         &self,
         store: &Store<'_>,
@@ -158,7 +173,10 @@ impl SyncQueue {
             (_, Some(remote)) if resolved.winner.id == remote.id => "remote won",
             _ => "crdt merge",
         };
-        // Mark the local item with a conflict marker and sync it.
+        let tx = store.conn().unchecked_transaction()?;
+        // Mark the local item with a conflict marker and sync it. This
+        // joins the transaction above (`mark_offline_resolved` opens
+        // its own only in autocommit), so a failure below un-marks it.
         if let Some(ref local) = resolved.local {
             store.mark_offline_resolved(&local.id, resolution_tag)?;
         }
@@ -186,7 +204,7 @@ impl SyncQueue {
         // old behaviour with a warning rather than turning a resolution into an
         // error the caller cannot act on.
         if remote_won && let Some(remote) = resolved.remote.as_ref() {
-            self.apply_remote_winner_locally(store, remote)?;
+            self.apply_remote_winner_in_tx(store, &tx, remote)?;
         }
         if is_new_winner {
             // Preserve the winner's IDENTITY, not just its action and payload.
@@ -201,47 +219,46 @@ impl SyncQueue {
             // the SAME row id is what keeps the replay idempotent (ADR #6).
             store.enqueue_offline_preserving_item(&resolved.winner)?;
         }
+        tx.commit()?;
         Ok(())
     }
 
-    /// Apply the winning REMOTE row to the local store.
+    /// Apply the winning REMOTE row to the local store, inside the
+    /// caller's resolution transaction.
     ///
-    /// The pull lane's applier plus its idempotency receipt, in one transaction,
-    /// minus the origin gate: the origin column on a conflict row can name THIS
-    /// terminal (the server echoes the item it was pushed) while its payload is
-    /// the server's newer version, and the gate would then skip the very value
-    /// the conflict resolver just declared the winner.
-    fn apply_remote_winner_locally(
+    /// The pull lane's applier plus its idempotency receipt, minus the
+    /// origin gate: the origin column on a conflict row can name THIS
+    /// terminal (the server echoes the item it was pushed) while its
+    /// payload is the server's newer version, and the gate would then
+    /// skip the very value the conflict resolver just declared the
+    /// winner. Any error other than the no-applier case propagates and
+    /// the caller drops the transaction, un-marking the local item.
+    fn apply_remote_winner_in_tx(
         &self,
         store: &Store<'_>,
+        tx: &rusqlite::Transaction<'_>,
         item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
-        let tx = store.conn().unchecked_transaction()?;
-        match self.apply_remote_in_tx(&tx, item) {
-            Ok(()) => {
-                store.mark_remote_item_applied_with_effect_in_tx(
-                    &tx,
-                    &item.id,
-                    &item.action,
-                    remote_effect_key(&item.action, &item.payload).as_deref(),
-                )?;
-                tx.commit()?;
-                Ok(())
-            }
+        match self.apply_remote_in_tx(tx, item) {
+            Ok(()) => store.mark_remote_item_applied_with_effect_in_tx(
+                tx,
+                &item.id,
+                &item.action,
+                remote_effect_key(&item.action, &item.payload).as_deref(),
+            ),
             Err(CoreError::Validation {
                 field: "action", ..
             }) => {
-                drop(tx);
+                // The unsupported-action arm is the dispatcher's default
+                // and writes nothing before refusing, so the resolution
+                // transaction can still commit the marker alone.
                 tracing::warn!(
                     action = %item.action,
                     "conflict resolution: the winning remote action has no local applier in this build; it will arrive through the next snapshot"
                 );
                 Ok(())
             }
-            Err(error) => {
-                drop(tx);
-                Err(error)
-            }
+            Err(error) => Err(error),
         }
     }
 
