@@ -291,7 +291,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `shell-size-ratchet` — Shell size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell size ratchet; shell size ratchet self-test) |
 | `sync-serde-default-budget` — Sync serde-default budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (sync serde-default budget; sync serde-default budget self-test) |
 | `merged-lines` — Merged source lines | `static-gates` (dev-ci.yml) | Required | `check.sh` (merged lines; merged lines self-test) |
-| `docs-orphans` — Docs orphans (unreachable documents) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs orphans) |
+| `docs-orphans` — Docs orphans (structural: wrappers, heading skips, stale version headers) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs orphans) |
 | `audit-stamps` — Audit stamp / footer agreement | `static-gates` (dev-ci.yml) | Required | `check.sh` (audit stamps) |
 | `nav-paths` — Customer-doc navigation paths | `static-gates` (dev-ci.yml) | Required | `check.sh` (nav paths) |
 | `ci-claims` — CI claims in documentation | `static-gates` (dev-ci.yml) | Required | `check.sh` (ci claims) |
