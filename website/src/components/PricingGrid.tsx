@@ -194,7 +194,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
   }, []);
 
   // Measure pill position based on active button
-  const [pillStyle, setPillStyle] = useState<{ left: string; width: string }>({ left: '3px', width: 'calc(50% - 3px)' });
+  const [pillStyle, setPillStyle] = useState<{ left: string; width: string }>({ left: 'calc(50% - 3px)', width: 'calc(50% + 3px)' }) // = measured yearly-default geometry; SSR guess differed by 9px and shifted on hydration (CLS 0.0097 at 390px);
 
   useEffect(() => {
     const track = trackRef.current;

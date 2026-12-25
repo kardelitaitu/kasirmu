@@ -424,6 +424,12 @@ export default function SignupForm({ locale, labels }: Props) {
       {/* mounted-gated for the same reason as AuthForm: `API` differs between
           the SSR pass (undefined) and the hydrated client (runtime config),
           which caused a React hydration mismatch (#418) on this page. */}
+      {!mounted && (
+        // CLS reserve: the Google button + divider below add 90px when
+        // they mount; without this placeholder the whole form shifts
+        // down on hydration (measured CLS 0.047 at 390px).
+        <div aria-hidden="true" className="h-[90px]" />
+      )}
       {mounted && API && (
         <>
           <a

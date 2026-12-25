@@ -535,6 +535,12 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
           runtime config. Rendering on `API` alone made the server omit this
           block while the client rendered it — a React hydration mismatch that
           discarded the server HTML (error #418) on every login page. */}
+      {!mounted && (
+        // CLS reserve: the Google button + divider below add 90px when
+        // they mount; without this placeholder the whole form shifts
+        // down on hydration (measured CLS 0.047 at 390px).
+        <div aria-hidden="true" className="h-[90px]" />
+      )}
       {mounted && API && (
         <>
           {/* An anchor, not a form: the Worker CSP sets form-action 'self', and this
