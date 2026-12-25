@@ -1791,3 +1791,256 @@ async fn adr75_local_token_writes_on_loopback_not_on_multi_tenant() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(body_json(resp).await["error"], "insufficient_scope");
 }
+
+// ── OZ_PRODUCTION parsing / image dir / serve startup ──────────
+//
+// The three OZ_PRODUCTION readers used to carry disagreeing literal
+// sets: boot gate + image dir took TRUE/ON but not yes, HSTS took yes
+// but not TRUE/ON. `yes` therefore served HSTS over the dev-secret
+// fallback. One parser, union set, case-insensitive.
+
+#[test]
+fn production_value_accepts_the_union_of_the_old_literal_sets() {
+    for v in [
+        "1", "true", "TRUE", "True", "on", "ON", "yes", "YES", " yes ",
+    ] {
+        assert!(is_production_value(Some(v)), "{v:?} must mean production");
+    }
+    for v in ["", "0", "false", "off", "no", "production", "2"] {
+        assert!(
+            !is_production_value(Some(v)),
+            "{v:?} must not mean production"
+        );
+    }
+    assert!(!is_production_value(None));
+}
+
+#[test]
+fn resolve_image_dir_explicit_value_wins_verbatim() {
+    assert_eq!(
+        resolve_image_dir(Some("/srv/img".into()), true),
+        std::path::PathBuf::from("/srv/img")
+    );
+    assert_eq!(
+        resolve_image_dir(Some("/srv/img".into()), false),
+        std::path::PathBuf::from("/srv/img")
+    );
+}
+
+#[test]
+fn resolve_image_dir_defaults_follow_production() {
+    assert_eq!(
+        resolve_image_dir(None, true),
+        std::path::PathBuf::from("/data/images")
+    );
+    assert_eq!(
+        resolve_image_dir(None, false),
+        std::path::PathBuf::from("./data/images")
+    );
+    // Blank is not an explicit choice: it falls through to the default.
+    assert_eq!(
+        resolve_image_dir(Some("   ".into()), true),
+        std::path::PathBuf::from("/data/images")
+    );
+    assert_eq!(
+        resolve_image_dir(Some(String::new()), false),
+        std::path::PathBuf::from("./data/images")
+    );
+}
+
+/// Unique scratch dir under the OS temp dir; caller removes it.
+fn serve_scratch_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("kasirmu-api-serve-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn build_serve_state_opens_migrates_and_creates_image_dir() {
+    let dir = serve_scratch_dir();
+    let db_path = dir.join("kasir.db");
+    let image_dir = dir.join("nested").join("images");
+    let state = build_serve_state(
+        db_path.to_string_lossy().into_owned(),
+        Some("operator-key".into()),
+        Some("signing-secret".into()),
+        true,
+        image_dir.clone(),
+        0,
+        vec!["https://kasir.mu".into()],
+    )
+    .expect("production state with both secrets must build");
+    assert!(image_dir.is_dir(), "image dir must be created on startup");
+    assert!(db_path.is_file(), "database file must be created");
+    // serve() binds 0.0.0.0: legacy tokens are read-only (ADR-75).
+    assert!(state.multi_tenant);
+    assert!(state.allow_terminal_credentials);
+    assert_eq!(state.admin_key.as_deref(), Some("operator-key"));
+    assert_eq!(state.api_secret, "signing-secret");
+    assert_eq!(state.cors_origins, vec!["https://kasir.mu".to_string()]);
+    assert!(state.pg.is_none());
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_serve_state_refuses_production_without_secrets() {
+    let dir = serve_scratch_dir();
+    let err = build_serve_state(
+        dir.join("kasir.db").to_string_lossy().into_owned(),
+        None,
+        None,
+        true,
+        dir.join("images"),
+        0,
+        Vec::new(),
+    )
+    .err()
+    .expect("production without secrets must refuse");
+    assert!(
+        err.to_string().contains("startup rejected"),
+        "unexpected error: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_serve_state_blank_admin_key_is_no_admin_key() {
+    let dir = serve_scratch_dir();
+    // A whitespace-only OZ_ADMIN_KEY must not count as configured: in
+    // production it still trips the secret gate...
+    let err = build_serve_state(
+        dir.join("kasir.db").to_string_lossy().into_owned(),
+        Some("   ".into()),
+        Some("signing-secret".into()),
+        true,
+        dir.join("images"),
+        0,
+        Vec::new(),
+    )
+    .err()
+    .expect("blank admin key must not satisfy the production gate");
+    assert!(
+        err.to_string().contains("OZ_ADMIN_KEY"),
+        "unexpected: {err}"
+    );
+    // ...and in dev it resolves to None (open mint), not a blank key
+    // no header could ever match.
+    let state = build_serve_state(
+        dir.join("kasir.db").to_string_lossy().into_owned(),
+        Some("   ".into()),
+        None,
+        false,
+        dir.join("images"),
+        0,
+        Vec::new(),
+    )
+    .expect("dev state must build");
+    assert_eq!(state.admin_key, None);
+    assert_eq!(state.api_secret, "");
+    drop(state);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_serve_state_unopenable_db_path_is_an_error_not_a_panic() {
+    let dir = serve_scratch_dir();
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let err = build_serve_state(
+        blocker.join("kasir.db").to_string_lossy().into_owned(),
+        None,
+        None,
+        false,
+        dir.join("images"),
+        0,
+        Vec::new(),
+    )
+    .err()
+    .expect("db under a regular file must refuse");
+    assert!(
+        err.to_string().contains("failed to open API database"),
+        "unexpected error: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn build_serve_state_image_dir_that_is_a_file_is_an_error() {
+    let dir = serve_scratch_dir();
+    let image_file = dir.join("images");
+    std::fs::write(&image_file, b"not a directory").unwrap();
+    let err = build_serve_state(
+        dir.join("kasir.db").to_string_lossy().into_owned(),
+        None,
+        None,
+        false,
+        image_file,
+        0,
+        Vec::new(),
+    )
+    .err()
+    .expect("image dir as a file must refuse");
+    assert!(
+        err.to_string().contains("creating image directory"),
+        "unexpected error: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn bind_and_serve_answers_health_over_a_real_socket() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Reserve-then-release to learn a free port; the rebind race window
+    // is the standard ephemeral-port test tradeoff.
+    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let server = tokio::spawn(bind_and_serve(port, AppState::test(fresh_conn())));
+    let mut last_err = String::new();
+    let mut response = String::new();
+    for _ in 0..50 {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(mut stream) => {
+                stream
+                    .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                stream.read_to_string(&mut response).await.unwrap();
+                break;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+    }
+    server.abort();
+    assert!(
+        response.contains("200"),
+        "health over socket failed ({last_err}): {response:?}"
+    );
+    assert!(response.contains("\"status\":\"ok\""), "body: {response:?}");
+    // Security headers ride every response, socket path included.
+    assert!(
+        response
+            .to_lowercase()
+            .contains("x-content-type-options: nosniff"),
+        "headers: {response:?}"
+    );
+}
+
+#[tokio::test]
+async fn bind_and_serve_refuses_an_occupied_port() {
+    let holder = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = holder.local_addr().unwrap().port();
+    let err = bind_and_serve(port, AppState::test(fresh_conn()))
+        .await
+        .err()
+        .expect("occupied port must refuse, not panic");
+    assert!(
+        err.to_string().contains("failed to bind API port"),
+        "unexpected error: {err}"
+    );
+    drop(holder);
+}

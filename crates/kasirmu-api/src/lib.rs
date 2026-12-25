@@ -134,21 +134,49 @@ pub struct AppState {
     pub image_dir: std::path::PathBuf,
 }
 
-/// Resolve the image storage directory from `OZ_IMAGE_DIR`.
+/// Whether an `OZ_PRODUCTION` value means production.
 ///
-/// Defaults to `/data/images` (the Northflank persistent volume mount in
-/// production) and `./data/images` in dev when the env var is unset.
-pub fn image_dir_from_env() -> std::path::PathBuf {
-    match std::env::var("OZ_IMAGE_DIR") {
-        Ok(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
-        _ if std::env::var("OZ_PRODUCTION")
-            .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-            .unwrap_or(false) =>
-        {
-            std::path::PathBuf::from("/data/images")
-        }
+/// ONE parser for every consumer. The three call sites used to carry
+/// their own literal sets and they disagreed: the boot secret gate and
+/// the image-dir default accepted `TRUE`/`ON` but not `yes`, while the
+/// HSTS header accepted `yes` but not `TRUE`/`ON` — so
+/// `OZ_PRODUCTION=yes` served HSTS over a dev-secret fallback, and
+/// `OZ_PRODUCTION=TRUE` demanded production secrets but sent no HSTS.
+/// The accepted set is the union, case-insensitively: widening only ever
+/// fails closed (more secret demands, more HSTS, the production image
+/// volume), never open.
+pub fn is_production_value(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+/// Whether this process runs in production (`OZ_PRODUCTION`).
+fn production_from_env() -> bool {
+    is_production_value(std::env::var("OZ_PRODUCTION").ok().as_deref())
+}
+
+/// Resolve the image storage directory from an `OZ_IMAGE_DIR` value.
+///
+/// An explicit non-blank value wins verbatim; otherwise production gets
+/// `/data/images` (the Northflank persistent volume mount) and dev gets
+/// `./data/images`. Pure so the resolution is testable without mutating
+/// process env (which races parallel tests).
+pub fn resolve_image_dir(env: Option<String>, production: bool) -> std::path::PathBuf {
+    match env {
+        Some(v) if !v.trim().is_empty() => std::path::PathBuf::from(v),
+        _ if production => std::path::PathBuf::from("/data/images"),
         _ => std::path::PathBuf::from("./data/images"),
     }
+}
+
+/// Resolve the image storage directory from `OZ_IMAGE_DIR` /
+/// `OZ_PRODUCTION` (see [`resolve_image_dir`]).
+pub fn image_dir_from_env() -> std::path::PathBuf {
+    resolve_image_dir(std::env::var("OZ_IMAGE_DIR").ok(), production_from_env())
 }
 
 /// Default CORS allowlist — the documented origins in
@@ -228,9 +256,7 @@ pub async fn security_headers_middleware(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let mut response = next.run(request).await;
-    let production = std::env::var("OZ_PRODUCTION")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "on" | "yes"))
-        .unwrap_or(false);
+    let production = production_from_env();
     let headers = response.headers_mut();
     headers.insert(
         "X-Content-Type-Options",
@@ -488,7 +514,37 @@ fn validate_production_secrets(
 /// [`Result`] instead of panicking, so the caller can log and exit with a
 /// structured error rather than a process-fatal panic.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let db_path = std::env::var("OZ_DB_PATH").unwrap_or_else(|_| "kasir.db".into());
+    let state = build_serve_state(
+        std::env::var("OZ_DB_PATH").unwrap_or_else(|_| "kasir.db".into()),
+        std::env::var("OZ_ADMIN_KEY").ok(),
+        std::env::var("OZ_API_SECRET").ok(),
+        production_from_env(),
+        image_dir_from_env(),
+        std::env::var("OZ_API_PORT")
+            .ok()
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(3099),
+        cors_origins_from_env(),
+    )?;
+    let port = state.port;
+    bind_and_serve(port, state).await
+}
+
+/// Build the [`AppState`] `serve` runs with, from already-read env
+/// values: open + migrate the SQLite database, enforce the production
+/// secret gate, and create the image directory. Split from `serve` so
+/// every startup refusal is testable without mutating process env or
+/// binding a port; `serve` itself is only the env read.
+#[allow(clippy::too_many_arguments)]
+fn build_serve_state(
+    db_path: String,
+    admin_key: Option<String>,
+    api_secret_env: Option<String>,
+    production: bool,
+    image_dir: std::path::PathBuf,
+    port: u16,
+    cors_origins: Vec<String>,
+) -> Result<AppState, Box<dyn std::error::Error + Send + Sync>> {
     let mut conn = Connection::open(&db_path)
         .map_err(|e| format!("failed to open API database at {db_path}: {e}"))?;
     conn.pragma_update(None, "foreign_keys", "ON")
@@ -497,23 +553,16 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .map_err(|e| format!("enabling WAL: {e}"))?;
     kasirmu_core::migrations::run(&mut conn).map_err(|e| format!("running migrations: {e}"))?;
 
-    let admin_key = std::env::var("OZ_ADMIN_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty());
-    let api_secret_env = std::env::var("OZ_API_SECRET").ok();
-    let production = std::env::var("OZ_PRODUCTION")
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
-        .unwrap_or(false);
+    let admin_key = admin_key.filter(|key| !key.trim().is_empty());
     // API-1 fix: refuse to serve a misconfigured production deployment
     // before any request can hit the dev-secret fallback.
     validate_production_secrets(production, api_secret_env.as_deref(), admin_key.as_deref())
         .map_err(|e| format!("startup rejected: {e}"))?;
-    let image_dir = image_dir_from_env();
     // Spec 0046b §3.4: create the image byte-store directory on startup —
     // no entrypoint change needed (the Northflank volume is already mounted).
     std::fs::create_dir_all(&image_dir)
         .map_err(|e| format!("creating image directory {}: {e}", image_dir.display()))?;
-    let state = AppState {
+    Ok(AppState {
         db: Arc::new(Mutex::new(conn)),
         pg: None,
         admin_key,
@@ -522,17 +571,20 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // serve() binds 0.0.0.0, so the loopback premise does not hold:
         // legacy tokens are read-only here (ADR-75).
         multi_tenant: true,
-        db_path: db_path.clone(),
-        port: std::env::var("OZ_API_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(3099),
-        cors_origins: cors_origins_from_env(),
+        db_path,
+        port,
+        cors_origins,
         image_dir,
-    };
+    })
+}
 
-    let port = state.port;
-
+/// Bind `0.0.0.0:{port}` and serve the API router until the server
+/// exits. Split from `serve` so the bind refusal and a real socket
+/// round-trip are testable on an ephemeral port.
+async fn bind_and_serve(
+    port: u16,
+    state: AppState,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
         .map_err(|e| format!("failed to bind API port {port}: {e}"))?;
