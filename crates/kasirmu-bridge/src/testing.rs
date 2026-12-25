@@ -130,9 +130,9 @@ pub fn temp_conn() -> Connection {
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `subscription.rs:521` (`TenantSubscription::verify_signature`),
-/// `license.rs:594` (the stored settings pair), and
-/// `license_verification.rs:495` and `:538` — the two server-response
+/// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
+/// `license.rs:676` (the stored settings pair), and
+/// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
 /// re-opens the very seam the paragraph exists to close.
@@ -151,8 +151,8 @@ pub fn temp_conn() -> Connection {
 ///   free, and it is what [`seeded_row_loads`] measures.
 /// - **sentinel on a PAID row** — the same 14 bytes with any other
 ///   `tier_key`. Debug verifies it through the permissive short-circuit at
-///   `license_verification.rs:402-405`; release never reaches that arm, falls
-///   through to the standard base64 decode at `:409`, and fails on the
+///   `crates/kasirmu-license/src/crl.rs:185-188`; release never reaches that arm, falls
+///   through to the standard base64 decode at `:190-191`, and fails on the
 ///   underscore. Debug loads, release rejects — this is the fork
 ///   [`seeded_row_reaches_a_paid_tier`] measures.
 /// - **invalid** — everything else, including a well-formed base64 blob signed

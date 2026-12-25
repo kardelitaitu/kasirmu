@@ -814,7 +814,7 @@ export function createSalesHandlers(deps: SalesDeps): Record<string, MockHandler
     }>(args);
     return recordMockRefund(a);
   },
-  // `saleId` is part of the real command's arguments (api/sales.ts:838), and the
+  // `saleId` is part of the real command's arguments (api/sales.ts:905-906), and the
   // screen passes it — a sale's refunds, not every refund in the store. Read it
   // the same way the other scoped list handlers read theirs.
   'list_refunds': (args) => listMockRefunds(args),

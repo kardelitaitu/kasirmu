@@ -333,9 +333,9 @@ fn refund_wire_types_are_bridge_reexports_graded_on_values() {
     // the front-end reads. So the proof moves to the other side of the boundary:
     // RESOLVED VALUES on the keys ui/src/api/sales.ts names.
     //
-    // Read site, field by field: sales.ts:616-619 declares
+    // Read site, field by field: ui/src/api/sales.ts:861-864 declares
     //   ProcessRefundResult { refundId: string; totalMinor: number }
-    // and sales.ts:650-655 declares the scoped args as
+    // and ui/src/api/sales.ts:894-899 declares the scoped args as
     //   { saleId: string; reason: string; note?: string | null; lines: RefundLineArg[] }
     // both camelCase, which is what the bridge serde rename_all emits and accepts.
     let result = ProcessRefundResult {

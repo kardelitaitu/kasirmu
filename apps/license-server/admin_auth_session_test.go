@@ -404,7 +404,7 @@ func TestAdminWebSessionNegativeNonAdminTenantSessionIsRefused(t *testing.T) {
 // FINDING (the gate normalizes only one side): admin_dashboard.go:87 trims the
 // ENV value and then compares with strings.EqualFold, so the env side gets both
 // TrimSpace and case-folding while the STORED side gets case-folding only. The
-// account-identity path normalizes both sides - normalizeEmail (web_otp.go:856)
+// account-identity path normalizes both sides - normalizeEmail (web_otp.go:948)
 // lowercases AND trims, and every web login / register / reset handler runs its
 // input through it before looking the tenant up. Two readers of the same
 // address, two notions of identity. password_rotation.go:176 is a third notion:

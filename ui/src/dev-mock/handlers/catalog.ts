@@ -587,7 +587,7 @@ const catalogHandlers: Record<string, MockHandler> = {
   'open_product_images': () => null,
 
   // Round 20 (DEV-MOCK-PRODUCT-IMAGE-NULL-01): product image assignment
-  // (spec 0046b; api/products.ts:250-275, EditProductModal.tsx:72,114,144). No base
+  // (spec 0046b; api/products.ts:215-236, EditProductModal.tsx:88,130,160). No base
   // or handler existed, so list resolved null (asArray hid it as "no images") and
   // set/clear resolved null — a save that never happened in the preview. State is
   // module-level and keyed by product id; slot 1..=5, each slot one assignment.

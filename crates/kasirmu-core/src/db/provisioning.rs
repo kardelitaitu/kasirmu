@@ -528,7 +528,7 @@ fn provision_device_inner(
     // (scripts/db/generate-pg-migration.py RLS_TABLES) and this column was
     // previously left to its DEFAULT, so every provisioned location read
     // 'default' — the cloud quota detector counts locations per tenant
-    // (apps/cloud-server/src/quota_detector.rs:330) and would score a paying
+    // (apps/cloud-server/src/quota_detector.rs:446) and would score a paying
     // tenant 0. The value is the caller's own claim, the SAME one this
     // function already trusts for the peer `provisioning` row at step 6
     // below (which binds `args.tenant_id` verbatim), so the two rows cannot
@@ -588,7 +588,7 @@ fn provision_device_inner(
     // install has an active Free subscription so capabilities fail-closed
     // checks permit normal offline terminal operation.
     //
-    // All client quota readers load tenant "default" (see license.rs:143-154),
+    // All client quota readers load tenant "default" (see crates/kasirmu-bridge/src/license.rs:143-154),
     // so "default" MUST be populated even when args.tenant_id is a server-assigned ID.
     if args.mode == ProvisioningMode::Local {
         let allowed_types = match args.location_kind {

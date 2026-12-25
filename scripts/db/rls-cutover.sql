@@ -55,7 +55,7 @@
 --
 --     ALTER TABLE ... NO FORCE ROW LEVEL SECURITY  (all 24 tables — the
 --       count matches step 3's array below; it read "19" while that array
---       already held 22, the same three-table drift db_tests.rs:971 records
+--       already held 22, the same three-table drift apps/cloud-server/src/db_tests.rs:21-24 records
 --       having fixed in the TEST's copy of this list and left here)
 --     DROP ROLE oz_app;
 --     DROP ROLE oz_webhook_resolver;
@@ -204,13 +204,13 @@ END $$;
 --     stays exactly where it was — in the completion script.
 --
 --     THE ONE WITH A LIVE WRITE PATH: sale_idempotency. The cloud server
---     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:993,
---     crates/kasirmu-api/src/lib.rs:378 mounts POST /api/v1/sales), and the
+--     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:926,
+--     crates/kasirmu-api/src/lib.rs:391 mounts POST /api/v1/sales), and the
 --     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
---     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:332 ->
---     crates/kasirmu-api/src/pg/sales.rs:317, INSERT INTO
+--     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:352 ->
+--     crates/kasirmu-api/src/pg/sales.rs:531, INSERT INTO
 --     sale_idempotency). That insert is GUC-scoped (set_config precedes it
---     at :265/:311), so the policy is satisfied — it was the missing GRANT,
+--     at :525), so the policy is satisfied — it was the missing GRANT,
 --     not the policy, that turned a retried idempotent POST /api/v1/sales
 --     into `permission denied for table sale_idempotency` instead of the
 --     original receipt. The other five have no PG writer (audited in the

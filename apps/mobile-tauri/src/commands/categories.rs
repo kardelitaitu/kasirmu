@@ -230,7 +230,7 @@ pub struct DeleteCategoryResult {
 ///
 /// Refused 2026-09-16 on the same ground as `create_category_scoped`: this
 /// shell opens the store before its gate, the bridge twin gates first
-/// (`crates/kasirmu-bridge/src/categories.rs:248-250`), and §4 pins that order.
+/// (`crates/kasirmu-bridge/src/categories.rs:235-237`), and §4 pins that order.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]

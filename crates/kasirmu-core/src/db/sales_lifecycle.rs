@@ -373,7 +373,7 @@ impl Store<'_> {
         // `sales_checkout.rs`, and for the same reason. This used to substitute the
         // literal `"default"` as a workspace-instance id and resolve through
         // `resolve_primary_location`, which is keyed by workspace instance: nothing is
-        // ever registered under that id. `provision_device` (provisioning.rs:762) creates
+        // ever registered under that id. `provision_device` (provisioning.rs:394) creates
         // workspaces with `new_id()` and `seed_provisioned_baseline` names them
         // `default-store-pos` and friends — neither produces a bare `default`.
         // Measured 2026-10-01: 10 `db::sales::tests` failed with

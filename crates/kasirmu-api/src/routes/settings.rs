@@ -295,9 +295,9 @@ pub async fn put_settings_handler(
                 // DESERIALISED, so an empty host, port 0 and a from of
                 // "not-an-email" were all accepted and stored, while the cloud
                 // report loop refuses to send anything that fails this same
-                // validate() (apps/cloud-server/src/email.rs:49-51; the PG lane
-                // reaches it through the same send_email at email.rs:39, from
-                // email_pg/queue_worker.rs:213).
+                // validate() (apps/cloud-server/src/email.rs:52-54; the PG lane
+                // reaches it through the same builder at apps/cloud-server/src/email.rs:50, from
+                // email_pg/queue_worker.rs:265).
                 // So nothing rejected here was ever SENDABLE on this lane — the
                 // write only moved the failure from the console to 08:00. It
                 // runs before the merge and long before write_settings, so the
@@ -309,7 +309,7 @@ pub async fn put_settings_handler(
                 // has exactly one production caller — the cloud sender. The
                 // desktop write funnel (crates/kasirmu-bridge/src/settings.rs
                 // ::run_set_setting) and the desktop sender
-                // (crates/kasirmu-bridge/src/email.rs:77) never call it. The seam
+                // (crates/kasirmu-bridge/src/email.rs:56) never call it. The seam
                 // this closes is cloud-door to cloud-sender, not desktop to
                 // cloud, and reading it as the latter would make the one shape
                 // below look like a desktop parity change when it is not.

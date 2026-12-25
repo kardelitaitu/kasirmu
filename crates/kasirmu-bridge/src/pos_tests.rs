@@ -3397,7 +3397,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
 #[tokio::test]
 async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_honour_it() {
     // PLG-LINETARGET-01, the silent half. The guide advertises
-    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:177), but
+    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:187), but
     // the sale model has no per-line discount field anywhere — sales carries
     // one discount_percent/discount_label pair (foundation/src/sales.rs:226-227)
     // — so the checkout applied the drained percent to the WHOLE basket. A
