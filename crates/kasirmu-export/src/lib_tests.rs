@@ -285,3 +285,278 @@ fn empty_bundle() -> AnalyticsBundle {
         category_forecast: Vec::new(),
     }
 }
+
+// ── Bundle CSV: every section, empty bundle, writer errors ─────
+
+fn full_bundle() -> AnalyticsBundle {
+    let mut bundle = empty_bundle();
+    bundle.daily_revenue.push(DailyRevenueRow {
+        date: "2026-01-02".to_string(),
+        total_minor: 15000,
+        currency: "IDR".to_string(),
+        sale_count: 3,
+        cogs_minor: 9000,
+        gross_profit_minor: 6000,
+        gross_margin_percent: 40.0,
+        refund_minor: 0,
+        net_revenue_minor: 15000,
+    });
+    bundle.weekly_revenue.push(WeeklyRevenueRow {
+        week_start: "2025-12-29".to_string(),
+        total_minor: 70000,
+        currency: "IDR".to_string(),
+        sale_count: 14,
+        cogs_minor: 0,
+        gross_profit_minor: 70000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 70000,
+    });
+    bundle.monthly_revenue.push(MonthlyRevenueRow {
+        month: "2026-01".to_string(),
+        total_minor: 300000,
+        currency: "IDR".to_string(),
+        sale_count: 60,
+        cogs_minor: 0,
+        gross_profit_minor: 300000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 300000,
+    });
+    bundle.top_products.push(TopProductRow {
+        currency: "IDR".to_string(),
+        product_id: "p1".to_string(),
+        sku: "KOPI-01".to_string(),
+        name: "Kopi, Tubruk".to_string(),
+        total_qty: 10,
+        total_minor: 50000,
+        cogs_minor: 30000,
+        gross_profit_minor: 20000,
+        gross_margin_percent: 40.0,
+    });
+    bundle.hourly_heatmap.push(HourlyHeatmapRow {
+        currency: "IDR".to_string(),
+        day_of_week: 5,
+        hour: 9,
+        total_minor: 20000,
+        sale_count: 4,
+    });
+    bundle.category_breakdown.push(CategoryBreakdownRow {
+        currency: "IDR".to_string(),
+        category_id: Some("c1".to_string()),
+        category_name: "Minuman \"Segar\"".to_string(),
+        total_minor: 50000,
+        sale_count: 10,
+        percentage: 33.333,
+    });
+    bundle.low_stock_alerts.push(LowStockAlert {
+        product_id: "p2".to_string(),
+        sku: "SUSU-01".to_string(),
+        name: "Susu".to_string(),
+        current_qty: 2,
+        threshold: 10,
+        currency: "IDR".to_string(),
+        price_minor: 8000,
+        cost_minor: 5000,
+    });
+    bundle.active_stock_alerts.push(StockAlertEvent {
+        id: "ev1".to_string(),
+        threshold_id: "th1".to_string(),
+        product_id: "p2".to_string(),
+        location_id: "loc1".to_string(),
+        current_qty: 2,
+        threshold: 10,
+        status: "active".to_string(),
+        triggered_at: "2026-01-02T01:00:00Z".to_string(),
+        acknowledged_at: None,
+        resolved_at: None,
+        acknowledged_by: None,
+        product_sku: "SUSU-01".to_string(),
+        product_name: "Susu".to_string(),
+    });
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: "c1".to_string(),
+        category_name: Some("Minuman".to_string()),
+        product_count: 4,
+        mean_score: 0.5,
+        catalog_ratio: 1.25,
+        top_products: vec![
+            CategoryTopProduct {
+                sku: "KOPI-01".to_string(),
+                name: "Kopi".to_string(),
+                popularity_score: 0.9,
+                rank: 1,
+                percentile: 1.0,
+            },
+            CategoryTopProduct {
+                sku: "TEH-01".to_string(),
+                name: "Teh".to_string(),
+                popularity_score: 0.1,
+                rank: 2,
+                percentile: 0.0,
+            },
+        ],
+    });
+    // Uncategorized row: no name, and no top products — the category
+    // contributes no data rows but must not break the section.
+    bundle.category_popularity.push(CategoryPopularityRow {
+        category_id: String::new(),
+        category_name: None,
+        product_count: 1,
+        mean_score: 0.0,
+        catalog_ratio: 0.0,
+        top_products: Vec::new(),
+    });
+    bundle.category_forecast.push(CategoryForecastRow {
+        category_id: "c1".to_string(),
+        category_name: Some("Minuman".to_string()),
+        forecast_units: 42,
+        trend_per_period: -1.5,
+        recent_avg_units: 40.25,
+    });
+    bundle.category_forecast.push(CategoryForecastRow {
+        category_id: String::new(),
+        category_name: None,
+        forecast_units: 0,
+        trend_per_period: 0.0,
+        recent_avg_units: 0.0,
+    });
+    bundle
+}
+
+fn read_exported(files: &[String], name: &str) -> String {
+    let path = files
+        .iter()
+        .find(|f| f.ends_with(name))
+        .unwrap_or_else(|| panic!("{name} must be written, got {files:?}"));
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn bundle_csv_writes_every_section_exactly() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-full");
+    let files =
+        write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11, "metadata + 10 sections: {files:?}");
+
+    let metadata = read_exported(&files, "metadata.json");
+    let parsed: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    assert_eq!(parsed["tenant_id"], "t1");
+    assert_eq!(parsed["store_name"], "S1");
+    assert_eq!(parsed["version"], "test");
+    assert_eq!(parsed["exported_at"], "2026-01-01T00:00:00Z");
+
+    assert_eq!(
+        read_exported(&files, "daily_revenue.csv"),
+        "date,total_minor,currency,sale_count\n2026-01-02,15000,IDR,3\n"
+    );
+    assert_eq!(
+        read_exported(&files, "weekly_revenue.csv"),
+        "week_start,total_minor,currency,sale_count\n2025-12-29,70000,IDR,14\n"
+    );
+    assert_eq!(
+        read_exported(&files, "monthly_revenue.csv"),
+        "month,total_minor,currency,sale_count\n2026-01,300000,IDR,60\n"
+    );
+    assert_eq!(
+        read_exported(&files, "top_products.csv"),
+        "currency,sku,name,total_qty,total_minor\nIDR,KOPI-01,\"Kopi, Tubruk\",10,50000\n"
+    );
+    assert_eq!(
+        read_exported(&files, "hourly_heatmap.csv"),
+        "currency,day_of_week,hour,total_minor,sale_count\nIDR,5,9,20000,4\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_breakdown.csv"),
+        "currency,category_name,total_minor,sale_count,percentage\n\
+         IDR,\"Minuman \"\"Segar\"\"\",50000,10,33.3\n"
+    );
+    assert_eq!(
+        read_exported(&files, "low_stock_alerts.csv"),
+        "product_id,sku,name,current_qty,threshold\np2,SUSU-01,Susu,2,10\n"
+    );
+    assert_eq!(
+        read_exported(&files, "active_stock_alerts.csv"),
+        "id,threshold_id,product_id,location_id,current_qty,threshold,status,\
+         triggered_at,product_sku,product_name\n\
+         ev1,th1,p2,loc1,2,10,active,2026-01-02T01:00:00Z,SUSU-01,Susu\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_popularity.csv"),
+        "category_id,category_name,product_count,mean_score,catalog_ratio,rank,sku,\
+         product_name,popularity_score,percentile\n\
+         c1,Minuman,4,0.5000,1.2500,1,KOPI-01,Kopi,0.9000,1.0000\n\
+         c1,Minuman,4,0.5000,1.2500,2,TEH-01,Teh,0.1000,0.0000\n"
+    );
+    assert_eq!(
+        read_exported(&files, "category_forecast.csv"),
+        "category_id,category_name,forecast_units,trend_per_period,recent_avg_units\n\
+         c1,Minuman,42,'-1.50,40.25\n,,0,0.00,0.00\n"
+    );
+}
+
+#[test]
+fn bundle_csv_empty_bundle_writes_metadata_only() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-empty");
+    let files =
+        write_analytics_bundle_csv(&empty_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].ends_with("metadata.json"));
+    // No section files are created for empty sections.
+    let entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["metadata.json".to_string()]);
+}
+
+#[test]
+fn bundle_csv_creates_nested_directory_and_overwrites() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-nested");
+    let nested = scratch.path().join("a/b/c");
+    let files = write_analytics_bundle_csv(&full_bundle(), nested.to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11);
+    // Second write into the same directory overwrites in place.
+    let again = write_analytics_bundle_csv(&empty_bundle(), nested.to_str().unwrap()).unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(nested.join("metadata.json").exists());
+}
+
+#[test]
+fn bundle_csv_refuses_when_dir_path_is_a_file() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-dirfile");
+    let file_path = scratch.path().join("not-a-dir");
+    std::fs::write(&file_path, b"x").unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), file_path.to_str().unwrap())
+        .expect_err("a file where the export directory belongs must refuse");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+}
+
+#[test]
+fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-metadir");
+    std::fs::create_dir(scratch.path().join("metadata.json")).unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
+        .expect_err("an unwritable metadata.json must refuse, not skip");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+}
+
+#[test]
+fn bundle_csv_refuses_when_section_path_is_a_directory() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-secdir");
+    std::fs::create_dir(scratch.path().join("daily_revenue.csv")).unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
+        .expect_err("an unwritable section file must refuse, not skip the section");
+    assert!(
+        matches!(err, ExportError::Internal(_)),
+        "expected Internal, got {err:?}"
+    );
+    // Metadata was already written before the refusal.
+    assert!(scratch.path().join("metadata.json").exists());
+}
