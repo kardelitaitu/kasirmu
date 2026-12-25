@@ -291,8 +291,9 @@ export function buildCompletedSaleReceipt({
   // (foundation/src/sales.rs:150-157) while SUBTOTAL does not; without that the
   // difference would be a tip shown as a discount (PROMO-DISCOUNTS-TIP-AND-SERVICE-01
   // saw the same conflation server-side). Statutory rounding is NOT part of the stored
-  // total — it is applied at print time from `statutoryRounding` — so it cannot leak in
-  // here.
+  // total, and no statutory rounding is applied at print time either
+  // (Phase 0 7B: the receipt declares no rounding mode), so neither can
+  // leak in here.
   const printedDiscountMinor = readBackDiscountMinor(completedSale, receiptTotalMinor);
 
   return {
@@ -382,7 +383,6 @@ export function buildCompletedSaleReceipt({
     ...(tableNumber ? { tableNumber } : {}),
     ...(taxIdLabel ? { taxIdLabel } : {}),
     ...(taxRegime ? { taxRegime } : {}),
-    ...(marketProfile?.statutory_rounding ? { statutoryRounding: marketProfile.statutory_rounding } : {}),
     ...(isInvoice ? { isInvoice: true, documentKind: 'invoice' as const } : {}),
     ...(statutoryNumber ? { statutoryNumber } : {}),
     ...(customerName ? { customerName } : {}),

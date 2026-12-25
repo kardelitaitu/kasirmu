@@ -98,6 +98,24 @@ fn print_sales_receipt_args_deserialise_camel_case() {
 }
 
 #[test]
+fn print_sales_receipt_args_accept_legacy_statutory_rounding_key() {
+    // Phase 0 7B: print args no longer declare a statutory rounding mode
+    // (no total was ever rounded by one), but a legacy client still
+    // sending `statutoryRounding` must deserialize and keep its total.
+    let json = r#"{
+        "date": "01 Jan 2026",
+        "receiptNumber": "REC-001",
+        "items": [],
+        "subtotal": { "minorUnits": 351, "currency": "USD" },
+        "total": { "minorUnits": 351, "currency": "USD" },
+        "payments": [],
+        "statutoryRounding": "truncate"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.total.minor_units, 351);
+}
+
+#[test]
 fn line_item_dto_deserialise_with_note() {
     let json = r#"{
         "name": "Nasi Goreng Spesial",

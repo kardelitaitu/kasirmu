@@ -1,7 +1,7 @@
 //! useActiveMarketProfile — the primary store's compiled ActiveMarketProfile.
 //!
 //! Exposes the compiled, locked market profile governing local checkout:
-//! country_code, currency, default_locale, timezone, tax_regime, statutory_rounding,
+//! country_code, currency, default_locale, timezone, tax_regime,
 //! and enabled_payment_rails.
 //!
 //! Zero runtime database reads during the sale lifecycle; cached in-flight and

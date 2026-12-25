@@ -1057,7 +1057,6 @@ export interface PrintSalesReceiptArgs {
   taxId?: string | null | undefined;
   taxIdLabel?: string | null | undefined;
   taxRegime?: string | null | undefined;
-  statutoryRounding?: string | null | undefined;
   documentKind?: 'receipt' | 'invoice' | 'kitchen' | 'kot' | 'bar' | undefined;
   isInvoice?: boolean | undefined;
   statutoryNumber?: string | null | undefined;

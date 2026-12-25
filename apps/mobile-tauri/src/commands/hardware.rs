@@ -111,9 +111,10 @@ pub struct PrintSalesReceiptArgs {
     #[serde(default)]
     /// Optional tax regime (e.g. PB1, PPN, LOCAL/SG).
     pub tax_regime: Option<String>,
-    #[serde(default)]
-    /// Optional statutory rounding mode.
-    pub statutory_rounding: Option<String>,
+    // No `statutoryRounding` arg (Phase 0 7B): no receipt total is
+    // rounded by a statutory mode, so print args must not assert one.
+    // Legacy payloads carrying the key still deserialize (serde ignores
+    // unknown fields) and print their total unchanged.
     #[serde(default)]
     /// Optional document kind (e.g. "receipt", "kitchen", "kot").
     pub document_kind: Option<String>,
