@@ -110,7 +110,19 @@
     "modules-tax": 91.5,
     "modules-currency": 94.3,
     "kasirmu-notification": 48.9,
-    "kasirmu-plugin": 60.4
+    "kasirmu-plugin": 60.4,
+    "kasirmu-bridge": 58.1
+  },
+  "_measured_bridge_2026_12_25": {
+    "date": "2026-12-25",
+    "method": "Canonical protocol per _measurement_protocol: full cargo llvm-cov clean first (stale-object phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json, dev profile, macOS, sequential quiet window; second run after clean --profraw-only. Bridge had been excluded from the workspace command since 2026-09-27 because one in-flight bridge test failure aborted the whole llvm-cov report; the suite is green now (1722 passed, 1 ignored, both runs), so the exclusion is removed from the CI coverage-floors job in the same change and bridge enters the floor system.",
+    "head": "529ac1dd9 (run 1) / 9bfd40b55 (run 2; website-only commits between, bridge and foundation trees identical to HEAD in both)",
+    "covered_total": "13664/22704",
+    "line_pct": 60.18,
+    "regions_pct": 55.72,
+    "repeatability": "Twice identical exactly: same covered/total, same 91 files, per-file line summaries identical. Per-file denominators sanity-checked against file sizes; no phantom.",
+    "floor": "58.1 = measured 60.18 minus 2, rounded down. Platform/API target stays 85; the floor is the ratchet, not the target.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run that now includes bridge. Feature unification in the workspace run can move denominators (bridge and, in principle, other crates); the 2-point margin is the method-delta buffer, and the first CI run after this change is the confirmation. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",

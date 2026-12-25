@@ -797,20 +797,18 @@ jobs:
       # the lines they would have covered are missing, which would quietly
       # depress the numbers instead of failing them.
       #
-      # kasirmu-bridge is excluded for the reason this job's own header gives
-      # (:470-475): llvm-cov ABORTS on any failing test, and the crash it is
-      # guarding against was a bridge test. None of the four floored crates is
-      # bridge, and bridge carries no PG-gated case (0 files under
-      # crates/kasirmu-bridge reference OZ_TEST_PG_URL), so excluding it costs
-      # this job no coverage it grades. This matches the command recorded in
-      # scripts/coverage-floors.json under _measured -- which this step was
-      # NOT matching, while the gate's own error hint printed the two-exclude
-      # form and so taught the next reader the same wrong command.
+      # kasirmu-bridge was excluded from 2026-09-27 because llvm-cov ABORTS
+      # on any failing test and one in-flight bridge test failure cost the
+      # whole report. The bridge suite is green and bridge now carries a
+      # floor (58.1, measured 60.18 twice identical 2026-12-25 -- see
+      # _measured_bridge_2026_12_25 in scripts/coverage-floors.json), so the
+      # exclusion is removed: excluding a floored crate would grade nothing.
+      # Bridge carries no PG-gated case (0 files under crates/kasirmu-bridge
+      # reference OZ_TEST_PG_URL), so including it needs no service change.
       - name: Coverage report
         run: |
           cargo llvm-cov nextest --workspace --all-features \
             --exclude kasirmu-app --exclude kasirmu-mobile \
-            --exclude kasirmu-bridge \
             --json --output-path coverage-probe.json
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py

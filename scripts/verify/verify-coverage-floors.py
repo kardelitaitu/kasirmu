@@ -97,6 +97,10 @@ CRATE_PREFIXES = {
     # _rebaseline_2026_12_25_checkpoint in scripts/coverage-floors.json).
     "kasirmu-notification": "crates/kasirmu-notification/",
     "kasirmu-plugin": "crates/kasirmu-plugin/",
+    # Bridge floor added 2026-12-25 (see _measured_bridge_2026_12_25 in
+    # scripts/coverage-floors.json); excluded from the workspace command
+    # since 2026-09-27 until its suite was green and measured twice.
+    "kasirmu-bridge": "crates/kasirmu-bridge/",
 }
 
 
@@ -722,13 +726,10 @@ def main(argv=None, root=None) -> int:
             f"Generate one with:\n"
             f"  cargo llvm-cov --workspace --all-features \\\n"
             f"    --exclude kasirmu-app --exclude kasirmu-mobile \\\n"
-            f"    --exclude kasirmu-bridge \\\n"
             f"    --json --output-path {ns.json}\n"
-            f"  kasirmu-bridge is excluded because llvm-cov aborts on any failing\n"
-            f"  test, and one in-flight bridge test would cost the whole report\n"
-            f"  rather than one crate. The floors never name bridge, so the\n"
-            f"  exclusion costs no graded crate -- this matches the command\n"
-            f"  recorded in scripts/coverage-floors.json under _measured.",
+            f"  Only the two Tauri shells are excluded; kasirmu-bridge is\n"
+            f"  included and floored since 2026-12-25 (see\n"
+            f"  _measured_bridge_2026_12_25 in scripts/coverage-floors.json).",
             file=sys.stderr,
         )
         return 1
