@@ -534,6 +534,22 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(body.token).toBeNull();
   });
 
+  it('session: rejects non-GET and cross-site fetch metadata', async () => {
+    for (const req of [
+      new Request('https://kasir.mu/__oz/session', { method: 'POST', headers: { Cookie: 'oz_session=t' } }),
+      new Request('https://kasir.mu/__oz/session', { headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'cross-site' } }),
+      new Request('https://admin.kasir.mu/__oz/session', { headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'same-site' } }),
+    ]) {
+      const res = await worker.fetch(req, mockEnv);
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain('"t"');
+    }
+    const ok = await worker.fetch(new Request('https://kasir.mu/__oz/session', {
+      headers: { Cookie: 'oz_session=t', 'Sec-Fetch-Site': 'same-origin' },
+    }), mockEnv);
+    expect(ok.status).toBe(200);
+  });
+
   it('R1: /__oz/logout clears the cookie and redirects to marketing login', async () => {
     const req = new Request('https://kasir.mu/__oz/logout', {
       headers: { Cookie: 'oz_session=stale.jwt.token' },
@@ -728,5 +744,79 @@ describe('CSP report-only collection', () => {
     expect(h).toContain('Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"');
     const enforcing = h.split('\n').find((l) => /^\s+Content-Security-Policy:/.test(l)) ?? '';
     expect(enforcing).toContain("'unsafe-inline'");
+  });
+
+  // ── Admin /api/v1/ proxy: proof matrix ──────────────────────────
+  // The proxy is the admin SPA's same-origin API path. It must only carry
+  // the paths that SPA uses, and a browser Origin outside the allowlist
+  // must never be laundered into the trusted marketing origin upstream
+  // (the licence server's webOriginAllowed is the enforcement layer).
+  describe('admin api proxy', () => {
+    const upstream = () => {
+      const fn = vi.fn(async (_url: string, _init?: RequestInit) =>
+        new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      global.fetch = fn as never;
+      return fn;
+    };
+    const call = (path: string, headers: Record<string, string> = {}, method = 'GET') =>
+      worker.fetch(new Request('https://admin.kasir.mu' + path, {
+        method, headers,
+        body: method === 'GET' ? undefined : '{}',
+      }), mockEnv);
+
+    it('proxies admin paths with a Bearer token, cookie stripped', async () => {
+      const fn = upstream();
+      const res = await call('/api/v1/admin/tenants?perPage=1', {
+        Authorization: 'Bearer admintok', Cookie: 'kasirmu_session=admintok', Origin: 'https://admin.kasir.mu',
+      });
+      expect(res.status).toBe(200);
+      expect(fn).toHaveBeenCalledTimes(1);
+      const [url, init] = fn.mock.calls[0];
+      expect(url).toBe('https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1');
+      const h = new Headers(init?.headers);
+      expect(h.get('Authorization')).toBe('Bearer admintok');
+      expect(h.get('Cookie')).toBeNull();
+      expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://admin.kasir.mu');
+    });
+
+    it('proxies the four login paths unauthenticated (login page needs them)', async () => {
+      const fn = upstream();
+      for (const p of ['request-otp', 'verify-otp', 'login', 'exchange-issue']) {
+        const res = await call('/api/v1/web/' + p, { Origin: 'https://admin.kasir.mu', 'Content-Type': 'application/json' }, 'POST');
+        expect(res.status, p).toBe(200);
+      }
+      expect(fn).toHaveBeenCalledTimes(4);
+    });
+
+    it('refuses non-SPA api paths without calling upstream', async () => {
+      const fn = upstream();
+      for (const p of ['/api/v1/web/me', '/api/v1/web/subscription/pause', '/api/v1/license/pause', '/api/v1/webhooks/paddle']) {
+        const res = await call(p, { Origin: 'https://admin.kasir.mu' }, 'POST');
+        expect(res.status, p).toBe(404);
+      }
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('refuses a browser Origin outside the allowlist, no upstream call', async () => {
+      const fn = upstream();
+      const res = await call('/api/v1/web/request-otp', { Origin: 'https://evil.example', 'Content-Type': 'application/json' }, 'POST');
+      expect(res.status).toBe(403);
+      expect(res.headers.get('Access-Control-Allow-Origin')).not.toBe('https://evil.example');
+      expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('no-cookie and customer-cookie admin calls reach upstream auth, not worker trust', async () => {
+      // Worker adds no credential of its own: licence-server adminAuth is
+      // the gate. A cookie alone (customer or fabricated) must not become
+      // an Authorization header upstream.
+      const fn = upstream();
+      await call('/api/v1/admin/stats');
+      await call('/api/v1/admin/stats', { Cookie: 'kasirmu_session=customertok' });
+      for (const [, init] of fn.mock.calls) {
+        const h = new Headers(init?.headers);
+        expect(h.get('Authorization')).toBeNull();
+        expect(h.get('Cookie')).toBeNull();
+      }
+    });
   });
 });

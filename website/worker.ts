@@ -387,6 +387,13 @@ async function exchangeCodeForSession(opts: {
  * admin passes none and mints no hint.
  */
 function sessionResponse(request: Request, hintDomain?: string): Response {
+  // Token disclosure is same-origin page JS only: reject non-GET and any
+  // fetch metadata that is not same-origin (absent/none = direct navigation
+  // or non-browser client, which CORS already leaves unreadable cross-site).
+  const site = request.headers.get('sec-fetch-site');
+  if (request.method !== 'GET' || (site && site !== 'same-origin' && site !== 'none')) {
+    return new Response(JSON.stringify({ token: null }), { status: 403, headers: JSON_HEADERS });
+  }
   const sessionCookie = getCookieWithLegacy(request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
   const headers = new Headers(JSON_HEADERS);
   if (hintDomain) {
@@ -660,6 +667,18 @@ export default {
     if (DASHBOARD_HOSTS.has(hostname)) {
       // ── API Proxy to license server (resolves CORS and in-handler Origin checks) ──
       if (url.pathname.startsWith('/api/v1/')) {
+        // Only the paths the admin SPA calls: admin/* (Bearer-gated by
+        // licence-server adminAuth) and the four login paths. Everything
+        // else used to proxy unauthenticated with Origin rewritten to the
+        // trusted marketing host, laundering a cross-site browser request
+        // past the server's webOriginAllowed check.
+        const requestOrigin = request.headers.get('Origin') ?? '';
+        const spaPath = url.pathname.startsWith('/api/v1/admin/')
+          || /^\/api\/v1\/web\/(request-otp|verify-otp|login|exchange-issue)$/.test(url.pathname);
+        if (!spaPath) return jsonResponse({ error: 'not found' }, 404);
+        if (requestOrigin && !ALLOWED_CORS_ORIGINS.has(requestOrigin)) {
+          return jsonResponse({ error: 'origin not allowed' }, 403);
+        }
         const targetUrl = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + url.pathname + url.search;
         const reqHeaders = new Headers(request.headers);
         reqHeaders.set('Origin', 'https://kasir.mu');
@@ -697,7 +716,6 @@ export default {
         // would still work for non-credentialed fetches but makes every
         // token-bearing response readable from any origin that obtains a
         // token, which buys nothing and widens the surface.
-        const requestOrigin = request.headers.get('Origin') ?? '';
         const corsOrigin = ALLOWED_CORS_ORIGINS.has(requestOrigin)
           ? requestOrigin
           : 'https://kasir.mu';

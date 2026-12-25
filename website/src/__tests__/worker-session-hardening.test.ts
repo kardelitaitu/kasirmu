@@ -249,7 +249,10 @@ describe('Cloudflare Worker — session & hardening', () => {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }) as typeof fetch;
 
-      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/web/me'), mockEnv);
+      // Proxy allowlist: only admin/* and the four login paths proxy;
+      // /api/v1/web/me now 404s in-worker with no outbound fetch, so
+      // exercise the proxy timeout via an allowed admin path.
+      await worker.fetch(new Request('https://admin.kasir.mu/api/v1/admin/tenants'), mockEnv);
       await worker.fetch(new Request('https://admin.kasir.mu/settings?code=abc'), mockEnv);
       await worker.fetch(
         new Request(`https://kasir.mu/en/account/?code=${'a'.repeat(48)}`),
