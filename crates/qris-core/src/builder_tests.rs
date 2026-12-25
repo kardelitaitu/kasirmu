@@ -309,3 +309,26 @@ fn builder_refuses_empty_optional_and_invalid_extra_accounts() {
     assert_eq!(parsed.merchant_accounts[1].nmid, "ID1023269910700");
     assert_eq!(parsed.amount.as_deref(), Some("50000.00"));
 }
+
+#[test]
+fn whitespace_only_merchant_identity_refuses_at_build() {
+    // A name/city of spaces is non-empty on the wire but identifies no
+    // merchant to the payer — same refusal as empty, at build time.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(
+        base().merchant_name("   ").build().is_err(),
+        "spaces-only name"
+    );
+    assert!(
+        base().merchant_city("\t ").build().is_err(),
+        "whitespace-only city"
+    );
+    // Surrounding spaces around real text stay legitimate.
+    assert!(base().merchant_name(" Test ").build().is_ok());
+}

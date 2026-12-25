@@ -125,3 +125,14 @@ fn duplicate_or_out_of_range_merchant_slots_fail_validation() {
     p.postal_code = Some(String::new());
     assert!(validate(&p).is_err(), "empty optional postal code");
 }
+
+#[test]
+fn whitespace_only_merchant_identity_fails_validation() {
+    let mut p = valid();
+    p.merchant_name = "   ".to_string();
+    assert!(validate(&p).is_err(), "spaces-only merchant name");
+
+    let mut p = valid();
+    p.merchant_city = "\t".to_string();
+    assert!(validate(&p).is_err(), "whitespace-only merchant city");
+}

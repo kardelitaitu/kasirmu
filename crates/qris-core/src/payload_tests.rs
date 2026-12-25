@@ -498,3 +498,21 @@ fn overlong_merchant_name_and_city_are_refused() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn whitespace_only_merchant_identity_is_refused_at_parse() {
+    // CRC-correct payloads whose name/city tags carry only spaces:
+    // structurally present, but no merchant identity for the payer.
+    let s = minimal_payload();
+    let body = &s[..s.len() - 8];
+    let forged_name = crc::append_crc(body.replace("5913Test Merchant", "5903   "));
+    assert!(
+        QrisPayload::parse(&forged_name).is_err(),
+        "spaces-only merchant name must refuse"
+    );
+    let forged_city = crc::append_crc(body.replace("6007Jakarta", "6003   "));
+    assert!(
+        QrisPayload::parse(&forged_city).is_err(),
+        "spaces-only merchant city must refuse"
+    );
+}

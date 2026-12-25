@@ -22,15 +22,16 @@ pub(crate) const MERCHANT_NAME_MAX_CHARS: usize = 25;
 /// Merchant City (tag 60) EMVCo cap, in characters (not bytes).
 pub(crate) const MERCHANT_CITY_MAX_CHARS: usize = 15;
 
-/// Merchant name/city wire format: non-empty and within the EMVCo
-/// character cap. Overlong values are refused, never truncated — the
-/// name a payer app shows is merchant identity, and readers disagree
-/// on whether/how to cut it.
+/// Merchant name/city wire format: carries real text (not empty, not
+/// whitespace-only — spaces identify no merchant to the payer) and
+/// within the EMVCo character cap. Overlong values are refused, never
+/// truncated — the name a payer app shows is merchant identity, and
+/// readers disagree on whether/how to cut it.
 pub(crate) fn is_valid_merchant_name(s: &str) -> bool {
-    !s.is_empty() && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
+    !s.trim().is_empty() && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
 }
 pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
-    !s.is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
+    !s.trim().is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
 }
 
 /// Validate that `payload` satisfies all QRIS structural requirements.
@@ -67,7 +68,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_MERCHANT_NAME,
             value: payload.merchant_name.clone(),
-            reason: "merchant name must be at most 25 characters",
+            reason: "merchant name must carry text and be at most 25 characters",
         });
     }
     if payload.merchant_city.is_empty() {
@@ -76,7 +77,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_MERCHANT_CITY,
             value: payload.merchant_city.clone(),
-            reason: "merchant city must be at most 15 characters",
+            reason: "merchant city must carry text and be at most 15 characters",
         });
     }
     if payload.merchant_category_code.is_empty() {

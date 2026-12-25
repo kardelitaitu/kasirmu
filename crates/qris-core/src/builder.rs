@@ -290,14 +290,14 @@ impl QrisBuilder {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_NAME,
                 value: merchant_name,
-                reason: "merchant name must be at most 25 characters",
+                reason: "merchant name must carry text and be at most 25 characters",
             });
         }
         if !crate::validate::is_valid_merchant_city(&merchant_city) {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_CITY,
                 value: merchant_city,
-                reason: "merchant city must be at most 15 characters",
+                reason: "merchant city must carry text and be at most 15 characters",
             });
         }
         if !crate::validate::is_valid_mcc(&merchant_category_code) {
