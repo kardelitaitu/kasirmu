@@ -456,31 +456,30 @@ async fn test_location_quota_alert_cooldown() {
     );
 }
 
-/// PIN (C36): the locations quota axis is structurally inert — it can never
-/// fire. A red measurement, not a fix: the axis, the query and the tier caps are
-/// all deliberately unchanged (the fix is owner decision D10).
-///
-/// The claim this pins: a tenant whose DEVICE holds location rows is still
-/// counted as ZERO by the cloud, because nothing writes `locations` into
-/// PostgreSQL. The test therefore proves the asymmetry that is the whole
-/// finding — device has them, cloud cannot see them.
+/// PIN (C36), INVERTED by locations-quota slice 2: the locations
+/// quota axis is no longer structurally inert at the vocabulary
+/// layer — `location.created` / `location.updated` /
+/// `location.deleted` are known sync actions with pull appliers, so
+/// location rows can now reach the cloud. This is the interim
+/// live-axis pin: it asserts the vocabulary is present and the tier
+/// caps still bind. The over-cap materialize assertions (a tenant
+/// over its cap actually firing on the cloud path) arrive with the
+/// cloud materialize slice, and the closure slice completes the
+/// final live pin — including renaming this test, whose name is
+/// retained until then because files outside this slice reference
+/// it.
 ///
 /// Three assertions, each catching a different way the pin could rot:
 ///
-/// 1. A device-side store WITH location rows still yields no Locations
-///    violation (the SQLite axis is fed, and stays silent).
-/// 2. `locations` has no writer and no copy entry anywhere in the repo — the
-///    compile-time source scan over the shipped files, so the claim fails loudly
-///    if someone adds the missing writer.
-/// 3. The tier caps make firing impossible even if the count were non-zero.
-///
-/// Assertion 2 is what makes this testable in every environment: the crate's PG
-/// integration tests self-skip without a database, so a PG-only test would
-/// silently pin nothing here. The live query is also exercised against a real
-/// server by `pg_integration_locations_axis_counts_zero_on_the_cloud` below.
+/// 1. A device-side store WITH location rows fires the SQLite axis
+///    (the detector itself was never broken — it was starved).
+/// 2. The sync vocabulary carries the location actions — the
+///    compile-time source scan over the shipped queue dispatcher,
+///    so removing the applier arms fails loudly here.
+/// 3. The tier caps the live axis must enforce are unchanged.
 #[test]
 fn test_locations_axis_is_structurally_inert() {
-    // ── 1. Device side HAS location rows; the detector stays silent. ──
+    // ── 1. Device side HAS location rows; the detector fires. ──
     let conn = setup_test_db();
     let tenant = "tenant-40-stores";
     for i in 1..=40 {
@@ -492,9 +491,9 @@ fn test_locations_axis_is_structurally_inert() {
         "precondition: the device-side store really does hold 40 locations"
     );
 
-    // Free/OneTime/Plus cap is 1, so 40 > 1 WOULD fire — if the cloud could see
-    // them. On the PG path the count is always 0, so no Locations violation is
-    // ever produced for any tenant.
+    // Free/OneTime/Plus cap is 1, so 40 > 1 fires on the device path.
+    // The cloud path can now receive these rows over sync; whether an
+    // over-cap tenant fires there is the materialize/closure pin.
     let violations = check_tenant_quota_sqlite(&conn, tenant).expect("the check runs");
     let locations_violations: Vec<_> = violations
         .iter()
@@ -502,36 +501,34 @@ fn test_locations_axis_is_structurally_inert() {
         .collect();
     assert!(
         !locations_violations.is_empty(),
-        "the SQLite axis is fed and does fire — this is the DEVICE path, and it \
-         is why the inert cloud path is invisible in practice"
+        "the SQLite axis is fed and does fire — the detector was starved, \
+         not broken"
     );
 
-    // ── 2. The structural claim: no PG writer, no copy entry. ──
-    // Compile-time source scan of the files that would have to change for the
-    // cloud to see a location row. If a writer lands without updating the axis,
-    // this fails and points at the axis rather than at a silent zero.
+    // ── 2. The live-axis claim: the vocabulary carries locations. ──
+    // Compile-time source scan of the shipped queue dispatcher: both
+    // dispatchers must implement the location arms, or location rows
+    // silently stop reaching the cloud and the axis starves again.
     const COPY_SURFACE: &str = include_str!("bin/migrate_sqlite_to_pg/main.rs");
     const SYNC_QUEUE: &str = include_str!("../../../platform/sync/src/queue.rs");
 
-    assert!(
-        !COPY_SURFACE.contains("\"locations\""),
-        "locations gained a PG copy-surface entry — the cloud can now see location \
-         rows, so the quota axis is no longer inert and C36/D10 needs revisiting"
-    );
-    assert!(
-        !SYNC_QUEUE.contains("location.created") && !SYNC_QUEUE.contains("\"locations\""),
-        "the sync action vocabulary gained a location action — the cloud can now see \
-         location rows, so the quota axis is no longer inert"
-    );
+    for action in ["location.created", "location.updated", "location.deleted"] {
+        assert!(
+            SYNC_QUEUE.contains(action),
+            "the sync queue lost its {action} arm — location rows can no longer \
+             reach the cloud and the quota axis is inert again"
+        );
+    }
 
-    // The two axes that DO reach PostgreSQL, for contrast. If this ever fails,
-    // the copy surface itself changed and the comparison above is void.
+    // The two axes that already reached PostgreSQL before this slice,
+    // for contrast. If this ever fails, the copy surface itself
+    // changed and the comparison above is void.
     assert!(
         COPY_SURFACE.contains("\"products\"") && COPY_SURFACE.contains("\"users\""),
         "products/users must remain on the PG copy surface — they are the live axes"
     );
 
-    // ── 3. Even a non-zero count could not fire below these caps. ──
+    // ── 3. The caps the live axis must enforce are unchanged. ──
     assert_eq!(SubscriptionTier::Free.max_locations(), Some(1));
     // `OneTime` is deprecated (legacy perpetual) but still a live tier, so its
     // cap is asserted with the deprecation explicitly acknowledged.
@@ -545,18 +542,19 @@ fn test_locations_axis_is_structurally_inert() {
     assert_eq!(
         SubscriptionTier::Enterprise.max_locations(),
         None,
-        "Enterprise is unlimited, so the axis is inert there by design"
+        "Enterprise is unlimited, so the axis never fires there by design"
     );
-    // The cloud-side count is structurally 0 and the smallest cap is 1, so the
-    // firing predicate `count > cap` is false for every tenant.
+    // The seeded tenant is over every finite cap, so once the cloud
+    // materialize path counts these rows the firing predicate
+    // `count > cap` holds for it — that end-to-end assertion is the
+    // closure slice's final live pin, not this interim one.
     let smallest_cap = SubscriptionTier::Free
         .max_locations()
         .expect("Free tier has a finite locations cap");
-    let cloud_side_count = 0_i64;
     assert!(
-        cloud_side_count <= smallest_cap,
-        "the cloud-side count ({cloud_side_count}) can never exceed the smallest cap \
-         ({smallest_cap}), so the axis never fires"
+        device_side > smallest_cap,
+        "the seeded tenant ({device_side}) must exceed the smallest cap \
+         ({smallest_cap}) for the live-axis pin to mean anything"
     );
 }
 
