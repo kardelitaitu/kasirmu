@@ -20,7 +20,7 @@
 # ── Stage 1: Builder ─────────────────────────────────────────────────
 # DOCKER-02: base images pinned to immutable digests (refreshed 2026-08-03).
 # rust:1.88-slim tag — multi-arch index digest.
-FROM rust:1.88-slim@sha256:38bc5a86d998772d4aec2348656ed21438d20fcdce2795b56ca434cf21430d89 AS builder
+FROM rust:1.99-slim@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS builder
 
 # Install build dependencies needed by some native crates (rusqlite
 # bundles its own libsqlite3, but some transitive deps might need
