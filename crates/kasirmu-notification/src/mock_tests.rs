@@ -58,8 +58,8 @@ async fn mock_should_fail_returns_error() {
 #[tokio::test]
 async fn mock_clear_removes_messages() {
     let client = MockNotificationClient::new();
-    client.send_text("+621", "msg1").await.unwrap();
-    client.send_text("+622", "msg2").await.unwrap();
+    client.send_text("+6281234567801", "msg1").await.unwrap();
+    client.send_text("+6281234567802", "msg2").await.unwrap();
     assert_eq!(client.sent_count(), 2);
 
     client.clear();
@@ -81,7 +81,7 @@ async fn mock_multiple_templates() {
     let client = MockNotificationClient::new();
     client
         .send_template(
-            "+621",
+            "+6281234567801",
             "order_confirmed",
             &[
                 TemplateParameter::text("Order #1"),
@@ -94,7 +94,7 @@ async fn mock_multiple_templates() {
 
     client
         .send_template(
-            "+622",
+            "+6281234567802",
             "payment_receipt",
             &[TemplateParameter::text("Receipt #42")],
             None,
@@ -137,4 +137,33 @@ fn mock_lock_unwraps_carry_the_panic_inventory_marker() {
         checked > 0,
         "the mock should still contain lock unwraps to document"
     );
+}
+
+#[tokio::test]
+async fn mock_refuses_what_the_real_client_refuses() {
+    // A mock that accepts a too-short number lets handler tests pass
+    // with recipients production would refuse; several did exactly that.
+    let mock = MockNotificationClient::new();
+    let err = mock
+        .send_template("+62", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidPhoneNumber(_)),
+        "{err:?}"
+    );
+    let err = mock.send_text("+6281234567890", "  ").await.unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+    let err = mock
+        .send_template("+6281234567890", "", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+    assert_eq!(mock.sent_count(), 0);
 }

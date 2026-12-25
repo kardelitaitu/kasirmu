@@ -100,7 +100,7 @@ async fn stock_low_alert_sends_when_below_threshold() {
 #[tokio::test]
 async fn stock_low_alert_skips_when_above_threshold() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+62");
+    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "TEA".into(),
@@ -119,7 +119,7 @@ async fn stock_low_alert_skips_when_above_threshold() {
 #[tokio::test]
 async fn stock_low_alert_at_exact_threshold() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+62");
+    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "MILK".into(),
@@ -138,7 +138,7 @@ async fn stock_low_alert_at_exact_threshold() {
 #[tokio::test]
 async fn stock_low_alert_zero_stock_fires() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 3, "+62");
+    let handler = StockLowAlertHandler::new(mock.clone(), 3, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "SUGAR".into(),
@@ -218,7 +218,7 @@ async fn handler_logs_error_when_client_fails() {
     mock.set_should_fail(true);
     mock.set_fail_message("network timeout");
 
-    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+62"));
+    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
 
     let event = SaleCompleted {
         sale_id: "sale-fail".into(),
@@ -328,4 +328,64 @@ async fn send_template_gives_up_after_max_retries() {
     assert!(matches!(res, Err(NotificationError::RateLimited { .. })));
     // 1 initial + 3 retries = 4 attempts total
     assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn blank_phones_skip_instead_of_sending() {
+    // Some("  ") is the env-var-set-but-blank shape; it used to attempt
+    // a send to a blank recipient on every sale/stock event.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = OrderConfirmationHandler::new(mock.clone(), Some("  "));
+    let receipt = PaymentReceiptHandler::new(mock.clone(), "");
+    let stock = StockLowAlertHandler::new(mock.clone(), 5, " ");
+    let sale = SaleCompleted {
+        sale_id: "sale-blank".into(),
+        store_id: None,
+        line_items: vec![],
+        total_minor: 100,
+        currency: "IDR".into(),
+        customer_id: None,
+    };
+    order.handle(&sale).unwrap();
+    receipt.handle(&sale).unwrap();
+    stock
+        .handle(&StockAdjusted {
+            sku: "COFFEE".into(),
+            delta: -1,
+            new_qty: 0,
+            reason: "sale".into(),
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(mock.sent_count(), 0);
+}
+
+#[tokio::test]
+async fn negative_stock_is_out_of_stock_and_reason_is_sanitized() {
+    let mock = Arc::new(MockNotificationClient::new());
+    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6289876543210");
+    handler
+        .handle(&StockAdjusted {
+            sku: "COFFEE".into(),
+            delta: -10,
+            new_qty: -3,
+            reason: "sale\nadjustment\tmanual".into(),
+        })
+        .unwrap();
+    wait_for_messages(&mock, 1).await;
+    let msgs = mock.sent_messages();
+    assert_eq!(msgs.len(), 1);
+    assert!(
+        msgs[0].parameters_json.contains("OUT OF STOCK"),
+        "{}",
+        msgs[0].parameters_json
+    );
+    // Template text params cannot carry newlines/tabs; the client now
+    // refuses them, so handlers collapse whitespace instead of losing
+    // the alert.
+    assert!(
+        msgs[0].parameters_json.contains("sale adjustment manual"),
+        "{}",
+        msgs[0].parameters_json
+    );
 }

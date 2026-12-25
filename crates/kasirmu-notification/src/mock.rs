@@ -103,6 +103,11 @@ impl NotificationClient for MockNotificationClient {
         parameters: &[TemplateParameter],
         language: Option<&str>,
     ) -> NotificationResult<NotificationStatus> {
+        // Mirror the real client's local refusals: a mock that accepts
+        // invalid recipients/templates lets handler tests pass with
+        // shapes production would refuse before any network call.
+        crate::validate_phone_number(to)?;
+        crate::validate_template_request(template_name, parameters, language)?;
         // INVARIANT: lock poison is the intended failure signal in a test double.
         if *self.should_fail.lock().unwrap() {
             // INVARIANT: lock poison is the intended failure signal in a test double.
@@ -131,6 +136,8 @@ impl NotificationClient for MockNotificationClient {
     }
 
     async fn send_text(&self, to: &str, body: &str) -> NotificationResult<NotificationStatus> {
+        crate::validate_phone_number(to)?;
+        crate::validate_text_body(body)?;
         // INVARIANT: lock poison is the intended failure signal in a test double.
         if *self.should_fail.lock().unwrap() {
             // INVARIANT: lock poison is the intended failure signal in a test double.

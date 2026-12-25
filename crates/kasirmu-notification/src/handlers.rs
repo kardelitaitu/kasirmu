@@ -117,6 +117,19 @@ pub(crate) async fn send_template_with_retry(
     }
 }
 
+/// Collapse whitespace runs (incl. newlines/tabs) in a template text
+/// parameter: Meta refuses those characters in template parameters, so
+/// an unsanitized event field (stock reason, SKU) would lose the whole
+/// alert at the client validation added for exactly that rule.
+fn template_text(value: &str) -> TemplateParameter {
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    TemplateParameter::text(if collapsed.is_empty() {
+        "-".to_string()
+    } else {
+        collapsed
+    })
+}
+
 /// Log a completed send at the right level: an `Ok` status with
 /// `accepted == false` (e.g. a template pacing hold) is not a sent
 /// message and must not read as one in the logs.
@@ -177,8 +190,13 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
     }
 
     fn handle(&self, event: &SaleCompleted) -> ModuleResult {
-        let to = if let Some(ref phone) = self.store_phone {
-            phone.clone()
+        let to = if let Some(phone) = self
+            .store_phone
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            phone.to_string()
         } else {
             warn!(
                 sale_id = %event.sale_id,
@@ -195,7 +213,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
 
         spawn_notification(async move {
             let params = vec![
-                TemplateParameter::text(format!("#{sale_id}")),
+                template_text(&format!("#{sale_id}")),
                 TemplateParameter::text(format!("{line_count} item(s)")),
                 TemplateParameter::currency(&currency, total),
             ];
@@ -271,24 +289,31 @@ impl EventHandler<StockAdjusted> for StockLowAlertHandler {
         if event.new_qty > self.threshold {
             return Ok(()); // stock is above threshold, no alert needed
         }
+        if self.manager_phone.trim().is_empty() {
+            warn!(
+                sku = %event.sku,
+                "low-stock handler: no manager phone configured — skipping"
+            );
+            return Ok(());
+        }
 
         let client = Arc::clone(&self.client);
-        let to = self.manager_phone.clone();
+        let to = self.manager_phone.trim().to_string();
         let sku = event.sku.clone();
         let new_qty = event.new_qty;
         let reason = event.reason.clone();
         let threshold = self.threshold;
 
         spawn_notification(async move {
-            let urgency = if new_qty == 0 {
+            let urgency = if new_qty <= 0 {
                 "OUT OF STOCK"
             } else {
                 "Low Stock"
             };
             let params = vec![
-                TemplateParameter::text(sku.clone()),
+                template_text(&sku),
                 TemplateParameter::text(format!("{new_qty} remaining (threshold: {threshold})")),
-                TemplateParameter::text(reason),
+                template_text(&reason),
                 TemplateParameter::text(urgency.to_string()),
             ];
 
@@ -348,15 +373,22 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
     }
 
     fn handle(&self, event: &SaleCompleted) -> ModuleResult {
+        if self.recipient_phone.trim().is_empty() {
+            warn!(
+                sale_id = %event.sale_id,
+                "payment receipt handler: no recipient phone configured — skipping"
+            );
+            return Ok(());
+        }
         let client = Arc::clone(&self.client);
-        let to = self.recipient_phone.clone();
+        let to = self.recipient_phone.trim().to_string();
         let sale_id = event.sale_id.clone();
         let total = event.total_minor;
         let currency = event.currency.clone();
 
         spawn_notification(async move {
             let params = vec![
-                TemplateParameter::text(format!("#{sale_id}")),
+                template_text(&format!("#{sale_id}")),
                 TemplateParameter::currency(&currency, total),
             ];
 
