@@ -103,7 +103,7 @@
      measured: the bulky, disposable parts (SDK 3.1 GiB incl. NDK 30.0.14904198, plus the
      Gradle cache) live on /Volumes/External, while cargo/rustup and the
      aarch64-linux-android target stay on the internal disk so `cargo build` never depends
-     on the enclosure. NDK 30.0.14904198 is chosen to match .github/workflows/android.yml:92,
+     on the enclosure. NDK 30.0.14904198 is chosen to match .github/workflows/android.yml:148,
      NOT the kasirmu-mac-patch/README-MAC-SETUP.md pin (30.0.16248370, a different revision).
      Verified by `bash scripts/android/android-preflight.sh` -> exit 0; no APK build was run, so
      the cross-compile itself is unverified. -->
@@ -126,7 +126,7 @@ value smells stale, refresh via §7.5 folded into a call you already need.
 | Plan docs | Filename keeps the `todo-`/`plan-`/`prd-` token. The tracked plan corpus lives under `docs/plans/` (`_active/`, `_backlog/`, `_done/`) — moved out of the root 2026-12-07 (`ded55d5a3`), which keeps only the owner's `todo.md`. `done-` is earned only when the file's acceptance command ran and passed (§7.4). |
 | Paths | Forward slashes in tool args. Never hardcode the checkout root — resolve with `git rev-parse --show-toplevel`. |
 | Money / DB | `Money` (`i64` minor units), never float. SQLite writes only inside a rusqlite transaction. |
-| Docs lookup | Search `docs/index.json` (generated: path, class, title, headings for every `docs/**/*.md`) before grepping the tree. Regenerate with `node scripts/dev/generate-docs-index.mjs`; `--check` gates drift. |
+| Docs lookup | Search `docs/index.json` (generated: path, class, title, lines, headings, audited, token for every `docs/**/*.md`; filter `class: claims` first — records are 69% of entries and shadow live claims) before grepping the tree. Regenerate with `node scripts/dev/generate-docs-index.mjs`; `--check` gates drift. |
 
 ## 1. Economy protocol — roundtrips are the scarce resource
 
@@ -177,7 +177,7 @@ paths it cares about:
 2. **Bundle parity**
 3. **FTL dedupe dry-run**
 4. **Migration column-type lint**
-5. **PG schema drift guard**
+5. **PG schema drift guard** (+ records/docs index freshness, journal-rotation warning)
 6. **Go gate**
 7. **FTL orphan lint**
 8. **Rust format (staged)**
@@ -189,7 +189,7 @@ numeral alone, which leaves the names ungraded.
 
 Per-step commands and CI backstops: `docs/operations/agent-gates.md`. `cargo fmt` is
 not a pre-commit step (removed 2026-09-13); formatting is check-only via pre-push,
-`dev-ci.yml#cargo-check`, `scripts/check.sh`, and `scripts/release/release.sh`.
+`dev-ci.yml#rust-fmt`, `scripts/check.sh`, and `scripts/release/release.sh`.
 
 Step 9 was added 2026-12-14 after `HEAD` sat unbuildable for 207 commits (see §7.3):
 steps 1–8 above are content gates and none of them compiled anything. It runs
@@ -297,7 +297,7 @@ still builds and ships Windows installers.
 
 | Task | Command (from `ui/`) | Description |
 |---|---|---|
-| **All UI gates** | `npm run check:all` | Chained: lint → typecheck → test → i18n → E2E |
+| **All UI gates** | `npm run check:all` | Chained: testid → lint → typecheck → test → i18n → FTL dedupe → bundle budgets → perf smoke → E2E |
 | **Type check** | `npm run typecheck` | TypeScript project type-check |
 | **Lint** | `npm run lint` | ESLint (a11y + React rules) |
 | **Lint auto-fix** | `npm run lint:fix` | ESLint with auto-fix |
@@ -325,9 +325,9 @@ still builds and ships Windows installers.
   warnings — CI's `dev-ci.yml#cargo-clippy` job runs `--workspace --all-targets`
   and fails on any warning, but it does **not** pass `--all-features`, so that
   lane is yours alone);
-  then full workspace tests. All four are agent-run — `.githooks/pre-push` itself
-  runs only `cargo check --workspace` and a diff-scoped `rustfmt --check`
-  (`scripts/run-pre-push.py:431,:184`).
+  then full workspace tests. Those are agent-run — `.githooks/pre-push` itself
+  runs Tier-0 static gates always, plus path-routed tiers (Rust check/fmt,
+  UI, website, i18n) per `scripts/run-pre-push.py:492,:523`.
 
 ## 6. Architecture & coding standards
 
@@ -390,7 +390,7 @@ still builds and ships Windows installers.
 
 ### 7.2 Commit format
 `<type>(<area>): <description>` — subject enforced by `.githooks/commit-msg` (bodies
-free-form; `Merge …`/`Revert …`/`fixup!`/`squash!`/empty pass through; hook needs
+free-form; `Merge …`/`Revert …`/`fixup!`/`squash!`/`amend!`/empty pass through (hook is wider than this policy: scope optional there, required here); hook needs
 `core.hooksPath`). Types: `feat` `fix` `docs` `chore` `test` `refactor` `style`
 `perf` `ci` `audit` `build`. Area: domain/crate/component, lowercase. Description:
 imperative, present tense ("add gift card tender"). `build` covers build-system and
