@@ -2307,7 +2307,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 389,
+   "lines": 390,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -13746,7 +13746,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 187,
+   "lines": 188,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",

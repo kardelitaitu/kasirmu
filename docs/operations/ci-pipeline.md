@@ -130,6 +130,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | Rust fmt | `rust-fmt` (dev-ci.yml) | Required | `check.sh` (cargo fmt) |
 | Clippy | `cargo-clippy` (dev-ci.yml) | Required | `check.sh` (clippy workspace, `scripts/check.sh:125`), `scripts/release/release.sh` (:61-62), and **`cargo-clippy`** in dev-ci.yml. CHANGED 2026-09-25 (C25): this row used to read "— (no CI job) / Required (local policy, CI-unrun)" and cited `grep -c clippy .github/workflows/...` = 0 and 0. That is no longer true — clippy now runs in CI as its own job, keeping the same `changes.outputs.rust` path gate and the same system-dependency/rust-cache shape as `cargo-check`. It is a separate job rather than a `cargo-check` step so a lint failure and a compile failure stay distinguishable verdicts. Enabling it found four real errors across three crates, all fixed in the enabling commit, so the job starts green |
 | Rust tests | `cargo-nextest` | Required | `check.sh` (test workspace, test doctests) |
+| Rust tests gate | `cargo-nextest-gate` | Required | Aggregates the three `cargo-nextest` shards into the single required "Cargo Nextest" status context (added 2026-12-25, `e87f62927`) |
 | Go (license-server) | `go-gate` | Required | `check.sh` (go fmt, go vet, go test (short)) |
 | Website unit tests | `website` (dev-ci.yml) | Required | `check.sh` (website test) |
 | Architecture boundaries | `static-gates` | Required | `check.sh` (architecture boundaries) |
