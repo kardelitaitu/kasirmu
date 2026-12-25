@@ -15,12 +15,33 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("auth::staff_check_username", "no_session_resolution"),
     ("auth::has_users", "no_session_resolution"),
     ("auth::create_session", "no_session_resolution"),
+    (
+        "auth::destroy_session",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "auth::session_keepalive",
+        "resolves_session_names_no_permission",
+    ),
+    ("auth::verify_pin", "resolves_session_names_no_permission"),
+    (
+        "auth::refresh_picker_ticket",
+        "resolves_session_names_no_permission",
+    ),
     ("auth::list_organizations", "no_session_resolution"),
+    (
+        "auth::switch_organization",
+        "resolves_session_names_no_permission",
+    ),
     ("branding::get_brand_settings", "no_session_resolution"),
     ("branding::pick_logo_file", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
     ("email::get_report_schedule", "no_session_resolution"),
     ("edc::edc_terminal_status", "no_session_resolution"),
+    (
+        "edc::edc_terminal_status_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("staff::bootstrap_owner", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
     (
@@ -32,35 +53,11 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("currencies::get_default_currency", "no_session_resolution"),
-    (
-        "currencies::get_default_currency_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "currencies::set_default_currency_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "exchange_rates::list_exchange_rates_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "exchange_rates::list_latest_exchange_rates_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "exchange_rates::create_exchange_rate_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "exchange_rates::delete_exchange_rate_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "exchange_rates::get_latest_exchange_rate_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("features::list_all_features", "no_session_resolution"),
+    (
+        "features::list_all_features_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("health::ping", "no_session_resolution"),
     (
         "health::ping_scoped",
@@ -82,21 +79,93 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("health::get_storage_health", "no_session_resolution"),
+    ("health::record_crash_report", "no_session_resolution"),
     (
-        "health::export_diagnostics",
+        "hardware::print_edc_settlement_slip_scoped",
         "resolves_session_names_no_permission",
     ),
-    ("health::record_crash_report", "no_session_resolution"),
+    (
+        "settings::get_user_preferences_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "settings::set_user_preferences_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("setup::get_enabled_features", "no_session_resolution"),
     ("setup::get_preset_features", "no_session_resolution"),
     ("setup::get_first_run_state", "no_session_resolution"),
+    (
+        "products::lookup_by_barcode_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "products::lookup_product_by_sku_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "products::record_product_search_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "avatars::get_own_avatar_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "promotions::list_promotions_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "promotions::get_promotion_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "promotions::get_sale_promotions_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "sync::get_sync_settings_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("security::get_key_rotation_info", "no_session_resolution"),
+    (
+        "shifts::get_active_shift_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "tables::list_tables_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "tables::get_table_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "tables::list_sections_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("workspaces::list_workspaces", "no_session_resolution"),
     (
         "workspaces::list_workspace_screens",
         "no_session_resolution",
     ),
+    (
+        "workspaces::list_workspaces_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "workspaces::list_workspaces_for_store_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "workspaces::get_workspace_instance_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("workspaces::resolve_boot_store", "no_session_resolution"),
+    (
+        "workspaces::list_workspace_screens_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("license::activate_license", "no_session_resolution"),
     ("desktop_link::link_device_google", "no_session_resolution"),
     (
@@ -125,19 +194,99 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     ("desktop_link::poll_device_pairing", "no_session_resolution"),
     ("license::get_machine_id", "no_session_resolution"),
+    (
+        "license::get_machine_id_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("license::get_hardware_fingerprint", "no_session_resolution"),
+    (
+        "license::get_hardware_fingerprint_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("license::renew_license", "no_session_resolution"),
     ("license::pause_subscription", "no_session_resolution"),
     ("license::resume_subscription", "no_session_resolution"),
     ("license::get_license_status", "no_session_resolution"),
+    (
+        "license::get_license_status_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("license::check_license_status", "no_session_resolution"),
+    (
+        "license::check_license_status_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("license::test_auth_connection", "no_session_resolution"),
+    (
+        "license::test_auth_connection_scoped",
+        "resolves_session_names_no_permission",
+    ),
     (
         "subscription::get_subscription_capabilities",
         "no_session_resolution",
     ),
+    (
+        "topology::load_topology",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "topology::load_topology_template",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "topology::list_topology_templates",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "offline::enqueue_offline_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "offline::list_pending_offline_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "offline::offline_queue_status_summary_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "offline::pending_offline_count_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "pos::get_cart_deduction_location_scoped",
+        "resolves_session_names_no_permission",
+    ),
     ("settings::get_setting", "no_session_resolution"),
     ("settings::gateway_status", "no_session_resolution"),
+    (
+        "memo::list_active_memos_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "memo::acknowledge_memo_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::stop_scanner_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::list_displays_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::display_show_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::discover_hardware_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::display_clear_scoped",
+        "resolves_session_names_no_permission",
+    ),
     (
         "scale::read_scale_weight_scoped",
         "resolves_session_names_no_permission",
@@ -147,10 +296,18 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
+        "sync::get_pg_sync_settings_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
         "sync::pg_sync_status_scoped",
         "resolves_session_names_no_permission",
     ),
     ("sync::test_sync_connection", "no_session_resolution"),
+    (
+        "sync::settings_changed_sink_scoped",
+        "resolves_session_names_no_permission",
+    ),
 ];
 
 /// Registered commands the sweep found today — measured by `run_sweep` and written here by
@@ -198,7 +355,20 @@ pub const REGISTERED_TOTAL: usize = 509;
 /// so the only honest gate would be a bespoke pre-auth exemption keyed to a constant. Same
 /// class as the `link_device_*` rows above and `license::activate_license`; reason recorded
 /// in docs/records/journal/JOURNAL.md, which is what the ceiling pin asks of a rise.
-pub const DEBT_CEILING: usize = 77;
+/// RAISED 77 -> 106 on 2026-12-26 by the per-function bridge sweep, and
+/// the rise is a measurement correction, not new debt: the sweep now
+/// judges the delegated bridge FUNCTION instead of merging by module
+/// stem, so forty-eight session-only doors that delegation had hidden
+/// inside gated bridge modules (the hardware display/scanner doors,
+/// user preferences, sync-settings reads, workspace/license/offline
+/// reads, and kin) joined the ledger, while eight rows left it: the
+/// seven currency/exchange-rate doors whose bridge twins in currency
+/// do gate (the stem merge had no alias for them on this shell) and
+/// health::export_diagnostics (gated in diagnostics). Net +40 rows,
+/// 66 -> 106 measured, exactly at this ceiling. No command was
+/// registered and no permission was removed; this records existing
+/// doors, it does not approve new ones.
+pub const DEBT_CEILING: usize = 106;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring
@@ -257,7 +427,10 @@ pub const NO_SESSION_RESOLUTION: usize = 53;
 /// authenticate-then-assume doors, the class this ratchet exists to shrink. A stale-LOW
 /// floor fails loudly; a stale-HIGH ceiling passes quietly, which is why this one needed
 /// measuring rather than reading.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 18;
+/// 18 -> 57 with the per-function bridge sweep (2026-12-26): measured
+/// class-2 rows are 17 + 48 surfaced - 8 gated twins = 57; class 1 is
+/// unchanged at 49 measured under its 53 pin. See DEBT_CEILING above.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 57;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;
