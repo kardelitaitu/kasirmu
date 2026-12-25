@@ -4652,7 +4652,7 @@ fn a_stock_movement_with_empty_identity_fields_refuses_instead_of_sharing_a_rece
             "created_at": "2026-01-15T00:00:00Z"
         });
         payload[field] = serde_json::json!("");
-        let mut remote = OfflineQueueItem::new("stock.movement", &payload.to_string());
+        let mut remote = OfflineQueueItem::new("stock.movement", payload.to_string());
         remote.id = id.into();
         let result = queue.apply_remote_atomic(&store, &remote);
         assert!(
