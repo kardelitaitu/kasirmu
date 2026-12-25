@@ -947,6 +947,17 @@ step "capability parity" "$PYTHON scripts/verify/verify-namespace-governance.py 
 step "core size ratchet" "$PYTHON scripts/verify/verify-core-size.py" "$PYTHON" scripts/verify/verify-core-size.py
 step "core size ratchet self-test" "$PYTHON scripts/verify/verify-core-size.py --self-test" "$PYTHON" scripts/verify/verify-core-size.py --self-test
 
+# Shell/bridge size ratchet (policy E): bridge + desktop/mobile command
+# ceilings in scripts/shell-size-baseline.json; shell raises only paired
+# with bridge extraction. Gate: scripts/gates.json -> "shell-size-ratchet".
+step "shell size ratchet" "$PYTHON scripts/verify/verify-shell-size.py" "$PYTHON" scripts/verify/verify-shell-size.py
+step "shell size ratchet self-test" "$PYTHON scripts/verify/verify-shell-size.py --self-test" "$PYTHON" scripts/verify/verify-shell-size.py --self-test
+# Sync serde-default budget: per-file ceilings on #[serde(default)] in
+# non-test platform/sync/src -- the silent-success class. Increase fails.
+# Gate: scripts/gates.json -> "sync-serde-default-budget".
+step "sync serde-default budget" "$PYTHON scripts/verify/verify-sync-serde-default-budget.py" "$PYTHON" scripts/verify/verify-sync-serde-default-budget.py
+step "sync serde-default budget self-test" "$PYTHON scripts/verify/verify-sync-serde-default-budget.py --self-test" "$PYTHON" scripts/verify/verify-sync-serde-default-budget.py --self-test
+
 # ── Supply chain: cargo-deny (deny.toml) — ADVISORY, never fails the run ──
 # This is the runner that deny.toml's own header used to say did not exist.
 # Three deliberate absences, each load-bearing:

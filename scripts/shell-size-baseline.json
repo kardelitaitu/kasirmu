@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "description": "Ceilings for the shell/bridge production line counts (core-ceiling policy E, Slice 2, approved 2026-12-25). scripts/verify/verify-shell-size.py fails when a measured count rises above its ceiling. RULE: a shell ceiling (desktop_commands / mobile_commands) may be raised only paired with a bridge extraction; a bridge ceiling raise must name why the new logic is not in kasirmu-core or a module instead. Lowering a ceiling is a deliberate edit. NOT YET WIRED into scripts/gates.json or scripts/check.sh: wiring is a coordinated gate-add done separately.",
+  "description": "Ceilings for the shell/bridge production line counts (core-ceiling policy E, Slice 2, approved 2026-12-25). scripts/verify/verify-shell-size.py fails when a measured count rises above its ceiling. RULE: a shell ceiling (desktop_commands / mobile_commands) may be raised only paired with a bridge extraction; a bridge ceiling raise must name why the new logic is not in kasirmu-core or a module instead. Lowering a ceiling is a deliberate edit. WIRED 2026-12-25 as required gate shell-size-ratchet (gates.json/check.sh/dev-ci static-gates). RAISE AT WIRING, attributed: bridge 26713->26714, mobile_commands 12278->12281 absorb Phase 0 mandated fixes landed after baseline (c0c14c6f8 reprint ADR-74, b15ffb821 regional 7B, 0d462a74e bundle grant) -- logic is receipt/regional presentation in shells/bridge, not core domain logic. Extraction-pairing debt recorded: next shell growth must offset these 4 lines first; ceilings ratchet back down when offset lands.",
   "measure": "non-blank lines in production .rs files per tree, comments/strings masked, test files and inline #[cfg(test)] mod blocks excluded (same classifier as scripts/verify/verify-core-size.py)",
   "bridge": {
     "source": "crates/kasirmu-bridge/src",
-    "ceiling": 26713,
+    "ceiling": 26714,
     "measured_files": 93
   },
   "desktop_commands": {
@@ -14,7 +14,7 @@
   },
   "mobile_commands": {
     "source": "apps/mobile-tauri/src/commands",
-    "ceiling": 12278,
+    "ceiling": 12281,
     "measured_files": 65
   }
 }

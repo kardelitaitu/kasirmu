@@ -1950,6 +1950,16 @@ jobs:
       # -- the leaf could have been wired the day it was written.
       - name: Core size ratchet
         run: python3 scripts/verify/verify-core-size.py
+      # Policy E shell/bridge ceilings; ~0.4s. Gate: gates.json shell-size-ratchet.
+      - name: Shell size ratchet
+        run: python3 scripts/verify/verify-shell-size.py
+      - name: Shell size ratchet self-test
+        run: python3 scripts/verify/verify-shell-size.py --self-test
+      # Silent-success class budget; ~0.1s. Gate: gates.json sync-serde-default-budget.
+      - name: Sync serde-default budget
+        run: python3 scripts/verify/verify-sync-serde-default-budget.py
+      - name: Sync serde-default budget self-test
+        run: python3 scripts/verify/verify-sync-serde-default-budget.py --self-test
       - name: Licence server route carve-outs
         run: node scripts/checks/check-unified-routes.mjs
       # A shell pipeline exits with its LAST command's status, so `if s=$(... | tail -1)`
