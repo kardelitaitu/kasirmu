@@ -8,15 +8,16 @@
     "scripts/verify-deploy.mjs": 36576,
     "src/__tests__/admin-utils.test.ts": 80285,
     "src/__tests__/script-controls.test.ts": 27437,
-    "src/__tests__/worker.test.ts": 46441,
+    "src/__tests__/worker.test.ts": 48282,
     "src/components/__tests__/account-view.test.tsx": 101630,
     "src/components/__tests__/auth-form.test.tsx": 38889,
     "src/components/__tests__/contact-form.test.tsx": 28186,
     "src/components/__tests__/pricing-content-invariants.test.ts": 31366,
+    "src/components/__tests__/pricing-grid.test.tsx": 25725,
     "src/components/__tests__/signup-form.test.tsx": 31551,
     "src/components/AccountView.tsx": 38001,
     "src/components/AuthForm.tsx": 29369,
     "src/components/Header.astro": 30632,
-    "worker.ts": 62153
+    "worker.ts": 63301
   }
 }

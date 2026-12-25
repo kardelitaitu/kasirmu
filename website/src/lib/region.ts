@@ -27,9 +27,13 @@ export function getRegion(): Region {
   return getExplicitRegion() ?? 'global';
 }
 
+/** Same-tab region change broadcast; `storage` only fires cross-tab. */
+export const REGION_CHANGE_EVENT = 'oz-region-change';
+
 export function setRegion(region: Region): void {
   if (typeof window !== 'undefined') {
     localStorage.setItem(STORAGE_KEY, region);
+    window.dispatchEvent(new CustomEvent(REGION_CHANGE_EVENT, { detail: region }));
   }
 }
 

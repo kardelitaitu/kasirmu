@@ -61,4 +61,18 @@ test.describe('pricing', () => {
       await expect(checkout.locator('a[href^="mailto:"]')).toBeVisible();
     }
   });
+
+  test('region switcher flips currency/provider and persists', async ({ page }) => {
+    await page.goto('/en/pricing/');
+    const group = page.getByRole('group', { name: 'Region' });
+    await group.getByRole('button', { name: 'Indonesia' }).click();
+    await expect(page.locator('#plus').getByText('Rp 490.000')).toBeVisible();
+    await expect(page.getByText('Prices in rupiah (Rp), paid via Midtrans.')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('oz_region'))).toBe('id');
+    expect(await page.evaluate(() => document.documentElement.dataset.region)).toBe('id');
+    await page.reload();
+    await expect(page.locator('#plus').getByText('Rp 490.000')).toBeVisible();
+    await group.getByRole('button', { name: 'Global' }).click();
+    await expect(page.locator('#plus').getByText('$49.90')).toBeVisible();
+  });
 });

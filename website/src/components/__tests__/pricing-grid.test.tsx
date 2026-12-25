@@ -600,4 +600,40 @@ describe('PricingGrid A/B persistence + outcome events (Hour-1 lane A)', () => {
     ]);
     await unmount();
   });
+
+  it('region switcher flips currency, persists oz_region, and syncs data-region', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const group = container.querySelector('[role="group"][aria-label="Region"]');
+    expect(group).not.toBeNull();
+    const idBtn = Array.from(group!.querySelectorAll('button')).find((b) => b.textContent?.includes('Indonesia'));
+    const globalBtn = Array.from(group!.querySelectorAll('button')).find((b) => b.textContent?.includes('Global'));
+    expect(globalBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(idBtn?.className).toContain('min-h-11');
+    await act(async () => { idBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(localStorage.getItem('oz_region')).toBe('id');
+    expect(document.documentElement.dataset.region).toBe('id');
+    expect(idBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('Prices in rupiah (Rp), paid via Midtrans.');
+    // Checkout CTA leaves the Paddle-unavailable state for the Midtrans route.
+    expect(container.textContent).not.toContain("isn't available to purchase online yet");
+    await act(async () => { globalBtn?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(localStorage.getItem('oz_region')).toBe('global');
+    expect(document.documentElement.dataset.region).toBe('global');
+    expect(container.textContent).toContain("Prices in US dollars (USD). Online checkout via Paddle isn't available yet.");
+    await unmount();
+  });
+
+  it('region switcher is keyboard operable (native buttons, arrow moves selection)', async () => {
+    const { container, unmount } = await renderGrid('id', mockTiersIDR);
+    const group = container.querySelector('[role="group"]');
+    const buttons = Array.from(group!.querySelectorAll('button'));
+    expect(buttons).toHaveLength(2);
+    buttons[0].focus();
+    await act(async () => {
+      buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(localStorage.getItem('oz_region')).toBe('global');
+    expect(document.activeElement).toBe(buttons[1]);
+    await unmount();
+  });
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BillingPeriod, CheckoutTier, PricingTier, TierPrice } from '../content/pricing/types';
 import { t, type Labels } from '../i18n/labels';
-import { getExplicitRegion, type Region } from '../lib/region';
+import { getExplicitRegion, setRegion, REGION_CHANGE_EVENT, type Region } from '../lib/region';
 import { recordPricingEvent, resolveAbAssignment, type AbAssignment } from '../lib/ab-test';
 import CheckoutButton, { CHECKOUT_LABELS } from './CheckoutButton';
 
@@ -19,6 +19,11 @@ export const PRICING_LABELS = [
   'pricingPage.billing.yearlyNote',
   'pricingPage.mostPopular',
   'pricingPage.included',
+  'signup.region',
+  'signup.regionIndonesia',
+  'signup.regionGlobal',
+  'signup.regionExplainerIndonesia',
+  'signup.regionExplainerGlobal',
   'pricingPage.notIncluded',
   ...CHECKOUT_LABELS,
 ] as const;
@@ -120,7 +125,11 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
     const check = () => setEffectiveRegion(getExplicitRegion() ?? localeRegion);
     check();
     window.addEventListener('storage', check);
-    return () => window.removeEventListener('storage', check);
+    window.addEventListener(REGION_CHANGE_EVENT, check);
+    return () => {
+      window.removeEventListener('storage', check);
+      window.removeEventListener(REGION_CHANGE_EVENT, check);
+    };
   }, [localeRegion]);
   // Keep the pre-paint CSS selector in step with the charged region
   // (SiteHead sets it before first paint; this covers storage changes).
@@ -205,9 +214,53 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
     { key: 'yearly' as BillingPeriod, label: t(labels, 'pricingPage.billing.yearly'), note: t(labels, 'pricingPage.billing.yearlyNote'), ref: yearlyBtnRef },
   ];
 
+  const regionBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const regionDefs: Array<{ key: Region; label: string }> = [
+    { key: 'id', label: t(labels, 'signup.regionIndonesia') },
+    { key: 'global', label: t(labels, 'signup.regionGlobal') },
+  ];
+  const chooseRegion = (region: Region, focusIndex?: number) => {
+    setRegion(region);
+    setEffectiveRegion(region);
+    // Explainer below is aria-live; no separate status announcement.
+    if (focusIndex !== undefined) regionBtnRefs.current[focusIndex]?.focus();
+  };
+
   return (
     <>
-      <div className="mt-12 flex justify-center">
+      <div className="mt-12 flex flex-col items-center gap-2">
+        <div
+          role="group"
+          aria-label={t(labels, 'signup.region')}
+          className="flex w-full max-w-md items-center rounded-lg bg-ghost-bg p-[3px] text-sm"
+        >
+          {regionDefs.map((def, i) => (
+            <button
+              key={def.key}
+              type="button"
+              ref={(el) => { regionBtnRefs.current[i] = el; }}
+              onClick={() => chooseRegion(def.key)}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                e.preventDefault();
+                const next = (i + (e.key === 'ArrowRight' ? 1 : regionDefs.length - 1)) % regionDefs.length;
+                chooseRegion(regionDefs[next].key, next);
+              }}
+              aria-pressed={effectiveRegion === def.key}
+              className={[
+                'flex min-h-11 flex-1 items-center justify-center rounded-lg px-4 py-2 font-semibold transition-colors duration-200',
+                effectiveRegion === def.key ? 'bg-primary text-on-primary' : 'text-muted hover:text-ink',
+              ].join(' ')}
+            >
+              {def.label}
+            </button>
+          ))}
+        </div>
+        <p aria-live="polite" className="min-h-5 text-center text-sm text-muted">
+          {t(labels, effectiveRegion === 'id' ? 'signup.regionExplainerIndonesia' : 'signup.regionExplainerGlobal')}
+        </p>
+      </div>
+      <div className="mt-6 flex justify-center">
         <div
           role="group"
           aria-label={t(labels, 'pricingPage.billing.label')}

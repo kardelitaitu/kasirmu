@@ -187,7 +187,7 @@ describe('openMidtransCheckout', () => {
 describe('CheckoutButton market routing', () => {
   it('opens Midtrans Snap for the id locale and never Paddle', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
     sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
@@ -208,7 +208,7 @@ describe('CheckoutButton market routing', () => {
 
   it('carries the selected bundle into the Midtrans snap request', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn().mockResolvedValue(undefined) }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     const { openMidtransCheckout } = await import('../midtrans');
     sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
@@ -228,7 +228,7 @@ describe('CheckoutButton market routing', () => {
 
   it('opens Paddle for the en locale', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn() }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     vi.doMock('../paddle', () => ({
       hasSession: () => Promise.resolve(true),
       isPaddleConfigured: () => true,
@@ -254,7 +254,7 @@ describe('CheckoutButton market routing', () => {
 
   it('carries the selected bundle into the Paddle checkout custom data', async () => {
     vi.doMock('../midtrans', () => ({ openMidtransCheckout: vi.fn() }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'global', getExplicitRegion: () => 'global' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     vi.doMock('../paddle', () => ({
       hasSession: () => Promise.resolve(true),
       isPaddleConfigured: () => true,
@@ -325,7 +325,7 @@ describe('Snap outcome landings (H1 lane A)', () => {
         onClosed?.(completed, outcome);
       }),
     }));
-    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' }));
+    vi.doMock('../../lib/region', () => ({ getRegion: () => 'id', getExplicitRegion: () => 'id' , REGION_CHANGE_EVENT: 'oz-region-change', setRegion: () => {} }));
     sessionStorage.setItem('oz_session', 'sess-1');
     sessionStorage.setItem('oz_region', 'id');
     const r = await renderButton('id', { tierKey: 'plus', name: 'Plus', cta: 'Mulai', period: 'yearly' });

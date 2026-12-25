@@ -3,7 +3,7 @@ import { t, type Labels } from '../i18n/labels';
 import type { CheckoutTier } from '../content/pricing/types';
 import { hasSession, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout, getSessionEmail } from './paddle';
 import { openMidtransCheckout, type SnapOutcome } from './midtrans';
-import { getExplicitRegion } from '../lib/region';
+import { getExplicitRegion, REGION_CHANGE_EVENT } from '../lib/region';
 import { getStoredAbAssignment, recordPricingEvent } from '../lib/ab-test';
 
 /**
@@ -109,7 +109,11 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       setUseMidtrans(r === 'id' || (!r && locale === 'id'));
     };
     window.addEventListener('storage', check);
-    return () => window.removeEventListener('storage', check);
+    window.addEventListener(REGION_CHANGE_EVENT, check);
+    return () => {
+      window.removeEventListener('storage', check);
+      window.removeEventListener(REGION_CHANGE_EVENT, check);
+    };
   }, [locale]);
 
   // Round-trip back to this page after login; tier hints the next step.
