@@ -396,7 +396,7 @@ cargo test -p kasirmu-cli
 | Phase | Depends on | Estimate | Commit type |
 |---|---|---|---|
 | 0 Guardrails | — | 1–2 d | `test(cli)`, `refactor(cli)` |
-| 1 Contract | 0 | 3–5 d | `feat(cli)` + `test(cli)` |
+| 1 Contract | 0 | 3–5 d | `feat(cli)` + `test(cli)` 2026-12-25 contract hardening: bad `--types` values (`bd0dfcc32`), a bad `init-db --preset`, a bare `seed-demo` and an empty `--output` (`f5325e02d`, `a8209aa6c`) now exit 4 with a named field instead of a runtime 1; the pre-open `?` that erased typed refusals is gone. |
 | 2 Diagnostics | 0, 1 (error type) | 2–4 d | `feat(cli)` |
 | 3a Settings | 1 | 1 d | `feat(cli)` |
 | 3b Users | 1 | 1 d | `feat(cli)` |
