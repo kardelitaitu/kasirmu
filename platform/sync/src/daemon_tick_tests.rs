@@ -2364,3 +2364,48 @@ fn expected_tenant_whitespace_is_no_tenant() {
         "no usable signal anywhere is None, never a blank tenant"
     );
 }
+
+/// An empty pull page carrying a next_cursor is a garbled page (the
+/// producer only emits a cursor when a full page overflowed). The
+/// tick used to skip the apply/anchor block for empty pages, so the
+/// anchor never moved, every cycle re-pulled the same empty page,
+/// and the cycle reported clean — a silent pull livelock. It must
+/// surface as an error with the anchor retained.
+#[tokio::test]
+async fn http_harness_empty_pull_page_with_cursor_surfaces_stall() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    let (transport, _script) = SyncTransport::scripted(
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: Some("2026-01-02T00:00:00.000Z|remote-9".into()),
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    let err = s
+        .last_error
+        .as_deref()
+        .expect("empty page with a cursor must surface, not report clean");
+    assert!(
+        err.contains("empty pull page"),
+        "error names the stall: {err}"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "anchor retained for retry"
+    );
+}

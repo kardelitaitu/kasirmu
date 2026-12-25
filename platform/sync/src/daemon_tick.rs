@@ -638,6 +638,21 @@ pub(super) async fn run_tick_with_transport_override(
                 {
                     Ok(pull_resp) => {
                         pulled = pull_resp.items.len();
+                        if pull_resp.items.is_empty() && pull_resp.next_cursor.is_some() {
+                            // A garbled page: the producer only emits a
+                            // cursor when a full page overflowed, so an
+                            // empty page carrying one can never advance
+                            // the anchor. Skipping the apply block below
+                            // re-pulled the same empty page every cycle
+                            // and reported clean — a silent pull
+                            // livelock. Surface it; anchor retained.
+                            if sync_error.is_none() {
+                                sync_error = Some(
+                                    "empty pull page carried a next_cursor;                                      refusing to report a clean cycle while the pull anchor cannot advance"
+                                        .into(),
+                                );
+                            }
+                        }
                         if !pull_resp.items.is_empty() {
                             let db_clone = db.clone();
                             let items = pull_resp.items;
