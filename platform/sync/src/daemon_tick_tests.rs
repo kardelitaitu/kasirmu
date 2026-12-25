@@ -2547,3 +2547,83 @@ async fn http_harness_push_outcomes_duplicate_replay_syncs_genuine_rejection_fai
         assert_eq!(row_status, expected, "{id} must land {expected}");
     }
 }
+
+/// ADR #6 on the HTTP lane: a page carrying a stock movement whose
+/// summary rebuild fails must retain the pull anchor and surface
+/// the failure — advancing would strand a stale `stock_summary`
+/// behind an anchor that never re-fetches the movement. The ledger
+/// row itself landed (receipted, so the retry replay is a no-op);
+/// only the derived cache and the anchor wait for the retry. The
+/// PG mirror is pinned in pg_daemon_tests; this is the SQLite
+/// `apply_pulled_page` arm.
+#[test]
+fn apply_pulled_page_rebuild_failure_retains_anchor_and_surfaces() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    store
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    conn.execute_batch("DROP TABLE stock_summary").unwrap();
+    let mut movement = OfflineQueueItem::new(
+        "stock.movement",
+        r#"{"id":"sm-rebuild-1","item_id":"prod-coffee","delta":5,"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"store-b","created_at":"2026-01-03T00:00:00.000Z"}"#,
+    );
+    movement.id = "remote-rebuild-1".into();
+    movement.created_at = "2026-01-03T00:00:00.000Z".into();
+    let page = [movement];
+    let mut events = Vec::new();
+
+    let err = apply_pulled_page(
+        &store,
+        &page,
+        Some("2026-01-01T00:00:00.000Z"),
+        None,
+        None,
+        None,
+        &mut events,
+    );
+
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("rebuild stock summary")),
+        "the rebuild failure must surface as the page error, got {err:?}"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed rebuild retains the anchor for the retry"
+    );
+    let movements: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(movements, 1, "the movement ledger row landed exactly once");
+    assert!(events.is_empty());
+}
+
+/// SYNC-01: when the page applies but persisting the new anchor
+/// fails, the failure must surface as the page error — reporting a
+/// clean cycle would tell the operator the pull position is durable
+/// when the next cycle will re-fetch (and receipt-skip) the page.
+/// The applied mutation stays; only the anchor write is owed.
+#[test]
+fn apply_pulled_page_anchor_persist_failure_surfaces() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    conn.execute_batch("DROP TABLE sync_pull_state").unwrap();
+    let page = [stock_adjustment("remote-persist-1", 10, "default")];
+    let mut events = Vec::new();
+
+    let err = apply_pulled_page(&store, &page, None, None, None, None, &mut events);
+
+    assert!(
+        err.as_deref()
+            .is_some_and(|e| e.contains("persist sync pull anchor")),
+        "the anchor-persist failure must surface, got {err:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        60,
+        "the page mutation itself applied"
+    );
+    assert!(events.is_empty());
+}
