@@ -778,6 +778,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Audit Open Findings — Consolidated](findings/audit-open-findings.md) | — |
 | general | [Engineering Journal - part 1 of 8](journal/JOURNAL-part-1.md) | — |
 | general | [Engineering Journal - part 10](journal/JOURNAL-part-10.md) | — |
+| general | [Engineering Journal - part 11](journal/JOURNAL-part-11.md) | — |
 | general | [Engineering Journal - part 2 of 8](journal/JOURNAL-part-2.md) | — |
 | general | [Engineering Journal - part 3 of 8](journal/JOURNAL-part-3.md) | — |
 | general | [Engineering Journal - part 4 of 8](journal/JOURNAL-part-4.md) | — |
