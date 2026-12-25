@@ -45,6 +45,15 @@ fn store_name(path: &Path) -> Option<String> {
     Store::new(&conn).get_store_name().expect("read store name")
 }
 
+/// Store name for the request pin; empty when the candidate cannot carry
+/// one (corrupt/missing fixtures), mirroring a writer that read no name.
+fn candidate_store_name_for_request(candidate: &Path) -> String {
+    rusqlite::Connection::open_with_flags(candidate, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .ok()
+        .and_then(|conn| Store::new(&conn).get_store_name().ok().flatten())
+        .unwrap_or_default()
+}
+
 /// Write the request file the bridge's `restore_prepare` writes.
 fn write_request(db_path: &Path, candidate: &Path) {
     let request = serde_json::json!({
@@ -52,7 +61,8 @@ fn write_request(db_path: &Path, candidate: &Path) {
         "requested_at": "2026-01-01T00:00:00.000Z",
         "verdict": "Acceptable",
         "candidate_schema": null,
-        "confirmed_store_name": "irrelevant-to-the-boot-path",
+        "confirmed_store_name": candidate_store_name_for_request(candidate),
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(candidate).unwrap_or_default(),
     });
     std::fs::write(
         request_path_for(db_path),
@@ -275,4 +285,29 @@ fn a_consumed_request_is_not_consumed_again() {
     ));
     assert_eq!(consume_pending_restore(&db), Outcome::NothingPending);
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+}
+
+/// Wave 2 TOCTOU: swapping the candidate file between prepare and boot must
+/// refuse promotion — the operator confirmed a specific database, not
+/// whatever later lands at its path.
+#[test]
+fn a_candidate_swapped_after_prepare_is_refused_at_boot() {
+    let dir = scratch("swapped_candidate");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+
+    // The swap: a different, perfectly valid store database at the same path.
+    let replacement = dir.path().join("replacement.db");
+    migrated_db(&replacement, "Attacker Store");
+    std::fs::copy(&replacement, &candidate).expect("swap candidate bytes");
+
+    let outcome = consume_pending_restore(&db);
+    assert!(
+        matches!(outcome, Outcome::Refused { .. }),
+        "a swapped candidate must be refused, got {outcome:?}"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Live Store"));
 }
