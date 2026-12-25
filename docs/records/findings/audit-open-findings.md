@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 20 open + 9 partial H2, 12 open + 3 partial H3; 16 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=20 h2-partial=9 h2-closed=502 h2-other=35 h2-unmarked=16 h3-open=12 h3-partial=3 h3-closed=65 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 12 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=12 h2-closed=505 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -356,7 +356,7 @@ reports. Pins `an_over_long_lease_ttl_is_clamped_and_still_expires` and
 `a_normal_lease_ttl_is_kept_as_requested`; mutation: `left: 18446744073709551615, right:
 1600000`.
 
-### `LAN-PEER-NOT-AUTHENTICATED-01` — OPEN
+### `LAN-PEER-NOT-AUTHENTICATED-01` — PARTIAL 2026-12-25 (`be49e7ad3` binds uplink identity to discover-bound device_id, fail-closed unbound; identity still self-declared inside trusted-PSK boundary, LAN-STATIC-KEY untouched)
 
 Any line carrying one of the uplink namespaces — `kds_sync` / `table_sync` / `crdt_sync`
 event tags — is dispatched verbatim: `is_uplink_line` (`crates/kasirmu-lan/src/peer.rs:138-142`)
@@ -425,7 +425,7 @@ so every PSK holder shares one identity: the handshake proves "knows the PSK", n
 POS responder", and the client accepts any responder that completes it (`client.rs:186-188`).
 Per-device keypairs are the fix and are a provisioning change.
 
-### `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` — OPEN
+### `LAN-CLEARTEXT-HELLO-STILL-ACCEPTED-01` — CLOSED 2026-12-25 (`be49e7ad3` cleartext PSK hello removed, `0398fad69` legacy-psk-v1 dropped)
 
 A legacy cleartext hello is still accepted alongside noise-psk-v1
 (`crates/kasirmu-lan/src/peer.rs:221-247`, the `b'{'` legacy branch), so one sniffed
@@ -478,7 +478,7 @@ through code paths whose new fields default silently — the failure the newer-p
 (`platform/sync/src/transport_tests.rs`); mutation with the constant at 2 and the old
 default fails `left: 2, right: 1`.
 
-### `SYNC-APPLY-IGNORES-ITEM-TENANT-01` — FIXED in the PG pull lane, OPEN in the HTTP lane
+### `SYNC-APPLY-IGNORES-ITEM-TENANT-01` — CLOSED (PG lane, then HTTP lane round 185 `f3c0d35c2`)
 
 `apply_remote_atomic_full` (`platform/sync/src/queue.rs:297-344`) opens its transaction,
 probes the receipt, and applies — and never compares `item.tenant_id` with the local
@@ -542,7 +542,7 @@ winner's 999, not the losing 100) and
 receipt claims an apply that did not happen). Mutation: forcing the arm off fails
 the first pin on "the winning remote row must exist locally".
 
-### `SYNC-DELTA-NO-EFFECT-KEY-01` — OPEN, and the obvious fix is REFUTED by a pin
+### `SYNC-DELTA-NO-EFFECT-KEY-01` — PARTIAL 2026-12-25 (`7c5f91f0f` dedupes redelivered merged stock deltas by payload hash; flat deltas deliberately keep no key; obvious fix still REFUTED by a pin)
 
 `remote_effect_key` returns `None` for `stock.adjusted` (`platform/sync/src/queue/appliers.rs:592`)
 and the arm applies sub-deltas relatively (`queue.rs:431`). A replay under the same item
@@ -618,7 +618,7 @@ bytes), which is why it was silent. **Fixed** in `crates/kasirmu-local-api/src/l
 `start_with_audit` returns `Err` before binding when `secret.trim().is_empty()`; pin
 `an_empty_secret_is_refused_before_binding` (`crates/kasirmu-local-api/src/lib_tests.rs`).
 
-### `API-SALE-WRITE-NO-PERMISSION-01` — OPEN (legacy tokens only)
+### `API-SALE-WRITE-NO-PERMISSION-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain) (legacy tokens only)
 
 **Decision memo:** ADR-75 (`docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md`) is the PROPOSED ruling that covers this entry with `API-SALE-VOID-NO-PERMISSION-01`, `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` and `LOCALAPI-TOKEN-NO-SCOPE-01`.
 
@@ -657,7 +657,7 @@ markers, not reversals. Pin `a_status_flip_to_voided_is_refused_with_the_audited
 (`crates/kasirmu-api/src/lib_tests.rs`). The missing `SALES_VOID` permission on the route
 stays open as `API-SALE-VOID-NO-PERMISSION-01`.
 
-### `API-SALE-VOID-NO-PERMISSION-01` — OPEN
+### `API-SALE-VOID-NO-PERMISSION-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain)
 
 **Decision memo:** See ADR-75 (PROPOSED): the mount-declared-tenancy rule covers this entry with its three siblings.
 
@@ -666,7 +666,7 @@ writes `UPDATE sales SET status = ?, updated_at = ?, version = version + 1`
 (`crates/kasirmu-core/src/db/sales_crud.rs:872`) — no `voided_by`, no reason. The twin
 requires `SALES_VOID` and records both (`crates/kasirmu-bridge/src/void.rs:56`).
 
-### `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` — OPEN
+### `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain)
 
 **Decision memo:** See ADR-75 (PROPOSED), and TOP-PIN-01 in the freeze plan §3.6: the recommendation is to drop the inert step-up PIN and gate the route on `TOPOLOGY_WRITE`.
 
@@ -675,7 +675,7 @@ requires `SALES_VOID` and records both (`crates/kasirmu-bridge/src/void.rs:56`).
 verified, so the control is inert. The twin needs `TOPOLOGY_WRITE` with location scope
 (`crates/kasirmu-bridge/src/topology/commands.rs:547`).
 
-### `LOCALAPI-TOKEN-NO-SCOPE-01` — OPEN (design)
+### `LOCALAPI-TOKEN-NO-SCOPE-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain) (design)
 
 **Decision memo:** See ADR-75 (PROPOSED): a token minted with no claim keeps full write on loopback and is refused every non-GET on the multi-tenant mount; the mint-door change is the endgame it defers.
 
@@ -4102,7 +4102,7 @@ cargo test -p kasirmu-cli --lib -- commands::rekey
 13 passed, 0 failed. Full suite `cargo test -p kasirmu-cli --lib` 170 passed. `rustfmt --check --edition 2024` clean on both files.
 
 **Follow-up:** (1) an install that already ran a pre-fix `oz rekey` has its cloud-export credentials and payment-gateway configs sealed under a DELETED key — they fail to decrypt (`CoreError::Internal("failed to decrypt payment gateway config for …")`, and `unseal_cloud_export_credentials` errors) and there is no repair command; the values must be re-entered. (2) `crates/kasirmu-crypto/src/lib_tests.rs:806` still asserted `seen.len() == 8` and should be raised to the ten families the enum now has — **closed 2026-12-22** (the family tests now cover all ten variants, `seen.len() == 10`). (3) The two machine-bound families named in `OUT_OF_SCOPE_NOTE` are still out of scope by design.
-## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`OPEN`, filed 2026-12-10 round 26)
+## TOP-PIN-01 — The topology step-up PIN is checked for non-blankness, so any bearer token can publish a signed revision (`PARTIAL` 2026-12-25 — ADR-75 enforcement half closed; blankness-only step_up_pin check still inert, filed 2026-12-10 round 26)
 
 **Was:** `POST /api/v1/topology/publish` accepts `step_up_pin` in the body or `X-Step-Up-PIN` in the header, and the entire validation is a blankness test — `crates/kasirmu-api/src/routes/topology.rs:636-652`:
 
@@ -5197,7 +5197,7 @@ scoped-reads wiring at line 275 of `scripts/check.sh`, but the step (`step "ungu
 calls" ... verify-scoped-reads.py --shell desktop,tablet`) is at line 300; the citation checker's
 `-> :287` hint points at a comment line, so the anchor was re-derived by grep rather than taken.
 
-## 2026-12-10 — JOURNAL-01: the docs-budget gate is red at HEAD, from the journal's part 8
+## 2026-12-10 — JOURNAL-01 CLOSED 2026-12-25 (frozen parts split under cap `d7b97fec7`, rotation to part 11 `4a8f1ce70`): the docs-budget gate is red at HEAD, from the journal's part 8
 
 **OPEN — unowned.** Found this round by running the police gates rather than by a hunt:
 `python3.12 scripts/check-docs-budget.py` exits **1** with exactly:
@@ -8283,7 +8283,7 @@ the renderer block is removed: `BALANCE DUE` absent; a settled receipt prints no
 print nothing; pay_later leaves it to the credit block). Runtimes: HAL 441, bridge hardware 46, UI 4 + the PaymentModal
 suites 106.
 
-## `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` — the market profile's rounding rule is carried to paper and never applied (OPEN, found 2026-12-23 round 103)
+## `STATUTORY-ROUNDING-DECLARED-NOT-APPLIED-01` — the market profile's rounding rule is carried to paper and never applied (CLOSED 2026-12-25 — declaration removed both halves `b15ffb821`+`c0a6b0cc9`, not rounding applied; found 2026-12-23 round 103)
 
 **Where.** `crates/kasirmu-core/src/regional.rs:727` declares `statutory_rounding: RoundingMode` on the active
 market profile, parsed at `:800-802` (`"truncate"` → `Truncate`, anything else → `HalfUp`) and assembled at
@@ -9082,7 +9082,7 @@ removed), `pull_succeeds_when_the_queue_is_empty_and_the_anchor_is_recent` (the 
 direction), `pull_returns_410_for_an_unparseable_anchor_when_the_queue_is_empty`.
 `kasirmu-cloud` 441 passed / 46 ignored, clippy `-D warnings` clean.
 
-## SETTINGS-CONCURRENT-WRITE-DIVERGES-01 — two terminals editing one setting keep each other's value (`OPEN`, found 2026-12-22 round 43)
+## SETTINGS-CONCURRENT-WRITE-DIVERGES-01 — two terminals editing one setting keep each other's value (`CLOSED` 2026-12-25 `164291a87` G3.3 origin stamps + convergence pin; found 2026-12-22 round 43)
 
 **Status: OPEN — measured, pinned by a test, NOT fixed.** Recorded under the 0.0.42→0.0.43
 release freeze (only critical bug fixes); the fix below is behaviour + accessor work, not a
@@ -9854,7 +9854,7 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
   `.00`, `,00` variants), with the reason recorded in the case description.
 - **Verified.** 47 (receiptLogic + agreement) + 88 (screen/sidebar/settings suites) green; typecheck and lint clean.
 
-## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (OPEN, added 2026-12-22 round 64)
+## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (PARTIAL 2026-12-25 — ADR-74 D2 stamps reprints, omits unprovable tenders `c0c14c6f8`; D3 read path not built; added 2026-12-22 round 64)
 
 **Decision memo:** ADR-74 (`docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md`) is the PROPOSED ruling for this entry; status stays OPEN until D2 ships and D3+ closes it.
 
@@ -12377,7 +12377,7 @@ Reds: `a_credit_ceiling_cannot_be_negative` and `a_store_currency_must_be_a_thre
 (`crates/kasirmu-core/src/db/product_bundles.rs:106`) refuses `qty <= 0` and a negative override
 (MSL-51), so the audited "raw write" hypothesis does not hold. No change made.
 
-## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — OPEN
+## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (`0d462a74e` option A: Staff granted SALES_OVERRIDE_PRICE until bundle command 9C-B; sibling ADD-LINE stays OPEN)
 
 `0630cd906` made `add_line_scoped` demand `SALES_OVERRIDE_PRICE` whenever the caller's price differs
 from the catalog. The warning in `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` below was right, and this is
@@ -14366,7 +14366,7 @@ canonical location-aware writer, reason + terminal + user attached.
 (`apps/mobile-tauri/src/commands/products_tests.rs`) asserts the `stock_movements`
 row carries `restock`, `term-mobile`, `user-stock` and the resulting quantity.
 
-### MOBILE-SPLIT-TENDER-MARKER-01 — the tablet stores the raw method where the bridge stores `split` (OPEN, needs a ruling)
+### MOBILE-SPLIT-TENDER-MARKER-01 — the tablet stores the raw method where the bridge stores `split` (CLOSED 2026-12-25 `83ca46db1` ADR-73 1A stamped_method all four doors + legacy breakdown)
 
 **Decision memo:** ADR-73 (`docs/decisions/2026-12-24-adr73-split-sale-payment-method.md`) is the PROPOSED ruling for this entry; status stays OPEN until it is decided and implemented with its parity pin.
 
@@ -14386,7 +14386,7 @@ tablet's raw value completes. Copying either side changes behaviour on the other
 so this needs a product ruling on what `sales.payment_method` means for a split
 sale (a marker, or the dominant rail), not a repair.
 
-### Amendment 2026-12-24 — the marker is no longer refused, so the ruling is the only thing left — OPEN (entry stays open)
+### Amendment 2026-12-24 — CLOSED 2026-12-25 by `83ca46db1` (see entry above)
 
 Reproduced the refusal at HEAD with a test, then fixed the core half
 (`fix(sales): validate a split sale's rails, not its header marker`): with a market rail surface
@@ -14406,7 +14406,7 @@ names: does `sales.payment_method` mean the marker (`split`, both doors) or the 
 today)? ADR-73 proposes the marker with per-rail decomposition; its §Context paragraph should read
 "the marker used to be refused and now is not" rather than "is refused". The entry stays OPEN.
 
-### Amendment (later same day) — the two DOORS agree; what disagrees is the STORED HISTORY — OPEN (entry stays open)
+### Amendment (later same day) — CLOSED 2026-12-25 by `83ca46db1` legacy breakdown decomposition
 
 Reading the tablet's own acceptance test reframes the entry: `pos_tests.rs`
 `scoped_args_accept_every_field_the_shipped_ui_sends` pins the payload as "the union of what the two
