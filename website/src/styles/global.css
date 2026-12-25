@@ -360,6 +360,16 @@ body {
   border-collapse: collapse;
   font-size: 0.875rem;
 }
+/* Narrow screens: a wide table scrolls inside its own box instead of
+   pushing the page sideways. Scoped to small viewports so desktop
+   tables keep the full-width layout above. */
+@media (max-width: 767px) {
+  .docs-content table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+}
 .docs-content :is(th, td) {
   border: 1px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
   padding: 0.5rem 0.75rem;
