@@ -122,7 +122,7 @@ impl SerialReceiptPrinter {
         let port_arc = self.port.clone();
         let data_owned = data.to_vec();
 
-        spawn_blocking(move || {
+        let joined = spawn_blocking(move || {
             let mut guard = port_arc.blocking_lock();
             let port = guard
                 .as_mut()
@@ -141,8 +141,20 @@ impl SerialReceiptPrinter {
             }
             Ok(())
         })
-        .await
-        .map_err(|e| HalError::Protocol(format!("serial write join error: {e}")))?
+        .await;
+        match joined {
+            Ok(result) => result,
+            Err(e) => {
+                // The blocking write task panicked or was cancelled:
+                // the port is in an unknown state, so drop it for
+                // reopen, and report Io — a serial transport failure,
+                // not a Protocol malformation.
+                *self.port.lock().await = None;
+                Err(HalError::Io(std::io::Error::other(format!(
+                    "serial write join error: {e}"
+                ))))
+            }
+        }
     }
 }
 

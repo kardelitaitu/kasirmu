@@ -145,7 +145,7 @@ impl CustomerDisplay for SerialCustomerDisplay {
         let line1 = content.line1.clone();
         let line2 = content.line2.clone();
 
-        spawn_blocking(move || {
+        let joined = spawn_blocking(move || {
             let mut guard = port_arc.blocking_lock();
             // Clear, home, then write both lines.
             let result = {
@@ -166,14 +166,26 @@ impl CustomerDisplay for SerialCustomerDisplay {
             }
             result
         })
-        .await
-        .map_err(|e| HalError::Bluetooth(format!("display spawn join: {e}")))?
+        .await;
+        match joined {
+            Ok(result) => result,
+            Err(e) => {
+                // The blocking write task panicked or was cancelled:
+                // drop the port (unknown state) and report Io — a
+                // serial display is not Bluetooth, the same
+                // misrouting the serial drawer already fixed.
+                *self.port.lock().await = None;
+                Err(HalError::Io(std::io::Error::other(format!(
+                    "display spawn join: {e}"
+                ))))
+            }
+        }
     }
 
     async fn clear(&self) -> Result<(), HalError> {
         let port_arc = self.port.clone();
 
-        spawn_blocking(move || {
+        let joined = spawn_blocking(move || {
             let mut guard = port_arc.blocking_lock();
             let result = {
                 let port = guard
@@ -187,8 +199,20 @@ impl CustomerDisplay for SerialCustomerDisplay {
             }
             result
         })
-        .await
-        .map_err(|e| HalError::Bluetooth(format!("display spawn join: {e}")))?
+        .await;
+        match joined {
+            Ok(result) => result,
+            Err(e) => {
+                // The blocking write task panicked or was cancelled:
+                // drop the port (unknown state) and report Io — a
+                // serial display is not Bluetooth, the same
+                // misrouting the serial drawer already fixed.
+                *self.port.lock().await = None;
+                Err(HalError::Io(std::io::Error::other(format!(
+                    "display spawn join: {e}"
+                ))))
+            }
+        }
     }
 
     async fn set_brightness(&self, _level: f32) -> Result<(), HalError> {

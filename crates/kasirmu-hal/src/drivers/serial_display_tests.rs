@@ -82,6 +82,8 @@ struct FakeState {
     writes: AtomicUsize,
     /// Zero-based `write()` call index that fails, if any.
     fail_write_on_call: Option<usize>,
+    /// Panic inside write(), killing the blocking write task.
+    panic_on_write: bool,
 }
 
 struct FakePort {
@@ -203,6 +205,9 @@ impl io::Read for FakePort {
 
 impl io::Write for FakePort {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.inner.panic_on_write {
+            panic!("fake write panic");
+        }
         let call = self.inner.writes.fetch_add(1, Ordering::SeqCst);
         if self.inner.fail_write_on_call == Some(call) {
             return Err(io::Error::new(
@@ -415,4 +420,29 @@ fn write_line_empty_is_all_spaces() {
         &cmd[2..2 + DISPLAY_COLS],
         b" ".repeat(DISPLAY_COLS).as_slice()
     );
+}
+
+#[tokio::test]
+async fn fake_port_write_panic_is_io_and_drops_the_cached_port() {
+    // A panicking write kills the spawn_blocking task. The join error
+    // must report Io — a serial display is not Bluetooth (the serial
+    // drawer already fixed exactly this misrouting) — and the port,
+    // whose state is now unknown, must be dropped for reopen.
+    let (fake, _state) = FakePort::with_state(FakeState {
+        panic_on_write: true,
+        ..FakeState::default()
+    });
+    let display = connected(fake).await;
+    let err = display.show(&content("a", "b")).await.unwrap_err();
+    assert_eq!(err.kind(), HalErrorKind::Io);
+    assert!(display.port.lock().await.is_none());
+
+    let (fake, _state) = FakePort::with_state(FakeState {
+        panic_on_write: true,
+        ..FakeState::default()
+    });
+    let display = connected(fake).await;
+    let err = display.clear().await.unwrap_err();
+    assert_eq!(err.kind(), HalErrorKind::Io);
+    assert!(display.port.lock().await.is_none());
 }

@@ -118,6 +118,8 @@ struct FakeState {
     flushes: AtomicUsize,
     /// Zero-based `write()` call index that fails, if any.
     fail_write_on_call: Option<usize>,
+    /// Panic inside write(), killing the blocking write task.
+    panic_on_write: bool,
     fail_flush: bool,
     /// Cap on bytes accepted per `write()` call (partial writes).
     max_write: Option<usize>,
@@ -239,6 +241,9 @@ impl io::Read for FakePort {
 
 impl io::Write for FakePort {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.inner.panic_on_write {
+            panic!("fake write panic");
+        }
         let call = {
             let mut sizes = self.inner.write_sizes.lock().unwrap();
             let call = sizes.len();
@@ -459,4 +464,25 @@ async fn fake_port_empty_payload_flushes_and_succeeds() {
     assert!(state.written.lock().unwrap().is_empty());
     assert_eq!(state.flushes.load(Ordering::SeqCst), 1);
     assert!(printer.port.lock().await.is_some());
+}
+
+#[tokio::test]
+async fn fake_port_write_panic_is_io_and_drops_the_cached_port() {
+    // A panicking write kills the spawn_blocking task: the join error
+    // is a serial transport failure (Io, as the serial drawer already
+    // reports its join errors), not a Protocol malformation, and the
+    // port is in an unknown state so it must be dropped for reopen.
+    let (fake, _state) = FakePort::with_state(FakeState {
+        panic_on_write: true,
+        ..FakeState::default()
+    });
+    let printer = connected(fake).await;
+
+    let err = printer.print_raw(b"hello").await.unwrap_err();
+
+    assert_eq!(err.kind(), HalErrorKind::Io);
+    assert!(
+        printer.port.lock().await.is_none(),
+        "a panicked write leaves the port state unknown: drop it"
+    );
 }
