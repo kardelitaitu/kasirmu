@@ -97,4 +97,6 @@ For the full counting procedure — preparation, recount rules, variance classif
 
 Scanning only works when every product carries a code — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/) for assigning codes and labelling unbarcoded goods. Returns move stock too — the [returns and refunds guide](/en/guides/customer-returns-refunds-small-shop/) covers restocking without phantom inventory.
 
+Stock split across sites needs its own discipline — see [running a multi-branch shop](/en/guides/multi-branch-pos-operations/) for per-location stock and recorded transfers.
+
 > last audited 08-12-26 by docs-auditor

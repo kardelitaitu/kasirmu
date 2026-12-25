@@ -110,4 +110,6 @@ Setelah gambaran biayanya jelas, langkah berikutnya adalah melihat bagaimana
 sistem-sistem itu sendiri dibandingkan dalam
 [perbandingan aplikasi kasir 2026](/id/panduan/perbandingan-aplikasi-kasir-2026/).
 
+Membuka lokasi kedua mengubah gambaran biayanya lagi — [kasir multi-cabang](/id/panduan/cara-kelola-kasir-multi-cabang/) membahas kuota lokasi dan yang perlu diperiksa sebelum menandatangani sewa.
+
 > last audited 08-12-26 by docs-auditor
