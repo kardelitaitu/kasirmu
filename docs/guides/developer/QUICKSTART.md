@@ -106,44 +106,6 @@ cd apps/desktop-tauri && cargo tauri dev
 cd apps/mobile-tauri && cargo tauri dev
 ```
 
-> ⚠️ **The desktop dev command currently fails at its own pre-dev step.**
-> `apps/desktop-tauri/tauri.conf.json` sets `beforeDevCommand`/`beforeBuildCommand` (both shells, same broken `--prefix ../ui`) to
-> `npm run dev --prefix ../ui`, but from `apps/desktop-tauri` that resolves to
-> `apps/ui`, which does not exist. Proved, not inferred:
->
-> ```text
-> $ npm run __probe__ --prefix ../ui        # as beforeDevCommand runs it
-> npm error ENOENT: no such file or directory,
->   open '<checkout>\\apps\\ui\\package.json'   # e.g. C:\\dev\\kasirmu\\apps\\ui\\package.json
-> $ npm run __probe__ --prefix ../../ui     # the form that works
-> npm error Missing script: "__probe__"     # <- reached package.json fine
-> ```
->
-> The same file's `frontendDist` is `../../ui/dist` — and the tablet config
-> `apps/mobile-tauri/tauri.conf.json` carries the **same** `--prefix ../ui` in its
-> `beforeDevCommand` (`npm run dev:mobile --prefix ../ui`; verified 2026-10-11). So the
-> desktop command is not a lone outlier: **both** Tauri shells set a one-level-up prefix
-> while both set a two-level-up `frontendDist` from the same directory depth. This
-> paragraph previously said the tablet config uses `../../ui`, which is false — it was
-> never the contrast, and the tablet's dev command fails the same way. Treat the
-> workaround below as the fix for **either** shell, and expect it until both configs
-> agree with their own `frontendDist`.
-> Until it is fixed, blank the hook with a config merge and start Vite yourself.
-> Verified against this tree — with the override the ENOENT disappears and the CLI goes
-> straight to `Running DevCommand`:
->
-> ```bash
-> # terminal 1 — from apps/desktop-tauri
-> npm run dev --prefix ../../ui
->
-> # terminal 2 — from apps/desktop-tauri
-> cargo tauri dev --config '{"build":{"beforeDevCommand":""}}' --no-dev-server-wait
-> ```
->
-> `--no-dev-server-wait` alone is **not** the answer: it stops the CLI waiting for Vite
-> but still runs `beforeDevCommand`, so it fails the same way. `-c/--config` accepts JSON
-> merged over `tauri.conf.json`, which is what actually sidesteps the bad path.
->
 > There is **no `npm run tauri` script** in `ui/package.json` (an earlier revision of
 > this page told you to run one). The UI scripts are `dev`, `dev:mobile`, `build`,
 > `build:mobile` — they start Vite only, not the Tauri shell.
