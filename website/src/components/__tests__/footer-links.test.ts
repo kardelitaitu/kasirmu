@@ -183,6 +183,18 @@ describe('footer link targets exist', () => {
     expect(() => readFileSync(join(pagesDir, 'docs', 'index.astro'))).not.toThrow();
   });
 
+  it('docs hub breadcrumb matches its BreadcrumbList schema', () => {
+    const src = readFileSync(join(pagesDir, 'docs', 'index.astro'), 'utf8');
+    // One schema instance, labels from the same dictionary keys the
+    // visible nav renders (nav.home / docs.title), 44px home target.
+    expect(src.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
+    expect(src).toContain("t(locale, 'guides.breadcrumb')");
+    expect(src).toContain("t(locale, 'nav.home')");
+    expect(src).toContain('aria-current="page"');
+    expect(src).toContain('min-h-11');
+    expect(src.match(/t\(locale, 'docs\.title'\)/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
   it('legal pages exist', () => {
     expect(() => readFileSync(join(pagesDir, 'legal', 'privacy.astro'))).not.toThrow();
     expect(() => readFileSync(join(pagesDir, 'legal', 'terms.astro'))).not.toThrow();
