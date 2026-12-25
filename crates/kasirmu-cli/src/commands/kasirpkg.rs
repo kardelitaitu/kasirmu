@@ -188,10 +188,14 @@ pub(crate) fn run_export_kasirpkg(
         // named arm for the same reason); say that instead of calling it
         // unknown.
         if requested.iter().any(|name| name == "all") {
-            anyhow::bail!(
-                "--types all must be used on its own; remove it to select named types (got: {})",
-                requested.join(", ")
-            );
+            return Err(crate::error::CliError::Validation {
+                field: "types",
+                message: format!(
+                    "--types all must be used on its own; remove it to select named types (got: {})",
+                    requested.join(", ")
+                ),
+            }
+            .into());
         }
         let unknown: Vec<&str> = requested
             .iter()
@@ -205,11 +209,15 @@ pub(crate) fn run_export_kasirpkg(
             })
             .collect();
         if !unknown.is_empty() {
-            anyhow::bail!(
-                "unknown --types value(s): {}; accepted types: all, {}",
-                unknown.join(", "),
-                known_types.join(", ")
-            );
+            return Err(crate::error::CliError::Validation {
+                field: "types",
+                message: format!(
+                    "unknown --types value(s): {}; accepted types: all, {}",
+                    unknown.join(", "),
+                    known_types.join(", ")
+                ),
+            }
+            .into());
         }
 
         // CLI-EXPORT-DUPLICATE-TYPES-01: `--types products,products` is
@@ -229,11 +237,15 @@ pub(crate) fn run_export_kasirpkg(
             }
         }
         if !duplicates.is_empty() {
-            anyhow::bail!(
-                "duplicate --types value(s): {}; list each type once (accepted: all, {})",
-                duplicates.join(", "),
-                known_types.join(", ")
-            );
+            return Err(crate::error::CliError::Validation {
+                field: "types",
+                message: format!(
+                    "duplicate --types value(s): {}; list each type once (accepted: all, {})",
+                    duplicates.join(", "),
+                    known_types.join(", ")
+                ),
+            }
+            .into());
         }
     }
 

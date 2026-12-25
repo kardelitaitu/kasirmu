@@ -490,6 +490,37 @@ fn package_export_and_dry_run_import_report_json() {
 }
 
 #[test]
+fn export_type_refusals_are_validation_errors() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let package = store.root().join("refused.kasirpkg");
+    let package_arg = package.to_str().expect("scratch path is UTF-8");
+    for types in ["bogus", "products,products", "all,products"] {
+        let refused = store.run(&[
+            "--format",
+            "json",
+            "export",
+            "--output",
+            package_arg,
+            "--types",
+            types,
+            "--password",
+            "x",
+        ]);
+        assert_eq!(code(&refused), 4, "{types}: {}", stderr(&refused));
+        let error: serde_json::Value =
+            serde_json::from_slice(&refused.stderr).expect("a refusal is one JSON error document");
+        assert_eq!(error["error"]["kind"], "validation", "{types}: {error}");
+        assert_eq!(error["error"]["field"], "types", "{types}: {error}");
+        assert!(
+            !package.exists(),
+            "{types}: a refused export must write no package"
+        );
+    }
+}
+
+#[test]
 fn json_errors_land_on_stderr_as_one_document() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);
