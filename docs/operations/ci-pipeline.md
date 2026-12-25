@@ -254,6 +254,8 @@ Every gate has:
 - **runners** — which local runners declare it (`check.sh`, `check:all`)
 - **ci** — workflow + job mapping (for CI enforcement); **absent when nothing
   enforces the gate**, which is what makes `retired` expressible
+- **budget_note** — required on any required gate added after the gate-budget
+  baseline freeze (2026-12-25); see "The gate budget" under Adding a new gate
 
 ### Status semantics
 
@@ -323,12 +325,39 @@ Full local matrix mirroring CI, run by hand (not the pre-push hook). **The numbe
 
 ## Adding a new gate
 
-1. Add entry to `scripts/gates.json` with `id`, `label`, `status`, `runners`, and `ci` mapping
+### The gate budget
+
+Required gates only ever accumulated — 148 at the 2026-12-25 baseline freeze,
+each added for a locally good reason, none asked what it displaced. So a new
+required gate (status `required` or `required-on-push`) must name its trade in a
+`budget_note` field on its `scripts/gates.json` entry:
+
+- `replaces <gate-id>: <why>` — the named gate stays in the manifest but is no
+  longer required (retired or demoted in the same change). The required count
+  stays flat and the baseline does not move.
+- `net-new: <why nothing existing covers this>` — and `required_gate_count` in
+  `scripts/gate-budget-baseline.json` is bumped in the **same commit**, so the
+  growth is a reviewed act rather than drift. Do not add the new id to
+  `grandfathered_required_ids`: that list is the frozen pre-rule roster, and
+  the note is the permanent record of why the count grew.
+
+`scripts/verify/verify-gate-completeness.py` enforces both arms — a required
+gate outside the grandfathered roster with no (or a malformed) `budget_note`
+fails, and a required count above the baseline fails even with a valid note.
+It runs as the existing `gate-completeness` gate (`check.sh` steps
+`gate completeness` + self-test, `dev-ci.yml` `static-gates`), so the budget
+rule added no gate of its own. Advisory gates owe no note until promoted to
+required; retiring a gate without replacement drops the count below the
+baseline and does not fail, but lower `required_gate_count` in that commit to
+keep the ratchet tight — and any gate later spending the headroom still owes
+a `budget_note`.
+
+1. Add entry to `scripts/gates.json` with `id`, `label`, `status`, `runners`, and `ci` mapping — plus a `budget_note` if it will be required (see above)
 2. Add the gate declaration to `scripts/check.sh` and/or `scripts/checks/check-ui.mjs`
 3. Add the corresponding job to the appropriate workflow (`.github/workflows/*.yml`)
 4. Update this document (`docs/operations/ci-pipeline.md`) — the Job Matrix and Pre-Merge Validation Gates tables
 5. Update the job list in `docs/records/releases/checklist.md` — it is checked too, and omitting a live job is a finding. ⚠️ **This path read `docs/releases/checklist.md` until 2026-10-11**; the directory was moved to `docs/records/releases/` on 2026-10-02 by the docs restructure, so the instruction pointed at a file that no longer existed. The finding it describes was real — the checklist does carry a job list — but **nothing mechanically grades that list today**: neither `scripts/verify/verify-ci-docs-drift.py` nor `scripts/verify/verify-agents-mirrors.py` carries a checklist job-list rule, so keeping it current is a human obligation.
-6. Run `python3 scripts/verify/verify-ci-docs-drift.py` locally to verify
+6. Run `python3 scripts/verify/verify-ci-docs-drift.py` and `python3 scripts/verify/verify-gate-completeness.py` locally to verify — the second grades the gate budget as well as roster completeness
 
 ---
 
