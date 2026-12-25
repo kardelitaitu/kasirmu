@@ -828,13 +828,14 @@ async fn licence_ride_along_crl_poll_unchanged_payload_only_restamps() {
 struct AuthMockState {
     token_hits: std::sync::atomic::AtomicUsize,
     push_auth: std::sync::Mutex<Vec<Option<String>>>,
+    snapshot_auth: std::sync::Mutex<Vec<Option<String>>>,
 }
 
 async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
     use axum::extract::State;
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
-    use axum::routing::post;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
 
     let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
@@ -866,9 +867,23 @@ async fn spawn_auth_mock_server() -> (String, Arc<AuthMockState>) {
         })
     }
 
+    async fn handle_snapshot(
+        State(state): State<Arc<AuthMockState>>,
+        headers: HeaderMap,
+    ) -> Json<crate::transport::SyncSnapshotResponse> {
+        state.snapshot_auth.lock().unwrap().push(
+            headers
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        );
+        Json(snapshot_fixture())
+    }
+
     let app = Router::new()
         .route("/api/v1/tokens", post(handle_tokens))
         .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/snapshot", get(handle_snapshot))
         .with_state(state.clone());
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -1062,4 +1077,159 @@ async fn http_harness_pull_auth_expired_refreshes_key_for_next_cycle() {
     drop(s);
     let conn = db.lock().await;
     assert_eq!(Store::new(&conn).get_stock("prod-coffee").unwrap(), 60);
+}
+
+// ── Anchor-expiry snapshot recovery (HTTP lane) ────────────────
+//
+// Mirror of the pg harness scenario (870903a99): the pull answers
+// AnchorExpired, the daemon fetches the snapshot through the same
+// transport, imports it, and only then moves the durable anchor to
+// the oldest retained boundary. Recovery is the designed path, not
+// a failed cycle, and the tick must not pull again after recovering.
+
+fn snapshot_fixture() -> crate::transport::SyncSnapshotResponse {
+    crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "http-snapshot-product".into(),
+            sku: "HTTP-SNAPSHOT".into(),
+            name: "HTTP Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }
+}
+
+#[tokio::test]
+async fn http_harness_tick_recovers_from_anchor_expiry_via_snapshot() {
+    use crate::transport::SyncTransport;
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(snapshot_fixture()));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; recovery does not re-pull in the same tick"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error.is_none(),
+        "snapshot recovery is a clean cycle, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(
+        name.as_deref(),
+        Some("HTTP Snapshot Product"),
+        "the snapshot product is imported"
+    );
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after import"
+    );
+    assert_eq!(anchor.cursor, None);
+}
+
+/// Anchor and stored key expired together: the scripted snapshot
+/// fetch answers AuthExpired, so recovery must mint a fresh key
+/// through the mock token endpoint and retry the snapshot in-tick
+/// over real HTTP with the refreshed bearer — otherwise every tick
+/// repeats the same 401 and the device wedges offline.
+#[tokio::test]
+async fn http_harness_snapshot_auth_expired_refreshes_key_and_retries_once() {
+    use crate::transport::SyncTransport;
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Err(crate::SyncError::AuthExpired));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.snapshot_calls(),
+        1,
+        "the scripted snapshot is attempted once before the refresh"
+    );
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one refresh mint for the expired snapshot fetch"
+    );
+    assert_eq!(
+        mock.snapshot_auth.lock().unwrap().as_slice(),
+        [Some("Bearer fresh-test-key".to_string())],
+        "the retried snapshot carries the refreshed key, not the stale one"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "refresh+retry recovery is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    assert_eq!(
+        name.as_deref(),
+        Some("HTTP Snapshot Product"),
+        "the retried snapshot is imported in the same tick"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves to the oldest retained boundary after the retry import"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("fresh-test-key"),
+        "the refreshed key is persisted for the next cycle"
+    );
 }

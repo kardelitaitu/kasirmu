@@ -339,6 +339,8 @@ pub(crate) struct SyncTransportScript {
     pull_pages: std::sync::Mutex<std::collections::VecDeque<crate::SyncResult<PullResponse>>>,
     pushed_ids: std::sync::Mutex<Vec<String>>,
     pull_calls: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+    snapshot: std::sync::Mutex<Option<crate::SyncResult<SyncSnapshotResponse>>>,
+    snapshot_calls: std::sync::Mutex<usize>,
 }
 
 #[cfg(test)]
@@ -349,6 +351,18 @@ impl SyncTransportScript {
 
     pub(crate) fn pull_calls(&self) -> Vec<(Option<String>, Option<String>)> {
         self.pull_calls.lock().unwrap().clone()
+    }
+
+    /// Script the answer `fetch_snapshot` returns (anchor-expiry
+    /// recovery). Unscripted, the fake refuses — a tick that fetches a
+    /// snapshot the scenario did not script must fail loudly, not
+    /// import an empty one. Mirror of the `PgTransport` harness seam.
+    pub(crate) fn set_snapshot(&self, snapshot: crate::SyncResult<SyncSnapshotResponse>) {
+        *self.snapshot.lock().unwrap() = Some(snapshot);
+    }
+
+    pub(crate) fn snapshot_calls(&self) -> usize {
+        *self.snapshot_calls.lock().unwrap()
     }
 }
 
@@ -466,6 +480,8 @@ impl SyncTransport {
             pull_pages: std::sync::Mutex::new(pull_pages.into()),
             pushed_ids: std::sync::Mutex::new(Vec::new()),
             pull_calls: std::sync::Mutex::new(Vec::new()),
+            snapshot: std::sync::Mutex::new(None),
+            snapshot_calls: std::sync::Mutex::new(0),
         });
         let transport = Self::try_new("http://scripted.invalid", None)
             .expect("scripted transport client builds without connecting");
@@ -699,13 +715,13 @@ impl SyncTransport {
     /// The snapshot provides a fresh baseline from which delta pulls resume.
     pub async fn fetch_snapshot(&self) -> Result<SyncSnapshotResponse, SyncError> {
         #[cfg(test)]
-        if self.script.is_some() {
-            // No snapshot scripting yet: refuse loudly rather than
-            // hitting the wire or importing an empty snapshot. Add a
-            // scripted answer here when a scenario needs recovery.
-            return Err(SyncError::Transport(
-                "scripted transport: no snapshot scripted".into(),
-            ));
+        if let Some(script) = &self.script {
+            *script.snapshot_calls.lock().unwrap() += 1;
+            return script.snapshot.lock().unwrap().take().unwrap_or_else(|| {
+                Err(SyncError::Transport(
+                    "scripted transport: no snapshot scripted".into(),
+                ))
+            });
         }
         let url = format!("{}/api/sync/snapshot", self.base_url);
         let resp = self
