@@ -155,7 +155,7 @@ describe('CheckoutButton Component', () => {
     expect(midtransMock.openMidtransCheckout).toHaveBeenCalledWith(
       'pro',
       'yearly',
-      undefined,
+      expect.any(Function),
       undefined
     );
     await unmount();
@@ -220,7 +220,7 @@ describe('CheckoutButton Component', () => {
     await act(async () => {
       button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    expect(midtransMock.openMidtransCheckout).toHaveBeenCalledWith('pro', 'yearly', undefined, undefined);
+    expect(midtransMock.openMidtransCheckout).toHaveBeenCalledWith('pro', 'yearly', expect.any(Function), undefined);
     await unmount();
   });
 

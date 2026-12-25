@@ -454,6 +454,20 @@
     "statusExpired": "Kedaluwarsa",
     "statusRevoked": "Dicabut",
     "statusPaused": "Ditangguhkan",
+    "statusActivated": "Sudah diaktifkan",
+    "statusSuspended": "Ditangguhkan",
+    "statusCancelled": "Dibatalkan",
+    "statusPastDue": "Pembayaran tertunggak",
+    "statusPending": "Pembayaran tertunda",
+    "statusUnknown": "Status tidak tersedia",
+    "noLicenseKey": "Belum ada kunci lisensi — paket Gratis tidak memerlukannya.",
+    "graceHint": "Akses Anda berlanjut hingga {date}. Perpanjang sebelum tanggal tersebut agar tidak terputus.",
+    "graceHintNoDate": "Akses Anda berlanjut hingga akhir periode yang sudah dibayar. Perpanjang sebelum berakhir agar tidak terputus.",
+    "pausedHint": "Langganan Anda sedang ditangguhkan. Perlu bantuan untuk melanjutkannya?",
+    "revokedHint": "Langganan ini telah dicabut. Perlu bantuan?",
+    "pastDueHint": "Ada pembayaran yang tertunggak. Selesaikan sebelum akses berakhir — perlu bantuan?",
+    "pendingHint": "Pembayaran Anda masih tertunda. Muat ulang nanti untuk memeriksa apakah sudah selesai.",
+    "unknownStatusHint": "Kami tidak dapat memastikan status langganan ini. Muat ulang untuk memeriksa lagi, atau minta bantuan jika tetap tidak jelas.",
     "renewHint": "Langganan Anda tidak lagi aktif.",
     "renewLink": "Perpanjang di halaman harga",
     "renewsInDays": "Perpanjang dalam {days} hari",
@@ -739,7 +753,9 @@
   "checkout": {
     "signInToSubscribe": "Masuk untuk berlangganan",
     "error": "Tidak dapat memulai checkout. Silakan coba lagi.",
-    "unavailable": "Paket ini belum bisa dibeli online — hubungi sales@kasir.mu untuk berlangganan."
+    "unavailable": "Paket ini belum bisa dibeli online — hubungi sales@kasir.mu untuk berlangganan.",
+    "paymentPending": "Pembayaran Anda tertunda — selesaikan dengan instruksi yang ditampilkan, lalu periksa akun Anda.",
+    "paymentError": "Pembayaran tidak berhasil. Tidak ada tagihan yang selesai — silakan coba lagi."
   },
   "password": {
     "meterLabel": "Kekuatan kata sandi",

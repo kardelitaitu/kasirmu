@@ -136,6 +136,19 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
   });
   // Bundle toggle selection by bundle id (Plus → restaurant_starter).
   const [selectedBundles, setSelectedBundles] = useState<Record<string, boolean>>({});
+  // Back-button restore: a signed-out click sets CheckoutButton busy and
+  // navigates to /login; bfcache then restores the frozen page with the
+  // button still disabled/loading. Remount checkout buttons on a
+  // persisted pageshow so the restored page is usable (grid state —
+  // billing period, bundle — is kept; only button busy state resets).
+  const [restoreEpoch, setRestoreEpoch] = useState(0);
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setRestoreEpoch((n) => n + 1);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
   const trackRef = useRef<HTMLDivElement>(null);
   const monthlyBtnRef = useRef<HTMLButtonElement>(null);
   const yearlyBtnRef = useRef<HTMLButtonElement>(null);
@@ -403,7 +416,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                     {tier.cta}
                   </a>
                 ) : (
-                  <CheckoutButton tier={checkoutTier} locale={locale} labels={labels} contactHref={contactHref} variant={tier.highlight ? 'primary' : 'outline'} />
+                  <CheckoutButton key={restoreEpoch} tier={checkoutTier} locale={locale} labels={labels} contactHref={contactHref} variant={tier.highlight ? 'primary' : 'outline'} />
                 )}
               </div>
             </article>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import type { CheckoutTier } from '../content/pricing/types';
 import { hasSession, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout, getSessionEmail } from './paddle';
-import { openMidtransCheckout } from './midtrans';
+import { openMidtransCheckout, type SnapOutcome } from './midtrans';
 import { getExplicitRegion } from '../lib/region';
 import { getStoredAbAssignment, recordPricingEvent } from '../lib/ab-test';
 
@@ -61,6 +61,11 @@ interface Props {
 /** Keys this button reads — its owner shares them with the pricing island. */
 export const CHECKOUT_LABELS = [
   'checkout.error',
+  'checkout.paymentPending',
+  'checkout.paymentError',
+  'account.subscriptionPending',
+  'account.checkingSubscription',
+  'nav.account',
   'login.loading',
   'checkout.signInToSubscribe',
   'checkout.unavailable',
@@ -70,6 +75,10 @@ export const CHECKOUT_LABELS = [
 export default function CheckoutButton({ tier, locale, labels, variant = 'primary', contactHref }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
+  // Midtrans Snap landing: success/pending must not end in silence (the
+  // buyer paid or holds a VA number); error alerts; a plain close claims
+  // nothing — closing the overlay does not cancel a charge.
+  const [snapOutcome, setSnapOutcome] = useState<SnapOutcome | null>(null);
   // SSR-safe session state: hasSession() is async (cookie-first through
   // session.ts / the Worker's /__oz/session), so it cannot run during the
   // Astro server render. `signedIn` starts false — matching the SSR "Sign in"
@@ -126,6 +135,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     });
     setLoading(true);
     setError(false);
+    setSnapOutcome(null);
     // Re-check at click time (cookie-first, async) instead of trusting the
     // rendered state, which another tab may have invalidated since mount.
     if (!(await hasSession())) {
@@ -142,7 +152,15 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         // through IDR fixed prices, no Paddle variant). Analytics tracking
         // happens client-side via window.__ab_variant.
         if (tier.abVariant) window.__ab_variant = tier.abVariant;
-        await openMidtransCheckout(tier.tierKey, tier.period, undefined, tier.bundle);
+        await openMidtransCheckout(
+          tier.tierKey,
+          tier.period,
+          (_completed, outcome) => {
+            setSnapOutcome(outcome);
+            if (outcome === 'error') setError(true);
+          },
+          tier.bundle,
+        );
         busyRef.current = false;
         setLoading(false);
         return;
@@ -229,7 +247,15 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       </button>
       {error && (
         <p className="text-xs text-link" role="alert">
-          {t(labels, 'checkout.error')}
+          {t(labels, 'checkout.paymentError')}
+        </p>
+      )}
+      {(snapOutcome === 'success' || snapOutcome === 'pending') && (
+        <p className="text-xs text-muted" role="status">
+          {t(labels, snapOutcome === 'success' ? 'account.subscriptionPending' : 'checkout.paymentPending')}{' '}
+          <a href={`/${locale}/account`} className="inline-flex min-h-11 items-center font-semibold text-link hover:underline">
+            {t(labels, 'nav.account')}
+          </a>
         </p>
       )}
     </div>

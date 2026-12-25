@@ -16,7 +16,10 @@ describe('openPaddleCheckout SDK lifecycle', () => {
   });
 
   it('initializes the SDK once across multiple opens', async () => {
-    const initialize = vi.fn();
+    let eventCb: ((e: { name: string }) => void) | undefined;
+    const initialize = vi.fn((opts: { eventCallback?: (e: { name: string }) => void }) => {
+      eventCb = opts.eventCallback;
+    });
     const open = vi.fn();
     const envSet = vi.fn();
     (window as unknown as { Paddle: unknown }).Paddle = {
@@ -26,8 +29,16 @@ describe('openPaddleCheckout SDK lifecycle', () => {
     };
 
     const { openPaddleCheckout } = await import('../paddle');
-    await openPaddleCheckout('pri_01m05gdnqp30xze6db73qcracp', 'a@b.com');
-    await openPaddleCheckout('pri_01m05gdpk4hmnm0k8e6vxm8cec', 'a@b.com');
+    // Opens resolve on checkout.closed (single-flight gate); close each
+    // overlay before the next intent, as a buyer would.
+    const first = openPaddleCheckout('pri_01m05gdnqp30xze6db73qcracp', 'a@b.com');
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    eventCb?.({ name: 'checkout.closed' });
+    await first;
+    const second = openPaddleCheckout('pri_01m05gdpk4hmnm0k8e6vxm8cec', 'a@b.com');
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    eventCb?.({ name: 'checkout.closed' });
+    await second;
 
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(open).toHaveBeenCalledTimes(2);

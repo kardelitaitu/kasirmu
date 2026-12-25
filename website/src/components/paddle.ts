@@ -30,6 +30,7 @@
  */
 
 import { licenseApiUrl } from '../lib/runtime-config';
+import { createSingleFlight } from '../lib/checkout';
 import { EMAIL_STORAGE_KEY, getSessionToken, SESSION_STORAGE_KEY } from '../lib/session';
 
 /** Event payload handed to Paddle.Initialize's eventCallback (v2). */
@@ -76,7 +77,7 @@ function paddleEventCallback(event: PaddleEvent): void {
     checkoutCompleted = true;
     return;
   }
-  if (event.name === 'checkout.closed') {
+  if (event.name === 'checkout.closed' || event.name === 'checkout.error') {
     const listener = checkoutClosedListener;
     checkoutClosedListener = null;
     if (listener) listener(checkoutCompleted);
@@ -155,7 +156,21 @@ export function loadPaddle(): Promise<void> {
  * When the overlay closes, `onClosed` is called with whether the purchase
  * completed (checkout.completed fired before checkout.closed).
  */
-export async function openPaddleCheckout(
+const paddleGate = createSingleFlight();
+
+export function openPaddleCheckout(
+  priceId: string,
+  email: string,
+  onClosed?: OnCheckoutClosed,
+  bundle?: string,
+): Promise<void> {
+  // One intent, one overlay (see lib/checkout): concurrent calls join
+  // the in-flight checkout; resolves on checkout.closed so callers stay
+  // busy/disabled while the overlay is open.
+  return paddleGate.run(() => openOverlay(priceId, email, onClosed, bundle));
+}
+
+async function openOverlay(
   priceId: string,
   email: string,
   onClosed?: OnCheckoutClosed,
@@ -169,16 +184,32 @@ export async function openPaddleCheckout(
   // price fail the checkout with "Something went wrong".
   window.Paddle.Environment.set(ENVIRONMENT);
   checkoutCompleted = false;
-  checkoutClosedListener = onClosed ?? null;
+  // Settle on close (or error) AFTER the caller's listener runs, so the
+  // outcome landing/poll is never raced by the busy-state clearing.
+  let settle: () => void = () => {};
+  const closed = new Promise<void>((resolve) => { settle = resolve; });
+  checkoutClosedListener = (completed) => {
+    try {
+      onClosed?.(completed);
+    } finally {
+      settle();
+    }
+  };
   if (!initialized) {
     window.Paddle.Initialize({ token: TOKEN, eventCallback: paddleEventCallback });
     initialized = true;
   }
-  window.Paddle.Checkout.open({
-    items: [{ priceId, quantity: 1 }],
-    customer: { email },
-    customData: bundle ? { email, bundle } : { email },
-  });
+  try {
+    window.Paddle.Checkout.open({
+      items: [{ priceId, quantity: 1 }],
+      customer: { email },
+      customData: bundle ? { email, bundle } : { email },
+    });
+  } catch (err) {
+    checkoutClosedListener = null;
+    throw err;
+  }
+  await closed;
 }
 
 /**

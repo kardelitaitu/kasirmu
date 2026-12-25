@@ -450,6 +450,20 @@
     "statusExpired": "Expired",
     "statusRevoked": "Revoked",
     "statusPaused": "Paused",
+    "statusActivated": "Activated",
+    "statusSuspended": "Suspended",
+    "statusCancelled": "Cancelled",
+    "statusPastDue": "Payment past due",
+    "statusPending": "Payment pending",
+    "statusUnknown": "Status unavailable",
+    "noLicenseKey": "No licence key yet — the Free plan does not need one.",
+    "graceHint": "Your access continues until {date}. Renew before then to avoid interruption.",
+    "graceHintNoDate": "Your access continues for the rest of the paid period. Renew before it ends to avoid interruption.",
+    "pausedHint": "Your subscription is paused. Need help resuming it?",
+    "revokedHint": "This subscription was revoked. Need help?",
+    "pastDueHint": "A payment is past due. Resolve it before access ends — need help?",
+    "pendingHint": "Your payment is still pending. Reload later to check whether it has completed.",
+    "unknownStatusHint": "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.",
     "renewHint": "Your subscription is no longer active.",
     "renewLink": "Renew on the pricing page",
     "renewsInDays": "Renews in {days} days",
@@ -735,7 +749,9 @@
   "checkout": {
     "signInToSubscribe": "Sign in to subscribe",
     "error": "Couldn't start the checkout. Please try again.",
-    "unavailable": "This plan isn't available to purchase online yet — contact sales@kasir.mu to subscribe."
+    "unavailable": "This plan isn't available to purchase online yet — contact sales@kasir.mu to subscribe.",
+    "paymentPending": "Your payment is pending — complete it using the instructions shown, then check your account.",
+    "paymentError": "The payment didn't go through. No charge was completed — please try again."
   },
   "password": {
     "meterLabel": "Password strength",
