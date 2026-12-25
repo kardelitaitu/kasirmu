@@ -1568,3 +1568,17 @@ func TestPaddleWebhook_FailedProvisioningDoesNotBurnEventID(t *testing.T) {
 		t.Errorf("no tenant should exist after two failed deliveries, got %d", n)
 	}
 }
+
+func TestPaddlePriceTiers_RejectsProductIDs(t *testing.T) {
+	// The six catalogued pro_… ids are PRODUCT ids, not price ids.
+	// Pasting them into PADDLE_PRICE_TIERS used to boot green and
+	// provision nothing (webhooks report pri_… ids). Reject at parse.
+	t.Setenv("PADDLE_PRICE_TIERS", "pro_01m1amcb41qkbr7zzd1kxa3qnd:plus:month")
+	if _, err := paddlePriceTiers(); err == nil {
+		t.Error("pro_ product id in PADDLE_PRICE_TIERS must fail parsing loudly")
+	}
+	t.Setenv("PADDLE_PRICE_TIERS", "pri_placeholder_plus_monthly:plus:month")
+	if _, err := paddlePriceTiers(); err == nil {
+		t.Error("placeholder price id in PADDLE_PRICE_TIERS must fail parsing loudly")
+	}
+}

@@ -61,6 +61,27 @@ func midtransSnapURL() string {
 	return u
 }
 
+// midtransPublishedAmounts is the published IDR price book (website id
+// pricing content; yearly = exactly 10x monthly, owner ruling
+// 2026-12-25). Checkout charges only amounts that agree with it: a
+// stale MIDTRANS_PRICE_TIERS entry (the documented map long carried
+// 500000 for plus:year against a Rp490.000 display) must fail safe —
+// refuse the charge — rather than bill a different amount than shown.
+// This is the Midtrans analogue of Paddle's placeholder fail-safe.
+// Webhook provisioning deliberately does NOT consult this map, so
+// historical charges at superseded amounts still provision/renew.
+// Price changes update this map and the website together.
+var midtransPublishedAmounts = map[string]string{
+	"plus:month:":                   "49000",
+	"plus:year:":                    "490000",
+	"plus:month:restaurant_starter": "75000",
+	"plus:year:restaurant_starter":  "750000",
+	"pro:month:":                    "99000",
+	"pro:year:":                     "990000",
+	"premium:month:":                "399000",
+	"premium:year:":                 "3990000",
+}
+
 // midtransAmountForTier resolves the fixed IDR gross_amount for a
 // tier + period (+ optional bundle) from MIDTRANS_PRICE_TIERS (the reverse
 // of the webhook's amount→tier lookup). Returns ("", false) when the
@@ -75,10 +96,17 @@ func midtransAmountForTier(tier, period, bundle string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	published, known := midtransPublishedAmounts[tier+":"+period+":"+bundle]
+	if !known {
+		return "", false
+	}
 	for amount, entry := range m {
 		t, rest, _ := strings.Cut(entry, ":")
 		p, b, _ := strings.Cut(rest, ":")
 		if t == tier && p == period && b == bundle {
+			if amount != published {
+				return "", false
+			}
 			return amount, true
 		}
 	}
@@ -228,7 +256,7 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 		amount, ok := midtransAmountForTier(tier, period, bundle)
 		if !ok {
 			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": fmt.Sprintf("tier %q (%s, bundle=%s) is not mapped in MIDTRANS_PRICE_TIERS", tier, period, bundle),
+				"error": fmt.Sprintf("tier %q (%s, bundle=%s) is not mapped in MIDTRANS_PRICE_TIERS at the published amount", tier, period, bundle),
 			})
 		}
 

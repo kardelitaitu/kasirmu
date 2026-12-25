@@ -346,10 +346,10 @@ The license server requires the RSA private key as an environment variable. **Ne
       credential, so its sync will not work until this is set and the device links again.
 8. Add the **billing webhook** secrets (required for the checkout → provisioning flow — Paddle for global, Midtrans for Indonesia, ADR #39):
    - **Key:** `PADDLE_WEBHOOK_SECRET` — the endpoint secret key from Paddle → Developer tools → Notifications → Edit destination. Without it the webhook answers `503 not configured`. **Boot gate:** the server fails fast at startup if this (or `PADDLE_PRICE_TIERS`) is missing or malformed, so a misconfigured deploy can never silently answer 503/500 on every event.
-   - **Key:** `PADDLE_PRICE_TIERS` — comma-separated `price_id:tier_key:period[:bundle_id]` pairs mapping every Paddle price to a tier, e.g. `pri_01h7abc123:pro,pri_01h7def456:premium` (the `:period` segment is "month" or "year" — the webhook cross-checks it against billing_cycle.interval; the optional `:bundle_id` segment marks a vertical-bundle price, C3.2 — see below). **The six sandbox prices are catalogued (2026-08-31)** — the website carries the real ids for Plus/Pro/Premium × monthly/yearly; only the bundle and the Pro A/B variant still use `pri_placeholder_*` ids (degrading those checkouts to the mailto fallback). Current sandbox map (see also `docs/operations/go-live-checklist.md`):
+   - **Key:** `PADDLE_PRICE_TIERS` — comma-separated `price_id:tier_key:period[:bundle_id]` pairs mapping every Paddle price to a tier, e.g. `pri_01h7abc123:pro,pri_01h7def456:premium` (the `:period` segment is "month" or "year" — the webhook cross-checks it against billing_cycle.interval; the optional `:bundle_id` segment marks a vertical-bundle price, C3.2 — see below). **Paddle is NOT enabled yet.** Six sandbox *products* are catalogued, but the `pro_…` ids are product ids, not price ids — the website priceIds are all `pri_placeholder_*` and checkout fails safe. Do NOT paste `pro_…` values into this map: the parser now rejects non-`pri_` keys at boot (a `pro_…`-keyed map previously booted green and provisioned nothing, because webhooks report `pri_…` ids). At enablement, copy the real price ids from Paddle Catalog → Products → Prices and fill the template (see also `docs/operations/go-live-checklist.md`):
 
      ```
-     PADDLE_PRICE_TIERS=pro_01m1amcb41qkbr7zzd1kxa3qnd:plus:month,pro_01m1amdj2swb3q21r2mwcy3krh:plus:year,pro_01m1amdwp700jp6183k9zjsgaz:pro:month,pro_01m1ame8ckw8vzjnf8y4q15mww:pro:year,pro_01m1amema8yj6w5mfm8wx8jwhm:premium:month,pro_01m1amf0vpbyfndg5rkvxvyqj4:premium:year
+     PADDLE_PRICE_TIERS=pri_<plus-monthly>:plus:month,pri_<plus-yearly>:plus:year,pri_<pro-monthly>:pro:month,pri_<pro-yearly>:pro:year,pri_<premium-monthly>:premium:month,pri_<premium-yearly>:premium:year
      ```
 
      Do NOT ship the two legacy sandbox prices (`pri_01m05gdnqp30xze6db73qcracp` = old $19/mo Pro, `pri_01m05gdpk4hmnm0k8e6vxm8cec` = old $49/mo Premium) — they charge the superseded amounts. Unmapped prices make provisioning fail with 500 (Paddle retries) until this is fixed. For the Restaurant Starter bundle (C3.2), add a Plus+ bundle price: `pri_<plus_bundle_yearly>:plus:year:restaurant_starter` — the webhook cross-checks `custom_data.bundle` against the price's bundle segment and mints the kds-widened quota block; adding the entry makes the bundle purchasable.
@@ -359,16 +359,16 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year
      ```
 
      The webhook normalizes Midtrans's `gross_amount` formatting (`"49000.00"` → `49000`) before lookup; an unmapped amount answers 500 so Midtrans retries until the operator fixes the map. **Restaurant Starter bundle (C3.2, optional — add ONLY when the bundle goes live, and the amounts must match the pricing-page display, which is Rp 75.000/mo + Rp 750.000/yr):**
 
      ```
-     MIDTRANS_PRICE_TIERS=49000:plus:month,500000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year
+     MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year
      ```
 
-     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
+     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
    - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
 9. Click **Save**.
 
@@ -736,7 +736,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 **Pre-flight (sandbox):**
 
 - [ ] `MIDTRANS_SERVER_KEY` = `SB-Mid-server-…` from the sandbox dashboard (Settings → Access Keys) and `MIDTRANS_SNAP_URL=https://app.sandbox.midtrans.com` in the secret group (§7.1 step 8).
-- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,500000:plus:year,99000:pro:month,1000000:pro:year,399000:premium:month,3999000:premium:year`).
+- [ ] `MIDTRANS_PRICE_TIERS` = the six IDR prices exactly as written in §7.1 step 8 (`49000:plus:month,490000:plus:year,99000:pro:month,990000:pro:year,399000:premium:month,3999000:premium:year`).
 - [ ] Redeploy and confirm the boot log line: `Midtrans webhook config verified: 6 amount→tier mapping(s)`. The server fails fast (no boot) if the map is malformed or the key is missing.
 - [ ] Sandbox webhook URL set in the Midtrans dashboard (§7.6).
 - [ ] Website Worker: `LICENSE_API_URL` [vars] binding points at the license server (`window.__OZ_CONFIG__.licenseApiUrl` is what the id-locale `CheckoutButton` calls for the snap token).
@@ -745,7 +745,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 
 1. [ ] Open `https://<site>/id/pricing`, keep the **yearly** default, click **Choose Plus**.
 2. [ ] No session → redirected to `/id/login` (register-first — the webhook needs a tenant email). Verify a throwaway email + OTP; then click **Choose Plus** again.
-3. [ ] In DevTools → Network, the button POSTs `…/api/v1/midtrans/snap` with `{tier_key:"plus", period:"yearly"}` and answers `{token, redirect_url, order_id, amount:"500000"}` — **the amount must equal the price map**. Any other amount (or a 400 `not mapped`) means the map is wrong — stop. (Prefer shell? The same calls, with the exact expected JSON, are in §11.8.)
+3. [ ] In DevTools → Network, the button POSTs `…/api/v1/midtrans/snap` with `{tier_key:"plus", period:"yearly"}` and answers `{token, redirect_url, order_id, amount:"490000"}` — **the amount must equal the price map**. Any other amount (or a 400 `not mapped`) means the map is wrong — stop. (Prefer shell? The same calls, with the exact expected JSON, are in §11.8.)
 4. [ ] The Snap overlay opens (QRIS / VA / e-wallet / card). Pay with the sandbox QRIS — scan the QRIS image with the Midtrans sandbox mobile app, or use the sandbox dashboard's simulate-payment flow; the transaction settles within seconds.
 5. [ ] `snap.pay`'s `onSuccess` fires; the webhook answers **200**. In the admin UI (`/_/`): a **tenant** was upserted by the checkout email, and a **license_keys** record exists with `key` = `OZ-PLUS-…`, `payment_provider=midtrans`, `midtrans_sub_id` set, and the plus quota block (max_stores=1, max_pos_instances=2, allowed_types without `kds`).
 6. [ ] The **receipt email** with the license key lands at the buyer address (requires SMTP from §7.1 step 5; failure is non-fatal and logged).
@@ -756,7 +756,7 @@ Run this in **sandbox first** (ADR #39 verification). Tick every box before cons
 
 - [ ] **Tampered amount** — a settled notification whose `gross_amount` is not in the map → **500** and no key minted (Midtrans retries until the map is fixed).
 - [ ] **Bundle claim on a plain amount** — `custom_field4=restaurant_starter` with a plain Plus `gross_amount` → **500**, no key (the price map is authoritative).
-- [ ] **Tampered custom_field3** — `1490000` (plus:year) with `custom_field3="month"` → **500**, no key (the period must match the price-map period).
+- [ ] **Tampered custom_field3** — `490000` (plus:year) with `custom_field3="month"` → **500**, no key (the period must match the price-map period).
 - [ ] **Invalid signature** — wrong `signature_key` → **401**, nothing created.
 - [ ] **Replay** — resend the same `transaction_id` → **200** with `{"status":"duplicate"}`, still exactly one license key.
 - [ ] **Renewal** — a second settled charge with the same `subscription_id` but a new `order_id` → the **same** key is refreshed (no second key) and `expires_at` extends +1 year.
@@ -806,11 +806,11 @@ curl -X POST https://license.ozpos.my.id/api/v1/midtrans/snap \
   "token": "6f9d2c11-…-snap-token",
   "redirect_url": "https://app.midtrans.com/snap/v2/vtweb/…",
   "order_id": "OZ-PLUS-1755486000-1a2b3c",
-  "amount": "500000"
+  "amount": "490000"
 }
 ```
 
-**Cross-check every run:** `order_id` matches `OZ-<TIER>-<unix>-<hex>`; `amount` equals the §2/§7.1 price-map entry (Rp 500.000 for `plus:year`). Any other amount — or a `400 {"error":"tier … is not mapped in MIDTRANS_PRICE_TIERS"}` — means the map is wrong: **stop** (the endpoint refuses to mint an unbilled tier).
+**Cross-check every run:** `order_id` matches `OZ-<TIER>-<unix>-<hex>`; `amount` equals the §2/§7.1 price-map entry (Rp 490.000 for `plus:year`). Any other amount — or a `400 {"error":"tier … is not mapped in MIDTRANS_PRICE_TIERS"}` — means the map is wrong: **stop** (the endpoint refuses to mint an unbilled tier).
 
 **Bundle variant** (only if the bundle entry is in the map, C3.2):
 
@@ -841,8 +841,8 @@ curl -X POST https://app.sandbox.midtrans.com/snap/v1/transactions \
   -H "Accept: application/json" \
   -u "SB-Mid-server-…:" \
   -d '{
-    "transaction_details": {"order_id": "OZ-PLUS-1755486000-1a2b3c", "gross_amount": "500000"},
-    "item_details": [{"id": "plus-year", "price": "500000", "quantity": 1, "name": "kasir.mu PLUS (year)"}],
+    "transaction_details": {"order_id": "OZ-PLUS-1755486000-1a2b3c", "gross_amount": "490000"},
+    "item_details": [{"id": "plus-year", "price": "490000", "quantity": 1, "name": "kasir.mu PLUS (year)"}],
     "customer_details": {"email": "buyer@test.com"},
     "custom_field1": "plus",
     "custom_field2": "buyer@test.com",

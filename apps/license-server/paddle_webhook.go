@@ -361,6 +361,14 @@ func paddlePriceTiers() (map[string]string, error) {
 		if k == "" || tier == "" {
 			return nil, fmt.Errorf("PADDLE_PRICE_TIERS has a malformed entry %q — expected price_id:tier_key:period[:bundle_id] pairs", strings.TrimSpace(pair))
 		}
+		// The catalogued pro_… ids are PRODUCT ids. A map keyed by them
+		// boots green and provisions nothing, because webhooks report
+		// pri_… price ids. Reject non-price keys (and website
+		// placeholders) at parse time so the misconfiguration is loud
+		// at boot, not silent at first purchase.
+		if !strings.HasPrefix(k, "pri_") || strings.HasPrefix(k, "pri_placeholder") {
+			return nil, fmt.Errorf("PADDLE_PRICE_TIERS entry %q does not start with a real pri_ price id — pro_… values are product ids; copy price ids from Paddle Catalog → Products → Prices", strings.TrimSpace(pair))
+		}
 		// Period defaults to "year" for backward-compatible 2-part entries.
 		period := "year"
 		if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
