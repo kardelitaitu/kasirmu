@@ -292,6 +292,39 @@ pub(crate) fn validate_text_body(body: &str) -> NotificationResult<()> {
     Ok(())
 }
 
+/// Shared webhook signature verification for the real client and the
+/// mock, so the mock cannot drift into accepting what production
+/// rejects (it used to return `Ok(true)` unconditionally).
+///
+/// No secret configured is a `Config` error, never a pass. The header
+/// grammar is exactly `sha256=<64 hex>`; malformed signatures are
+/// simply not valid (`Ok(false)`), never a server error.
+pub(crate) fn verify_webhook_hmac(
+    app_secret: Option<&str>,
+    payload: &[u8],
+    signature_header: &str,
+) -> NotificationResult<bool> {
+    use hmac::{Hmac, Mac};
+    let app_secret = app_secret.ok_or_else(|| {
+        NotificationError::Config(
+            "WHATSAPP_APP_SECRET not configured — cannot verify webhook signatures".into(),
+        )
+    })?;
+    let Some(expected_sig) = signature_header.strip_prefix("sha256=") else {
+        return Ok(false);
+    };
+    if expected_sig.len() != 64 {
+        return Ok(false);
+    }
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(app_secret.as_bytes())
+        .map_err(|e| NotificationError::Config(format!("HMAC init failed: {e}")))?;
+    mac.update(payload);
+    let Ok(expected_bytes) = hex::decode(expected_sig) else {
+        return Ok(false);
+    };
+    Ok(mac.verify_slice(&expected_bytes).is_ok())
+}
+
 /// Trait for notification clients — WhatsApp, mock, and future providers.
 ///
 /// All methods are async and return `NotificationResult<T>`.

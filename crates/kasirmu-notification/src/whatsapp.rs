@@ -16,7 +16,9 @@ next: none | perf: N/A
 //! - `WHATSAPP_APP_SECRET` — App secret for webhook signature verification
 
 use async_trait::async_trait;
+#[cfg(test)]
 use hmac::{Hmac, Mac};
+#[cfg(test)]
 use sha2::Sha256;
 
 use crate::{
@@ -24,6 +26,7 @@ use crate::{
     TemplateParameter,
 };
 
+#[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 
 /// Build the bounded HTTP client used for every Meta Graph call.
@@ -479,32 +482,7 @@ impl NotificationClient for WhatsAppClient {
         payload: &[u8],
         signature_header: &str,
     ) -> NotificationResult<bool> {
-        let app_secret = self.app_secret.as_ref().ok_or_else(|| {
-            NotificationError::Config(
-                "WHATSAPP_APP_SECRET not configured — cannot verify webhook signatures".into(),
-            )
-        })?;
-
-        // The signature header format is exactly "sha256=<64 hex>".
-        // Bare hex used to verify too, widening the accepted grammar
-        // beyond Meta's contract for no caller. Malformed signatures
-        // are simply not valid (Ok(false)), never a server error.
-        let Some(expected_sig) = signature_header.strip_prefix("sha256=") else {
-            return Ok(false);
-        };
-        if expected_sig.len() != 64 {
-            return Ok(false);
-        }
-
-        let mut mac = HmacSha256::new_from_slice(app_secret.as_bytes())
-            .map_err(|e| NotificationError::Config(format!("HMAC init failed: {e}")))?;
-        mac.update(payload);
-
-        let Ok(expected_bytes) = hex::decode(expected_sig) else {
-            return Ok(false);
-        };
-
-        Ok(mac.verify_slice(&expected_bytes).is_ok())
+        crate::verify_webhook_hmac(self.app_secret.as_deref(), payload, signature_header)
     }
 }
 

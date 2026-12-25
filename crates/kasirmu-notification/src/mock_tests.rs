@@ -66,14 +66,86 @@ async fn mock_clear_removes_messages() {
     assert_eq!(client.sent_count(), 0);
 }
 
-#[tokio::test]
-async fn mock_verify_webhook_always_ok() {
+#[test]
+fn mock_verify_webhook_mirrors_real_client() {
+    // Always-true verification let webhook handler tests pass with
+    // signatures production would reject. No secret configured is a
+    // Config error, exactly like the real client.
     let client = MockNotificationClient::new();
+    let err = client
+        .verify_webhook_signature(b"payload", "sha256=abc")
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+
+    // With a secret, verification is the real HMAC check: valid
+    // signature passes, bare hex and wrong signatures do not.
+    use hmac::Mac;
+    let secret = "test-secret-key";
+    let payload = b"payload";
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(payload);
+    let hex_sig = hex::encode(mac.finalize().into_bytes());
+    let client = MockNotificationClient::new().with_app_secret(secret);
     assert!(
         client
-            .verify_webhook_signature(b"payload", "sha256=abc")
+            .verify_webhook_signature(payload, &format!("sha256={hex_sig}"))
             .unwrap()
     );
+    assert!(!client.verify_webhook_signature(payload, &hex_sig).unwrap());
+    assert!(
+        !client
+            .verify_webhook_signature(b"tampered", &format!("sha256={hex_sig}"))
+            .unwrap()
+    );
+    // Blank secret is not configured, like the real client.
+    let client = MockNotificationClient::new().with_app_secret("  ");
+    assert!(matches!(
+        client.verify_webhook_signature(payload, &format!("sha256={hex_sig}")),
+        Err(NotificationError::Config(_))
+    ));
+}
+
+#[tokio::test]
+async fn mock_can_fail_with_rate_limit_and_template_variants() {
+    // should_fail only ever simulated Api, so handler backoff and
+    // template-error paths could not be exercised through the mock.
+    let client = MockNotificationClient::new();
+    client.set_failure(MockFailure::RateLimited {
+        retry_after_seconds: 7,
+    });
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+
+    client.set_failure(MockFailure::TemplateNotFound);
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::TemplateNotFound(ref name) if name == "order_confirmed"),
+        "{err:?}"
+    );
+    assert_eq!(client.sent_count(), 0);
+
+    // Clearing failure restores success.
+    client.set_should_fail(false);
+    client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(client.sent_count(), 1);
 }
 
 #[tokio::test]
