@@ -21,8 +21,8 @@ insert/sweep transactions, so tail truncation and whole-chain recompute
 fail verification, and post-genesis empty-hash rows are detected.
 Security/failure audit events are never rate-limit dropped: overflow
 writes an `audit.gap` marker row plus a dropped counter instead of
-silently losing the event. Desktop verifies the chain at startup; the
-mobile startup twin is pending. This is the integrity substrate §3
+silently losing the event. Desktop verifies the chain at startup and
+the tablet startup twin landed the same day (`d6762f57e`). This is the integrity substrate §3
 attaches to, not the fiscal compliance chain itself, which remains
 unbuilt by this record.
 **Date:** 2026-10-02

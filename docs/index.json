@@ -16516,14 +16516,14 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17583,
+   "lines": 17584,
    "headings": [
     "Audit Open Findings — Consolidated",
     "RESTORE-CANDIDATE-SCHEMA-AUDIT-01 — CLOSED (2026-12-26)",
     "RESTORE-CANDIDATE-SHA-PIN-01 — CLOSED (2026-12-26, mobile twin landed same day)",
     "LUA-INVOCATION-BUDGET-01 — CLOSED (2026-12-26)",
     "PLUGIN-TAX-WRITE-GATE-01 — CLOSED (2026-12-26)",
-    "AUDIT-KEYED-CHAIN-01 — PARTIAL (2026-12-26, mobile startup twin pending)",
+    "AUDIT-KEYED-CHAIN-01 — CLOSED (2026-12-26, tablet startup twin landed same day)",
     "SETTINGS-ROW-CAPS-01 — CLOSED (2026-12-26)",
     "SET-SETTING-DOOR-01 — CLOSED (2026-12-26, bridge-body residue)",
     "POCKETBASE-GENERIC-API-01 — CLOSED (2026-12-26)",
@@ -19444,7 +19444,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete desktop device exists kasirmu key langganan licence license lisensi local memos metrics operator opname path pengguna pos purge rows runbook server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "admin api apps audit backup both cadangan cashier client cloud crates days delete device exists kasirmu key langganan licence license lisensi local memos metrics operator opname path pengguna pos purge rows runbook server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {

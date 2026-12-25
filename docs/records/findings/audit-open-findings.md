@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 21 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=21 h2-closed=525 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 20 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=20 h2-closed=526 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -52,17 +52,18 @@
   globals. Existing tax plugins must declare and be granted
   `tax:write`.
 
-## `AUDIT-KEYED-CHAIN-01` — PARTIAL (2026-12-26, mobile startup twin pending)
+## `AUDIT-KEYED-CHAIN-01` — CLOSED (2026-12-26, tablet startup twin landed same day)
 
-- **PARTIAL 2026-12-26** (`8897ce15b`): the audit chain is keyed —
+- **CLOSED 2026-12-26** (`8897ce15b`, tablet startup `d6762f57e`): the audit chain is keyed —
   HMAC `h1` hashes under the install key when installed, legacy
   SHA-256 degraded mode documented without one — with a signed
   `count|head` checkpoint in settings refreshed in the insert/sweep
   transactions, so tail truncation and whole-chain recompute fail
   verification; post-genesis empty-hash rows are detected;
   security/failure events are never rate-limit dropped (`audit.gap`
-  marker plus dropped counter); desktop verifies the chain at startup.
-  The mobile startup verification twin is the open half.
+  marker plus dropped counter); both shells verify the chain at
+  startup. Recorded PARTIAL earlier the same day while the tablet
+  twin was in flight; it landed before grading, so the entry closes.
 
 ## `SETTINGS-ROW-CAPS-01` — CLOSED (2026-12-26)
 

@@ -64,7 +64,7 @@ Cloud Postgres (row-level-security enforced on all tenant-bearing tables —
   (desktop-push snapshot, RLS'd, ack-merged).
 - **Subscriptions**: `tenant_subscription`, `tenant_plans` (signed capability
   mirror), `sync_terminals` (device registration).
-- **Audit**: `audit_log`, `audit_review_checkpoints` — append-only by trigger, keyed HMAC chain (`h1` under the install key, legacy SHA-256 degraded mode) with signed `count|head` checkpoint, `audit.gap` markers for rate-limit overflow of security/failure events, desktop startup verification (mobile twin pending) since 2026-12-26 (`8897ce15b`)
+- **Audit**: `audit_log`, `audit_review_checkpoints` — append-only by trigger, keyed HMAC chain (`h1` under the install key, legacy SHA-256 degraded mode) with signed `count|head` checkpoint, `audit.gap` markers for rate-limit overflow of security/failure events, startup verification on both shells since 2026-12-26 (`8897ce15b`, tablet `d6762f57e`)
   (both engines: `audit_log_immutable_delete` raises on DELETE). The trigger has
   one narrow exception since `20260920_audit_retention.sql`: DELETE is allowed
   only while a `settings` row with key `audit.retention_sweep_active` exists,
