@@ -614,6 +614,8 @@ pub(super) fn reverse_customer_spend_for_refund_in_tx(
     kasirmu_core::db::refunds::reverse_customer_spend_on_refund(
         tx,
         customer_id,
+        &payload.sale_id,
+        &payload.id,
         payload.total_minor,
         sale_total,
         sale_base_total,

@@ -1060,6 +1060,8 @@ fn a_negative_refund_total_does_not_credit_lifetime_spend() {
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
         "cust-neg",
+        "ref-sale-1",
+        "refund-neg",
         -1000,
         700,
         None,
@@ -1106,6 +1108,8 @@ fn a_base_currency_conversion_cannot_wrap_into_a_credit() {
     crate::db::refunds::reverse_customer_spend_on_refund(
         &conn,
         "cust-wrap",
+        "ref-sale-1",
+        "refund-wrap",
         1000,
         1,
         Some(i64::MAX),
@@ -2721,53 +2725,55 @@ fn rolled_back_refund_writes_no_outbox_row() {
     assert_eq!(refunds, 0, "and no refund row - the two die together");
 }
 
-/// LOY-03/CRM-06: the lifetime-spend reversal converts the refund into the BASE
-/// currency before deducting, because the accrual at finalize_sale was made on
-/// `base_total_minor` (`base_total_minor.unwrap_or(total_minor)`).
-///
-/// The conversion is ROUND-HALF-UP per refund, so a multi-currency sale that is
-/// refunded in SEVERAL partials does not reverse exactly the pro-rata share:
-/// three equal thirds of a 10000-cent sale rounded to 9999, seven equal sevenths
-/// to 10003. The drift is per-refund rounding on a quantity that is only exact
-/// in aggregate.
-///
-/// Pinned because the loyalty reversal beside it (:843) clamps at the un-reversed
-/// headroom, while THIS one has no such clamp -- a customer who never completes
-/// the refund keeps a permanently off lifetime-spend figure, and that figure is
-/// what the CRM screen shows as lifetime spend.
+/// CRM-06: partial refunds must reverse the accrued BASE-currency lifetime
+/// spend exactly in aggregate — the cumulative-share parity the loyalty
+/// reversal gained in df3e9963d. Per-refund half-up conversion drifts both
+/// ways on a 10_000 base / 100_000_000 charged sale: thirds reverse 9_999
+/// (undershoot), sevenths 10_003 (overshoot into spend from other sales,
+/// seeded as the extra 500). Rounding the CUMULATIVE refunded share and
+/// deducting only the delta telescopes to exactly 10_000 either way.
 #[test]
-fn base_currency_refund_conversion_rounds_half_up_per_refund() {
-    // Deliberately NO database handle: this pins the rounding arithmetic itself,
-    // which is why every figure below is computed rather than read back. A
-    // `let conn = fresh();` sat here unused and, under CI's `-D warnings`, that
-    // one binding failed six jobs at once (check, clippy, coverage, 3 shards).
-    let base: i64 = 10_000;
-    let charged: i64 = 100_000_000;
-
-    let convert = |refund_charge: i64| -> i64 {
-        let num = i128::from(refund_charge) * i128::from(base);
-        let den = i128::from(charged);
-        ((num * 2 + den) / (den * 2)) as i64
-    };
-
-    // Three equal thirds do not sum back to the base total.
-    let third = charged / 3;
-    let three_thirds = convert(third) * 3;
-    assert_eq!(
-        three_thirds, 9_999,
-        "three equal thirds under-reverse by one"
-    );
-
-    // Seven equal sevenths overshoot instead.
-    let seventh = charged / 7;
-    let seven_sevenths = convert(seventh) * 7;
-    assert_eq!(
-        seven_sevenths, 10_003,
-        "seven equal sevenths over-reverse by three"
-    );
-
-    // A single FULL refund is exact, because the ratio is 1:1.
-    assert_eq!(convert(charged), base);
+fn partial_refunds_reverse_lifetime_spend_exactly_in_aggregate() {
+    let thirds = vec![33_333_333, 33_333_333, 33_333_334];
+    let mut sevenths = vec![14_285_714; 6];
+    sevenths.push(14_285_716);
+    for pieces in [thirds, sevenths] {
+        let conn = fresh();
+        seed_completed_sale(&conn);
+        conn.execute_batch(
+            "INSERT INTO customers (id, name, total_spent_minor, created_at, updated_at) VALUES
+                ('cust-cum', 'Cum', 10500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             UPDATE sales SET customer_id = 'cust-cum', total_minor = 100000000,
+                base_total_minor = 10000, deduction_locations = NULL WHERE id = 'ref-sale-1';
+             UPDATE sale_lines SET qty = 100, unit_minor = 1000000, line_minor = 100000000
+                WHERE id = 'ref-sl-1';",
+        )
+        .unwrap();
+        let s = store(&conn);
+        for amount in pieces {
+            let line = RefundLine::new("ref-sl-1", "COFFEE", 1, price(1), price(1));
+            let refund = Refund::new(
+                "ref-sale-1",
+                price(amount),
+                "part",
+                "",
+                "user-1",
+                vec![line],
+            );
+            s.create_refund(&refund).unwrap();
+        }
+        let spent: i64 = conn
+            .query_row(
+                "SELECT total_spent_minor FROM customers WHERE id = 'cust-cum'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            spent, 500,
+            "a full refund in pieces reverses exactly the 10000 accrued base"
+        );
+    }
 }
 
 #[test]

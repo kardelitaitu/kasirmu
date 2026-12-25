@@ -379,3 +379,44 @@ fn loyalty_reversal_delta_rounds_cumulatively() {
     assert_eq!(loyalty_reversal_delta(10, 50, 0, 0), Some(0));
     assert_eq!(loyalty_reversal_delta(10, -5, 100, 0), Some(0));
 }
+
+#[test]
+fn lifetime_spend_reversal_delta_telescopes_exactly() {
+    // Base 10_000 on a 100_000_000 sale, refunded in thirds then in
+    // sevenths: per-refund rounding gives 9_999 / 10_003, the
+    // cumulative delta sums to exactly the accrued base both ways.
+    for pieces in [
+        vec![33_333_333, 33_333_333, 33_333_334],
+        vec![
+            14_285_714, 14_285_714, 14_285_714, 14_285_714, 14_285_714, 14_285_714, 14_285_716,
+        ],
+    ] {
+        let (mut prior, mut reversed) = (0, 0);
+        for piece in pieces {
+            let cumulative = prior + piece;
+            reversed += lifetime_spend_reversal_delta(Some(10_000), cumulative, 100_000_000, prior);
+            prior = cumulative;
+        }
+        assert_eq!(reversed, 10_000);
+    }
+    // Over-refund caps at the base total; a prior beyond the cumulative
+    // (corrupt rows) reverses nothing rather than crediting.
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(10_000), 200_000_000, 100_000_000, 0),
+        10_000
+    );
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 50, 100, 80), 0);
+    // Missing/non-positive base mirrors the accrual basis (sale total),
+    // so a zero base still reverses instead of stranding lifetime spend.
+    assert_eq!(lifetime_spend_reversal_delta(None, 30, 100, 0), 30);
+    assert_eq!(lifetime_spend_reversal_delta(Some(0), 100, 100, 30), 70);
+    assert_eq!(lifetime_spend_reversal_delta(Some(-5), 100, 100, 0), 100);
+    // Half-up boundary, raw delta without a denominator, and the
+    // unrepresentable-conversion clamp (never wraps into a credit).
+    assert_eq!(lifetime_spend_reversal_delta(Some(1), 50, 100, 0), 1);
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 70, 0, 20), 50);
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(i64::MAX), 1_000, 1, 0),
+        i64::MAX
+    );
+}

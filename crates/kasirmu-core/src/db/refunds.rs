@@ -570,6 +570,8 @@ impl Store<'_> {
             && let Err(e) = reverse_customer_spend_on_refund(
                 &tx,
                 customer_id,
+                &refund.sale_id,
+                &refund.id,
                 refund.total.minor_units,
                 sale_total,
                 sale_base_total,
@@ -964,13 +966,16 @@ impl Store<'_> {
 /// writer of this money value.
 ///
 /// The completion hook accrues spend in BASE currency, so the refund
-/// converts its amount at the rate recorded on the sale:
-/// `refund_base = refund_total × base_total / total`, integer round-half-up
-/// in i128 (no float ever touches money). The update floors at zero
-/// (`MAX(..., 0)`) for legacy customers who accrued nothing during the
-/// projection-gap window. A legacy sale with no recorded base total — or one
-/// whose base total equals its total, i.e. no conversion to make — reverses
-/// the raw refund total.
+/// reverses its share of that accrual at the rate recorded on the sale.
+/// The share is CUMULATIVE (`foundation::lifetime_spend_reversal_delta`,
+/// the CRM twin of the loyalty reversal): rounding each partial refund
+/// on its own undershoots a full refund paid in thirds and overshoots
+/// it in sevenths, while the delta to the cumulative rounded share
+/// telescopes to exactly the accrued base total. The update floors at
+/// zero (`MAX(..., 0)`) for legacy customers who accrued nothing during
+/// the projection-gap window. A legacy sale with no recorded base total
+/// — or a non-positive one, which the accrual likewise disbelieves —
+/// reverses against the sale total itself.
 ///
 /// Public because it is the ONE writer of this effect: the local refund path
 /// ([Store::create_refund], step 2c) and the sync lane's remote
@@ -989,6 +994,8 @@ impl Store<'_> {
 pub fn reverse_customer_spend_on_refund(
     conn: &rusqlite::Connection,
     customer_id: &str,
+    sale_id: &str,
+    refund_id: &str,
     refund_total_minor: i64,
     sale_total_minor: i64,
     sale_base_total_minor: Option<i64>,
@@ -1014,25 +1021,25 @@ pub fn reverse_customer_spend_on_refund(
         );
     }
     let refund_total_minor = refund_total_minor.max(0);
-    let refund_base = match (sale_base_total_minor, sale_total_minor) {
-        (Some(base), total) if total > 0 && base != total => {
-            let num = i128::from(refund_total_minor) * i128::from(base);
-            let den = i128::from(total);
-            // Half-up in i128, then CLAMP rather than narrow with `as`: a
-            // client-supplied `base` far above `total` makes the quotient exceed
-            // `i64::MAX`, and `as` wraps it negative — which turns the clamped
-            // `MAX(total_spent_minor - ?, 0)` into a credit (measured: refund 1000
-            // at base `i64::MAX` against total 1 wraps to exactly -1000, so spend
-            // 500 became 1500). An unrepresentable conversion means "the whole
-            // lifetime spend is refunded", never "the customer gains".
-            num.checked_mul(2)
-                .and_then(|doubled| doubled.checked_add(den))
-                .map(|numerator| numerator / (den * 2))
-                .and_then(|quotient| i64::try_from(quotient).ok())
-                .unwrap_or(i64::MAX)
-        }
-        _ => refund_total_minor,
-    };
+    // Cumulative share, mirroring reverse_loyalty_on_refund: callers
+    // record the refund row first; an unrecorded caller adds its own.
+    // `prior` is the cumulative share before this refund either way, so
+    // the delta telescopes across partials and caps at the base total.
+    let (recorded_total, this_recorded): (i64, bool) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(total_minor), 0), EXISTS(SELECT 1 FROM refunds WHERE id = ?2) FROM refunds WHERE sale_id = ?1",
+            params![sale_id, refund_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(CoreError::Db)?;
+    let cumulative_refunded =
+        recorded_total.saturating_add(if this_recorded { 0 } else { refund_total_minor });
+    let refund_base = crate::foundation::lifetime_spend_reversal_delta(
+        sale_base_total_minor,
+        cumulative_refunded,
+        sale_total_minor,
+        cumulative_refunded.saturating_sub(refund_total_minor),
+    );
     // Phase 5 P5.3: through the core-owned crm surface, the single writer of
     // `customers.total_spent_minor` (the mirror of the completion accrual).
     crate::db::Store::reverse_lifetime_spend_in_tx(conn, customer_id, refund_base, at)?;
