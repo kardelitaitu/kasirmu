@@ -1,0 +1,638 @@
+//! Refusal/default pins for the typed settings accessors in `typed.rs`.
+//!
+//! These tests seed rows directly (the shape a legacy, corrupt, or
+//! hand-edited database row has on disk) and pin what each typed getter
+//! does with a value its setter would never write: silent defaults,
+//! exact-`"1"` booleans, fail-closed credit/TLS-adjacent reads, and the
+//! credential decrypt gates. Several pins document hazards as-is
+//! (garbage `pg_sync.require_tls` reading as `false`, negative credit
+//! limits reading back unclamped) so a future fix must change the pin
+//! deliberately rather than drift into it.
+
+use super::super::{Settings, keys, test_helpers::fresh};
+use super::{decrypt_or_fail_closed, is_legacy_local_api_secret_shape};
+use crate::error::PlatformError;
+use rusqlite::{Connection, params};
+
+type BoolGetter = fn(&Connection) -> Result<bool, PlatformError>;
+type BoolSetter = fn(&Connection, bool) -> Result<(), PlatformError>;
+type I64Getter = fn(&Connection) -> Result<i64, PlatformError>;
+type I64Setter = fn(&Connection, i64) -> Result<(), PlatformError>;
+type SecretGetter = fn(&Connection) -> Result<Option<String>, PlatformError>;
+type SecretSetter = fn(&Connection, &str) -> Result<(), PlatformError>;
+
+/// Insert or replace a settings row directly, bypassing every write
+/// door — exactly what a pre-existing on-disk row looks like.
+fn seed(conn: &Connection, key: &str, value: &str) {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .unwrap();
+}
+
+fn raw(conn: &Connection, key: &str) -> Option<String> {
+    Settings::get(conn, key).unwrap()
+}
+
+// ── Receipt margins: garbage silently reads as 0, negatives do not ──
+
+const MARGINS: [(&str, I64Getter, I64Setter); 4] = [
+    (
+        keys::RECEIPT_MARGIN_TOP,
+        Settings::get_receipt_margin_top,
+        Settings::set_receipt_margin_top,
+    ),
+    (
+        keys::RECEIPT_MARGIN_BOTTOM,
+        Settings::get_receipt_margin_bottom,
+        Settings::set_receipt_margin_bottom,
+    ),
+    (
+        keys::RECEIPT_MARGIN_LEFT,
+        Settings::get_receipt_margin_left,
+        Settings::set_receipt_margin_left,
+    ),
+    (
+        keys::RECEIPT_MARGIN_RIGHT,
+        Settings::get_receipt_margin_right,
+        Settings::set_receipt_margin_right,
+    ),
+];
+
+#[test]
+fn pc2_typed_margins_absent_and_unparseable_read_as_zero() {
+    for (key, get, _set) in MARGINS {
+        let conn = fresh();
+        assert_eq!(get(&conn).unwrap(), 0, "{key}: absent margin defaults to 0");
+        // No trimming and no error: anything `i64::from_str` rejects —
+        // garbage, empty, padded, decimal, overflow — silently becomes
+        // a 0 mm margin. Contrast `get_credit_max_limit`, which trims
+        // and refuses, because its 0 means "no limit".
+        for bad in [
+            "",
+            "abc",
+            " 7",
+            "7 ",
+            "7.5",
+            "--5",
+            "0x10",
+            "99999999999999999999999",
+        ] {
+            seed(&conn, key, bad);
+            assert_eq!(
+                get(&conn).unwrap(),
+                0,
+                "{key}: unparseable stored margin {bad:?} must read as 0, not error"
+            );
+        }
+    }
+}
+
+#[test]
+fn pc2_typed_margins_parseable_values_read_back_unclamped() {
+    for (key, get, set) in MARGINS {
+        let conn = fresh();
+        for (stored, expected) in [("12", 12), ("+7", 7), ("007", 7), ("0", 0)] {
+            seed(&conn, key, stored);
+            assert_eq!(get(&conn).unwrap(), expected, "{key}: stored {stored:?}");
+        }
+        // A negative margin is parseable, so it is NOT folded into the
+        // garbage-is-0 default: it reads back negative, unclamped, for
+        // the receipt renderer to deal with.
+        seed(&conn, key, "-5");
+        assert_eq!(get(&conn).unwrap(), -5, "{key}: negative margin is kept");
+        // The setter stores the plain decimal, sign included.
+        set(&conn, -3).unwrap();
+        assert_eq!(
+            raw(&conn, key).as_deref(),
+            Some("-3"),
+            "{key}: setter encoding"
+        );
+        assert_eq!(get(&conn).unwrap(), -3, "{key}: setter roundtrip");
+    }
+}
+
+// ── Credit: the max limit refuses, the reminder defaults ────────────
+
+#[test]
+fn pc2_typed_credit_max_limit_absent_is_zero_and_padded_parses() {
+    let conn = fresh();
+    assert_eq!(
+        Settings::get_credit_max_limit(&conn).unwrap(),
+        0,
+        "absent limit is 0 (no ceiling) — the only silent-zero case"
+    );
+    // Unlike the margins, this getter trims before parsing.
+    seed(&conn, keys::CREDIT_MAX_LIMIT, " 5000\t");
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 5000);
+    seed(&conn, keys::CREDIT_MAX_LIMIT, "+5000");
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 5000);
+}
+
+#[test]
+fn pc2_typed_credit_max_limit_garbage_refuses_naming_the_key() {
+    let conn = fresh();
+    // Present-but-unparseable must never read as 0: 0 means unlimited
+    // credit. Empty and whitespace-only rows are present, not absent.
+    for bad in ["", "   ", "abc", "10.5", "5_000", "99999999999999999999999"] {
+        seed(&conn, keys::CREDIT_MAX_LIMIT, bad);
+        let err = Settings::get_credit_max_limit(&conn)
+            .expect_err("unparseable credit limit must refuse, not read as unlimited");
+        assert!(
+            matches!(err, PlatformError::Internal(_)),
+            "refusal is Internal, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(keys::CREDIT_MAX_LIMIT),
+            "error must name the setting key for stored {bad:?}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_credit_max_limit_negative_reads_back_unclamped() {
+    // Asymmetry pin: garbage refuses (above), but a negative limit is
+    // parseable and passes through both setter and getter with no
+    // floor check. Whatever a negative ceiling means is decided by
+    // callers, not here.
+    let conn = fresh();
+    seed(&conn, keys::CREDIT_MAX_LIMIT, "-1");
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -1);
+    Settings::set_credit_max_limit(&conn, -250).unwrap();
+    assert_eq!(raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(), Some("-250"));
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -250);
+}
+
+#[test]
+fn pc2_typed_credit_reminder_interval_defaults_to_24_on_garbage() {
+    let conn = fresh();
+    assert_eq!(
+        Settings::get_credit_reminder_interval(&conn).unwrap(),
+        24,
+        "absent reminder interval defaults to 24h"
+    );
+    // Same silent-default shape as the margins: unparseable (incl.
+    // untrimmed and overflow) falls back to 24, never an error.
+    for bad in ["", "abc", " 6", "6 ", "99999999999999999999999"] {
+        seed(&conn, keys::CREDIT_REMINDER_INTERVAL, bad);
+        assert_eq!(
+            Settings::get_credit_reminder_interval(&conn).unwrap(),
+            24,
+            "stored {bad:?} must fall back to the 24h default"
+        );
+    }
+    // Parseable values win over the default, including 0 and negative.
+    for (stored, expected) in [("6", 6), ("0", 0), ("-2", -2)] {
+        seed(&conn, keys::CREDIT_REMINDER_INTERVAL, stored);
+        assert_eq!(
+            Settings::get_credit_reminder_interval(&conn).unwrap(),
+            expected,
+            "stored {stored:?}"
+        );
+    }
+    Settings::set_credit_reminder_interval(&conn, 12).unwrap();
+    assert_eq!(
+        raw(&conn, keys::CREDIT_REMINDER_INTERVAL).as_deref(),
+        Some("12")
+    );
+}
+
+// ── Booleans: only the exact string "1" is true ─────────────────────
+
+const BOOLS: [(&str, BoolGetter, BoolSetter, bool); 8] = [
+    (
+        keys::RECEIPT_SHOW_CURRENCY,
+        Settings::get_receipt_show_currency,
+        Settings::set_receipt_show_currency,
+        false,
+    ),
+    (
+        keys::RECEIPT_SHOW_TAX,
+        Settings::get_receipt_show_tax,
+        Settings::set_receipt_show_tax,
+        true,
+    ),
+    (
+        keys::RECEIPT_SHOW_TABLE_NUMBER,
+        Settings::get_receipt_show_table_number,
+        Settings::set_receipt_show_table_number,
+        false,
+    ),
+    (
+        keys::CREDIT_ENABLED,
+        Settings::is_credit_enabled,
+        Settings::set_credit_enabled,
+        false,
+    ),
+    (
+        keys::SYNC_ENABLED,
+        Settings::is_sync_enabled,
+        Settings::set_sync_enabled,
+        false,
+    ),
+    (
+        keys::PG_SYNC_ENABLED,
+        Settings::is_pg_sync_enabled,
+        Settings::set_pg_sync_enabled,
+        false,
+    ),
+    (
+        keys::PG_SYNC_REQUIRE_TLS,
+        Settings::get_pg_sync_require_tls,
+        Settings::set_pg_sync_require_tls,
+        false,
+    ),
+    (
+        keys::RATE_SYNC_ENABLED,
+        Settings::is_rate_sync_enabled,
+        Settings::set_rate_sync_enabled,
+        false,
+    ),
+];
+
+#[test]
+fn pc2_typed_booleans_only_exact_one_is_true() {
+    for (key, get, _set, absent_default) in BOOLS {
+        let conn = fresh();
+        assert_eq!(
+            get(&conn).unwrap(),
+            absent_default,
+            "{key}: absent-row default"
+        );
+        seed(&conn, key, "1");
+        assert!(get(&conn).unwrap(), "{key}: exact \"1\" is true");
+        // No truthy parsing, no trimming: every other stored value is
+        // false, including the ones a hand-edited row plausibly holds.
+        for other in [
+            "0", "true", "TRUE", "yes", " 1", "1 ", "01", "", "2", "garbage",
+        ] {
+            seed(&conn, key, other);
+            assert!(
+                !get(&conn).unwrap(),
+                "{key}: stored {other:?} must read as false"
+            );
+        }
+    }
+}
+
+#[test]
+fn pc2_typed_boolean_setters_store_exact_one_and_zero() {
+    for (key, get, set, _default) in BOOLS {
+        let conn = fresh();
+        set(&conn, true).unwrap();
+        assert_eq!(
+            raw(&conn, key).as_deref(),
+            Some("1"),
+            "{key}: true encoding"
+        );
+        assert!(get(&conn).unwrap(), "{key}: true roundtrip");
+        set(&conn, false).unwrap();
+        assert_eq!(
+            raw(&conn, key).as_deref(),
+            Some("0"),
+            "{key}: false encoding"
+        );
+        assert!(!get(&conn).unwrap(), "{key}: false roundtrip");
+    }
+}
+
+#[test]
+fn pc2_typed_pg_sync_require_tls_garbage_silently_drops_tls() {
+    // HAZARD PIN, current behaviour: `pg_sync.require_tls` is the one
+    // boolean whose false direction is unsafe, yet it shares the
+    // family's exact-"1" read. A corrupt or hand-edited row ("true",
+    // "yes", padded " 1") silently reads as "TLS not required"
+    // instead of refusing — fail-open, unlike the credit limit.
+    // Changing this must be a deliberate fix that updates this pin.
+    let conn = fresh();
+    assert!(!Settings::get_pg_sync_require_tls(&conn).unwrap());
+    for garbage in ["true", "yes", " 1", "garbage"] {
+        seed(&conn, keys::PG_SYNC_REQUIRE_TLS, garbage);
+        assert!(
+            !Settings::get_pg_sync_require_tls(&conn).unwrap(),
+            "stored {garbage:?} currently drops the TLS requirement"
+        );
+    }
+    // The receipt tax line is the mirror asymmetry: absent means ON,
+    // but a garbage row turns it OFF.
+    let conn = fresh();
+    assert!(Settings::get_receipt_show_tax(&conn).unwrap());
+    seed(&conn, keys::RECEIPT_SHOW_TAX, "garbage");
+    assert!(!Settings::get_receipt_show_tax(&conn).unwrap());
+}
+
+// ── Redis TTL: parse failure is an error, classified by value ───────
+
+#[test]
+fn pc2_typed_redis_ttl_unparseable_values_error_with_the_value() {
+    let conn = fresh();
+    assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 300);
+    // u64 parse, no trimming: negative, padded, decimal, empty and
+    // overflow all refuse (contrast margins/reminder silent defaults).
+    for bad in ["", "-1", " 60", "60 ", "1.5", "abc", "18446744073709551616"] {
+        seed(&conn, keys::REDIS_CACHE_TTL, bad);
+        let err = Settings::get_redis_cache_ttl(&conn)
+            .expect_err("unparseable TTL must error, not default to 300");
+        assert!(
+            matches!(err, PlatformError::Internal(_)),
+            "refusal is Internal, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("invalid redis cache TTL"),
+            "error must classify the failure for stored {bad:?}: {msg}"
+        );
+        if !bad.is_empty() {
+            assert!(
+                msg.contains(bad),
+                "error must carry the offending value {bad:?}: {msg}"
+            );
+        }
+    }
+    // Parseable edge values are honoured, 0 included.
+    for (stored, expected) in [("0", 0), ("+60", 60), ("86400", 86400)] {
+        seed(&conn, keys::REDIS_CACHE_TTL, stored);
+        assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), expected);
+    }
+    Settings::set_redis_cache_ttl(&conn, 0).unwrap();
+    assert_eq!(raw(&conn, keys::REDIS_CACHE_TTL).as_deref(), Some("0"));
+    assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 0);
+}
+
+// ── Local API secret: legacy hex shape or ciphertext, nothing else ──
+
+/// Exactly the pre-encryption shape: 64 lowercase hex characters.
+const LEGACY_LOCAL_SECRET: &str =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn pc2_typed_local_api_secret_absent_empty_and_blank_are_none() {
+    let conn = fresh();
+    assert_eq!(Settings::get_local_api_secret(&conn).unwrap(), None);
+    for blank in ["", "   ", "\t\n"] {
+        seed(&conn, keys::LOCAL_API_SECRET, blank);
+        assert_eq!(
+            Settings::get_local_api_secret(&conn).unwrap(),
+            None,
+            "blank stored secret {blank:?} means the API was never enabled"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_local_api_secret_legacy_hex_shape_passes_through() {
+    assert_eq!(LEGACY_LOCAL_SECRET.len(), 64);
+    assert!(is_legacy_local_api_secret_shape(LEGACY_LOCAL_SECRET));
+    let conn = fresh();
+    seed(&conn, keys::LOCAL_API_SECRET, LEGACY_LOCAL_SECRET);
+    assert_eq!(
+        Settings::get_local_api_secret(&conn).unwrap().as_deref(),
+        Some(LEGACY_LOCAL_SECRET),
+        "a pre-encryption secret must read back byte for byte"
+    );
+}
+
+#[test]
+fn pc2_typed_local_api_secret_non_legacy_shapes_refuse() {
+    // Everything that is neither decryptable ciphertext nor exactly
+    // the legacy shape is refused — including near-miss hex (wrong
+    // length, uppercase, one non-hex char), a padded legacy value,
+    // short plaintext, and ciphertext-shaped bytes that do not open.
+    let refusals: Vec<String> = vec![
+        LEGACY_LOCAL_SECRET[..63].to_string(),
+        format!("{LEGACY_LOCAL_SECRET}0"),
+        LEGACY_LOCAL_SECRET.to_uppercase(),
+        format!("{}g", &LEGACY_LOCAL_SECRET[..63]),
+        format!(" {LEGACY_LOCAL_SECRET} "),
+        "hunter2".to_string(),
+        "A".repeat(64),
+    ];
+    for bad in refusals {
+        assert!(
+            !is_legacy_local_api_secret_shape(&bad),
+            "fixture {bad:?} must not be the legacy shape"
+        );
+        let conn = fresh();
+        seed(&conn, keys::LOCAL_API_SECRET, &bad);
+        let err = Settings::get_local_api_secret(&conn)
+            .expect_err("a non-legacy, undecryptable secret must refuse");
+        let msg = err.to_string();
+        assert!(
+            msg.contains(keys::LOCAL_API_SECRET),
+            "error must name the setting key: {msg}"
+        );
+        assert!(
+            !msg.contains(&bad),
+            "error must never carry the stored value: {msg}"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_local_api_secret_setter_encrypts_at_rest() {
+    let conn = fresh();
+    let plaintext = "local-api-fixture-secret-0001";
+    Settings::set_local_api_secret(&conn, plaintext).unwrap();
+    let stored = raw(&conn, keys::LOCAL_API_SECRET).expect("row written");
+    assert_ne!(stored, plaintext, "stored value must not be the plaintext");
+    assert!(
+        !stored.contains(plaintext),
+        "stored value must not embed the plaintext"
+    );
+    assert_eq!(
+        Settings::get_local_api_secret(&conn).unwrap().as_deref(),
+        Some(plaintext)
+    );
+    // Even a legacy-shaped plaintext is encrypted by the setter, so
+    // the legacy passthrough never has to fire for new writes.
+    Settings::set_local_api_secret(&conn, LEGACY_LOCAL_SECRET).unwrap();
+    let stored = raw(&conn, keys::LOCAL_API_SECRET).expect("row written");
+    assert_ne!(stored, LEGACY_LOCAL_SECRET);
+    assert_eq!(
+        Settings::get_local_api_secret(&conn).unwrap().as_deref(),
+        Some(LEGACY_LOCAL_SECRET)
+    );
+}
+
+#[test]
+fn pc2_typed_migrate_local_api_secret_absent_and_garbage_are_noops() {
+    let conn = fresh();
+    assert!(
+        !Settings::migrate_local_api_secret(&conn).unwrap(),
+        "absent row: nothing to migrate"
+    );
+    assert_eq!(raw(&conn, keys::LOCAL_API_SECRET), None);
+
+    // Neither legacy shape nor ciphertext: left untouched for the
+    // getter to refuse, not silently re-encrypted into legitimacy.
+    seed(&conn, keys::LOCAL_API_SECRET, "hunter2");
+    assert!(!Settings::migrate_local_api_secret(&conn).unwrap());
+    assert_eq!(
+        raw(&conn, keys::LOCAL_API_SECRET).as_deref(),
+        Some("hunter2")
+    );
+    assert!(Settings::get_local_api_secret(&conn).is_err());
+}
+
+#[test]
+fn pc2_typed_migrate_local_api_secret_reencrypts_legacy_once() {
+    let conn = fresh();
+    seed(&conn, keys::LOCAL_API_SECRET, LEGACY_LOCAL_SECRET);
+    assert!(
+        Settings::migrate_local_api_secret(&conn).unwrap(),
+        "legacy plaintext row must migrate"
+    );
+    let stored = raw(&conn, keys::LOCAL_API_SECRET).expect("row still present");
+    assert_ne!(
+        stored, LEGACY_LOCAL_SECRET,
+        "cleartext must be gone at rest"
+    );
+    assert_eq!(
+        Settings::get_local_api_secret(&conn).unwrap().as_deref(),
+        Some(LEGACY_LOCAL_SECRET),
+        "the secret itself must survive migration"
+    );
+    // Idempotent: a second boot-time call changes nothing.
+    assert!(!Settings::migrate_local_api_secret(&conn).unwrap());
+    assert_eq!(
+        raw(&conn, keys::LOCAL_API_SECRET).as_deref(),
+        Some(stored.as_str())
+    );
+}
+
+#[test]
+fn pc2_typed_migrate_local_api_secret_leaves_ciphertext_untouched() {
+    let conn = fresh();
+    Settings::set_local_api_secret(&conn, "already-encrypted-fixture").unwrap();
+    let before = raw(&conn, keys::LOCAL_API_SECRET).expect("row written");
+    assert!(!Settings::migrate_local_api_secret(&conn).unwrap());
+    assert_eq!(
+        raw(&conn, keys::LOCAL_API_SECRET).as_deref(),
+        Some(before.as_str()),
+        "ciphertext row must not be rewritten"
+    );
+}
+
+// ── Portable secret getters: decrypt-or-fail-closed variants ────────
+
+const SECRETS: [(&str, SecretGetter, SecretSetter); 5] = [
+    (
+        keys::SYNC_API_KEY,
+        Settings::get_sync_api_key,
+        Settings::set_sync_api_key,
+    ),
+    (
+        keys::SYNC_TERMINAL_SECRET,
+        Settings::get_sync_terminal_secret,
+        Settings::set_sync_terminal_secret,
+    ),
+    (
+        keys::PG_SYNC_PASSWORD,
+        Settings::get_pg_sync_password,
+        Settings::set_pg_sync_password,
+    ),
+    (
+        keys::RATE_SYNC_API_KEY,
+        Settings::get_rate_sync_api_key,
+        Settings::set_rate_sync_api_key,
+    ),
+    (
+        keys::LAN_SERVER_PSK,
+        Settings::get_lan_server_psk,
+        Settings::set_lan_server_psk,
+    ),
+];
+
+#[test]
+fn pc2_typed_secret_setters_encrypt_at_rest_and_getters_decrypt() {
+    for (key, get, set) in SECRETS {
+        let conn = fresh();
+        let plaintext = format!("fixture-secret-for-{key}");
+        set(&conn, &plaintext).unwrap();
+        let stored = raw(&conn, key).expect("row written");
+        assert_ne!(stored, plaintext, "{key}: stored must not be plaintext");
+        assert!(
+            !stored.contains(&plaintext),
+            "{key}: stored must not embed the plaintext"
+        );
+        assert_eq!(
+            get(&conn).unwrap().as_deref(),
+            Some(plaintext.as_str()),
+            "{key}: getter must decrypt what the setter wrote"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_secret_getters_empty_and_whitespace_asymmetry() {
+    // Empty string: only the terminal secret treats it as "not
+    // paired" (None); the other four pass it through as a legacy
+    // plaintext value. Whitespace is not empty and not ciphertext
+    // shaped, so all five pass it through byte for byte — contrast
+    // `get_local_api_secret`, where blank means None.
+    for (key, get, _set) in SECRETS {
+        let conn = fresh();
+        seed(&conn, key, "");
+        let expected = if key == keys::SYNC_TERMINAL_SECRET {
+            None
+        } else {
+            Some(String::new())
+        };
+        assert_eq!(get(&conn).unwrap(), expected, "{key}: empty stored value");
+        seed(&conn, key, "   ");
+        assert_eq!(
+            get(&conn).unwrap().as_deref(),
+            Some("   "),
+            "{key}: whitespace stored value passes through untrimmed"
+        );
+    }
+}
+
+#[test]
+fn pc2_typed_decrypt_or_fail_closed_three_arms() {
+    // Arm 1: decrypt succeeds — the plaintext is returned.
+    let conn = fresh();
+    Settings::set_sync_api_key(&conn, "fixture-sync-key-0001").unwrap();
+    let stored = raw(&conn, keys::SYNC_API_KEY).expect("row written");
+    assert_eq!(
+        decrypt_or_fail_closed(
+            keys::SYNC_API_KEY,
+            &stored,
+            kasirmu_crypto::decrypt_sync_api_key,
+        )
+        .unwrap(),
+        "fixture-sync-key-0001"
+    );
+    // Arm 2: decrypt fails but the value has no ciphertext shape —
+    // legacy plaintext passes through unchanged.
+    assert_eq!(
+        decrypt_or_fail_closed(
+            keys::SYNC_API_KEY,
+            "sk-sync-legacy:0001",
+            kasirmu_crypto::decrypt_sync_api_key,
+        )
+        .unwrap(),
+        "sk-sync-legacy:0001"
+    );
+    // Arm 3: decrypt fails and the value IS ciphertext-shaped —
+    // refuse, naming the key and never the value.
+    let shaped = "A".repeat(64);
+    let err = decrypt_or_fail_closed(
+        keys::SYNC_API_KEY,
+        &shaped,
+        kasirmu_crypto::decrypt_sync_api_key,
+    )
+    .expect_err("ciphertext-shaped undecryptable value must refuse");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(keys::SYNC_API_KEY),
+        "error names the key: {msg}"
+    );
+    assert!(
+        !msg.contains(&shaped),
+        "error never carries the value: {msg}"
+    );
+}

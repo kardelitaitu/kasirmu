@@ -931,3 +931,7 @@ fn decrypt_local_api_secret_or_legacy(key: &str, value: &str) -> Result<String, 
         ))),
     }
 }
+
+#[cfg(test)]
+#[path = "typed_tests.rs"]
+mod typed_tests;
