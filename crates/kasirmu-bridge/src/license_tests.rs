@@ -777,3 +777,261 @@ fn sealed_api_key_still_accepts_legacy_plaintext() {
         Some("oz-live-legacy-key".to_string())
     );
 }
+
+// ── Slice 5: fail-closed license variants ─────────────────────────────
+
+fn slice5_payload(expires: chrono::DateTime<chrono::Utc>) -> String {
+    let fmt = |dt: chrono::DateTime<chrono::Utc>| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    format!(
+        r#"{{"tenant_id":"default","tier_key":"pro","status":"active","max_stores":2,"max_pos_instances":3,"allowed_types":["store-pos"],"starts_at":"2020-01-01T00:00:00Z","expires_at":"{}","grace_until":"{}","issued_at":"2020-01-01T00:00:00Z"}}"#,
+        fmt(expires),
+        fmt(expires + chrono::Duration::days(14)),
+    )
+}
+
+#[tokio::test]
+async fn slice5_tampered_or_malformed_payload_is_inactive_in_both_profiles() {
+    // A well-formed, unexpired payload with a signature that is not the
+    // server's (and not the debug sentinel) must fail closed everywhere:
+    // editing the payload or inventing a signature buys nothing.
+    for (payload, signature) in [
+        (
+            active_payload_json(),
+            "Zm9yZ2VkLXNpZ25hdHVyZQ==".to_string(),
+        ),
+        (active_payload_json(), "not-base64!!".to_string()),
+        ("{not json".to_string(), "BOOTSTRAP_FREE".to_string()),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_license_settings(&conn, &payload, &signature);
+        let app = crate::testing::TestBridge::new().with_conn(conn);
+        let dto = get_license_status(&app.ctx()).await.expect("status");
+        assert!(!dto.is_active, "tampered payload must be inactive: {dto:?}");
+        assert_eq!(
+            dto.status,
+            LicenseVerificationStatus::InvalidSignature,
+            "tampered payload must report InvalidSignature: {dto:?}"
+        );
+        assert!(dto.tier.is_none() && dto.payload.is_none());
+    }
+}
+
+#[tokio::test]
+async fn slice5_half_seeded_license_pair_is_missing_not_valid() {
+    // Payload without signature, and signature without payload, are both
+    // "no license" — never half-trusted. (Debug's unlicensed bypass is the
+    // documented profile fork, asserted as shipped.)
+    for (payload, signature) in [
+        (Some(active_payload_json()), None),
+        (None, Some("BOOTSTRAP_FREE".to_string())),
+    ] {
+        let conn = crate::testing::temp_conn();
+        if let Some(p) = &payload {
+            Settings::set(&conn, "license.payload", p).expect("seed payload");
+        }
+        if let Some(s) = &signature {
+            Settings::set(&conn, "license.signature", s).expect("seed signature");
+        }
+        let app = crate::testing::TestBridge::new().with_conn(conn);
+        let dto = get_license_status(&app.ctx()).await.expect("status");
+        assert_eq!(dto.is_active, cfg!(debug_assertions), "{dto:?}");
+        assert_eq!(
+            dto.status,
+            if cfg!(debug_assertions) {
+                LicenseVerificationStatus::Valid
+            } else {
+                LicenseVerificationStatus::Missing
+            },
+            "{dto:?}"
+        );
+        assert!(
+            dto.payload.is_none(),
+            "half a pair echoes no payload: {dto:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_recently_expired_payload_is_grace_period_not_valid() {
+    // Expired yesterday, inside the pro tier's grace window. Debug (where
+    // the sentinel verifies) must say GracePeriod — active but flagged —
+    // while release stops at the sentinel. Neither may say plain Valid.
+    let conn = crate::testing::temp_conn();
+    let payload = slice5_payload(chrono::Utc::now() - chrono::Duration::days(1));
+    seed_license_settings(&conn, &payload, "BOOTSTRAP_FREE");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    if cfg!(debug_assertions) {
+        assert!(dto.is_active, "grace period stays usable: {dto:?}");
+        assert_eq!(
+            dto.status,
+            LicenseVerificationStatus::GracePeriod,
+            "{dto:?}"
+        );
+        assert_eq!(dto.tier.as_deref(), Some("pro"));
+        assert!(dto.message.is_some(), "grace verdict explains itself");
+    } else {
+        assert!(!dto.is_active, "{dto:?}");
+        assert_eq!(dto.status, LicenseVerificationStatus::InvalidSignature);
+    }
+}
+
+#[tokio::test]
+async fn slice5_clock_tamper_overrides_even_an_active_payload() {
+    // A future ledger timestamp (rolled-back clock) must win over a
+    // stored payload that would otherwise read active.
+    let conn = crate::testing::temp_conn();
+    seed_license_settings(&conn, &active_payload_json(), "BOOTSTRAP_FREE");
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('sale-slice5-clock', 'completed', 1000, 'USD', 1,
+                 '2099-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let dto = get_license_status(&app.ctx()).await.expect("status");
+    assert!(!dto.is_active, "{dto:?}");
+    assert_eq!(dto.status, LicenseVerificationStatus::ClockTampered);
+    assert!(dto.tier.is_none() && dto.payload.is_none());
+}
+
+#[tokio::test]
+async fn slice5_unactivated_device_refuses_pause_resume_renew_and_status() {
+    // No stored credentials: every server-bound verb refuses locally,
+    // before any network call, with Invalid — pause/resume included, at
+    // any month count.
+    let app = crate::testing::TestBridge::new();
+    let ctx = app.ctx();
+    for refused in [
+        pause_subscription(&ctx, 1).await.map(|_| ()),
+        pause_subscription(&ctx, 0).await.map(|_| ()),
+        pause_subscription(&ctx, 99).await.map(|_| ()),
+        resume_subscription(&ctx).await.map(|_| ()),
+        renew_license(&ctx, "KEY-S5".into()).await.map(|_| ()),
+        renew_license(&ctx, "   ".into()).await.map(|_| ()),
+        check_license_status(&ctx).await.map(|_| ()),
+        stored_credentials(&ctx).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::Invalid(_))),
+            "unactivated device must refuse locally: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_renew_with_tenant_but_no_key_still_refuses() {
+    // Half-activated state (tenant row, no api key) is not a credential.
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, "license.tenant_id", "tenant-s5").expect("seed tenant");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    assert!(matches!(
+        renew_license(&app.ctx(), "KEY-S5".into()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        pause_subscription(&app.ctx(), 2).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        resume_subscription(&app.ctx()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice5_scoped_pause_resume_renew_require_settings_edit() {
+    let app = crate::testing::TestBridge::new();
+    let viewer = app
+        .token_granting(kasirmu_core::permissions::STAFF_READ)
+        .await;
+    let editor = app
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = app.ctx();
+
+    // Bad session refuses every scoped variant.
+    for refused in [
+        pause_subscription_scoped(&ctx, "bad-token", 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        renew_license_scoped(&ctx, "bad-token", "KEY".into())
+            .await
+            .map(|_| ()),
+        get_license_status_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+        check_license_status_scoped(&ctx, "bad-token")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::InvalidSession)),
+            "{refused:?}"
+        );
+    }
+
+    // A session without settings:edit is denied before the local
+    // unactivated refusal can leak which state the device is in.
+    for denied in [
+        pause_subscription_scoped(&ctx, &viewer, 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, &viewer).await.map(|_| ()),
+        renew_license_scoped(&ctx, &viewer, "KEY".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "{denied:?}"
+        );
+    }
+
+    // With settings:edit the gate passes and the unactivated refusal is
+    // what answers (the control proving the denials above are the gate).
+    for refused in [
+        pause_subscription_scoped(&ctx, &editor, 1)
+            .await
+            .map(|_| ()),
+        resume_subscription_scoped(&ctx, &editor).await.map(|_| ()),
+        renew_license_scoped(&ctx, &editor, "KEY".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(BridgeError::Invalid(_))),
+            "{refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_activate_refuses_a_key_sealed_to_another_machine() {
+    // The stored api_key is ciphertext bound to machine-a; activating as
+    // machine-b must refuse locally instead of sending ciphertext (or a
+    // garbage bearer) to the server.
+    let conn = crate::testing::temp_conn();
+    let sealed = encrypt_api_key("oz-live-secret", "machine-a").expect("encrypt");
+    Settings::set(&conn, "license.api_key", &sealed).expect("seed");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let refused = activate_license(
+        &app.ctx(),
+        "KEY-S5".into(),
+        "owner@example.com".into(),
+        "machine-b".into(),
+        String::new(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(BridgeError::Invalid(_))),
+        "sealed-to-another-machine must refuse before any server call: {refused:?}"
+    );
+}

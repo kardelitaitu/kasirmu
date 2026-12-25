@@ -982,3 +982,269 @@ async fn resolve_boot_store_falls_back_to_primary_when_no_binding_exists() {
     assert!(!resolution.is_bound);
     assert_eq!(resolution.store_id, "default");
 }
+
+// ── Slice 5: membership / role / archive / recover / suspend refusals ──
+
+fn slice5_create_req(id: &str, type_key: &str) -> CreateInstanceRequest {
+    CreateInstanceRequest {
+        id: id.into(),
+        type_key: type_key.into(),
+        store_id: "store-pin".into(),
+        name: "Slice Five POS".into(),
+        purpose_key: None,
+        description: None,
+        colour: None,
+    }
+}
+
+fn slice5_seed_store_pin_location(tb: &TestBridge) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    Store::new(&db)
+        .create_location_profile(&make_profile("store-pin", "store-pin"))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn slice5_read_only_token_refuses_every_workspace_write() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    let ctx = tb.ctx();
+
+    // Reads the role does grant still work (the control).
+    assert!(
+        get_user_workspace_instances_scoped(&ctx, &read, "user-pin-staff-read".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !list_all_workspaces_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Unknown instance read refuses rather than inventing a DTO.
+    assert!(
+        get_workspace_instance_scoped(&ctx, &read, "ws-ghost".into())
+            .await
+            .is_err()
+    );
+
+    for denied in [
+        create_workspace_instance_scoped(&ctx, &read, slice5_create_req("ws-s5", "store-pos"))
+            .await
+            .map(|_| ()),
+        update_workspace_instance_scoped(&ctx, &read, "ws-s5".into(), "Renamed".into(), None, None)
+            .await,
+        archive_workspace_instance_scoped(&ctx, &read, "ws-s5".into()).await,
+        set_user_workspace_instances_scoped(
+            &ctx,
+            &read,
+            "user-pin-staff-read".into(),
+            vec!["ws-s5".into()],
+            None,
+        )
+        .await,
+        recover_workspace_instances_scoped(&ctx, &read, None)
+            .await
+            .map(|_| ()),
+        suspend_surplus_workspace_instances_scoped(&ctx, &read, None)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "staff:read must not write workspaces: {denied:?}"
+        );
+    }
+    // The denied create leaked nothing.
+    assert!(
+        get_workspace_instance_scoped(&ctx, &read, "ws-s5".into())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slice5_staff_update_unknown_invalid_and_membership_refusals_preserve_state() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    let read = tb.token_granting(permissions::STAFF_READ).await;
+    let ctx = tb.ctx();
+    let target_user = "user-pin-staff:update";
+
+    // Unknown type and blank id refuse before anything is created.
+    assert!(
+        create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-bad", "banana"))
+            .await
+            .is_err()
+    );
+    assert!(
+        create_workspace_instance_scoped(&ctx, &update, slice5_create_req("  ", "store-pos"))
+            .await
+            .is_err()
+    );
+
+    // Control: a valid create lands.
+    let created =
+        create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-s5", "store-pos"))
+            .await
+            .unwrap();
+    assert_eq!(created.instance_id, "ws-s5");
+
+    // Duplicate id refuses and the original row is untouched.
+    assert!(
+        create_workspace_instance_scoped(&ctx, &update, slice5_create_req("ws-s5", "store-pos"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        get_workspace_instance_scoped(&ctx, &update, "ws-s5".into())
+            .await
+            .unwrap()
+            .name,
+        "Slice Five POS"
+    );
+
+    // Unknown update/archive and blank rename refuse.
+    assert!(
+        update_workspace_instance_scoped(&ctx, &update, "ws-ghost".into(), "X".into(), None, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        archive_workspace_instance_scoped(&ctx, &update, "ws-ghost".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        update_workspace_instance_scoped(&ctx, &update, "ws-s5".into(), "   ".into(), None, None)
+            .await
+            .is_err()
+    );
+
+    // Membership: valid assignment lands (duplicates dedupe).
+    set_user_workspace_instances_scoped(
+        &ctx,
+        &update,
+        target_user.into(),
+        vec!["ws-s5".into(), "ws-s5".into()],
+        Some("ws-s5".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, &read, target_user.into())
+            .await
+            .unwrap(),
+        vec!["ws-s5".to_string()]
+    );
+
+    // A ghost instance in the replacement set must refuse AND preserve the
+    // existing assignment — not silently wipe it and report success.
+    assert!(
+        set_user_workspace_instances_scoped(
+            &ctx,
+            &update,
+            target_user.into(),
+            vec!["ws-ghost".into()],
+            None,
+        )
+        .await
+        .is_err(),
+        "assigning a nonexistent instance must refuse"
+    );
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, &read, target_user.into())
+            .await
+            .unwrap(),
+        vec!["ws-s5".to_string()],
+        "the refused assignment must not wipe the prior membership"
+    );
+
+    // A default outside the assigned set refuses and preserves state.
+    assert!(
+        set_user_workspace_instances_scoped(
+            &ctx,
+            &update,
+            target_user.into(),
+            vec!["ws-s5".into()],
+            Some("ws-other".into()),
+        )
+        .await
+        .is_err()
+    );
+    // A ghost user refuses too.
+    assert!(
+        set_user_workspace_instances_scoped(
+            &ctx,
+            &update,
+            "user-ghost".into(),
+            vec!["ws-s5".into()],
+            None,
+        )
+        .await
+        .is_err(),
+        "assigning membership to a nonexistent user must refuse"
+    );
+
+    // Archive control: the real instance archives.
+    archive_workspace_instance_scoped(&ctx, &update, "ws-s5".into())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn slice5_recover_and_suspend_refuse_unknown_or_blank_store() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let switch = tb.token_granting(permissions::WORKSPACES_SWITCH).await;
+    let ctx = tb.ctx();
+
+    for target in [Some("no-such-store".to_string()), Some("   ".to_string())] {
+        let recovered = recover_workspace_instances_scoped(&ctx, &switch, target.clone()).await;
+        assert!(
+            matches!(recovered, Err(BridgeError::Invalid(_))),
+            "recover must refuse target {target:?}: {recovered:?}"
+        );
+        let suspended =
+            suspend_surplus_workspace_instances_scoped(&ctx, &switch, target.clone()).await;
+        assert!(
+            matches!(suspended, Err(BridgeError::Invalid(_))),
+            "suspend must refuse target {target:?}: {suspended:?}"
+        );
+    }
+
+    // Controls: own store (None) and an existing named store both answer.
+    assert_eq!(
+        recover_workspace_instances_scoped(&ctx, &switch, None)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        suspend_surplus_workspace_instances_scoped(&ctx, &switch, None)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        recover_workspace_instances_scoped(&ctx, &switch, Some("default".into()))
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Bad session refuses before any remediation.
+    assert!(matches!(
+        recover_workspace_instances_scoped(&ctx, "bad-token", None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        suspend_surplus_workspace_instances_scoped(&ctx, "bad-token", None).await,
+        Err(BridgeError::InvalidSession)
+    ));
+}

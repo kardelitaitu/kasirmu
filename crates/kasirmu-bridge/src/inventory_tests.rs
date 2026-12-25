@@ -701,3 +701,450 @@ async fn retyping_a_store_to_warehouse_is_refused_by_the_tier_gate() {
         "the refused promotion must not have been written"
     );
 }
+
+// ── Slice 5: location/shift/transaction/threshold/alert refusals ──────
+
+fn slice5_line(sku: &str, qty: i64, delta: i64) -> InventoryTransactionLineInput {
+    InventoryTransactionLineInput {
+        sku: sku.into(),
+        product_name: "Widget".into(),
+        qty,
+        delta,
+        barcode_scanned: None,
+    }
+}
+
+/// Seed the store-pin DB rows the shift/transaction FKs need: the
+/// sales-token user, its terminal, and one product.
+fn slice5_seed_store_pin(tb: &TestBridge) {
+    let conn = tb.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    let store = Store::new(&db);
+    store.seed_default_roles().unwrap();
+    db.execute_batch(
+        "INSERT OR IGNORE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-pin-sales:process', 'sales-pin', 'hash', 'Sales Pin', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT OR IGNORE INTO terminals (id, name, device_id, is_active, created_at, updated_at)
+         VALUES ('terminal-pin', 'Pin Terminal', 'dev-pin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
+         VALUES ('p-s5', 'SKU-S5', 'Widget', 1000, 'IDR');",
+    )
+    .unwrap();
+    // Fixture proof: OR IGNORE can silently skip a row (unique/not-null),
+    // which would surface later as an opaque FK failure in the shift door.
+    for (table, id) in [
+        ("users", "user-pin-sales:process"),
+        ("terminals", "terminal-pin"),
+        ("products", "p-s5"),
+    ] {
+        let n: i64 = db
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE id = ?1"),
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "slice5 seed row {table}/{id} must exist");
+    }
+}
+
+#[tokio::test]
+async fn slice5_view_only_token_refuses_every_inventory_write() {
+    let tb = TestBridge::new();
+    let view = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let ctx = tb.ctx();
+
+    // View controls.
+    assert!(list_inventory_locations(&ctx, &view).await.is_ok());
+    assert!(
+        get_workspace_inventory_locations(&ctx, &view, "ws-ghost".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    invalidate_location_cache_scoped(&ctx, &view).await.unwrap();
+
+    for denied in [
+        create_inventory_location(&ctx, &view, "Rogue".into(), "store".into(), String::new())
+            .await
+            .map(|_| ()),
+        update_inventory_location(
+            &ctx,
+            &view,
+            "loc-1".into(),
+            "Rogue".into(),
+            "store".into(),
+            String::new(),
+        )
+        .await,
+        deactivate_inventory_location(&ctx, &view, "loc-1".into()).await,
+        set_workspace_inventory_locations(&ctx, &view, "ws-1".into(), vec![]).await,
+        start_inventory_shift(&ctx, &view, "loc-1".into(), String::new())
+            .await
+            .map(|_| ()),
+        end_inventory_shift(&ctx, &view, "shift-1".into()).await,
+        get_active_inventory_shift(&ctx, &view).await.map(|_| ()),
+        list_inventory_shifts(&ctx, &view).await.map(|_| ()),
+        create_inventory_transaction(
+            &ctx,
+            &view,
+            "manual-adjustment".into(),
+            "loc-1".into(),
+            String::new(),
+            vec![slice5_line("SKU-S5", 1, 0)],
+        )
+        .await
+        .map(|_| ()),
+        list_inventory_transactions(&ctx, &view).await.map(|_| ()),
+        get_inventory_transaction(&ctx, &view, "tx-1".into())
+            .await
+            .map(|_| ()),
+        set_stock_threshold(&ctx, &view, "p-s5".into(), None, 5, true).await,
+        get_stock_thresholds(&ctx, &view, None).await.map(|_| ()),
+        delete_stock_threshold(&ctx, &view, "thr-1".into()).await,
+        get_low_stock_alerts_at_location_scoped(&ctx, &view, "loc-1".into(), 5)
+            .await
+            .map(|_| ()),
+        active_stock_alerts_scoped(&ctx, &view, "loc-1".into())
+            .await
+            .map(|_| ()),
+        acknowledge_stock_alert_scoped(&ctx, &view, "alert-1".into()).await,
+        finalize_sale(&ctx, &view, "sale-1".into()).await,
+        void_pending_sale(&ctx, &view, "sale-1".into()).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "inventory:view must not write inventory: {denied:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice5_location_guards_refuse_unknown_duplicate_and_invalid() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let ctx = tb.ctx();
+
+    // Blank name, unknown type and Free-tier warehouse all refuse.
+    for (name, kind) in [("   ", "store"), ("Room", "banana"), ("Room", "warehouse")] {
+        assert!(
+            create_inventory_location(&ctx, &manage, name.into(), kind.into(), String::new())
+                .await
+                .is_err(),
+            "create ({name:?}, {kind:?}) must refuse"
+        );
+    }
+
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Slice5 Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    // Duplicate active name (even padded) refuses.
+    assert!(
+        create_inventory_location(
+            &ctx,
+            &manage,
+            "Slice5 Room ".into(),
+            "store".into(),
+            String::new()
+        )
+        .await
+        .is_err()
+    );
+
+    let annex = create_inventory_location(
+        &ctx,
+        &manage,
+        "Slice5 Annex".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+    // Rename onto an existing name, unknown id and unknown type refuse.
+    assert!(
+        update_inventory_location(
+            &ctx,
+            &manage,
+            annex.clone(),
+            "Slice5 Room".into(),
+            "store".into(),
+            String::new()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        update_inventory_location(
+            &ctx,
+            &manage,
+            "loc-ghost".into(),
+            "X".into(),
+            "store".into(),
+            String::new()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        update_inventory_location(
+            &ctx,
+            &manage,
+            annex.clone(),
+            "Annex".into(),
+            "banana".into(),
+            String::new()
+        )
+        .await
+        .is_err()
+    );
+
+    // Workspace binding to a ghost instance / ghost location refuses and
+    // writes nothing readable back.
+    let binding = |instance: &str, location: &str| WorkspaceInventoryLocation {
+        id: String::new(),
+        instance_id: instance.into(),
+        location_id: location.into(),
+        is_primary: true,
+        allow_negative_stock: false,
+        sort_order: 0,
+    };
+    assert!(
+        set_workspace_inventory_locations(
+            &ctx,
+            &manage,
+            "ws-ghost".into(),
+            vec![binding("ws-ghost", &room)],
+        )
+        .await
+        .is_err(),
+        "binding locations to a nonexistent workspace instance must refuse"
+    );
+
+    // Deactivate: unknown refuses, real lands once, second refuses.
+    assert!(
+        deactivate_inventory_location(&ctx, &manage, "loc-ghost".into())
+            .await
+            .is_err()
+    );
+    deactivate_inventory_location(&ctx, &manage, annex.clone())
+        .await
+        .unwrap();
+    assert!(
+        deactivate_inventory_location(&ctx, &manage, annex)
+            .await
+            .is_err()
+    );
+    let _ = room;
+}
+
+#[tokio::test]
+async fn slice5_shift_transaction_threshold_and_alert_guards() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin(&tb);
+    let manage = tb
+        .token_granting(kasirmu_core::permissions::INVENTORY_LOCATIONS_MANAGE)
+        .await;
+    let sales = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let ctx = tb.ctx();
+
+    let room = create_inventory_location(
+        &ctx,
+        &manage,
+        "Slice5 Shift Room".into(),
+        "store".into(),
+        String::new(),
+    )
+    .await
+    .unwrap();
+
+    // Shifts: unknown location refuses; duplicate active shift at the
+    // same location refuses; ending unknown/ended refuses.
+    assert!(
+        start_inventory_shift(&ctx, &sales, "loc-ghost".into(), String::new())
+            .await
+            .is_err()
+    );
+    let shift = start_inventory_shift(&ctx, &sales, room.clone(), "count".into())
+        .await
+        .unwrap();
+    assert!(
+        start_inventory_shift(&ctx, &sales, room.clone(), "again".into())
+            .await
+            .is_err(),
+        "a second active shift at the same location must refuse"
+    );
+    assert!(
+        end_inventory_shift(&ctx, &sales, "shift-ghost".into())
+            .await
+            .is_err()
+    );
+    end_inventory_shift(&ctx, &sales, shift.id.clone())
+        .await
+        .unwrap();
+    assert!(end_inventory_shift(&ctx, &sales, shift.id).await.is_err());
+    assert!(
+        get_active_inventory_shift(&ctx, &sales)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Transactions: unknown type is Invalid; zero/negative qty and an
+    // unknown location refuse; a record-only valid line lands.
+    assert!(matches!(
+        create_inventory_transaction(
+            &ctx,
+            &sales,
+            "banana".into(),
+            room.clone(),
+            String::new(),
+            vec![slice5_line("SKU-S5", 1, 0)],
+        )
+        .await,
+        Err(BridgeError::Invalid(_))
+    ));
+    for qty in [0, -3] {
+        assert!(
+            create_inventory_transaction(
+                &ctx,
+                &sales,
+                "manual-adjustment".into(),
+                room.clone(),
+                String::new(),
+                vec![slice5_line("SKU-S5", qty, 0)],
+            )
+            .await
+            .is_err(),
+            "qty {qty} must refuse"
+        );
+    }
+    assert!(
+        create_inventory_transaction(
+            &ctx,
+            &sales,
+            "manual-adjustment".into(),
+            "loc-ghost".into(),
+            String::new(),
+            vec![slice5_line("SKU-S5", 1, 0)],
+        )
+        .await
+        .is_err()
+    );
+    let tx_id = create_inventory_transaction(
+        &ctx,
+        &sales,
+        "manual-adjustment".into(),
+        room.clone(),
+        "recount".into(),
+        vec![slice5_line("SKU-S5", 4, 0)],
+    )
+    .await
+    .unwrap();
+    assert!(
+        get_inventory_transaction(&ctx, &sales, tx_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        get_inventory_transaction(&ctx, &sales, "tx-ghost".into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_inventory_transactions_for_shift(
+            &ctx,
+            &sales,
+            "loc-ghost".into(),
+            "2026-01-01".into()
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+
+    // Thresholds: negative, unknown product and unknown location refuse;
+    // valid set reads back; delete lands; deleting a missing id is the
+    // documented idempotent no-op (core pin), asserted as such.
+    assert!(
+        set_stock_threshold(&ctx, &sales, "p-s5".into(), Some(room.clone()), -1, true)
+            .await
+            .is_err()
+    );
+    assert!(
+        set_stock_threshold(&ctx, &sales, "p-ghost".into(), Some(room.clone()), 5, true)
+            .await
+            .is_err(),
+        "threshold for a nonexistent product must refuse"
+    );
+    assert!(
+        set_stock_threshold(
+            &ctx,
+            &sales,
+            "p-s5".into(),
+            Some("loc-ghost".into()),
+            5,
+            true
+        )
+        .await
+        .is_err(),
+        "threshold at a nonexistent location must refuse"
+    );
+    set_stock_threshold(&ctx, &sales, "p-s5".into(), Some(room.clone()), 5, true)
+        .await
+        .unwrap();
+    let thresholds = get_stock_thresholds(&ctx, &sales, Some(room.clone()))
+        .await
+        .unwrap();
+    assert_eq!(thresholds.len(), 1);
+    delete_stock_threshold(&ctx, &sales, thresholds[0].id.clone())
+        .await
+        .unwrap();
+    assert!(
+        get_stock_thresholds(&ctx, &sales, Some(room.clone()))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    delete_stock_threshold(&ctx, &sales, "thr-ghost".into())
+        .await
+        .unwrap();
+
+    // Alerts: acknowledging a ghost refuses; unknown-location reads are
+    // empty, not errors.
+    assert!(
+        acknowledge_stock_alert_scoped(&ctx, &sales, "alert-ghost".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        active_stock_alerts_scoped(&ctx, &sales, "loc-ghost".into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Low-stock is a LEFT JOIN report: a location with no stock rows
+    // (ghost or merely empty) reads every product as qty 0, so the
+    // seeded product alerts there too. Pinned as shipped semantics.
+    let ghost_alerts = get_low_stock_alerts_at_location_scoped(&ctx, &sales, "loc-ghost".into(), 5)
+        .await
+        .unwrap();
+    assert!(
+        ghost_alerts.iter().any(|a| a.product_id == "p-s5"),
+        "empty-location semantics: {ghost_alerts:?}"
+    );
+}

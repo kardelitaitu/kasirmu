@@ -859,3 +859,339 @@ fn binding_dto_answers_unbound_without_reading_the_keyring() {
     assert!(!dto.signature_valid);
     assert_eq!(dto.bound_store_id, None);
 }
+
+// ── Slice 5: register/update/delete/profile/override/binding refusals ──
+
+fn slice5_register_args(name: &str, device_id: &str) -> RegisterTerminalArgs {
+    RegisterTerminalArgs {
+        name: name.into(),
+        device_id: device_id.into(),
+        terminal_secret: None,
+        metadata: None,
+    }
+}
+
+fn slice5_update_args(id: &str, name: Option<&str>) -> UpdateTerminalArgs {
+    UpdateTerminalArgs {
+        id: id.into(),
+        name: name.map(str::to_owned),
+        device_id: None,
+        terminal_secret: None,
+        is_active: None,
+        metadata: None,
+    }
+}
+
+#[tokio::test]
+async fn slice5_read_only_token_refuses_every_terminal_write() {
+    let tb = TestBridge::new();
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    // Read controls.
+    assert!(list_terminals_scoped(&ctx, &read).await.unwrap().is_empty());
+    assert!(
+        get_terminal_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        get_terminal_profile_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        list_terminal_profiles_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Unknown ping / binding reads refuse; blank ids are Invalid.
+    assert!(
+        ping_terminal_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .is_err()
+    );
+    assert!(
+        get_device_binding_scoped(&ctx, &read, "term-ghost".into())
+            .await
+            .is_err()
+    );
+    for blank in [
+        get_terminal_scoped(&ctx, &read, " ".into())
+            .await
+            .map(|_| ()),
+        ping_terminal_scoped(&ctx, &read, "".into()).await,
+        list_terminal_overrides_scoped(&ctx, &read, " ".into())
+            .await
+            .map(|_| ()),
+        get_terminal_profile_scoped(&ctx, &read, "".into())
+            .await
+            .map(|_| ()),
+        get_device_binding_scoped(&ctx, &read, " ".into())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(blank, Err(BridgeError::Invalid(_))),
+            "blank terminal id must be Invalid: {blank:?}"
+        );
+    }
+
+    for denied in [
+        register_terminal_scoped(&ctx, &read, slice5_register_args("POS-5", "dev-s5"))
+            .await
+            .map(|_| ()),
+        update_terminal_scoped(&ctx, &read, slice5_update_args("term-1", Some("X")))
+            .await
+            .map(|_| ()),
+        delete_terminal_scoped(&ctx, &read, "term-1".into()).await,
+        set_terminal_override_scoped(&ctx, &read, "term-1".into(), "kds".into(), true).await,
+        delete_terminal_override_scoped(&ctx, &read, "term-1".into(), "kds".into()).await,
+        set_terminal_profile_scoped(
+            &ctx,
+            &read,
+            SetTerminalProfileArgs {
+                terminal_id: "term-1".into(),
+                profile_type: "counter_pos".into(),
+                locked_screen: None,
+            },
+        )
+        .await,
+        delete_terminal_profile_scoped(&ctx, &read, "term-1".into()).await,
+        set_device_binding_scoped(
+            &ctx,
+            &read,
+            SetDeviceBindingArgs {
+                terminal_id: "term-1".into(),
+                bound_store_id: "default".into(),
+                bound_instance_id: "ws-1".into(),
+            },
+        )
+        .await,
+        clear_device_binding_scoped(&ctx, &read, "term-1".into()).await,
+    ] {
+        assert!(
+            matches!(denied, Err(BridgeError::PermissionDenied(_))),
+            "terminals:read must not write terminals: {denied:?}"
+        );
+    }
+    assert!(list_terminals_scoped(&ctx, &read).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn slice5_terminal_writes_refuse_unknown_invalid_and_duplicate() {
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+
+    // Blank register fields are Invalid even before the session gate.
+    for blank in [
+        register_terminal_scoped(&ctx, &register, slice5_register_args(" ", "dev-s5"))
+            .await
+            .map(|_| ()),
+        register_terminal_scoped(&ctx, &register, slice5_register_args("POS-5", ""))
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(matches!(blank, Err(BridgeError::Invalid(_))), "{blank:?}");
+    }
+
+    // Control register, then duplicate device / second terminal refuse
+    // (Free quota and the device_id uniqueness both guard this door) and
+    // the count stays at one.
+    let created =
+        register_terminal_scoped(&ctx, &register, slice5_register_args("POS-5", "dev-s5"))
+            .await
+            .unwrap();
+    assert!(
+        register_terminal_scoped(&ctx, &register, slice5_register_args("POS-5b", "dev-s5"))
+            .await
+            .is_err(),
+        "re-registering the same device must refuse"
+    );
+    assert_eq!(list_terminals_scoped(&ctx, &read).await.unwrap().len(), 1);
+    let term_id = created.id;
+
+    // Update: unknown and blank-name refuse, rename control lands.
+    assert!(
+        update_terminal_scoped(&ctx, &edit, slice5_update_args("term-ghost", Some("X")))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        update_terminal_scoped(&ctx, &edit, slice5_update_args(&term_id, Some("  "))).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    update_terminal_scoped(&ctx, &edit, slice5_update_args(&term_id, Some("POS-Five")))
+        .await
+        .unwrap();
+    assert_eq!(
+        get_terminal_scoped(&ctx, &read, term_id.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .name,
+        "POS-Five"
+    );
+    // Ping control on the real terminal.
+    ping_terminal_scoped(&ctx, &read, term_id.clone())
+        .await
+        .unwrap();
+
+    // Overrides: unknown terminal / blank feature refuse; set+delete round
+    // trip; deleting a missing override refuses.
+    assert!(
+        set_terminal_override_scoped(&ctx, &edit, "term-ghost".into(), "kds".into(), true)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        set_terminal_override_scoped(&ctx, &edit, term_id.clone(), " ".into(), true).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    set_terminal_override_scoped(&ctx, &edit, term_id.clone(), "kds".into(), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        list_terminal_overrides_scoped(&ctx, &read, term_id.clone())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        delete_terminal_override_scoped(&ctx, &edit, term_id.clone(), "nope".into())
+            .await
+            .is_err()
+    );
+    delete_terminal_override_scoped(&ctx, &edit, term_id.clone(), "kds".into())
+        .await
+        .unwrap();
+    assert!(
+        delete_terminal_override_scoped(&ctx, &edit, term_id.clone(), "kds".into())
+            .await
+            .is_err()
+    );
+
+    // Profiles: unknown terminal and unknown profile type refuse; valid
+    // set/delete round trip; second delete refuses.
+    let profile = |terminal_id: &str, profile_type: &str| SetTerminalProfileArgs {
+        terminal_id: terminal_id.into(),
+        profile_type: profile_type.into(),
+        locked_screen: None,
+    };
+    assert!(
+        set_terminal_profile_scoped(&ctx, &edit, profile("term-ghost", "counter_pos"))
+            .await
+            .is_err()
+    );
+    assert!(
+        set_terminal_profile_scoped(&ctx, &edit, profile(&term_id, "banana"))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        set_terminal_profile_scoped(&ctx, &edit, profile(&term_id, " ")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    set_terminal_profile_scoped(&ctx, &edit, profile(&term_id, "counter_pos"))
+        .await
+        .unwrap();
+    assert_eq!(
+        get_terminal_profile_scoped(&ctx, &read, term_id.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .profile_type,
+        "counter_pos"
+    );
+    delete_terminal_profile_scoped(&ctx, &edit, term_id.clone())
+        .await
+        .unwrap();
+    assert!(
+        delete_terminal_profile_scoped(&ctx, &edit, term_id.clone())
+            .await
+            .is_err()
+    );
+
+    // Binding: unknown terminal, blank fields and an unknown bound store
+    // all refuse; clearing an unknown terminal refuses.
+    let binding = |terminal_id: &str, store: &str, instance: &str| SetDeviceBindingArgs {
+        terminal_id: terminal_id.into(),
+        bound_store_id: store.into(),
+        bound_instance_id: instance.into(),
+    };
+    assert!(
+        set_device_binding_scoped(&ctx, &edit, binding("term-ghost", "default", "ws-1"))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        set_device_binding_scoped(&ctx, &edit, binding(&term_id, " ", "ws-1")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(matches!(
+        set_device_binding_scoped(&ctx, &edit, binding(&term_id, "default", "")).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(
+        set_device_binding_scoped(&ctx, &edit, binding(&term_id, "no-such-store", "ws-1"))
+            .await
+            .is_err(),
+        "binding to a nonexistent store must refuse"
+    );
+    assert!(
+        clear_device_binding_scoped(&ctx, &edit, "term-ghost".into())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slice5_delete_terminal_refuses_unknown_and_blank() {
+    let tb = TestBridge::new();
+    let delete = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_DELETE)
+        .await;
+    let ctx = tb.ctx();
+
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let terminal = Terminal::new("POS-DEL", "dev-del");
+        Store::new(&db).create_terminal(&terminal).unwrap();
+        terminal
+    };
+
+    assert!(matches!(
+        delete_terminal_scoped(&ctx, &delete, " ".into()).await,
+        Err(BridgeError::Invalid(_))
+    ));
+    assert!(
+        delete_terminal_scoped(&ctx, &delete, "term-ghost".into())
+            .await
+            .is_err()
+    );
+    // Control: real delete lands once, then refuses.
+    delete_terminal_scoped(&ctx, &delete, terminal.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        delete_terminal_scoped(&ctx, &delete, terminal.id)
+            .await
+            .is_err()
+    );
+}
