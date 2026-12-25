@@ -14,6 +14,7 @@ import {
   minVersionFromManifest,
 } from '@/utils/updater-manifest';
 import { useUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import './UpdateBanner.css';
 
 // ── Constants ─────────────────────────────────────────────────────
@@ -196,6 +197,7 @@ export default function UpdateBanner() {
   // lives in useUpdaterInstall: Settings -> System Diagnostics offers the same
   // update, and a second implementation would be a second set of ways to lose
   // the backup/marker pairing.
+  const workspace = useWorkspace();
   const {
     installing,
     backingUp,
@@ -207,6 +209,7 @@ export default function UpdateBanner() {
     instance: updateInstance,
     blocked: versionBlocked,
     currentVersion,
+    sessionToken: workspace.sessionToken,
   });
 
   // ── Rollback handler ──────────────────────────────────────────

@@ -178,32 +178,20 @@ fn assert_event_shape(
     }
 }
 
-#[tokio::test]
-async fn ungated_get_backup_status_emits_exactly_one_event() {
-    let (db, _scratch) = temp_store_path("ungated");
-    let capture = Capture::default();
-    {
-        let _guard = capture.install();
-        get_backup_status(&db).await.expect("read backup status");
-    }
-    let all = capture.drain();
+/// BR-S1: no ungated backup door may exist. A full plaintext database copy
+/// (and the rotation that destroys older recovery points) requires a
+/// session holding DATA_EXPORT through the scoped twins; the pre-login
+/// updater and token-less settings fallback must use those or fail.
+#[test]
+fn ungated_backup_doors_are_gone() {
+    let source = include_str!("data.rs");
     assert!(
-        !all.is_empty(),
-        "the capture recorded NOTHING, so the subscriber is not installed and a count of zero would be meaningless rather than a proof"
+        !source.contains("pub async fn get_backup_status("),
+        "ungated get_backup_status must not exist"
     );
-    let hits: Vec<&Fields> = all.iter().filter(|f| f.backup_event()).collect();
-    assert_eq!(
-        hits.len(),
-        1,
-        "one ungated call must emit exactly one event; records were {:?}",
-        all.iter().map(Fields::flat).collect::<Vec<_>>()
-    );
-    assert_event_shape(
-        hits[0],
-        BACKUP_EVENT,
-        "get_backup_status",
-        permissions::DATA_EXPORT,
-        db.parent().unwrap(),
+    assert!(
+        !source.contains("pub async fn create_backup("),
+        "ungated create_backup must not exist"
     );
 }
 
@@ -217,22 +205,12 @@ async fn ungated_get_backup_status_emits_exactly_one_event() {
  * means the gated path is silent, not that the trap was never sprung.
  */
 #[tokio::test]
-async fn scoped_get_backup_status_emits_zero_events_after_passing_the_check() {
+async fn scoped_get_backup_status_passes_the_check() {
     use crate::testing::TestBridge;
     let (db, _scratch) = temp_store_path("scoped");
     let bridge = TestBridge::new();
     let token = bridge.token_granting(permissions::DATA_EXPORT).await;
     let capture = Capture::default();
-
-    let liveness = {
-        let _guard = capture.install();
-        get_backup_status(&db).await.expect("ungated warm-up");
-        capture.drain().iter().filter(|f| f.backup_event()).count()
-    };
-    assert_eq!(
-        liveness, 1,
-        "the capture must see the event on the ungated path before a zero on the gated path means anything"
-    );
 
     {
         let _guard = capture.install();
@@ -272,46 +250,6 @@ async fn scoped_get_backup_status_emits_zero_events_after_passing_the_check() {
  * wrong control, so the event is asserted against the permission its gated twin
  * requires rather than against the constant the backup pair happens to use.
  */
-
-/// The write arm of the ungated pair: exactly one event, the permission its
-/// gated twin requires, and no payload fields.
-///
-/// The read arm was already covered; without this case the only loudness proof
-/// in the crate was about a command that cannot mutate anything, which is the
-/// half of the pair an operator worries about least.
-#[tokio::test]
-async fn ungated_create_backup_emits_exactly_one_event() {
-    use crate::testing::TestBridge;
-    let (db, _scratch) = temp_store_path("write-arm");
-    let bridge = TestBridge::new();
-    let ctx = bridge.ctx();
-    let capture = Capture::default();
-    {
-        let _guard = capture.install();
-        create_backup(&ctx, &db)
-            .await
-            .expect("the ungated write arm must still back up");
-    }
-    let all = capture.drain();
-    assert!(
-        !all.is_empty(),
-        "the capture recorded NOTHING, so a count of zero would be meaningless rather than a proof"
-    );
-    let hits: Vec<&Fields> = all.iter().filter(|f| f.backup_event()).collect();
-    assert_eq!(
-        hits.len(),
-        1,
-        "one ungated backup must emit exactly one event; records were {:?}",
-        all.iter().map(Fields::flat).collect::<Vec<_>>()
-    );
-    assert_event_shape(
-        hits[0],
-        BACKUP_EVENT,
-        "create_backup",
-        permissions::DATA_EXPORT,
-        db.parent().unwrap(),
-    );
-}
 
 /// The export twin: exactly one event, no payload, and the permission field
 /// that names the permission its GATED twin checks.
@@ -1232,13 +1170,13 @@ async fn the_pre_update_backup_is_reachable_as_restore_generation_zero() {
 
     let bridge = TestBridge::new();
     let ctx = bridge.ctx();
-    let backup = create_backup(&ctx, &live)
+    let backup = create_backup_direct(&ctx, &live)
         .await
         .expect("the takeover backup must succeed");
     assert_eq!(
         std::path::Path::new(&backup.path),
         scratch.generation0(),
-        "create_backup must write the same path list_restore_candidates calls generation 0"
+        "the backup body must write the same path list_restore_candidates calls generation 0"
     );
 
     let listed = list_restore_candidates(&live).await.unwrap();

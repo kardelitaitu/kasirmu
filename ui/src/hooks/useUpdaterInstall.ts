@@ -110,6 +110,8 @@ export interface UpdaterInstallOptions {
   blocked: boolean;
   /** Running app version, used for the rollback marker. */
   currentVersion: string;
+  /** Workspace session token for the scoped pre-update backup (BR-S1). */
+  sessionToken: string | null;
 }
 
 // ── The shared store ──────────────────────────────────────────────
@@ -157,6 +159,7 @@ async function runInstall({
   instance,
   blocked,
   currentVersion,
+  sessionToken,
 }: UpdaterInstallOptions): Promise<void> {
   if (!instance) return;
 
@@ -176,7 +179,10 @@ async function runInstall({
 
   try {
     // 3. Back up the database before touching the installed build.
-    const backupResult = await createBackup();
+    if (!sessionToken) {
+      throw new Error('Sign in to a workspace before installing the update');
+    }
+    const backupResult = await createBackup(sessionToken);
     const currentVer = currentVersion || 'unknown';
 
     // 4. Store the rollback marker: which build was running, and which backup
@@ -273,11 +279,12 @@ export function useUpdaterInstall({
   instance,
   blocked,
   currentVersion,
+  sessionToken,
 }: UpdaterInstallOptions): UpdaterInstallState {
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const install = useCallback(
-    () => runInstall({ instance, blocked, currentVersion }),
-    [instance, blocked, currentVersion],
+    () => runInstall({ instance, blocked, currentVersion, sessionToken }),
+    [instance, blocked, currentVersion, sessionToken],
   );
   return { ...state, install };
 }

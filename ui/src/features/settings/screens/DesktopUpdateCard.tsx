@@ -5,6 +5,7 @@ import { LocaleContext } from '@/i18n/locale-context';
 import { WEBSITE_ORIGIN, openExternalUrl } from '@/api/browser';
 import { useVersionStatus, resetVersionStatus } from '@/hooks/useVersionStatus';
 import { isUpdaterInstallRunning, useUpdaterInstall } from '@/hooks/useUpdaterInstall';
+import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { formatDisplayVersion } from '@/build-id';
 import { isBelowManifestFloor, minVersionFromManifest } from '@/utils/updater-manifest';
 import './DesktopUpdateCard.css';
@@ -50,10 +51,12 @@ export function DesktopUpdateCard() {
   const minVersion = minVersionFromManifest(instance?.rawJson);
   const blocked = state === 'update' && isBelowManifestFloor(currentVersion, minVersion);
 
+  const workspace = useWorkspace();
   const { installing, backingUp, installed, downloadPercent, error, install } = useUpdaterInstall({
     instance,
     blocked,
     currentVersion,
+    sessionToken: workspace.sessionToken,
   });
 
   // The website is path-prefixed (/en/..., /id/...), so the download link needs

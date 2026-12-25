@@ -30,25 +30,6 @@ pub use kasirmu_bridge::data::{
 // ── Commands ──────────────────────────────────────────────────────
 
 #[tauri::command]
-/// Get backup status.
-pub async fn get_backup_status(state: State<'_, AppState>) -> Result<BackupStatus, AppError> {
-    let db_path = state.db_path.clone();
-    kasirmu_bridge::data::get_backup_status(&db_path)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-/// Create backup.
-pub async fn create_backup(state: State<'_, AppState>) -> Result<BackupResult, AppError> {
-    let ctx = state.bridge_ctx();
-    let db_path = state.db_path.clone();
-    kasirmu_bridge::data::create_backup(&ctx, &db_path)
-        .await
-        .map_err(Into::into)
-}
-
-#[tauri::command]
 /// Export data WITHOUT a session — the read-only local twin (ADR #58 §4a Q-A option 3).
 ///
 /// Registered so a revoked tenant can still retrieve their own data once §2.5 locks

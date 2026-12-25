@@ -1108,8 +1108,8 @@ export const systemHandlers: Record<string, MockHandler> = {
   // DATA MANAGEMENT
   // ═══════════════════════════════════════════════════════════════
 
-  'get_backup_status': () => ({ last_backup: null, last_backup_size: null }),
-  'create_backup': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
+  'get_backup_status_scoped': () => ({ last_backup: null, last_backup_size: null }),
+  'create_backup_scoped': () => ({ path: '/backups/backup.db', size_bytes: 1024 }),
   // Tablet-only door (apps/mobile-tauri registers it; desktop uses create_backup*).
   'create_backup_to': (args) => {
     const { targetPath } = mockHandlerPayload<{ targetPath?: string }>(args);

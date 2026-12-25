@@ -11,9 +11,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useLocalization } from '@fluent/react';
 import { useToast } from '@/components/Toast';
 import {
-  getBackupStatus,
   getBackupStatusScoped,
-  createBackup,
   createBackupScoped,
   pickBackupPath,
   createBackupTo,
@@ -93,11 +91,11 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
     // `undefined` (never answered, which is not the same as 'Never'), and the only
     // status the tablet honestly has is the one handleBackup writes locally after a
     // successful create_backup_to.
-    const fetchStatus = isTabletShell()
+    // BR-S1: no ungated fallback. Without a workspace token the status is
+    // simply unanswered (undefined), never read through an unchecked door.
+    const fetchStatus = isTabletShell() || !sessionToken
       ? null
-      : sessionToken
-        ? () => getBackupStatusScoped(sessionToken)
-        : () => getBackupStatus();
+      : () => getBackupStatusScoped(sessionToken);
     if (!fetchStatus) return;
     fetchStatus()
       .then((status) => {
@@ -162,9 +160,8 @@ export function useBackupStatus({ sessionToken, triggerFlash }: {
         // permission whatsoever. create_backup_scoped (added in 62e30fd7 for F-017) enforces
         // permissions::DATA_EXPORT; until this line called it, that check existed only in code
         // nothing reached.
-        result = sessionToken
-          ? await createBackupScoped(sessionToken)
-          : await createBackup();
+        if (!sessionToken) throw new Error('backup requires a workspace session');
+        result = await createBackupScoped(sessionToken);
       }
       setBackup({
         lastBackup: formatStoreTimestamp(Date.now(), storeTz, numLocale),

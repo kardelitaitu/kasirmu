@@ -18,8 +18,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("auth::list_organizations", "no_session_resolution"),
     ("branding::get_brand_settings", "no_session_resolution"),
     ("branding::pick_logo_file", "no_session_resolution"),
-    ("data::get_backup_status", "no_session_resolution"),
-    ("data::create_backup", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
     ("email::get_report_schedule", "no_session_resolution"),
     ("edc::edc_terminal_status", "no_session_resolution"),
@@ -168,7 +166,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 22-09-26: regenerated to 468 with the floor's raise for the staff/role trash's
 /// five gated commands. 74 debt rows before and after, which is the measurement saying they
 /// arrived already gated.)
-pub const REGISTERED_TOTAL: usize = 512;
+pub const REGISTERED_TOTAL: usize = 510;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///

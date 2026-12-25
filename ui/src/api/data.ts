@@ -223,9 +223,9 @@ export const pickBackupPath = async (): Promise<string | null> => {
 
 // ── IPC calls ─────────────────────────────────────────────────
 
-/** Get the current backup status. */
-export const getBackupStatus = (): Promise<BackupStatus> =>
-  loggedInvoke<BackupStatus>('get_backup_status');
+/** Get the current backup status (session + DATA_EXPORT; BR-S1 removed the ungated twin). */
+export const getBackupStatus = (sessionToken: string): Promise<BackupStatus> =>
+  loggedInvoke<BackupStatus>('get_backup_status_scoped', { sessionToken });
 
 /**
  * Session-scoped variant of [`getBackupStatus`].
@@ -239,9 +239,9 @@ export const getBackupStatus = (): Promise<BackupStatus> =>
 export const getBackupStatusScoped = (sessionToken: string): Promise<BackupStatus> =>
   loggedInvoke<BackupStatus>('get_backup_status_scoped', { sessionToken });
 
-/** Create a new database backup. */
-export const createBackup = (): Promise<BackupResult> =>
-  loggedInvoke<BackupResult>('create_backup');
+/** Create a new database backup (session + DATA_EXPORT; BR-S1 removed the ungated twin). */
+export const createBackup = (sessionToken: string): Promise<BackupResult> =>
+  loggedInvoke<BackupResult>('create_backup_scoped', { sessionToken });
 
 /**
  * Session-scoped variant of [`createBackup`], enforcing `permissions::DATA_EXPORT`.

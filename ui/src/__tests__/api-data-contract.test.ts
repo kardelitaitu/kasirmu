@@ -32,7 +32,7 @@ describe('data.ts API contract', () => {
   // compliance claim on the Data screen. These cases pin the real keys.
   it('get_backup_status returns snake_case keys and the hook maps them', async () => {
     mockInvoke.mockResolvedValue({ last_backup: '2026-07-13 14:30:00', last_backup_size: '12.0 MB' });
-    const status = await getBackupStatus();
+    const status = await getBackupStatus('tok');
     // The DTO must keep the wire's spelling — renaming it here is the bug.
     expect(status.last_backup).toBe('2026-07-13 14:30:00');
     expect(status.last_backup_size).toBe('12.0 MB');
@@ -41,7 +41,7 @@ describe('data.ts API contract', () => {
 
   it('create_backup returns size_bytes, not sizeBytes', async () => {
     mockInvoke.mockResolvedValue({ path: '/backups/db.db', size_bytes: 1024 });
-    const result = await createBackup();
+    const result = await createBackup('tok');
     expect(result.size_bytes).toBe(1024);
     expect(result).not.toHaveProperty('sizeBytes');
   });
@@ -91,16 +91,18 @@ describe('data.ts API contract', () => {
   // features/settings/DataManagementScreen.tsx whenever sessionToken is the empty
   // string, and from app/UpdateBanner.tsx, which has no token at all.
   // Deleting these two cases would hide that, not fix it.
-  it('getBackupStatus still calls the UNGATED command (known bypass, see report)', async () => {
+  // BR-S1 inverted the former known-bypass pins: the plain wrappers now
+  // call the gated commands with the token; the ungated names are gone.
+  it('getBackupStatus calls the GATED command with the token', async () => {
     mockInvoke.mockResolvedValue({ last_backup: null });
-    await getBackupStatus();
-    expect(mockInvoke).toHaveBeenCalledWith('get_backup_status');
+    await getBackupStatus('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('get_backup_status_scoped', { sessionToken: 'tok' });
   });
 
-  it('createBackup still calls the UNGATED command (known bypass, see report)', async () => {
+  it('createBackup calls the GATED command with the token', async () => {
     mockInvoke.mockResolvedValue({ path: '/backups/db.db' });
-    const result = await createBackup();
-    expect(mockInvoke).toHaveBeenCalledWith('create_backup');
+    const result = await createBackup('tok');
+    expect(mockInvoke).toHaveBeenCalledWith('create_backup_scoped', { sessionToken: 'tok' });
     expect(result.path).toBe('/backups/db.db');
   });
 
@@ -125,6 +127,6 @@ describe('data.ts API contract', () => {
 
   it('propagates errors', async () => {
     mockInvoke.mockRejectedValue(new Error('backup failed'));
-    await expect(createBackup()).rejects.toThrow('backup failed');
+    await expect(createBackup('tok')).rejects.toThrow('backup failed');
   });
 });

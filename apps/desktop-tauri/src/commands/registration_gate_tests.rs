@@ -246,7 +246,11 @@ mod debt;
 /// `SHIFTS_CLOSE`, already a key on the `shifts` row, so it moves no permission
 /// ceiling and no generated-ledger row either: the floor and the `gate_audit`
 /// count (6 -> 7 on that row) are the only pins that see it.
-const REGISTERED_FLOOR: usize = 512;
+/// The 512 -> 510 step, 2026-12-26 (BR-S1): the ungated desktop backup pair
+/// (`data::get_backup_status`, `data::create_backup`) was deregistered and
+/// deleted; every caller now uses the DATA_EXPORT-gated scoped twins. A
+/// retirement may lower this number, recorded here like every raise.
+const REGISTERED_FLOOR: usize = 510;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
