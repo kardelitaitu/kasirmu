@@ -641,3 +641,496 @@ async fn create_location_profile_refuses_when_the_store_db_cannot_be_created() {
         "the refused id must not appear in the listing: {after:?}"
     );
 }
+
+// ── Slice 13: scoped location doors (exact gates + refusal + CRUD) ──
+
+/// Seed a user whose role grants EXACTLY `permission` (no assignment row,
+/// the legacy shape the resource gate does not scope-restrict) and a
+/// session on the seeded `default` store. Returns the token.
+fn slice13_exact_token(
+    tb: &TestBridge,
+    conn: &rusqlite::Connection,
+    slug: &str,
+    permission: &str,
+) -> String {
+    conn.execute(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES (?1, ?2, 'slice13', ?3, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        rusqlite::params![
+            format!("role-s13-{slug}"),
+            format!("S13 {slug}"),
+            format!("[\"{permission}\"]")
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?2, 'hash', ?3, ?4, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        rusqlite::params![
+            format!("user-s13-{slug}"),
+            format!("s13-{slug}"),
+            format!("S13 {slug}"),
+            format!("role-s13-{slug}")
+        ],
+    )
+    .unwrap();
+    let token = format!("s13-{slug}-tok");
+    tb.sessions().write().unwrap().insert(
+        token.clone(),
+        SessionContext::new(
+            format!("user-s13-{slug}"),
+            format!("role-s13-{slug}"),
+            "terminal-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    token
+}
+
+fn slice13_bridge_seeded() -> (TestBridge, String, String) {
+    let conn = crate::testing::temp_conn();
+    // Tokens need the bridge for the session map; seed rows first with
+    // placeholder-free ids, then register sessions after construction.
+    let tb = TestBridge::new();
+    let read = slice13_exact_token(&tb, &conn, "read", permissions::SETTINGS_READ);
+    let edit = slice13_exact_token(&tb, &conn, "edit", permissions::SETTINGS_EDIT);
+    let tb = tb.with_conn(conn);
+    // with_conn keeps the session map, so the tokens above stay valid.
+    (tb, read, edit)
+}
+
+fn slice13_update_args(id: &str, name: &str, timezone: &str) -> UpdateLocationArgs {
+    UpdateLocationArgs {
+        id: id.into(),
+        name: name.into(),
+        address: "1 Slice St".into(),
+        tax_id: String::new(),
+        currency: "IDR".into(),
+        timezone: timezone.into(),
+    }
+}
+
+fn slice13_create_args(id: &str) -> CreateLocationArgs {
+    CreateLocationArgs {
+        id: id.into(),
+        name: "Slice13 Branch".into(),
+        address: None,
+        tax_id: None,
+        currency: None,
+        timezone: None,
+    }
+}
+
+/// Seed a non-primary second location directly in the session store
+/// (the scoped create door is quota-gated; its own leg is asserted
+/// separately with the paid-tier guard the existing tests use).
+fn slice13_seed_second(tb: &TestBridge, id: &str) {
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    Store::new(&db)
+        .create_location_profile(&LocationProfile {
+            id: id.into(),
+            name: "Second".into(),
+            address: "2 Slice St".into(),
+            tax_id: String::new(),
+            currency: "IDR".into(),
+            timezone: "Asia/Jakarta".into(),
+            is_primary: false,
+            created_at: "2026-07-31T00:00:00.000Z".into(),
+            updated_at: "2026-07-31T00:00:00.000Z".into(),
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn slice13_locations_invalid_session_refuses_every_scoped_door() {
+    let (tb, _read, _edit) = slice13_bridge_seeded();
+    let ctx = tb.ctx();
+    for token in ["bogus", ""] {
+        let doors: Vec<Result<(), BridgeError>> = vec![
+            list_locations_scoped(&ctx, token).await.map(|_| ()),
+            get_location_profile_scoped(&ctx, token, "default")
+                .await
+                .map(|_| ()),
+            get_primary_location_scoped(&ctx, token).await.map(|_| ()),
+            create_location_profile_scoped(&ctx, token, &slice13_create_args("loc-x"))
+                .await
+                .map(|_| ()),
+            update_location_profile_scoped(
+                &ctx,
+                token,
+                &slice13_update_args("default", "X", "UTC"),
+            )
+            .await
+            .map(|_| ()),
+            set_primary_location_scoped(&ctx, token, "default")
+                .await
+                .map(|_| ()),
+            delete_location_profile_scoped(&ctx, token, "default").await,
+            get_location_ticket_prefix_scoped(&ctx, token, "default")
+                .await
+                .map(|_| ()),
+            set_location_ticket_prefix_scoped(&ctx, token, "default", "S13")
+                .await
+                .map(|_| ()),
+        ];
+        for (i, door) in doors.into_iter().enumerate() {
+            assert!(
+                matches!(door, Err(BridgeError::InvalidSession)),
+                "door {i} token {token:?}: {door:?}"
+            );
+        }
+    }
+    // The unscoped global read has no session to refuse.
+    assert!(get_primary_location(&ctx).await.is_ok());
+}
+
+#[tokio::test]
+async fn slice13_locations_exact_permission_gates() {
+    let (tb, read, edit) = slice13_bridge_seeded();
+    let ctx = tb.ctx();
+
+    // READ-only: read doors answer (unknown/blank ids are read misses),
+    // every write door denies and state is preserved.
+    let before = list_locations_scoped(&ctx, &read).await.unwrap();
+    assert!(before.iter().any(|l| l.id == "default" && l.is_primary));
+    assert_eq!(
+        get_location_profile_scoped(&ctx, &read, "default")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "default"
+    );
+    for id in ["ghost", "", "  "] {
+        assert!(
+            get_location_profile_scoped(&ctx, &read, id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            get_location_ticket_prefix_scoped(&ctx, &read, id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        get_primary_location_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "default"
+    );
+    let prefix_before = get_location_ticket_prefix_scoped(&ctx, &read, "default")
+        .await
+        .unwrap();
+    for door in [
+        create_location_profile_scoped(&ctx, &read, &slice13_create_args("loc-nope"))
+            .await
+            .map(|_| ()),
+        update_location_profile_scoped(&ctx, &read, &slice13_update_args("default", "Nope", "UTC"))
+            .await
+            .map(|_| ()),
+        set_primary_location_scoped(&ctx, &read, "default")
+            .await
+            .map(|_| ()),
+        delete_location_profile_scoped(&ctx, &read, "default").await,
+        set_location_ticket_prefix_scoped(&ctx, &read, "default", "NOPE")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(door, Err(BridgeError::PermissionDenied(_))),
+            "read token write door: {door:?}"
+        );
+    }
+    assert_eq!(
+        list_locations_scoped(&ctx, &read).await.unwrap().len(),
+        before.len()
+    );
+    assert_eq!(
+        get_location_ticket_prefix_scoped(&ctx, &read, "default")
+            .await
+            .unwrap(),
+        prefix_before
+    );
+
+    // EDIT-only: write door answers, every read door denies — exact
+    // gates, not a hierarchy.
+    let renamed = update_location_profile_scoped(
+        &ctx,
+        &edit,
+        &slice13_update_args("default", "Edit Renamed", "Asia/Jakarta"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed.name, "Edit Renamed");
+    for door in [
+        list_locations_scoped(&ctx, &edit).await.map(|_| ()),
+        get_location_profile_scoped(&ctx, &edit, "default")
+            .await
+            .map(|_| ()),
+        get_primary_location_scoped(&ctx, &edit).await.map(|_| ()),
+        get_location_ticket_prefix_scoped(&ctx, &edit, "default")
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(door, Err(BridgeError::PermissionDenied(_))),
+            "edit token read door: {door:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn slice13_locations_crud_round_trip() {
+    let (tb, read, edit) = slice13_bridge_seeded();
+    let ctx = tb.ctx();
+    slice13_seed_second(&tb, "loc-s13");
+
+    assert_eq!(list_locations_scoped(&ctx, &read).await.unwrap().len(), 2);
+    assert_eq!(
+        get_location_profile_scoped(&ctx, &read, "loc-s13")
+            .await
+            .unwrap()
+            .unwrap()
+            .name,
+        "Second"
+    );
+
+    let updated = update_location_profile_scoped(
+        &ctx,
+        &edit,
+        &slice13_update_args("loc-s13", "Second Renamed", "Asia/Makassar"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (updated.name.as_str(), updated.timezone.as_str()),
+        ("Second Renamed", "Asia/Makassar")
+    );
+
+    // Ticket prefix: normalized on write, clearable, read back as stored.
+    assert_eq!(
+        set_location_ticket_prefix_scoped(&ctx, &edit, "loc-s13", " s13-a ")
+            .await
+            .unwrap(),
+        Some("S13-A".to_string())
+    );
+    assert_eq!(
+        get_location_ticket_prefix_scoped(&ctx, &read, "loc-s13")
+            .await
+            .unwrap(),
+        Some("S13-A".to_string())
+    );
+    assert_eq!(
+        set_location_ticket_prefix_scoped(&ctx, &edit, "loc-s13", "  ")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        get_location_ticket_prefix_scoped(&ctx, &read, "loc-s13")
+            .await
+            .unwrap(),
+        None
+    );
+
+    // Primary swap both ways; exactly one primary throughout.
+    let promoted = set_primary_location_scoped(&ctx, &edit, "loc-s13")
+        .await
+        .unwrap();
+    assert!(promoted.is_primary);
+    assert_eq!(
+        get_primary_location_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "loc-s13"
+    );
+    assert!(
+        !get_location_profile_scoped(&ctx, &read, "default")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_primary
+    );
+    set_primary_location_scoped(&ctx, &edit, "default")
+        .await
+        .unwrap();
+    assert_eq!(
+        get_primary_location_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "default"
+    );
+
+    // Scoped create door: succeeds only where the seeded row reaches a
+    // paid tier (debug shim); otherwise the Free quota refuses and no
+    // row appears — same guard as the existing create tests.
+    let created =
+        create_location_profile_scoped(&ctx, &edit, &slice13_create_args("loc-s13-new")).await;
+    if seeded_row_reaches_a_paid_tier() {
+        let dto = created.unwrap();
+        assert_eq!(
+            (
+                dto.id.as_str(),
+                dto.currency.as_str(),
+                dto.timezone.as_str(),
+                dto.is_primary
+            ),
+            ("loc-s13-new", "USD", "UTC", false)
+        );
+        delete_location_profile_scoped(&ctx, &edit, "loc-s13-new")
+            .await
+            .unwrap();
+    } else {
+        assert!(created.is_err(), "Free quota must refuse a second location");
+        assert!(
+            get_location_profile_scoped(&ctx, &read, "loc-s13-new")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    delete_location_profile_scoped(&ctx, &edit, "loc-s13")
+        .await
+        .unwrap();
+    assert!(
+        get_location_profile_scoped(&ctx, &read, "loc-s13")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(list_locations_scoped(&ctx, &read).await.unwrap().len(), 1);
+    assert!(
+        delete_location_profile_scoped(&ctx, &edit, "loc-s13")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn slice13_locations_validation_refusals_preserve_state() {
+    let (tb, read, edit) = slice13_bridge_seeded();
+    let ctx = tb.ctx();
+    slice13_seed_second(&tb, "loc-s13");
+    set_location_ticket_prefix_scoped(&ctx, &edit, "default", "S13-DUP")
+        .await
+        .unwrap();
+
+    let mut bad_currency = slice13_update_args("loc-s13", "Second", "Asia/Jakarta");
+    bad_currency.currency = "US".into();
+    let mut blank_currency = slice13_update_args("loc-s13", "Second", "Asia/Jakarta");
+    blank_currency.currency = String::new();
+    for args in [
+        slice13_update_args("loc-s13", "Second", "Europe/Berlin"),
+        slice13_update_args("loc-s13", "Second", ""),
+        bad_currency,
+        blank_currency,
+        slice13_update_args("ghost", "Second", "Asia/Jakarta"),
+        slice13_update_args("", "Second", "Asia/Jakarta"),
+        slice13_update_args("  ", "Second", "Asia/Jakarta"),
+    ] {
+        assert!(
+            update_location_profile_scoped(&ctx, &edit, &args)
+                .await
+                .is_err(),
+            "invalid update must refuse: {args:?}"
+        );
+    }
+    for id in ["ghost", "", "  "] {
+        assert!(set_primary_location_scoped(&ctx, &edit, id).await.is_err());
+        assert!(
+            delete_location_profile_scoped(&ctx, &edit, id)
+                .await
+                .is_err()
+        );
+        assert!(
+            set_location_ticket_prefix_scoped(&ctx, &edit, id, "S13-X")
+                .await
+                .is_err()
+        );
+    }
+    // Primary is undeletable; duplicate normalized prefix refuses.
+    assert!(
+        delete_location_profile_scoped(&ctx, &edit, "default")
+            .await
+            .is_err()
+    );
+    assert!(
+        set_location_ticket_prefix_scoped(&ctx, &edit, "loc-s13", " s13-dup ")
+            .await
+            .is_err(),
+        "duplicate normalized prefix must refuse"
+    );
+    // Create refusals: duplicate id, blank id, malformed currency —
+    // quota/signature may refuse first in release, either way no row.
+    let mut bad_ccy = slice13_create_args("loc-s13-badccy");
+    bad_ccy.currency = Some("US".into());
+    for args in [
+        slice13_create_args("default"),
+        slice13_create_args(""),
+        bad_ccy,
+    ] {
+        assert!(
+            create_location_profile_scoped(&ctx, &edit, &args)
+                .await
+                .is_err(),
+            "invalid create must refuse: {args:?}"
+        );
+    }
+
+    // Nothing moved.
+    let second = get_location_profile_scoped(&ctx, &read, "loc-s13")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            second.name.as_str(),
+            second.currency.as_str(),
+            second.timezone.as_str(),
+            second.is_primary
+        ),
+        ("Second", "IDR", "Asia/Jakarta", false)
+    );
+    assert_eq!(
+        get_primary_location_scoped(&ctx, &read)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        "default"
+    );
+    assert_eq!(list_locations_scoped(&ctx, &read).await.unwrap().len(), 2);
+    assert_eq!(
+        get_location_ticket_prefix_scoped(&ctx, &read, "loc-s13")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        get_location_ticket_prefix_scoped(&ctx, &read, "default")
+            .await
+            .unwrap(),
+        Some("S13-DUP".to_string())
+    );
+    assert!(
+        get_location_profile_scoped(&ctx, &read, "loc-s13-badccy")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
