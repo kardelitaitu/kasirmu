@@ -124,8 +124,10 @@ pub enum Command {
     Sale(SaleArgs),
     /// Manage customers (list, get, create).
     Customer(CustomerArgs),
-    /// Manage users (list, get, create).
+    /// Manage users (list, get, create, update, set-pin).
     User(UserArgs),
+    /// Read and edit store settings (list, get, set).
+    Settings(SettingsArgs),
     /// Restore the database from a backup file.
     Restore {
         /// Path to the backup file.
@@ -467,6 +469,33 @@ pub struct UserArgs {
     /// User action to run.
     #[command(subcommand)]
     pub action: UserAction,
+}
+
+/// Arguments for the `settings` subcommand family.
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    /// Settings action to run.
+    #[command(subcommand)]
+    pub action: SettingsAction,
+}
+
+/// Action taken by `kasir settings`.
+#[derive(Debug, Subcommand)]
+pub enum SettingsAction {
+    /// List every setting; credential and device-bound values are redacted.
+    List,
+    /// Show one setting.
+    Get {
+        /// Setting key (e.g. "store.name").
+        key: String,
+    },
+    /// Set one editable setting.
+    Set {
+        /// Setting key (see the editable-key allow-list in the docs).
+        key: String,
+        /// New value.
+        value: String,
+    },
 }
 
 /// Action taken by `kasir user`.

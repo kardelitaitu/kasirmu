@@ -1021,3 +1021,101 @@ fn user_set_pin_refuses_a_short_pin() {
     assert_eq!(error["error"]["kind"], "validation");
     assert_eq!(error["error"]["field"], "pin");
 }
+
+#[test]
+fn settings_set_get_and_list_redact_credentials() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let set = store.run(&[
+        "settings",
+        "set",
+        "store.name",
+        "Warung Test",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&set), 0, "stderr: {}", stderr(&set));
+    let value: serde_json::Value = serde_json::from_slice(&set.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["key"], "store.name");
+    assert_eq!(value["value"], "Warung Test");
+
+    let get = store.run(&["settings", "get", "store.name", "--format", "json"]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let value: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(value["value"], "Warung Test");
+    assert_eq!(value["redacted"], false);
+
+    // Plant a credential row directly: the CLI must never print its value.
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_api_key', 'sk-live-secret')",
+        [],
+    )
+    .expect("plant credential row");
+    drop(conn);
+
+    let list = store.run(&["settings", "list", "--format", "json"]);
+    assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
+    assert!(
+        !String::from_utf8_lossy(&list.stdout).contains("sk-live-secret"),
+        "the credential value must not reach stdout"
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    let credential = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "sync_api_key")
+        .expect("the planted row is listed");
+    assert_eq!(credential["redacted"], true);
+    assert!(credential["value"].is_null());
+
+    let text = store.run(&["settings", "list"]);
+    assert_eq!(code(&text), 0, "stderr: {}", stderr(&text));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("sync_api_key = <redacted>"));
+}
+
+#[test]
+fn settings_set_refuses_unknown_and_credential_keys() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    let typo = store.run(&["settings", "set", "store.nmae", "typo", "--format", "json"]);
+    assert_eq!(code(&typo), 4, "stderr: {}", stderr(&typo));
+    let error: serde_json::Value = serde_json::from_slice(&typo.stderr).unwrap();
+    assert_eq!(error["error"]["field"], "key");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("store.name")
+    );
+
+    let credential = store.run(&[
+        "settings",
+        "set",
+        "sync_api_key",
+        "sk-live",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&credential), 4, "stderr: {}", stderr(&credential));
+    let error: serde_json::Value = serde_json::from_slice(&credential.stderr).unwrap();
+    assert_eq!(error["error"]["field"], "key");
+
+    let get = store.run(&["settings", "get", "sync_api_key", "--format", "json"]);
+    assert_eq!(code(&get), 4, "stderr: {}", stderr(&get));
+}
+
+#[test]
+fn settings_get_missing_exits_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["migrate"])), 0);
+    let out = store.run(&["settings", "get", "store.name", "--format", "json"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
+    assert_eq!(error["error"]["entity"], "setting");
+}

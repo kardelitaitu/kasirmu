@@ -33,6 +33,7 @@ pub(crate) mod kasirpkg;
 pub(crate) mod product;
 pub(crate) mod rekey;
 pub(crate) mod sale;
+pub(crate) mod settings;
 pub(crate) mod stock_variance;
 pub(crate) mod user;
 
@@ -470,6 +471,7 @@ fn lane_name(command: &Command) -> &'static str {
         Command::Sale(_) => "sale",
         Command::Customer(_) => "customer",
         Command::User(_) => "user",
+        Command::Settings(_) => "settings",
         Command::Restore { .. } => "restore",
         Command::Export { .. } => "export",
         Command::Import { .. } => "import",
@@ -626,6 +628,9 @@ pub fn run() -> std::result::Result<(), CliError> {
         Command::Sale(args) => run_sale(&conn, args),
         Command::Customer(args) => run_customer(&conn, args),
         Command::User(args) => run_user(&conn, args),
+        Command::Settings(args) => {
+            settings::run_settings(&kasirmu_core::db::Store::new(&conn), args)
+        }
         Command::Restore { input } => run_restore(conn, &input),
         Command::Export {
             output,

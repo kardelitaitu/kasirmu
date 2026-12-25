@@ -3347,3 +3347,96 @@ fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
     assert_eq!(cli.exit_code(), 4);
 }
+
+// ── settings lane ─────────────────────────────────────────────────
+
+use super::settings::{run_get, run_set, validate_setting};
+use kasirmu_core::settings::Settings;
+
+#[test]
+fn settings_set_and_get_round_trip() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    run_set(&store, "store.name", "  Warung Test  ").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "store.name").unwrap().as_deref(),
+        Some("Warung Test"),
+        "store.name is trimmed at the boundary"
+    );
+    run_get(&store, "store.name").unwrap();
+}
+
+#[test]
+fn settings_set_upper_cases_the_currency_code() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    run_set(&store, "currency.default", "usd").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "currency.default").unwrap().as_deref(),
+        Some("USD")
+    );
+
+    let error = run_set(&store, "currency.default", "us").expect_err("two letters");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "value", .. }));
+}
+
+#[test]
+fn settings_set_refuses_unknown_and_credential_keys() {
+    let error = validate_setting("store.nmae", "x").expect_err("typo key");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    match cli {
+        CliError::Validation {
+            field: "key",
+            message,
+        } => {
+            assert!(message.contains("unsupported setting"));
+            assert!(message.contains("store.name"));
+        }
+        other => panic!("expected a key validation error, got {other:?}"),
+    }
+
+    let error = validate_setting(kasirmu_core::settings::keys::SYNC_API_KEY, "sk-live")
+        .expect_err("credential key");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    match cli {
+        CliError::Validation {
+            field: "key",
+            message,
+        } => {
+            assert!(message.contains("credential"));
+        }
+        other => panic!("expected a credential refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn settings_get_refuses_a_credential_key() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    Settings::set(&conn, kasirmu_core::settings::keys::SYNC_API_KEY, "secret").unwrap();
+
+    let error = run_get(&store, kasirmu_core::settings::keys::SYNC_API_KEY)
+        .expect_err("credentials are not readable");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "key", .. }));
+    assert_eq!(cli.exit_code(), 4);
+}
+
+#[test]
+fn settings_get_missing_is_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let error = run_get(&store, "store.name").expect_err("nothing stored yet");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(
+        cli,
+        CliError::NotFound {
+            entity: "setting",
+            ..
+        }
+    ));
+    assert_eq!(cli.exit_code(), 3);
+}
