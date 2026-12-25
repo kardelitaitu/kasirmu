@@ -1281,6 +1281,10 @@ func resetRateLimiters() {
 	webPauseLimiter.entries = make(map[string]*windowEntry)
 	webPauseLimiter.mu.Unlock()
 
+	adminAuthFailureLimiter.mu.Lock()
+	adminAuthFailureLimiter.entries = make(map[string]*windowEntry)
+	adminAuthFailureLimiter.mu.Unlock()
+
 	oauthStartLimiter.mu.Lock()
 	oauthStartLimiter.entries = make(map[string]*windowEntry)
 	oauthStartLimiter.mu.Unlock()

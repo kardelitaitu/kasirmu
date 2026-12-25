@@ -323,6 +323,19 @@ func (wl *windowLimiter) allow(key string) bool {
 	return true
 }
 
+// exhausted reports whether the key has spent its window budget, without
+// consuming any. Callers that only count failures (admin auth) peek first
+// so a spent budget refuses before any credential is checked.
+func (wl *windowLimiter) exhausted(key string) bool {
+	wl.mu.Lock()
+	defer wl.mu.Unlock()
+	e, ok := wl.entries[key]
+	if !ok || time.Since(e.start) >= wl.window {
+		return false
+	}
+	return e.count >= wl.limit
+}
+
 // remainingSeconds reports how long until the key's current window closes
 // (0 when there is no active window). Read-only: it does not consume
 // budget. Used by callers that must tell a client how long a cooldown
@@ -372,6 +385,7 @@ func windowSweepLoop() {
 		oauthStartLimiter.sweep()
 		webResumeLimiter.sweep()
 		webPauseLimiter.sweep()
+		adminAuthFailureLimiter.sweep()
 	}
 }
 

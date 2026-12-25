@@ -271,7 +271,7 @@ The license server requires the RSA private key as an environment variable. **Ne
      setting it **replaces** the whole list.
    - **Key:** `OZ_WEB_ALLOWED_ORIGINS` — comma-separated origins allowed to call the web endpoints. **Defaults are already correct** for the current setup (`https://kasir.mu`, `https://ozpos.my.id`, `https://dashboard.kasir.mu`, `https://admin.kasir.mu`, `http://localhost:4321`); only set this if you deploy the website to a different origin. **If you do set it, read §7.2 first** — a stale value silently breaks the whole login surface.
 7. (Optional) Session lifetime override:
-   - **Key:** `OZ_WEB_SESSION_TTL` — Go duration, default `24h` (e.g. `72h` to extend dashboard sessions).
+   - **Key:** `OZ_WEB_SESSION_TTL` — Go duration, default `24h` (e.g. `72h` to extend dashboard sessions). Sliding refresh never extends a session past a 30-day absolute lifetime from issuance. The value must be positive and at most `720h`; with `OZ_PRODUCTION=1` an invalid value fails boot instead of falling back.
 7b. **Google sign-in (ADR #54).** Both keys enable it. With `OZ_GOOGLE_CLIENT_ID` unset
     both endpoints answer `503`, so the deployment is safe — but the sign-in button on the
     login page is gated on the **API URL**, not on this key, so it still renders and the
@@ -562,8 +562,11 @@ curl -s -X POST "$B/api/v1/web/verify-otp"  -H 'Content-Type: application/json' 
  #    three times and then leaves it FATAL, and the container stays up serving the licence
  #    server — so `$BASE/api/health` failing while the container looks healthy is what a missing
  #    key actually looks like there. The split shape (one process per container) does fail the
- #    boot. The licence server itself never reads OZ_PRODUCTION: with no key its admin surface
- #    answers 401 rather than opening, which is closed but silent.
+ #    boot. The licence server also reads OZ_PRODUCTION: with it set, boot fails
+ #    unless OZ_ADMIN_KEY is at least 32 characters with real variety (generate
+ #    one with `openssl rand -hex 32`) and OZ_WEB_SESSION_TTL, if set, is valid.
+ #    Confirm the deployed key meets the floor BEFORE deploying a build with
+ #    this gate, or the service will refuse to start.
 curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/admin/enterprise-codes" -H "Authorization: Bearer <token>"
 ```
 

@@ -122,6 +122,9 @@ func main() {
 	if err := verifyWebSessionConfig(); err != nil {
 		log.Fatal(err)
 	}
+	if err := verifyAdminKeyConfig(); err != nil {
+		log.Fatal(err)
+	}
 
 	// ── Register custom license API routes ───────────────────────
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
