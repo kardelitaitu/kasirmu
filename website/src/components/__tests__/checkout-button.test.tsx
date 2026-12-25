@@ -71,7 +71,13 @@ describe('CheckoutButton Component', () => {
     // the unavailable note, and a contact link are already rendered.
     paddleMock.isPaddleConfigured.mockReturnValue(false);
     paddleMock.hasSession.mockResolvedValue(false);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     expect(button?.disabled).toBe(true);
@@ -85,7 +91,13 @@ describe('CheckoutButton Component', () => {
 
   it('redirects to login when user has no session', async () => {
     paddleMock.hasSession.mockResolvedValue(false);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     expect(button).not.toBeNull();
@@ -108,7 +120,13 @@ describe('CheckoutButton Component', () => {
 
   it('opens Paddle checkout when signed in on global locale', async () => {
     paddleMock.hasSession.mockResolvedValue(true);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     await act(async () => {
@@ -148,7 +166,13 @@ describe('CheckoutButton Component', () => {
     // Midtrans — the same bug class we fixed in AccountView.
     localStorage.setItem('oz_region', 'id');
     paddleMock.hasSession.mockResolvedValue(true);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     await act(async () => {
@@ -165,7 +189,13 @@ describe('CheckoutButton Component', () => {
     // since 2026-12-25 they must not hide behind the sign-in CTA either.
     paddleMock.isPlaceholderPriceId.mockReturnValue(true);
     paddleMock.hasSession.mockResolvedValue(false);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     expect(button?.disabled).toBe(true);
@@ -200,7 +230,13 @@ describe('CheckoutButton Component', () => {
     // /login. The gate/label now resolve cookie-first.
     sessionStorage.clear();
     paddleMock.hasSession.mockResolvedValue(true);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     expect(button?.textContent).toBe('Get Pro');
@@ -223,7 +259,13 @@ describe('CheckoutButton Component', () => {
     // cleared, /me down) must fall back to the login gate, not fail silently.
     paddleMock.hasSession.mockResolvedValue(true);
     paddleMock.getSessionEmail.mockResolvedValue(null);
-    const { container, unmount } = await renderBtn(sampleTier, 'en');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
 
     const button = container.querySelector('button');
     delete (window as { location?: unknown }).location;
@@ -239,6 +281,33 @@ describe('CheckoutButton Component', () => {
 
     expect(window.location.href).toContain('/en/login');
     expect(paddleMock.openPaddleCheckout).not.toHaveBeenCalled();
+    await unmount();
+  });
+});
+
+describe('CheckoutButton — double-submit guard', () => {
+  it('ignores a second click while the session check is pending', async () => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    paddleMock.isPaddleConfigured.mockReturnValue(true);
+    paddleMock.isPlaceholderPriceId.mockReturnValue(false);
+    paddleMock.getSessionEmail.mockResolvedValue('user@example.com');
+    let resolveSession: (v: boolean) => void = () => {};
+    paddleMock.hasSession.mockImplementation(() => new Promise<boolean>((r) => { resolveSession = r; }));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
+    const button = container.querySelector('button') as HTMLButtonElement;
+    act(() => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    act(() => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    await act(async () => { resolveSession(true); await new Promise((r) => setTimeout(r, 10)); });
+    expect(paddleMock.openPaddleCheckout).toHaveBeenCalledTimes(1);
     await unmount();
   });
 });

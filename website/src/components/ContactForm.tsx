@@ -231,6 +231,7 @@ export default function ContactForm({ labels }: Props) {
             required
             maxLength={100}
             autoComplete="name"
+            autoCapitalize="words"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={t(labels, 'support.namePlaceholder')}
@@ -244,6 +245,10 @@ export default function ContactForm({ labels }: Props) {
             required
             maxLength={200}
             autoComplete="email"
+            inputMode="email"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder={t(labels, 'login.emailPlaceholder')}

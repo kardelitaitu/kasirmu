@@ -290,7 +290,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       const res = await fetch(`${API}/api/v1/web/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
       });
       if (!res.ok) throw new Error('login failed');
       const data = (await res.json()) as { token?: string };
@@ -298,7 +298,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
       // Cache the verified email so checkout can prefill it without a
       // round-trip to /me (see paddle.getSessionEmail).
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       redirectAfterAuth();
     } catch {
       setError(t(labels, 'login.errorLogin'));
@@ -315,7 +315,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       const res = await fetch(`${API}/api/v1/web/request-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email }),
+        body: JSON.stringify({ email: email.trim().toLowerCase() }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
@@ -348,13 +348,13 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       const res = await fetch(`${API}/api/v1/web/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
       if (!res.ok) throw new Error('verify-otp failed');
       const data = (await res.json()) as { token?: string };
       if (!data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       redirectAfterAuth();
     } catch {
       setError(t(labels, 'login.errorVerify'));
@@ -373,10 +373,10 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   };
 
   const inputClass =
-    'w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-ink transition';
+    'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
 
   const tabClass = (active: boolean) =>
-    `rounded-md px-3 py-1.5 text-sm font-medium transition ${
+    `min-h-11 rounded-md px-3 py-1.5 text-sm font-medium transition ${
       active ? 'bg-primary text-on-primary shadow-sm' : 'text-muted hover:text-ink'
     }`;
 
@@ -399,7 +399,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   if (step === 'code') {
     return (
       <div className={`mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 shadow-sm ${error ? 'animate-shake' : ''}`}>
-        <p className="mb-4 text-sm text-muted">{t(labels, 'login.codeSent')}</p>
+        <p className="mb-4 text-sm text-muted">{t(labels, 'login.codeSent').replace('{email}', email.trim().toLowerCase())}</p>
         <form onSubmit={verifyOtp} className="space-y-4" aria-label={t(labels, 'login.title')}>
           <div>
             <span className="mb-2 block text-sm text-muted">{t(labels, 'login.code')}</span>
@@ -425,6 +425,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
           <button
             type="submit"
             disabled={loading || code.length < 6}
+            aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-3 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
             {loading ? '…' : t(labels, 'login.verify')}
@@ -444,7 +445,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
                     const res = await fetch(`${API}/api/v1/web/request-otp`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email }),
+                      body: JSON.stringify({ email: email.trim().toLowerCase() }),
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
@@ -471,7 +472,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
                 })();
               }}
               disabled={loading}
-              className="w-full text-center text-xs text-link transition hover:underline"
+              className="flex min-h-11 w-full items-center justify-center text-center text-xs text-link transition hover:underline"
               aria-label={t(labels, 'login.resendCode')}
             >
               {t(labels, 'login.resendCode')}
@@ -480,7 +481,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
           <button
             type="button"
             onClick={() => setStep('form')}
-            className="w-full text-center text-xs text-muted transition hover:text-ink"
+            className="flex min-h-11 w-full items-center justify-center text-center text-xs text-muted transition hover:text-ink"
           >
             {t(labels, 'login.backToEmail')}
           </button>
@@ -571,6 +572,10 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               type="email"
               required
               autoComplete="email"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t(labels, 'login.emailPlaceholder')}
@@ -591,7 +596,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
             <button
               type="button"
               onClick={openReset}
-              className="text-link transition hover:underline"
+              className="inline-flex min-h-11 items-center text-link transition hover:underline"
             >
               {t(labels, 'login.forgotPasswordLink')}
             </button>
@@ -619,6 +624,10 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               type="email"
               required
               autoComplete="email"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t(labels, 'login.emailPlaceholder')}

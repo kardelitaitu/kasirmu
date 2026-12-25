@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import { isStrongPassword, passwordsMatch } from '../lib/passwordPolicy';
 import { type Region, getExplicitRegion, setRegion } from '../lib/region';
@@ -87,7 +87,7 @@ interface Props {
 type Step = 'form' | 'code';
 
 const INPUT_CLASS =
-  'w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-ink transition';
+  'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
 
 const regionOptions: { value: Region; labelKey: string }[] = [
   { value: 'global', labelKey: 'signup.regionGlobal' },
@@ -129,6 +129,16 @@ export default function SignupForm({ locale, labels }: Props) {
   // Worker's runtime config can supply the URL at hydration even when the
   // build-time PUBLIC_LICENSE_API_URL is unset) — that caused a visible
   // flash on /en/signup before the real form swapped in.
+  // Mirror AuthForm: a rejected code clears and focus returns to the first
+  // box once loading settles (disabled boxes cannot take focus mid-request);
+  // leaving the filled code stranded typing as a no-op.
+  const refocusOtpAfterFailure = useRef(false);
+  useEffect(() => {
+    if (!refocusOtpAfterFailure.current || loading) return;
+    refocusOtpAfterFailure.current = false;
+    setCode('');
+    document.getElementById('signup-otp-digit-0')?.focus();
+  }, [loading]);
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
 
@@ -154,7 +164,7 @@ export default function SignupForm({ locale, labels }: Props) {
       const res = await fetch(`${API}/api/v1/web/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, password_confirm: confirm }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), password, password_confirm: confirm }),
       });
       if (res.status === 409) {
         setError(t(labels, 'signup.errorExists'));
@@ -191,7 +201,7 @@ export default function SignupForm({ locale, labels }: Props) {
       const res = await fetch(`${API}/api/v1/web/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code }),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
       if (!res.ok) throw new Error('verify-otp failed');
       const data = (await res.json()) as { token?: string };
@@ -199,12 +209,13 @@ export default function SignupForm({ locale, labels }: Props) {
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
       // Cache the verified email so checkout can prefill it without a
       // round-trip to /me (see paddle.getSessionEmail).
-      sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+      sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       // Persist region for pricing and checkout routing.
       setRegion(region);
       redirectAfterAuth();
     } catch {
       setError(t(labels, 'login.errorVerify'));
+      refocusOtpAfterFailure.current = true;
     } finally {
       setLoading(false);
     }
@@ -215,7 +226,7 @@ export default function SignupForm({ locale, labels }: Props) {
   if (step === 'code') {
     return (
       <div className={`mx-auto w-full max-w-sm rounded-xl border border-ink/10 bg-surface/40 p-6 ${error ? 'animate-shake' : ''}`}>
-        <p className="mb-4 text-sm text-muted">{t(labels, 'signup.codeSent')}</p>
+        <p className="mb-4 text-sm text-muted">{t(labels, 'signup.codeSent').replace('{email}', email.trim().toLowerCase())}</p>
         <form onSubmit={verify} className="space-y-4" aria-label={t(labels, 'signup.title')}>
           <div>
             <span className="mb-2 block text-sm text-muted">{t(labels, 'login.code')}</span>
@@ -236,10 +247,11 @@ export default function SignupForm({ locale, labels }: Props) {
               ✓ {t(labels, 'login.codeResent')}
             </p>
           )}
-          {error && <p className="text-sm text-link" role="alert">{error}</p>}
+          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
           <button
             type="submit"
             disabled={loading || code.length < 6}
+            aria-busy={loading}
             className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
           >
             {loading ? '…' : t(labels, 'signup.verify')}
@@ -259,7 +271,7 @@ export default function SignupForm({ locale, labels }: Props) {
                     const res = await fetch(`${API}/api/v1/web/request-otp`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email }),
+                      body: JSON.stringify({ email: email.trim().toLowerCase() }),
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
@@ -286,7 +298,7 @@ export default function SignupForm({ locale, labels }: Props) {
                 })();
               }}
               disabled={loading}
-              className="w-full text-center text-xs text-link transition hover:underline"
+              className="flex min-h-11 w-full items-center justify-center text-center text-xs text-link transition hover:underline"
               aria-label={t(labels, 'login.resendCode')}
             >
               {t(labels, 'login.resendCode')}
@@ -295,7 +307,7 @@ export default function SignupForm({ locale, labels }: Props) {
           <button
             type="button"
             onClick={() => setStep('form')}
-            className="w-full text-center text-xs text-muted transition hover:text-ink"
+            className="flex min-h-11 w-full items-center justify-center text-center text-xs text-muted transition hover:text-ink"
           >
             {t(labels, 'login.backToEmail')}
           </button>
@@ -335,6 +347,9 @@ export default function SignupForm({ locale, labels }: Props) {
             type="button"
             onClick={() => setRegionOpen(!regionOpen)}
             onBlur={() => setTimeout(() => setRegionOpen(false), 150)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setRegionOpen(false); }}
+            aria-haspopup="listbox"
+            aria-expanded={regionOpen}
             className="w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-left transition flex items-center justify-between"
           >
             <span>{t(labels, regionOptions.find((o) => o.value === region)?.labelKey ?? 'signup.regionGlobal')}</span>
@@ -351,11 +366,13 @@ export default function SignupForm({ locale, labels }: Props) {
             </svg>
           </button>
           {regionOpen && (
-            <div className="absolute z-50 mt-1 w-full rounded-md border border-ink/10 bg-surface shadow-lg overflow-hidden">
+            <div role="listbox" aria-label={t(labels, 'signup.region')} className="absolute z-50 mt-1 w-full rounded-md border border-ink/10 bg-surface shadow-lg overflow-hidden">
               {regionOptions.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
+                  role="option"
+                  aria-selected={region === opt.value}
                   onClick={() => handleRegionChange(opt.value)}
                   className={`w-full px-3 py-2 text-sm text-left flex items-center gap-2 transition-colors duration-150 ${
                     region === opt.value ? 'text-link font-medium' : 'text-ink hover:bg-ink/5'
@@ -375,6 +392,10 @@ export default function SignupForm({ locale, labels }: Props) {
               type="email"
               required
               autoComplete="email"
+              inputMode="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
@@ -384,7 +405,7 @@ export default function SignupForm({ locale, labels }: Props) {
               placeholder={t(labels, 'signup.emailPlaceholder')}
               className={`${inputClass} pr-10`}
             />
-            {emailTouched && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && (
+            {emailTouched && email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) && (
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500" aria-label={t(labels, 'signup.validEmailLabel')}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="3.5 8 6.5 11 12.5 5" />
@@ -406,10 +427,10 @@ export default function SignupForm({ locale, labels }: Props) {
           onConfirmChange={setConfirm}
         />
         <PasswordStrength labels={labels} password={password} />
-        {error && <p className="text-sm text-link" role="alert">{error}</p>}
+        {error && <p className="text-sm text-danger" role="alert">{error}</p>}
         <button
           type="submit"
-          disabled={loading || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !isStrongPassword(password) || !passwordsMatch(password, confirm)}
+          disabled={loading || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !isStrongPassword(password) || !passwordsMatch(password, confirm)}
           className="w-full rounded-md bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:bg-primary-hover disabled:opacity-60"
         >
           {loading ? '…' : t(labels, 'signup.createAccount')}

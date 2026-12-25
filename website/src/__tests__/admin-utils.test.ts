@@ -802,7 +802,7 @@ describe('admin-utils fetchFxRate (B10: unbounded hang on a dead FX API)', () =>
     // A fetch that never settles — the old code awaited this forever.
     // Real timers: AbortSignal.timeout is a native primitive that vitest
     // fake timers do not control; 50ms keeps the test fast.
-    const fetchImpl = (_url: string, opts?: { signal?: AbortSignal }) =>
+    const fetchImpl = (_url: string, opts?: { signal?: AbortSignal | null }) =>
       new Promise((_resolve, reject) => {
         opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
       });
@@ -911,7 +911,7 @@ describe('admin-utils fetchWithTimeout (B12: api() had the same unbounded hang a
 
   it('rejects at the timeout instead of hanging forever', async () => {
     // Real timers: AbortSignal.timeout is native and not faked.
-    const fetchImpl = (_u: string, opts?: { signal?: AbortSignal }) =>
+    const fetchImpl = (_u: string, opts?: { signal?: AbortSignal | null }) =>
       new Promise((_resolve, reject) => {
         opts?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
       });

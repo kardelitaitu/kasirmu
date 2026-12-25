@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import type { CheckoutTier } from '../content/pricing/types';
 import { hasSession, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout, getSessionEmail } from './paddle';
@@ -104,7 +104,14 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
   // Round-trip back to this page after login; tier hints the next step.
   const loginHref = `/${locale}/login?next=/${locale}/pricing&tier=${encodeURIComponent(tier.tierKey)}`;
 
+  // Set synchronously on first click: the session re-check below is async,
+  // so without this a double-tap on a slow phone opened checkout twice.
+  const busyRef = useRef(false);
   const handleClick = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setLoading(true);
+    setError(false);
     // Re-check at click time (cookie-first, async) instead of trusting the
     // rendered state, which another tab may have invalidated since mount.
     if (!(await hasSession())) {
@@ -112,8 +119,6 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       window.location.href = loginHref;
       return;
     }
-    setLoading(true);
-    setError(false);
     try {
       if (useMidtrans) {
         // The snap token request is session-authed; the license server
@@ -124,12 +129,16 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         // happens client-side via window.__ab_variant.
         if (tier.abVariant) window.__ab_variant = tier.abVariant;
         await openMidtransCheckout(tier.tierKey, tier.period, undefined, tier.bundle);
+        busyRef.current = false;
+        setLoading(false);
         return;
       }
       // Paddle path: the checkout can only open with a real price id and a
       // configured token. The unavailable state already rendered upfront
       // (paddleUnavailable below), so this is a defensive guard only.
       if (!priceId || isPlaceholderPriceId(priceId) || !isPaddleConfigured()) {
+        busyRef.current = false;
+        setLoading(false);
         return;
       }
       const email = await getSessionEmail();
@@ -141,9 +150,11 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       // C4.1: Track A/B variant for analytics attribution.
       if (tier.abVariant) window.__ab_variant = tier.abVariant;
       await openPaddleCheckout(priceId!, email, undefined, tier.bundle);
+      busyRef.current = false;
+      setLoading(false);
     } catch {
       setError(true);
-    } finally {
+      busyRef.current = false;
       setLoading(false);
     }
   };
@@ -193,6 +204,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         aria-label={`${tier.cta} — ${tier.name}`}
         onClick={() => void handleClick()}
         disabled={loading}
+        aria-busy={loading}
         className={
           variant === 'primary'
             ? 'flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-center text-sm font-semibold text-on-primary whitespace-nowrap transition hover:opacity-90 disabled:opacity-60'

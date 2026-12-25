@@ -595,3 +595,54 @@ describe('SignupForm — open redirect guard', () => {
     expect(await signupWithNext('?next=/en/pricing%3Ftier%3Dpro')).toBe('/en/pricing?tier=pro');
   });
 });
+
+describe('SignupForm — funnel friction fixes', () => {
+  it('normalizes email, names it on the code step, and uses mobile email attrs', async () => {
+    const bodies: string[] = [];
+    mockFetch((_url, init) => { bodies.push(String(init?.body ?? '')); return okJson({ ok: true }); });
+    const { container, root } = await renderSignupForm('id');
+    try {
+      const email = container.querySelector('input[type="email"]') as HTMLInputElement;
+      expect(email.getAttribute('inputmode')).toBe('email');
+      expect(email.getAttribute('autocapitalize')).toBe('none');
+      expect(email.className).toContain('text-base');
+      setEmail(container, '  Toko@Contoh.COM ');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(JSON.parse(bodies[0]).email).toBe('toko@contoh.com');
+      expect(container.textContent).toContain('toko@contoh.com');
+      expect(container.textContent).toContain('spam');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('clears a rejected code and refocuses the first box', async () => {
+    mockFetch((url) => url.includes('verify-otp') ? badRequest(401) : okJson({ ok: true }));
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'a@b.co'); setPassword(container, 'Str0ngP@ss'); setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      const first = container.querySelector('#signup-otp-digit-0') as HTMLInputElement;
+      expect(first.value).toBe('');
+      expect(document.activeElement).toBe(first);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('region selector exposes listbox semantics', async () => {
+    const { container, root } = await renderSignupForm('en');
+    try {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.getAttribute('aria-haspopup') === 'listbox');
+      expect(btn).not.toBeNull();
+      expect(btn?.getAttribute('aria-expanded')).toBe('false');
+      act(() => { btn?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      expect(btn?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+      expect(container.querySelector('[role="option"][aria-selected="true"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});

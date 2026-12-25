@@ -6,15 +6,16 @@
     "public/admin/admin.js": 78736,
     "scripts/check-seo.mjs": 48951,
     "scripts/verify-deploy.mjs": 36576,
-    "src/__tests__/admin-utils.test.ts": 80271,
+    "src/__tests__/admin-utils.test.ts": 80285,
     "src/__tests__/script-controls.test.ts": 27437,
     "src/__tests__/worker.test.ts": 46441,
     "src/components/__tests__/account-view.test.tsx": 96438,
     "src/components/__tests__/auth-form.test.tsx": 33749,
     "src/components/__tests__/contact-form.test.tsx": 27590,
     "src/components/__tests__/pricing-content-invariants.test.ts": 30945,
+    "src/components/__tests__/signup-form.test.tsx": 25577,
     "src/components/AccountView.tsx": 32713,
-    "src/components/AuthForm.tsx": 27326,
+    "src/components/AuthForm.tsx": 27974,
     "src/components/Header.astro": 30355,
     "worker.ts": 62153
   }
