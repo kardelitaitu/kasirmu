@@ -2543,8 +2543,17 @@ async fn import_data_reimport_moves_the_assignment_the_gate_reads() {
     let ctx = bridge.ctx();
     {
         let conn = ctx.db.lock().await;
-        let elevated =
-            serde_json::json!([permissions::SETTINGS_EDIT, permissions::STAFF_CREATE]).to_string();
+        // STAFF_MANAGE_ROLES rides along because the package changes an
+        // existing account's role, which IMPORT-ROLE-ESCALATION-01 prices
+        // at that key; this case pins the assignment moving under an
+        // importer who holds it (the package role grants nothing, so the
+        // subset bound holds trivially).
+        let elevated = serde_json::json!([
+            permissions::SETTINGS_EDIT,
+            permissions::STAFF_CREATE,
+            permissions::STAFF_MANAGE_ROLES
+        ])
+        .to_string();
         conn.execute(
             "UPDATE roles SET permissions = ?1 WHERE id = ?2",
             rusqlite::params![elevated, live_role],
@@ -3620,4 +3629,323 @@ async fn import_counts_an_existing_sale_as_skipped_not_imported() {
         .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
         .expect("count the sale rows");
     assert_eq!(count, 1, "an existing sale is never duplicated");
+}
+
+// ── IMPORT-ROLE-ESCALATION-01: a package must not promote an existing
+// account past the importer's own authority ─────────────────────────────
+//
+// `import_data` gates on SETTINGS_EDIT alone, which the Manager preset
+// holds, while the users arm rewrote `users.role_id` AND the assignment
+// for any existing id to any live role the package named. A manager could
+// therefore hand-edit a package, assign `role-owner` to their own existing
+// account, import it, and hold the global wildcard — a role change the
+// staff surface refuses them (`staff:manage_roles`, which Manager lacks).
+// A role CHANGE on an existing account is a staff-role decision, so the
+// import must apply the same authority: `staff:manage_roles` plus no
+// target role stronger than the importer's own grants. A re-import that
+// leaves every existing role as it is stays a routine restore, and the
+// new-user arm (inactive, PIN-less) is unchanged.
+
+/// Seed the built-in presets, one active account holding `role_id` (with
+/// the mirroring assignment the gate reads), and a session for it.
+async fn seed_import_session(
+    bridge: &crate::testing::TestBridge,
+    user_id: &str,
+    username: &str,
+    role_id: &str,
+) -> String {
+    use kasirmu_core::session::SessionContext;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        Store::new(&conn)
+            .seed_default_roles()
+            .expect("seed built-in roles");
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES (?1, ?2, 'hash', ?3, ?4, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![user_id, username, username, role_id],
+        )
+        .expect("seed the importing account");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES (?1, ?2)",
+            rusqlite::params![user_id, role_id],
+        )
+        .expect("seed the importing assignment");
+        // Two active non-owner accounts (importer + target) exceed the Free
+        // staff cap, and the batch gate would refuse before the role path
+        // is reached; lift the cap the way the role-fallback case does.
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = 'pro' WHERE tenant_id = 'default'",
+            [],
+        )
+        .expect("lift the staff cap");
+    }
+    let token = format!("token-import-{user_id}");
+    bridge.sessions().write().unwrap().insert(
+        token.clone(),
+        SessionContext::new(
+            user_id.to_owned(),
+            role_id.to_owned(),
+            "terminal-import".into(),
+            "store-import".into(),
+            "instance-import".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    token
+}
+
+/// Write a users-only package carrying `users` and return its path.
+fn users_package(
+    tag: &str,
+    users: Vec<kasirmu_core::User>,
+) -> (kasirmu_test_support::ScratchDir, std::path::PathBuf) {
+    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: Some(
+            users
+                .iter()
+                .map(|user| serde_json::to_value(user).expect("user serializes"))
+                .collect(),
+        ),
+        settings: None,
+    };
+    import_fixture_package(tag, &payload)
+}
+
+fn package_user(id: &str, username: &str, role_id: &str) -> kasirmu_core::User {
+    let mut user = kasirmu_core::User::new(username, "", username, role_id);
+    user.id = id.to_owned();
+    user.is_active = true;
+    user
+}
+
+/// The stored role pair for one account: the displayed column and the
+/// assignment the authorization gate actually reads.
+async fn stored_role_pair(bridge: &crate::testing::TestBridge, user_id: &str) -> (String, String) {
+    let ctx = bridge.ctx();
+    let conn = ctx.db.lock().await;
+    let displayed: String = conn
+        .query_row(
+            "SELECT role_id FROM users WHERE id = ?1",
+            rusqlite::params![user_id],
+            |r| r.get(0),
+        )
+        .expect("read back the displayed role");
+    let assigned: String = conn
+        .query_row(
+            "SELECT role_id FROM assignments WHERE user_id = ?1",
+            rusqlite::params![user_id],
+            |r| r.get(0),
+        )
+        .expect("read back the assignment role");
+    (displayed, assigned)
+}
+
+#[tokio::test]
+async fn import_data_refuses_a_manager_promoting_themselves_to_owner() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    // The real Manager preset: SETTINGS_EDIT yes, STAFF_MANAGE_ROLES no.
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-manager-owner",
+        vec![package_user("user-manager", "manager", "role-owner")],
+    );
+
+    let ctx = bridge.ctx();
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a manager must not import themselves into the Owner role");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal is an authorization denial, got: {err}"
+    );
+    assert_eq!(
+        stored_role_pair(&bridge, "user-manager").await,
+        ("role-manager".to_owned(), "role-manager".to_owned()),
+        "the refused import must leave both role columns untouched"
+    );
+}
+
+#[tokio::test]
+async fn import_data_refuses_an_admin_granting_a_role_stronger_than_their_own() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    // Admin holds STAFF_MANAGE_ROLES and SETTINGS_EDIT but not the global
+    // wildcard, so manage_roles alone must not be enough to mint an Owner.
+    let token = seed_import_session(&bridge, "user-admin", "admin", "role-admin").await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-target', 'target', 'hash', 'Target', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .expect("seed the target account");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES ('user-target', 'role-staff')",
+            [],
+        )
+        .expect("seed the target assignment");
+    }
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-admin-owner",
+        vec![package_user("user-target", "target", "role-owner")],
+    );
+
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("an admin must not import an existing account into the Owner role");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal is an authorization denial, got: {err}"
+    );
+    assert_eq!(
+        stored_role_pair(&bridge, "user-target").await,
+        ("role-staff".to_owned(), "role-staff".to_owned()),
+        "the refused import must leave both role columns untouched"
+    );
+}
+
+#[tokio::test]
+async fn import_data_lets_an_owner_change_an_existing_users_role() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-owner", "owner", "role-owner").await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-target', 'target', 'hash', 'Target', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .expect("seed the target account");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES ('user-target', 'role-staff')",
+            [],
+        )
+        .expect("seed the target assignment");
+    }
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-owner-promotes",
+        vec![package_user("user-target", "target", "role-manager")],
+    );
+
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("an owner restore that moves an existing role must keep working");
+    assert_eq!(result.users_imported, 1);
+    assert_eq!(
+        stored_role_pair(&bridge, "user-target").await,
+        ("role-manager".to_owned(), "role-manager".to_owned()),
+        "the owner import moves the displayed role and the assignment together"
+    );
+}
+
+#[tokio::test]
+async fn import_data_lets_a_manager_reimport_an_unchanged_role() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-manager-unchanged",
+        vec![package_user("user-manager", "manager", "role-manager")],
+    );
+
+    let ctx = bridge.ctx();
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a re-import that changes no existing role is a routine restore");
+    assert_eq!(result.users_imported, 1);
+    assert_eq!(
+        stored_role_pair(&bridge, "user-manager").await,
+        ("role-manager".to_owned(), "role-manager".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn import_data_refuses_a_manager_demoting_an_existing_owner() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    // Staff grants are a subset of Manager grants, so the subset bound
+    // alone would allow this row; only the missing `staff:manage_roles`
+    // refuses it. Without that key a manager could demote the Owner out
+    // of their own install with a hand-edited package.
+    let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) \
+             VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .expect("seed the owner account");
+        conn.execute(
+            "INSERT INTO assignments (user_id, role_id) VALUES ('user-owner', 'role-owner')",
+            [],
+        )
+        .expect("seed the owner assignment");
+    }
+    let (_dir, path) = users_package(
+        "kasirmu-bridge-import-manager-demotes-owner",
+        vec![package_user("user-owner", "owner", "role-staff")],
+    );
+
+    let err = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect_err("a manager must not import an existing Owner into a lesser role");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "the refusal is an authorization denial, got: {err}"
+    );
+    assert_eq!(
+        stored_role_pair(&bridge, "user-owner").await,
+        ("role-owner".to_owned(), "role-owner".to_owned()),
+        "the refused import must leave both role columns untouched"
+    );
 }

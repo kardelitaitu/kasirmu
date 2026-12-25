@@ -540,7 +540,7 @@ pub async fn import_preview(
     {
         let conn = ctx.lock_global().await;
         let store = Store::new(&conn);
-        preflight_import_package(&store, &payload)?;
+        preflight_import_package(&store, &session.user_id, &payload)?;
     }
 
     Ok(ImportPreviewResult {
@@ -605,6 +605,136 @@ fn check_imported_product_money(
     Ok(())
 }
 
+/// The importing account's role authority, snapshotted before the users
+/// arm writes anything (IMPORT-ROLE-ESCALATION-01).
+///
+/// `import_data` gates on `SETTINGS_EDIT`, which the Manager preset holds,
+/// while its users arm rewrote `users.role_id` and the assignment for any
+/// existing id to any live role the package named — so a manager could
+/// hand-edit a package, assign `role-owner` to their own account, and hold
+/// the global wildcard after one import. Changing an existing account's
+/// role is a staff-role decision, and the staff surface already prices it:
+/// `staff:manage_roles` (which Manager lacks) and, for the Owner role,
+/// that same key. The import now applies that authority, plus the bound
+/// the staff surface gets from its role picker: no target role stronger
+/// than the importer's own grants, so an Admin (who holds
+/// `staff:manage_roles` but not `*`) cannot mint an Owner either.
+///
+/// The snapshot is taken once, before any package row lands, so a package
+/// cannot chain rows — first moving the importer, then spending authority
+/// the importer did not hold when the import started. Grants resolve the
+/// way `authorize_with` resolves them: assignment first, `users.role_id`
+/// for a legacy account with no assignment row.
+struct ImportRoleAuthority {
+    /// Whether the importer held `staff:manage_roles` at snapshot time,
+    /// through the same registry-aware gate every command uses — a corrupt
+    /// assignment denies here exactly as it denies there.
+    can_manage_roles: bool,
+    /// The importer's effective role grants, verbatim.
+    grants: Vec<String>,
+}
+
+fn import_role_authority(
+    store: &Store<'_>,
+    importer_user_id: &str,
+) -> Result<ImportRoleAuthority, BridgeError> {
+    let can_manage_roles = store
+        .require_permission(importer_user_id, permissions::STAFF_MANAGE_ROLES)
+        .is_ok();
+    let grants = match store.get_user(importer_user_id)? {
+        Some(importer) => {
+            let role_id = store
+                .assignment_for_user(importer_user_id)?
+                .map_or(importer.role_id, |assignment| assignment.role_id);
+            store
+                .get_role(&role_id)?
+                .map_or_else(Vec::new, |role| role.permission_keys())
+        }
+        // The session gate already resolved this account, so a miss here is
+        // a row deleted under the import; fail closed with no grants.
+        None => Vec::new(),
+    };
+    Ok(ImportRoleAuthority {
+        can_manage_roles,
+        grants,
+    })
+}
+
+/// Whether one importer grant set covers one target-role grant.
+///
+/// The global wildcard covers everything and is covered only by itself.
+/// A domain wildcard (`sales:*`) is covered only by the identical domain
+/// wildcard (or `*`, above): holding some `sales:` actions is not holding
+/// the family. An exact grant is covered by whatever
+/// [`kasirmu_core::has_permission`] would authorize, so the subset test
+/// speaks the same wildcard language as the gate it protects.
+fn import_grant_covers(importer_grants: &[String], target_grant: &str) -> bool {
+    if importer_grants.iter().any(|grant| grant == "*") {
+        return true;
+    }
+    if target_grant == "*" || target_grant.ends_with(":*") {
+        return importer_grants.iter().any(|grant| grant == target_grant);
+    }
+    kasirmu_core::has_permission(importer_grants, target_grant)
+}
+
+/// Refuse a package row that would change an EXISTING account's role past
+/// the importer's authority (IMPORT-ROLE-ESCALATION-01).
+///
+/// Three rows pass untouched: a new account (it lands inactive and
+/// PIN-less, so the package grants nobody a login), and an existing
+/// account whose displayed role and assignment already name the resolved
+/// role (a routine re-import/restore changes no authority, whoever runs
+/// it). Every other existing-account row is a role change and needs both
+/// `staff:manage_roles` and a target role whose grants are a subset of
+/// the importer's. The whole import refuses — a package that promotes
+/// past its importer is not partially applied.
+fn check_import_role_change(
+    store: &Store<'_>,
+    authority: &ImportRoleAuthority,
+    user_id: &str,
+    resolved_role_id: &str,
+) -> Result<(), BridgeError> {
+    let Some(existing) = store.get_user(user_id)? else {
+        return Ok(());
+    };
+    let assigned_role = store
+        .assignment_for_user(user_id)?
+        .map(|assignment| assignment.role_id);
+    if existing.role_id == resolved_role_id
+        && assigned_role
+            .as_deref()
+            .map_or(true, |role_id| role_id == resolved_role_id)
+    {
+        return Ok(());
+    }
+    if !authority.can_manage_roles {
+        return Err(BridgeError::PermissionDenied(format!(
+            "import would change the role of existing user {user_id} to {resolved_role_id}; \
+             changing an existing user's role requires {}",
+            permissions::STAFF_MANAGE_ROLES
+        )));
+    }
+    let target_role = store.get_role(resolved_role_id)?.ok_or_else(|| {
+        BridgeError::PermissionDenied(format!(
+            "import would change the role of existing user {user_id} to {resolved_role_id}, \
+             which this install does not have; refusing the role change"
+        ))
+    })?;
+    if let Some(uncovered) = target_role
+        .permission_keys()
+        .iter()
+        .find(|grant| !import_grant_covers(&authority.grants, grant))
+    {
+        return Err(BridgeError::PermissionDenied(format!(
+            "import would grant existing user {user_id} the role {resolved_role_id} \
+             with permission {uncovered}, which the importing account does not hold; \
+             an import may not grant a role stronger than the importer's own"
+        )));
+    }
+    Ok(())
+}
+
 /// Run every gate the import applies to a package, before anything is written
 /// or reported.
 ///
@@ -620,6 +750,7 @@ fn check_imported_product_money(
 /// counted such a row as fine would be the same lie one step earlier.
 fn preflight_import_package(
     store: &Store<'_>,
+    importer_user_id: &str,
     payload: &KasirpkgPayload,
 ) -> Result<(), BridgeError> {
     gate_import_product_batch(store, &payload.products)?;
@@ -631,6 +762,20 @@ fn preflight_import_package(
             product.price.minor_units,
             product.cost_minor,
         )?;
+    }
+    // IMPORT-ROLE-ESCALATION-01: the role-authority refusal is a gate like
+    // the others, so the preview reports it instead of previewing clean a
+    // package the import would refuse. The users arm re-checks inside the
+    // transaction against the state each row actually lands on (a package
+    // may carry the same id twice); this pass is what makes the preview
+    // honest and refuses before anything is written.
+    if let Some(users) = payload.users.as_deref() {
+        let authority = import_role_authority(store, importer_user_id)?;
+        for (row, val) in users.iter().enumerate() {
+            let user: kasirmu_core::User = decode_import_row(val.clone(), "users", row + 1)?;
+            let role = store.resolve_import_role(&user.role_id)?;
+            check_import_role_change(store, &authority, &user.id, &role.role_id)?;
+        }
     }
     Ok(())
 }
@@ -666,7 +811,7 @@ pub async fn import_data(
     //
     // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: the same function the preview runs,
     // so a package cannot be reported clean by one door and refused by the other.
-    preflight_import_package(&store, &payload)?;
+    preflight_import_package(&store, &session.user_id, &payload)?;
 
     // Use a transaction for atomic import
     let tx = conn
@@ -1015,6 +1160,13 @@ pub async fn import_data(
     // the built-in zero-grant `role-custom` preset; reported after commit.
     let mut roles_substituted: Vec<(String, String)> = Vec::new();
     if let Some(users) = payload.users {
+        // IMPORT-ROLE-ESCALATION-01: snapshot the importer's authority
+        // before the first package row lands, then re-check every row
+        // against the transaction state it lands on. The preflight already
+        // refused the plain case; this is the arm that also catches a
+        // package carrying the same id twice, where the second row is an
+        // existing-account role change the preflight saw as a new account.
+        let authority = import_role_authority(&Store::new(&tx), &session.user_id)?;
         let mut existing_users = std::collections::HashSet::new();
         {
             let mut stmt = tx
@@ -1038,6 +1190,7 @@ pub async fn import_data(
             // key and abort the WHOLE restore. Resolve against this install's
             // live roles and fall back to the zero-grant built-in `role-custom`.
             let role = Store::new(&tx).resolve_import_role(&user.role_id)?;
+            check_import_role_change(&Store::new(&tx), &authority, &user.id, &role.role_id)?;
             if let Some(original) = role.fallback.as_deref() {
                 roles_substituted.push((original.to_owned(), role.role_id.clone()));
             }
