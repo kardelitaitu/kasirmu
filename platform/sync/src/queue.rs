@@ -59,7 +59,7 @@ use appliers::{
     refuse_mismatched_complete_sale_currency, refuse_stock_movement_delta_overflow,
     refuse_unparseable_created_at, refuse_unparseable_payment_currency,
     refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
-    sale_completed_here_in_tx,
+    sale_completed_here_in_tx, validated_settings_value,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -746,17 +746,20 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_settings_key(&payload)?;
+                // Value gate for admitted keys only: a refused hazard key
+                // keeps warn-and-consume below, never quarantines.
+                let value = if remote_sync_admits(&payload.key) {
+                    validated_settings_value(&payload)?
+                } else {
+                    payload.value.clone()
+                };
                 // The funnel accessor decides AND warns (key + policy label,
                 // never the value). A false return is a refusal — the row and its
                 // delta are both skipped and the batch continues; an Err is a SQL
                 // failure, which `?` propagates exactly as before.
-                if Settings::set_with_policy(
-                    tx,
-                    &payload.key,
-                    &payload.value,
-                    IngestPolicy::RemoteSync,
-                )? && let Err(e) =
-                    Settings::write_delta(tx, &payload.key, &payload.value, &payload.terminal_id)
+                if Settings::set_with_policy(tx, &payload.key, &value, IngestPolicy::RemoteSync)?
+                    && let Err(e) =
+                        Settings::write_delta(tx, &payload.key, &value, &payload.terminal_id)
                 {
                     tracing::warn!(
                         key = %payload.key,
@@ -1104,6 +1107,11 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_settings_key(&payload)?;
+                let value = if remote_sync_admits(&payload.key) {
+                    validated_settings_value(&payload)?
+                } else {
+                    payload.value.clone()
+                };
                 // Same accessor as the atomic arm, and the ONLY value write
                 // on this arm: a refusal returns false (the accessor warned,
                 // nothing was written) and the early return consumes the item
@@ -1114,17 +1122,14 @@ impl SyncQueue {
                 if !Settings::set_with_policy(
                     store.conn(),
                     &payload.key,
-                    &payload.value,
+                    &value,
                     IngestPolicy::RemoteSync,
                 )? {
                     return Ok(());
                 }
-                if let Err(e) = Settings::write_delta(
-                    store.conn(),
-                    &payload.key,
-                    &payload.value,
-                    &payload.terminal_id,
-                ) {
+                if let Err(e) =
+                    Settings::write_delta(store.conn(), &payload.key, &value, &payload.terminal_id)
+                {
                     tracing::warn!(
                         key = %payload.key,
                         terminal_id = %payload.terminal_id,

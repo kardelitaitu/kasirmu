@@ -6150,3 +6150,208 @@ fn enqueue_tenant_stamping_and_dedup_never_crosses_tenants() {
         "a refused tenant enqueue must queue nothing"
     );
 }
+
+/// Settings-value audit: money-typed keys must not land garbage from a
+/// peer. `currency.default` readers re-parse the stored string, so a
+/// planted `rp`/empty code re-denominates the store into a code nothing
+/// round-trips; the local store-settings door already parses and
+/// canonicalises, the sync door stored verbatim. Both dispatchers.
+#[test]
+fn remote_settings_refuse_garbage_currency_and_canonicalise_spelling() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    Settings::set(store.conn(), "currency.default", "IDR").unwrap();
+
+    for (n, key, value) in [
+        ("a", "currency.default", "rp"),
+        ("b", "currency.default", ""),
+        ("c", "store.default_currency", "US"),
+        ("d", "rate_sync.base_currency", "dollar"),
+    ] {
+        let err = queue
+            .apply_remote_atomic(&store, &remote_settings_kv(&format!("cur-{n}"), key, value))
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: "value", .. }),
+            "{key}={value:?} must refuse as Validation on value, got {err:?}"
+        );
+        let err = queue
+            .apply_remote(
+                &store,
+                &remote_settings_kv(&format!("cur-l-{n}"), key, value),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: "value", .. }),
+            "legacy {key}={value:?} must refuse, got {err:?}"
+        );
+    }
+    assert_eq!(
+        Settings::get(store.conn(), "currency.default")
+            .unwrap()
+            .as_deref(),
+        Some("IDR"),
+        "a refused currency must keep the local value"
+    );
+
+    queue
+        .apply_remote_atomic(
+            &store,
+            &remote_settings_kv("cur-ok", "currency.default", " usd "),
+        )
+        .unwrap();
+    assert_eq!(
+        Settings::get(store.conn(), "currency.default")
+            .unwrap()
+            .as_deref(),
+        Some("USD"),
+        "a spelling variant lands canonicalised, never verbatim"
+    );
+}
+
+/// `credit.max_limit` negative reads as NO ceiling at checkout
+/// (`> 0` gate), so a peer planting -1 silently unlimits store credit;
+/// garbage makes the getter error and blocks credit checkout. The
+/// typed producer emits a non-negative integer string.
+#[test]
+fn remote_settings_refuse_negative_or_garbage_credit_limit() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    Settings::set(store.conn(), "credit.max_limit", "5000").unwrap();
+
+    for (n, value) in [("a", "-1"), ("b", "5,000"), ("c", ""), ("d", "unlimited")] {
+        for legacy in [false, true] {
+            let item = remote_settings_kv(&format!("cred-{n}-{legacy}"), "credit.max_limit", value);
+            let err = if legacy {
+                queue.apply_remote(&store, &item).unwrap_err()
+            } else {
+                queue.apply_remote_atomic(&store, &item).unwrap_err()
+            };
+            assert!(
+                matches!(err, CoreError::Validation { field: "value", .. }),
+                "credit.max_limit={value:?} legacy={legacy} must refuse, got {err:?}"
+            );
+        }
+    }
+    assert_eq!(
+        Settings::get(store.conn(), "credit.max_limit")
+            .unwrap()
+            .as_deref(),
+        Some("5000")
+    );
+    queue
+        .apply_remote_atomic(
+            &store,
+            &remote_settings_kv("cred-ok", "credit.max_limit", " 7500 "),
+        )
+        .unwrap();
+    assert_eq!(
+        Settings::get(store.conn(), "credit.max_limit")
+            .unwrap()
+            .as_deref(),
+        Some("7500"),
+        "a padded integer lands canonicalised"
+    );
+}
+
+/// `tax.rounding_mode` has a validating local setter (half_up/truncate
+/// only); a peer value outside the enum silently fell back at read
+/// time, changing tax rounding store-wide with no trace.
+#[test]
+fn remote_settings_refuse_unknown_tax_rounding_mode() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    Settings::set(store.conn(), "tax.rounding_mode", "half_up").unwrap();
+
+    for legacy in [false, true] {
+        let item = remote_settings_kv(&format!("tax-{legacy}"), "tax.rounding_mode", "bankers");
+        let err = if legacy {
+            queue.apply_remote(&store, &item).unwrap_err()
+        } else {
+            queue.apply_remote_atomic(&store, &item).unwrap_err()
+        };
+        assert!(
+            matches!(err, CoreError::Validation { field: "value", .. }),
+            "unknown rounding mode legacy={legacy} must refuse, got {err:?}"
+        );
+    }
+    assert_eq!(
+        Settings::get(store.conn(), "tax.rounding_mode")
+            .unwrap()
+            .as_deref(),
+        Some("half_up")
+    );
+    queue
+        .apply_remote_atomic(
+            &store,
+            &remote_settings_kv("tax-ok", "tax.rounding_mode", "truncate"),
+        )
+        .unwrap();
+    assert_eq!(
+        Settings::get(store.conn(), "tax.rounding_mode")
+            .unwrap()
+            .as_deref(),
+        Some("truncate")
+    );
+}
+
+/// A whitespace-padded key writes a distinct row no reader ever reads,
+/// receipted as applied with a change event; an empty terminal_id
+/// stamps the delta ledger with no origin. Producers emit exact keys
+/// and a real terminal. Unknown keys stay admitted: the namespace is
+/// deliberately open (exclusion policy), pinned here so value
+/// validation does not quietly become an allow-list.
+#[test]
+fn remote_settings_refuse_padded_key_and_empty_terminal_unknown_key_lands() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let err = queue
+        .apply_remote_atomic(
+            &store,
+            &remote_settings_kv("pad-1", " store.name", "Planted"),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field: "key", .. }),
+        "padded key must refuse as Validation on key, got {err:?}"
+    );
+    assert_eq!(Settings::get(store.conn(), " store.name").unwrap(), None);
+
+    let payload = serde_json::json!({
+        "key": "store.name",
+        "value": "Planted",
+        "terminal_id": "  ",
+    });
+    let mut item = OfflineQueueItem::new("settings.update", payload.to_string());
+    item.id = "term-1".into();
+    let err = queue.apply_remote_atomic(&store, &item).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "terminal_id",
+                ..
+            }
+        ),
+        "empty terminal_id must refuse, got {err:?}"
+    );
+
+    queue
+        .apply_remote_atomic(
+            &store,
+            &remote_settings_kv("unk-1", "future.feature_flag", "on"),
+        )
+        .unwrap();
+    assert_eq!(
+        Settings::get(store.conn(), "future.feature_flag")
+            .unwrap()
+            .as_deref(),
+        Some("on"),
+        "unknown keys remain admitted under the open-namespace policy"
+    );
+}
