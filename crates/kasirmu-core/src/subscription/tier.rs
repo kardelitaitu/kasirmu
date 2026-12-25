@@ -32,7 +32,7 @@ pub enum SubscriptionTier {
     Plus,
     /// Pro SaaS — 2 stores, 5 registers/store, analytics + KDS, Stripe.
     Pro,
-    /// Premium — 5 stores, unlimited registers/warehouses, loyalty program, Lua engine, priority support.
+    /// Premium — 5 stores, unlimited registers/warehouses, loyalty program, Lua engine.
     Premium,
     /// Enterprise — unlimited stores/registers/warehouses, regional zones, custom ERP adaptors.
     Enterprise,
