@@ -503,9 +503,11 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
         // WAL sidecars. `run_seed_demo` keeps the same check as a second line
         // of defence for direct callers.
         Command::SeedDemo(args) if !args.all && !args.retail && !args.restaurant => {
-            anyhow::bail!(
-                "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written."
-            );
+            Err(crate::error::CliError::Validation {
+                field: "slice",
+                message: "seed-demo needs a slice: pass --retail, --restaurant or --all (a bare seed-demo selected nothing, yet it still migrated the database and wrote the demo opening-stock ledger before reporting success). Nothing was created, migrated or written.".to_string(),
+            }
+            .into())
         }
         // CLI-SEED-DEMO-ZERO-DAYS-01 + CLI-SEED-DEMO-DAYS-OVERFLOW-01: validate
         // the history window BEFORE opening so `--days 0` or a huge `--days`

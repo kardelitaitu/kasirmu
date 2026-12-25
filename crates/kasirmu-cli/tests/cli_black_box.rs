@@ -499,6 +499,12 @@ fn input_refusals_use_the_validation_exit_code() {
         serde_json::from_slice(&preset.stderr).expect("one JSON error document");
     assert_eq!(error["error"]["field"], "preset", "{error}");
 
+    let slice = store.run(&["--format", "json", "seed-demo"]);
+    assert_eq!(code(&slice), 4, "stderr: {}", stderr(&slice));
+    let error: serde_json::Value =
+        serde_json::from_slice(&slice.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "slice", "{error}");
+
     let days = store.run(&["--format", "json", "seed-demo", "--retail", "--days", "0"]);
     assert_eq!(code(&days), 4, "stderr: {}", stderr(&days));
     let error: serde_json::Value =
