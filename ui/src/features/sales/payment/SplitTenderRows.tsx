@@ -30,7 +30,10 @@
  * Strings: 'l10n' comes from the Fluent context here, as it does in the sibling
  * panels, and no new key is introduced — payment-split-title / -evenly / -add /
  * -method-cash / -method-card / -other-placeholder / -amount-placeholder /
- * -remove-aria / -remaining / -toggle are the ten ids the page already used.
+ * -remove-aria / -remaining / -toggle are the ten ids the page already used. The
+ * gift-card tender (ADR-82) adds no message either: its radio reuses
+ * payment-method-gift-card and its number input reuses the gift-cards-payment-
+ * input-placeholder / -input-aria ids the gift-card panel already shows.
  * Both Localized render paths are preserved: the 'attrs' form (the two inputs'
  * aria-label + placeholder) and the element form (the visible spans). The DOM
  * ids are unchanged too — #payment-split-toggle-cb and each row's
@@ -52,12 +55,17 @@ import type { PaymentMethod } from '@/api/types/payment';
  */
 type SplitRowMethod = PaymentMethod;
 
-/** Structural twin of useSplitTenderState's SplitRow (:63): same four fields, same order. */
+/**
+ * Structural twin of useSplitTenderState's SplitRow: same fields, same order,
+ * plus the gift-card number the `gift_card` method tenders (ADR-82).
+ */
 export interface SplitTenderRow {
   id: number;
   method: SplitRowMethod;
   otherLabel: string;
   amountMinor: string;
+  /** The card a `gift_card` row tenders — carried to the sale in `gateway_reference`. */
+  giftCardNumber?: string;
 }
 
 /** What a row edit may patch — the hook's Partial<SplitRow>. */
@@ -93,6 +101,15 @@ export interface SplitTenderRowsProps {
   /** Quick party split callback — splits payable evenly across N ways (2, 3, 4, 5). */
   onSplitWays?: (ways: number) => void;
   /**
+   * Whether a gift card can be tendered at all (the `gift-cards` entitlement).
+   *
+   * Defaults to false, the fail-closed direction: an unlicensed tenant cannot
+   * submit a tender the backend would refuse. ADR-82 makes the card a TENDER
+   * inside the split, settled with the sale, so this is the same gate the
+   * gift-card TAB is behind in PaymentModal.
+   */
+  giftCardOffered?: boolean;
+  /**
    * Which half of the component to render.
    *
    * The payment modal lays out in two columns: the tender/entry column on the
@@ -122,6 +139,7 @@ export default function SplitTenderRows({
   onUpdateSplit,
   onAutoSplitEvenly,
   onSplitWays,
+  giftCardOffered = false,
   part = 'both',
 }: SplitTenderRowsProps) {
   const { l10n } = useLocalization();
@@ -197,6 +215,39 @@ export default function SplitTenderRows({
                             <span>{m === 'cash' ? l10n.getString('payment-split-method-cash') : l10n.getString('payment-split-method-card')}</span>
                           </label>
                         ))}
+                        {/* ADR-82: a gift card is a TENDER, not a post-commit
+                            debit. The row names the card so the settlement can
+                            carry it as this tender's gateway_reference; the
+                            balance and the amount-due cap are re-derived on the
+                            server inside the sale's transaction, so nothing here
+                            is authoritative. Hidden when the tenant is not
+                            licensed for gift cards. */}
+                        {giftCardOffered && (
+                          <>
+                            <label className="payment-split-radio-label">
+                              <input
+                                type="radio"
+                                name={`split-method-${s.id}`}
+                                value="gift_card"
+                                checked={s.method === 'gift_card'}
+                                onChange={() => onUpdateSplit(s.id, { method: 'gift_card', otherLabel: '' })}
+                              />
+                              <span>{l10n.getString('payment-method-gift-card')}</span>
+                            </label>
+                            {s.method === 'gift_card' && (
+                              <input
+                                type="text"
+                                className="payment-split-other-input payment-split-gift-card-input"
+                                value={s.giftCardNumber ?? ''}
+                                onChange={(e) => onUpdateSplit(s.id, { giftCardNumber: e.target.value })}
+                                aria-label={l10n.getString('gift-cards-payment-input-aria')}
+                                placeholder={l10n.getString('gift-cards-payment-input-placeholder')}
+                                autoComplete="off"
+                                spellCheck={false}
+                              />
+                            )}
+                          </>
+                        )}
                         <div className="payment-split-radio-label">
                           {/* The radio needs its OWN accessible name: it is not
                               wrapped in a <label> like the cash/card pair above

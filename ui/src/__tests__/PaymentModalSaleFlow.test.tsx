@@ -7,7 +7,7 @@
 // 7 tests.
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { screen, waitFor, act, fireEvent } from '@testing-library/react';
+import { screen, waitFor, act, fireEvent, within } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import userEvent from '@testing-library/user-event';
 import { withFluent } from '@/i18n/test-utils';
@@ -3278,6 +3278,195 @@ describe('PaymentModal — a staged gift card is not redeemed on another tender'
     // The card was staged for a gift-card tender that never happened. A cash
     // sale must not debit it.
     expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
+  });
+});
+
+// ── ADR-82: a gift card is a TENDER inside the sale, not a post-commit debit ──
+//
+// The shipped modal used to complete AND finalize the sale first and then call
+// redeem_gift_card_scoped, voiding the sale when that call failed. Settlement
+// now refuses any redemption outside the sale's own transaction
+// (crates/kasirmu-core/src/db/sales_checkout.rs, settle_gift_card_tenders_in_tx),
+// so the card has to travel IN the completion payload as a tender: method
+// 'gift_card' and the card number in `gatewayReference` — the field the Rust
+// side reads. These cases pin that payload and the absence of the old call.
+describe('PaymentModal — a gift card settles as a tender in the split (ADR-82)', () => {
+  const callsOf = (cmd: string) =>
+    invokeMock.mock.calls.filter(([c]) => c === cmd) as unknown[][];
+
+  /** The `args` envelope the generated command handed to invoke(). */
+  function completionArgs(): Record<string, unknown> {
+    const call = invokeMock.mock.calls.find(([c]) => c === 'complete_sale_scoped') as
+      | unknown
+      | [string, { args: Record<string, unknown> }];
+    expect(call, 'the sale must be submitted for completion').toBeDefined();
+    return (call as [string, { args: Record<string, unknown> }])[1].args;
+  }
+
+  const amountInputs = () =>
+    Array.from(document.querySelectorAll<HTMLInputElement>('.payment-split-amount-input'));
+
+  /**
+   * Split mode on, then: row 1 cash, row 2 gift card naming `card`.
+   * Returns nothing — the caller asserts on the completion payload.
+   */
+  async function splitCashAndGiftCard(card: string | null): Promise<void> {
+    await userEvent.click(screen.getByLabelText(/split payment across methods/i));
+    await waitFor(() => expect(amountInputs().length).toBeGreaterThanOrEqual(2));
+    await userEvent.type(amountInputs()[0]!, '1');
+    await userEvent.type(amountInputs()[1]!, '6');
+
+    const row2 = document.querySelectorAll<HTMLElement>('.payment-split-row')[1]!;
+    await userEvent.click(within(row2).getByRole('radio', { name: /gift card/i }));
+    const cardInput = document.querySelector<HTMLInputElement>('.payment-split-gift-card-input');
+    expect(cardInput, 'the gift-card row must offer a card-number field').not.toBeNull();
+    if (card !== null) await userEvent.type(cardInput!, card);
+  }
+
+  it('sends the card number as the gift-card tender and never redeems after commit', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await splitCashAndGiftCard('GC-0001-2345');
+
+    const complete = screen.getByTestId('settle-button');
+    await waitFor(() => expect(complete).toBeEnabled());
+    await userEvent.click(complete);
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped')).toHaveLength(1));
+    const splits = completionArgs()['paymentSplits'] as Array<Record<string, unknown>>;
+    // The gift-card tender, card number included: without gatewayReference the
+    // settlement has no card to debit and refuses the whole sale.
+    expect(splits).toEqual(
+      expect.arrayContaining([
+        { method: 'gift_card', amountMinor: 600, gatewayReference: 'GC-0001-2345' },
+        { method: 'cash', amountMinor: 100 },
+      ]),
+    );
+    // The card moved inside that one transaction; the second IPC is gone.
+    expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
+    // And the sale still finalizes on the tender that was recorded with it.
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
+  });
+
+  it('refuses to complete a gift-card tender with no card number', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await splitCashAndGiftCard(null);
+
+    // Shape-only validation client-side; the balance/due checks stay on the
+    // server. An empty card would be refused there, so Complete stays off here.
+    const complete = screen.getByTestId('settle-button');
+    await waitFor(() => expect(amountInputs()[1]!.value).toBe('6'));
+    expect(complete).toBeDisabled();
+    expect(callsOf('complete_sale_scoped')).toHaveLength(0);
+    expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
+  });
+
+  it('surfaces a rejected gift-card completion and leaves the sale uncompleted', async () => {
+    invokeMock.mockImplementation((cmd: string): Promise<unknown> => {
+      if (cmd === 'get_enabled_features') {
+        return Promise.resolve({ features: ['gift-cards'] });
+      }
+      if (cmd === 'complete_sale_scoped') {
+        // What the settlement returns for a frozen card, after rolling the whole
+        // transaction back: no sale row, no tender row, no card debit.
+        return Promise.reject({
+          kind: 'core',
+          subKind: 'validation',
+          field: 'status',
+          message: 'gift card is not active (status: frozen)',
+        });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await splitCashAndGiftCard('GC-FROZEN');
+
+    const complete = screen.getByTestId('settle-button');
+    await waitFor(() => expect(complete).toBeEnabled());
+    await userEvent.click(complete);
+
+    // A visible error, not a silent dead button. Both the toast and the modal's
+    // own banner carry role="alert"; the banner is the one tied to this form.
+    expect((await screen.findAllByRole('alert')).length).toBeGreaterThan(0);
+    expect(document.querySelector('.payment-error-banner')).not.toBeNull();
+    // ...and nothing was settled on top of the refused tender.
+    expect(callsOf('complete_sale_scoped')).toHaveLength(1);
+    expect(callsOf('finalize_sale')).toHaveLength(0);
+    expect(callsOf('void_pending_sale')).toHaveLength(0);
+    expect(callsOf('redeem_gift_card_scoped')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /Print Receipt/i })).toBeNull();
+  });
+
+  it('leaves a normal cash sale payload unchanged', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    await waitFor(() => expect(callsOf('complete_sale_scoped')).toHaveLength(1));
+    const args = completionArgs();
+    expect(args['paymentMethod']).toBe('cash');
+    expect(args['tenderedMinor']).toBe(1000);
+    // No split array at all: the single-tender cash path is byte-identical.
+    expect(Object.hasOwn(args, 'paymentSplits')).toBe(false);
+    await waitFor(() => expect(callsOf('finalize_sale')).toHaveLength(1));
   });
 });
 

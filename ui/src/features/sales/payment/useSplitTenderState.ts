@@ -63,6 +63,15 @@ export interface SplitRow {
   method: SplitRowMethod;
   otherLabel: string;
   amountMinor: string;
+  /**
+   * ADR-82: a `gift_card` row names the card it tenders. This is the only field
+   * that can carry it — the settlement reads the card number from the tender's
+   * `gateway_reference` (crates/kasirmu-core/src/db/sales_checkout.rs,
+   * `settle_gift_card_tenders_in_tx`), so the row has to survive from the input
+   * to the completion payload. Always '' for the other methods, so every row has
+   * the same shape.
+   */
+  giftCardNumber: string;
 }
 
 export interface UseSplitTenderStateResult {
@@ -86,15 +95,15 @@ export interface UseSplitTenderStateResult {
 export function useSplitTenderState(): UseSplitTenderStateResult {
   const [splitMode, setSplitMode] = useState(false);
   const [splits, setSplits] = useState<SplitRow[]>([
-    { id: 1, method: 'cash', otherLabel: '', amountMinor: '' },
-    { id: 2, method: 'card', otherLabel: '', amountMinor: '' },
+    { id: 1, method: 'cash', otherLabel: '', amountMinor: '', giftCardNumber: '' },
+    { id: 2, method: 'card', otherLabel: '', amountMinor: '', giftCardNumber: '' },
   ]);
   const nextSplitId = useRef(3);
 
   const addSplit = useCallback(() => {
     setSplits((prev) => [
       ...prev,
-      { id: nextSplitId.current++, method: 'cash', otherLabel: '', amountMinor: '' },
+      { id: nextSplitId.current++, method: 'cash', otherLabel: '', amountMinor: '', giftCardNumber: '' },
     ]);
   }, []);
 
@@ -120,6 +129,7 @@ export function useSplitTenderState(): UseSplitTenderStateResult {
           method: existing ? existing.method : (i === 1 ? 'card' : 'cash'),
           otherLabel: existing ? existing.otherLabel : '',
           amountMinor: literals[i] ?? '',
+          giftCardNumber: existing ? existing.giftCardNumber : '',
         });
       }
       return result;
