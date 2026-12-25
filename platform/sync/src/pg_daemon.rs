@@ -220,7 +220,7 @@ impl PgSyncDaemon {
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(interval) => {
-                        Self::run_tick(&db, &daemon_status, &settings_sink).await;
+                        Self::run_tick(&db, &daemon_status, &settings_sink, None).await;
                     }
                     result = rx.changed() => {
                         if result.is_err() || *rx.borrow() {
@@ -235,7 +235,7 @@ impl PgSyncDaemon {
                             "pg sync daemon woken by nudge — debouncing"
                         );
                         tokio::time::sleep(PG_WAKEUP_DEBOUNCE).await;
-                        Self::run_tick(&db, &daemon_status, &settings_sink).await;
+                        Self::run_tick(&db, &daemon_status, &settings_sink, None).await;
                     }
                 }
             }
@@ -250,10 +250,19 @@ impl PgSyncDaemon {
     }
 
     /// Run a single PG sync tick: read -> send -> apply.
+    ///
+    /// `transport_override` is the harness seam: production passes
+    /// `None` and the transport is built from PG settings exactly as
+    /// before; tests pass a scripted [`PgTransport`] (see
+    /// `PgTransport::scripted`) and the settings-built transport is
+    /// never used. The config/read phase
+    /// runs either way, so a harness tick still exercises pending/anchor
+    /// reads against its seeded DB.
     async fn run_tick(
         db: &DbConnection,
         daemon_status: &Arc<RwLock<PgDaemonStatus>>,
         settings_sink: &SettingsChangedSink,
+        transport_override: Option<&PgTransport>,
     ) {
         // Phase 1: Read PG settings + pending items from local DB (blocking)
         let db_clone = db.clone();
@@ -482,7 +491,9 @@ impl PgSyncDaemon {
             }
         };
 
-        if let Some(ref transport) = pg_transport {
+        let transport: Option<&PgTransport> = transport_override.or_else(|| pg_transport.as_ref());
+
+        if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
             if !pending.is_empty() {
                 match transport.push_items(&pending).await {

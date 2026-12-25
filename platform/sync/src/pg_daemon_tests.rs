@@ -1912,3 +1912,189 @@ fn apply_pulled_page_with_no_expected_tenant_keeps_applying() {
     apply_pulled_page(&store, &page, None, None, &noop_settings_sink()).expect("page applies");
     assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
 }
+
+// ── Daemon integration harness (fake transport, always-run) ─────────
+//
+// Design, so later slices build on one shape instead of inventing five:
+//
+// * SEAM: the `transport_override` parameter of `PgSyncDaemon::run_tick`
+//   plus `PgTransport::scripted` (a `cfg(test)` script inside the real
+//   transport type). Production passes `None` and builds the transport
+//   from PG settings; the harness seeds a temp SQLite DB (`fresh_db`)
+//   and passes a scripted transport, with the config/read phase running
+//   for real against the seed. The seam expands the llvm-cov
+//   denominator (async bodies previously undercounted) — measured
+//   and journaled, not hidden (see PgTransportScript). No network,
+//   no Postgres, no sleeps, no wall-clock dependence: pages, outcomes, and timestamps are
+//   all fixture literals, and the tick is driven synchronously to
+//   completion instead of via start()/interval/polling.
+// * SCRIPT SHAPE: push outcomes are a fixed vec (one per pending item,
+//   in queue order); pull pages are a FIFO queue of results, so
+//   pagination, cursor stalls, anchor expiry, and transport errors are
+//   all just scripted entries. The script records pushed ids and every
+//   (since, cursor) pull call, so "the daemon asked for the next page
+//   with the cursor it was handed" is assertable, not assumed.
+// * GATING: always-run. The real wire (SQL, RLS GUC, snapshot decoding)
+//   stays in the ignored `pg_integration` suite against a disposable
+//   PostgreSQL on OrbStack — that suite needs a live server, so it can
+//   never be canonical-coverage evidence. Everything ABOVE the wire
+//   (push-outcome application, paginated pull, anchor persistence,
+//   summary rebuild, status) is daemon logic and belongs here, where it
+//   runs in every suite and counts.
+// * DETERMINISM RULES: fixture timestamps are fixed ISO literals; the
+//   only clock read is `last_sync_at`, asserted `is_some`, never compared.
+//   A scenario that needs time to pass drives another tick, never sleeps.
+// * FOLLOW-UP SLICES, in order: anchor-expiry → snapshot recovery through
+//   the fake; retryable page failure retaining the anchor across two
+//   harness ticks; cursor-stall stop; push rejection/conflict outcomes;
+//   the same seam treatment for the HTTP daemon tick and image_push
+//   drain (both already have mock-server tests, but no scripted-tick
+//   harness), then an ignored real-PG daemon scenario to prove the
+//   settings→transport construction path end to end.
+use crate::transport::{PullResponse, PushOutcome};
+
+/// Drive one harness tick through the real `run_tick`, with the fake as
+/// the transport override. The config/read phase runs against the seeded
+/// DB; the fake override means the settings-built transport is never used.
+async fn run_harness_tick(
+    db: &DbConnection,
+    status: &Arc<RwLock<PgDaemonStatus>>,
+    sink: &SettingsChangedSink,
+    transport: &PgTransport,
+) {
+    PgSyncDaemon::run_tick(db, status, sink, Some(transport)).await;
+}
+
+/// First harness scenario, end to end through one tick: a local pending
+/// item is pushed and marked synced, then two pull pages apply in order
+/// (stock adjustment, then a settings change that re-emits through the
+/// sink), the durable anchor advances to the newest page watermark, and
+/// status reports the cycle. Pagination is part of the scenario: page 1
+/// hands back a cursor and the daemon must ask for page 2 with it.
+#[tokio::test]
+async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
+    let db = setup_db();
+    let local_id = {
+        let db_clone = db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db_clone.blocking_lock();
+            seed_product_and_inventory(&conn);
+            let store = Store::new(&conn);
+            store
+                .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+                .unwrap();
+            Settings::set(&conn, "license.tenant_id", "tenant-a").unwrap();
+            // PG sync enabled with a complete target: the config phase
+            // builds pg_config and derives the pull tenant from the
+            // licence setting; the fake override means no connection is
+            // ever opened to this address.
+            Settings::set_pg_sync_enabled(&conn, true).unwrap();
+            Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+            Settings::set_pg_sync_port(&conn, "15432").unwrap();
+            Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+            Settings::set_pg_sync_user(&conn, "ozsync").unwrap();
+            Settings::set_pg_sync_password(&conn, "ozsync").unwrap();
+            store
+                .enqueue_offline_with_tenant(
+                    "settings.update",
+                    r#"{"key":"store.name","value":"Local","terminal_id":"term-local","version":1}"#,
+                    "tenant-a",
+                )
+                .unwrap()
+                .id
+        })
+        .await
+        .unwrap()
+    };
+
+    let mut stock_item = remote_stock_adjustment("pg-harness-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let mut settings_item = OfflineQueueItem::new(
+        "settings.update",
+        r#"{"key":"store.name","value":"Remote Acme","terminal_id":"term-remote","version":3}"#,
+    );
+    settings_item.id = "pg-harness-2".into();
+    settings_item.created_at = "2026-01-03T00:00:00.000Z".into();
+    settings_item.tenant_id = "tenant-a".into();
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![
+            Ok(PullResponse {
+                items: vec![stock_item],
+                next_cursor: Some("2026-01-02T00:00:00.000Z|pg-harness-1".into()),
+            }),
+            Ok(PullResponse {
+                items: vec![settings_item],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let emitted = Arc::new(std::sync::Mutex::new(Vec::<SettingsUpdated>::new()));
+    let sink: SettingsChangedSink = {
+        let emitted = Arc::clone(&emitted);
+        Arc::new(move |event: &SettingsUpdated| emitted.lock().unwrap().push(event.clone()))
+    };
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    // Push half: the local item went out once and is marked synced.
+    assert_eq!(
+        script.pushed_ids().as_slice(),
+        [local_id.clone()],
+        "exactly the seeded pending item is pushed"
+    );
+    // Pull half: page 2 was requested with page 1's cursor, from the
+    // durable anchor the tick started with.
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (
+                Some("2026-01-02T00:00:00.000Z".to_string()),
+                Some("2026-01-02T00:00:00.000Z|pg-harness-1".to_string())
+            ),
+        ],
+        "pagination must resume from the handed-back cursor"
+    );
+
+    let db_clone = db.clone();
+    let (stock, anchor, local_status) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_stock("prod-coffee").unwrap(),
+            store.get_sync_pull_state().unwrap(),
+            status_of(&conn, &local_id),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 60, "the pulled stock adjustment applied");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "the durable anchor advances to the newest applied page"
+    );
+    assert_eq!(anchor.cursor, None, "the final page leaves no cursor");
+    assert_eq!(local_status, "synced", "the pushed item is marked synced");
+
+    let captured = emitted.lock().unwrap().clone();
+    assert_eq!(captured.len(), 1, "the settings change re-emits once");
+    assert_eq!(captured[0].changed_keys, vec!["store.name".to_string()]);
+    assert_eq!(captured[0].terminal_id, "term-remote");
+
+    let status = status.read().await;
+    assert!(status.last_sync_at.is_some());
+    assert_eq!(status.last_pushed, 1);
+    assert_eq!(status.last_pulled, 2);
+    assert_eq!(status.pending_count, 0);
+    assert_eq!(status.dead_letter_count, 0);
+    assert!(
+        status.last_error.is_none(),
+        "a clean harness tick reports no error, got {:?}",
+        status.last_error
+    );
+}

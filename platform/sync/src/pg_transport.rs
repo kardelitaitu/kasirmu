@@ -54,6 +54,12 @@ use crate::SyncError;
 pub struct PgTransport {
     pool: Pool,
     tenant_id: String,
+    /// Daemon-harness script (tests only): when present, push/pull/snapshot
+    /// answer from the script instead of the pool, so a daemon tick runs
+    /// deterministically with no Postgres. Production builds never carry
+    /// one — the field itself is `cfg(test)`.
+    #[cfg(test)]
+    script: Option<std::sync::Arc<PgTransportScript>>,
     /// C3 S5: this install's own terminal identity, when paired. Pulls
     /// exclude rows carrying it, so a terminal is never handed back its own
     /// pushes. `None` (an unpaired install, or a caller that never sets it)
@@ -371,6 +377,44 @@ fn pg_insert_params<'a>(
     params
 }
 
+/// Scripted answers for the daemon integration harness (tests only).
+///
+/// Push outcomes are a fixed vec in queue order; pull pages are a FIFO
+/// queue of results, so pagination, cursor stalls, anchor expiry, and
+/// transport errors are all scripted entries. Pushed ids and every
+/// `(since, cursor)` pull call are recorded for assertion.
+///
+/// Why a script inside the transport instead of a transport trait: this
+/// seam changes no production behaviour (the field and branches are
+/// `cfg(test)`), and the daemon tick keeps calling the same inherent
+/// methods. Measured 2026-12-25, ANY seam here expands the llvm-cov
+/// denominator — pg_daemon.rs 594 -> 1113 spanned lines from the override
+/// parameter alone, pg_transport.rs 494 -> 849 with the script — because
+/// the async tick/transport bodies were previously undercounted in the
+/// test binaries. Covered lines rose 3967 -> 4139 with the first harness
+/// scenario; the percentage drop (64.46% -> 58.89%) is the denominator
+/// becoming honest, not coverage regressing. See the journal entry.
+#[cfg(test)]
+pub(crate) struct PgTransportScript {
+    push_outcomes: Vec<super::transport::PushOutcome>,
+    pull_pages: std::sync::Mutex<
+        std::collections::VecDeque<crate::SyncResult<super::transport::PullResponse>>,
+    >,
+    pushed_ids: std::sync::Mutex<Vec<String>>,
+    pull_calls: std::sync::Mutex<Vec<(Option<String>, Option<String>)>>,
+}
+
+#[cfg(test)]
+impl PgTransportScript {
+    pub(crate) fn pushed_ids(&self) -> Vec<String> {
+        self.pushed_ids.lock().unwrap().clone()
+    }
+
+    pub(crate) fn pull_calls(&self) -> Vec<(Option<String>, Option<String>)> {
+        self.pull_calls.lock().unwrap().clone()
+    }
+}
+
 impl std::fmt::Debug for PgTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PgTransport").finish_non_exhaustive()
@@ -460,6 +504,8 @@ impl PgTransport {
             pool,
             tenant_id: tenant_id.to_owned(),
             terminal_id: None,
+            #[cfg(test)]
+            script: None,
         })
     }
 
@@ -477,7 +523,37 @@ impl PgTransport {
             pool,
             tenant_id: tenant_id.to_owned(),
             terminal_id: None,
+            #[cfg(test)]
+            script: None,
         })
+    }
+
+    /// A transport that answers from a script instead of Postgres
+    /// (daemon harness, tests only). The pool is built but never
+    /// connected: deadpool connects lazily, and every method checks the
+    /// script before touching it. Returns the script handle so the test
+    /// can assert what the daemon pushed and asked for.
+    #[cfg(test)]
+    pub(crate) fn scripted(
+        tenant_id: &str,
+        push_outcomes: Vec<super::transport::PushOutcome>,
+        pull_pages: Vec<crate::SyncResult<super::transport::PullResponse>>,
+    ) -> (Self, std::sync::Arc<PgTransportScript>) {
+        let script = std::sync::Arc::new(PgTransportScript {
+            push_outcomes,
+            pull_pages: std::sync::Mutex::new(pull_pages.into()),
+            pushed_ids: std::sync::Mutex::new(Vec::new()),
+            pull_calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let transport = Self::new("127.0.0.1", 15432, "ozsync", "ozsync", "ozsync", tenant_id)
+            .expect("scripted transport pool builds without connecting");
+        (
+            Self {
+                script: Some(std::sync::Arc::clone(&script)),
+                ..transport
+            },
+            script,
+        )
     }
 
     /// Declare this install's own terminal identity (C3 S5).
@@ -506,6 +582,15 @@ impl PgTransport {
         &self,
         items: &[OfflineQueueItem],
     ) -> Result<Vec<super::transport::PushOutcome>, SyncError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script
+                .pushed_ids
+                .lock()
+                .unwrap()
+                .extend(items.iter().map(|item| item.id.clone()));
+            return Ok(script.push_outcomes.clone());
+        }
         let mut client = self
             .pool
             .get()
@@ -618,6 +703,12 @@ impl PgTransport {
     pub async fn fetch_snapshot(
         &self,
     ) -> Result<super::transport::SyncSnapshotResponse, SyncError> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            return Err(SyncError::Transport(
+                "scripted transport: no snapshot scripted".into(),
+            ));
+        }
         let mut client = self
             .pool
             .get()
@@ -769,6 +860,25 @@ impl PgTransport {
         since: Option<&str>,
         cursor: Option<&str>,
     ) -> Result<super::transport::PullResponse, SyncError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script
+                .pull_calls
+                .lock()
+                .unwrap()
+                .push((since.map(str::to_owned), cursor.map(str::to_owned)));
+            return script
+                .pull_pages
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Ok(super::transport::PullResponse {
+                        items: vec![],
+                        next_cursor: None,
+                    })
+                });
+        }
         let mut client = self
             .pool
             .get()
