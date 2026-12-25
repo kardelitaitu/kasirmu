@@ -1,5 +1,5 @@
 use super::*;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 #[test]
 fn cli_parse_migrate() {
@@ -602,4 +602,40 @@ fn cli_parse_db_check_and_backup_verify() {
         }
         other => panic!("expected backup --verify, got {other:?}"),
     }
+}
+
+#[test]
+fn readme_lists_every_top_level_command() {
+    let readme = include_str!("../README.md");
+    let documented: std::collections::BTreeSet<&str> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `kasir "))
+        .filter_map(|rest| rest.split([' ', '|']).next())
+        .map(|token| token.trim_end_matches('`'))
+        .filter(|token| !token.starts_with('-'))
+        .collect();
+
+    let cli = Cli::command();
+    let actual: std::collections::BTreeSet<String> = cli
+        .get_subcommands()
+        .map(|command| command.get_name().to_string())
+        .collect();
+
+    let missing: Vec<&String> = actual
+        .iter()
+        .filter(|name| !documented.contains(name.as_str()))
+        .collect();
+    let stale: Vec<&&str> = documented
+        .iter()
+        .filter(|name| !actual.contains(**name))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "README's subcommand table is missing: {missing:?}"
+    );
+    assert!(
+        stale.is_empty(),
+        "README documents subcommands clap does not have: {stale:?}"
+    );
 }

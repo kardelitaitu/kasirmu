@@ -403,7 +403,7 @@ cargo test -p kasirmu-cli
 | 3c Reports | 1, 2 (date/lists) | 2 d | `feat(cli)` |
 | 3d Audit | 1 | 0.5 d | `feat(cli)` |
 | 4 Delivery | 1–3 | 2–4 d | `ci(cli)`, `docs(cli)` |
-| 5 Hygiene | 1–3 (after churn) | 2–3 d | `refactor(cli)` |
+| 5 Hygiene | 1–3 (after churn) | 2–3 d | `refactor(cli)` README↔clap drift is a unit test (`readme_lists_every_top_level_command`): 315 lib tests. |
 
 Total: roughly 12–20 agent-days. Phase 1 is the critical path; Phases 3a/3b/3d can run
 in parallel with it once the error type and `Ctx` exist.
@@ -439,7 +439,7 @@ result in the progress ledger below in the same commit.
 
 1. Every command in §6 has its tests and has run its acceptance block.
 2. `cargo test -p kasirmu-cli`, clippy `-D warnings`, and `cargo fmt --check` are green.
-3. `--help` lists the new commands; the crate `README.md` agrees with the code. (`EXTENDING.md`, cited when this plan was written, is no longer in the tree — the README is the CLI contract document.)
+3. `--help` lists the new commands; the crate `README.md` agrees with the code. (`EXTENDING.md`, cited when this plan was written, is no longer in the tree — the README is the CLI contract document.) Both directions are now enforced by `readme_lists_every_top_level_command`.
 4. JSON output for every read lane is covered by a black-box test.
 5. `migrate --check` is wired into a CI/release check (or explicitly documented as
    manual).
