@@ -758,3 +758,234 @@ async fn body_json(resp: axum::response::Response) -> serde_json::Value {
         .to_bytes();
     serde_json::from_slice(&bytes).expect("parse JSON body")
 }
+
+// ── Failure arms: storage, batch framing, spine lookup ─────────
+
+fn image_req(method: &str, uri: &str, token: &str, body: Vec<u8>) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// The image directory does not exist (volume unmounted / startup
+/// create failed elsewhere): the atomic write fails and the upload is
+/// a 500 naming storage — not a 400 rejection the client would retry
+/// as a bad image, and not a silent 201 for bytes never stored.
+#[tokio::test]
+async fn put_image_storage_failure_is_500_not_400() {
+    let (mut state, dir, _scratch) = temp_image_dir();
+    state.image_dir = dir.join("not-created");
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(image_req("PUT", "/api/v1/images", &token, make_webp_body()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let json = body_json(resp).await;
+    assert!(
+        json["error"]
+            .as_str()
+            .unwrap()
+            .contains("image storage failed"),
+        "error must name storage: {json}"
+    );
+    cleanup(&dir);
+}
+
+/// Batch framing refusals: an over-cap body is 413 before any frame is
+/// read; a truncated final frame is one `rejected` result (partial
+/// success semantics), frames past the 16-image cap are not processed,
+/// and a storage failure inside a batch is `rejected`, not a 500 that
+/// would discard the other frames' outcomes.
+#[tokio::test]
+async fn batch_framing_caps_and_truncation() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let app = router(state.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(image_req(
+            "POST",
+            "/api/v1/images",
+            &token,
+            vec![0u8; BATCH_MAX_BYTES + 1],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(body_json(resp).await["error"], "batch exceeds 512 KB");
+
+    // Length prefix promises 100 bytes, body carries 3: one rejected.
+    let mut truncated = 100u32.to_be_bytes().to_vec();
+    truncated.extend_from_slice(b"abc");
+    let resp = app
+        .clone()
+        .oneshot(image_req("POST", "/api/v1/images", &token, truncated))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"].as_array().unwrap().len(), 1);
+    assert_eq!(json["results"][0]["status"], "rejected");
+    assert!(json["results"][0]["hash"].is_null());
+
+    // 17 valid frames: exactly BATCH_MAX_IMAGES results come back.
+    let imgs = make_webp_bodies(BATCH_MAX_IMAGES + 1, 64);
+    let mut framed = Vec::new();
+    for img in &imgs {
+        framed.extend_from_slice(&(img.len() as u32).to_be_bytes());
+        framed.extend_from_slice(img);
+    }
+    let resp = app
+        .clone()
+        .oneshot(image_req("POST", "/api/v1/images", &token, framed))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(
+        json["results"].as_array().unwrap().len(),
+        BATCH_MAX_IMAGES,
+        "frames past the cap are not processed"
+    );
+
+    // Empty batch body: no frames, no results, still 201.
+    let resp = app
+        .oneshot(image_req("POST", "/api/v1/images", &token, Vec::new()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(
+        body_json(resp).await["results"].as_array().unwrap().len(),
+        0
+    );
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn batch_storage_failure_is_rejected_per_frame() {
+    let (mut state, dir, _scratch) = temp_image_dir();
+    state.image_dir = dir.join("not-created");
+    let token = test_token(&state, "tenant-a");
+    let img = make_webp_body();
+    let mut framed = (img.len() as u32).to_be_bytes().to_vec();
+    framed.extend_from_slice(&img);
+    let resp = router(state)
+        .oneshot(image_req("POST", "/api/v1/images", &token, framed))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let json = body_json(resp).await;
+    assert_eq!(json["results"][0]["status"], "rejected");
+    cleanup(&dir);
+}
+
+/// A referenced hash whose file vanished (volume loss, GC race) reads
+/// 404 on the single fetch and is skipped in the pack — the refcount
+/// spine alone must not conjure bytes.
+#[tokio::test]
+async fn referenced_but_missing_file_is_404_and_pack_skips() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    upload_all(&state, "tenant-a", std::slice::from_ref(&img)).await;
+    let hash = sha256_hex16(&img);
+    std::fs::remove_file(dir.join(format!("{hash}.webp"))).unwrap();
+
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state.clone())
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let resp = get_pack(&state, "tenant-a", &[&hash]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.is_empty(), "missing file contributes no frame");
+    cleanup(&dir);
+}
+
+/// Spine lookup failure (image_refs gone): the single fetch is a 500
+/// (it cannot prove tenancy), the pack fails CLOSED (empty, even
+/// though the file exists on disk), and the advisory missing-set
+/// answers empty rather than failing the push scheduler.
+#[tokio::test]
+async fn spine_lookup_failure_fails_closed() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let img = make_webp_body();
+    upload_all(&state, "tenant-a", std::slice::from_ref(&img)).await;
+    let hash = sha256_hex16(&img);
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE image_refs").unwrap();
+    }
+    let token = test_token(&state, "tenant-a");
+    let app = router(state.clone());
+
+    let resp = app
+        .clone()
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images/{hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    let resp = get_pack(&state, "tenant-a", &[&hash]).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        bytes.is_empty(),
+        "pack must fail closed when the spine cannot answer"
+    );
+
+    let resp = app
+        .oneshot(image_req(
+            "GET",
+            &format!("/api/v1/images:missing?hashes={hash}"),
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(resp).await["missing_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "advisory missing-set answers empty on lookup failure"
+    );
+    cleanup(&dir);
+}
+
+#[tokio::test]
+async fn missing_with_no_valid_hashes_is_bad_request() {
+    let (state, dir, _scratch) = temp_image_dir();
+    let token = test_token(&state, "tenant-a");
+    let resp = router(state)
+        .oneshot(image_req(
+            "GET",
+            "/api/v1/images:missing?hashes=short,UPPERCASE0000000",
+            &token,
+            Vec::new(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(resp).await["error"], "no valid hashes");
+    cleanup(&dir);
+}
