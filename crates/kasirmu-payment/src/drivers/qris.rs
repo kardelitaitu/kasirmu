@@ -526,6 +526,99 @@ impl QrisPaymentProcessor {
         })
     }
 
+    /// One status query, with the body's own verdict honoured.
+    async fn fetch_status(
+        &self,
+        order_id: &str,
+    ) -> Result<TransactionStatusResponse, PaymentError> {
+        let (status, text) = self.get_json(&format!("/{order_id}/status")).await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::parse_error(status, &text));
+        }
+        let tx: TransactionStatusResponse = serde_json::from_str(&text).map_err(|e| {
+            PaymentError::InvalidResponse(format!(
+                "failed to parse transaction status: {e} — body: {text}"
+            ))
+        })?;
+        if let Some(err) = Self::body_status_error(&tx) {
+            return Err(err);
+        }
+        Ok(tx)
+    }
+
+    /// Resolve a `sale` that Midtrans refused as a duplicate order id.
+    ///
+    /// `sale_is_keyed` invites `ResilientProcessor` to retry this sale, and
+    /// the retry of a charge that landed (reply lost) is exactly the 406
+    /// duplicate `authorize` already resolves. `sale` did not: it reported
+    /// a terminal failure, so the caller recorded nothing while a live —
+    /// possibly already paid — QR existed at the gateway and its settlement
+    /// webhook would arrive unattributable.
+    ///
+    /// One status query (not `capture`'s 60 s poll: `sale`'s contract is to
+    /// return as soon as the QR exists). Pending resolves to the same
+    /// `Issued`/`SCAN_QR|<order_id>` shape a fresh charge returns, minus
+    /// the QR string the duplicate response does not carry; settled
+    /// resolves `Confirmed`. Anything that does not prove this landed
+    /// transaction IS this sale — different order id, amount or currency,
+    /// an unrecognised status, a failed status query — keeps the original
+    /// duplicate as the honest answer.
+    async fn resolve_duplicate_sale(
+        &self,
+        request: &PaymentRequest,
+        order_id: &str,
+        duplicate: PaymentError,
+    ) -> Result<PaymentResult, PaymentError> {
+        let tx = match self.fetch_status(order_id).await {
+            Ok(tx) => tx,
+            Err(_) => return Err(duplicate),
+        };
+        if (!tx.order_id.is_empty() && tx.order_id != order_id)
+            || (!tx.currency.is_empty() && tx.currency != "IDR")
+        {
+            return Err(duplicate);
+        }
+        let amount_minor = match Self::parse_amount(&tx.gross_amount) {
+            Ok(a) if a == request.amount.minor_units => a,
+            _ => return Err(duplicate),
+        };
+        let amount = Money {
+            minor_units: amount_minor,
+            currency: Currency(*b"IDR"),
+        };
+        match tx.transaction_status.as_str() {
+            "pending" => Ok(PaymentResult {
+                success: true,
+                phase: PaymentPhase::Issued,
+                transaction_id: Some(order_id.to_string()),
+                auth_code: None,
+                amount_charged: amount,
+                message: Some(format!("SCAN_QR|{order_id}")),
+            }),
+            "settlement" | "capture" => Ok(PaymentResult {
+                success: true,
+                phase: PaymentPhase::Confirmed,
+                transaction_id: Some(order_id.to_string()),
+                auth_code: None,
+                amount_charged: amount,
+                message: Some(tx.transaction_status.clone()),
+            }),
+            "deny" | "cancel" | "failure" => {
+                Err(PaymentError::Declined(if tx.status_message.is_empty() {
+                    format!("QRIS payment {}", tx.transaction_status)
+                } else {
+                    tx.status_message.clone()
+                }))
+            }
+            "expire" => Err(PaymentError::Expired(if tx.status_message.is_empty() {
+                format!("QRIS transaction {order_id} expired")
+            } else {
+                tx.status_message.clone()
+            })),
+            _ => Err(duplicate),
+        }
+    }
+
     /// Poll the transaction status until settlement or failure.
     async fn poll_status(&self, order_id: &str) -> Result<TransactionStatusResponse, PaymentError> {
         for attempt in 1..=MAX_POLL_ATTEMPTS {
@@ -677,7 +770,15 @@ impl PaymentProcessor for QrisPaymentProcessor {
 
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
         let order_id = Self::order_id_for(request);
-        let charge = self.charge_qris(request, &order_id).await?;
+        let charge = match self.charge_qris(request, &order_id).await {
+            Ok(charge) => charge,
+            Err(duplicate @ PaymentError::Duplicate(_)) => {
+                return self
+                    .resolve_duplicate_sale(request, &order_id, duplicate)
+                    .await;
+            }
+            Err(other) => return Err(other),
+        };
 
         if charge.status_code != "201" && charge.status_code != "200" {
             return Err(Self::parse_error(

@@ -411,3 +411,81 @@ async fn an_unresolvable_duplicate_reports_the_duplicate() {
         .expect_err("an unresolvable duplicate must still be an error");
     assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
 }
+
+fn sale_request(key: &str) -> PaymentRequest {
+    PaymentRequest {
+        amount: Money {
+            minor_units: 50_000,
+            currency: Currency(*b"IDR"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: Some(key.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn a_retried_sale_resolves_the_landed_pending_charge() {
+    // sale() is the keyed path ResilientProcessor retries (sale_is_keyed):
+    // the first charge landed but its reply was lost, the retry gets 406
+    // duplicate. authorize() already resolves this; sale() reported a
+    // terminal Duplicate, so the caller recorded nothing while a live QR
+    // (possibly already paid) existed at the gateway.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-9","order_id":"QRIS-qr-sale-duplicate","transaction_status":"pending","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-sale-duplicate"))
+        .await
+        .expect("a duplicate sale must resolve the landed charge, not fail");
+    assert!(result.success, "the landed QR is still live");
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(
+        result.transaction_id.as_deref(),
+        Some("QRIS-qr-sale-duplicate")
+    );
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+    assert!(
+        result
+            .message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("SCAN_QR|QRIS-qr-sale-duplicate")),
+        "message: {:?}",
+        result.message
+    );
+}
+
+#[tokio::test]
+async fn a_retried_sale_resolves_an_already_settled_charge() {
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-10","order_id":"QRIS-qr-sale-settled","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-sale-settled"))
+        .await
+        .expect("a duplicate sale that already settled must resolve");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+}
+
+#[tokio::test]
+async fn a_duplicate_sale_for_a_different_amount_stays_a_duplicate() {
+    // Same order id, different amount: the landed transaction is not this
+    // sale (key reuse / sanitisation collision). Resolving it as success
+    // would book the wrong amount, so the duplicate must stand.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-11","order_id":"QRIS-qr-sale-mismatch","transaction_status":"settlement","gross_amount":"99999.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-sale-mismatch"))
+        .await
+        .expect_err("amount-mismatched duplicate must not resolve as success");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
