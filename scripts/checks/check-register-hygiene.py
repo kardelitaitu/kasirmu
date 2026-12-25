@@ -76,8 +76,8 @@ TMP_ENV = ("TMPDIR", "TMP", "TEMP")
 #: Grandfathered unmarked-heading counts, measured 2026-12-25. The ratchet
 #: only tightens: growth means a new statusless heading, shrinkage means
 #: normalization happened and the baseline drops in the same commit.
-UNMARKED_H2_BASELINE = 99
-UNMARKED_H3_BASELINE = 78
+UNMARKED_H2_BASELINE = 16
+UNMARKED_H3_BASELINE = 38
 
 _STATUS_VOCAB = ("REOPENED", "PARTIALLY REMEDIATED", "REMEDIATED IN PART",
                  "PARTLY MITIGATED", "PARTIAL", "OPEN", "FIXED", "CLOSED",
@@ -338,9 +338,9 @@ def build_cases():
            "h2-closed=1 h2-open=0 h2-other=0 h2-partial=0 h2-unmarked=0 "
            "h3-closed=0 h3-open=0 h3-other=0 h3-partial=0 h3-unmarked=0"),
           ("census", "heading-census sentence missing or unparsable"),
-          ("census", "unmarked H2 headings 0, baseline 99 -- new headings carry a caps "
+          ("census", "unmarked H2 headings 0, baseline 16 -- new headings carry a caps "
            "status token; normalization lowers UNMARKED_H2_BASELINE in the same commit"),
-          ("census", "unmarked H3 headings 0, baseline 78 -- new headings carry a caps "
+          ("census", "unmarked H3 headings 0, baseline 38 -- new headings carry a caps "
            "status token; normalization lowers UNMARKED_H3_BASELINE in the same commit")]),
         ("OPEN plus FIXED is partial; lowercase prose is unmarked",
          [status_census("## A — OPEN, partly FIXED\n## B — still open in prose\n")["h2-partial"],

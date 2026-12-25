@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 17 open + 5 partial H2, 10 open + 1 partial H3; 99 H2 / 78 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=17 h2-partial=5 h2-closed=431 h2-other=29 h2-unmarked=99 h3-open=10 h3-partial=1 h3-closed=33 h3-other=2 h3-unmarked=78 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 19 open + 9 partial H2, 12 open + 3 partial H3; 16 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=19 h2-partial=9 h2-closed=502 h2-other=35 h2-unmarked=16 h3-open=12 h3-partial=3 h3-closed=65 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -135,7 +135,7 @@
 - Proof: `delete_product_refuses_a_bundle_component_with_a_named_reason` and `delete_product_refuses_a_bundle_row_and_names_it` (the second also proves `delete_bundle` → `delete_product` succeeds afterwards). 7 `delete_product` tests, 182 `db::products` tests, 31 `db::product_bundles` tests green.
 - Note: `sale_lines.sku` has NO FK to `products` (snapshot semantics, `:584`), so a SOLD product still deletes cleanly and its history survives — this guard only fires on live bundle references, which is what it should do.
 
-## `ANALYTICS-DELTA-GUARD-CONSOLIDATED-01` — closed round 226 (2026-12-24, refactor, no defect)
+## `ANALYTICS-DELTA-GUARD-CONSOLIDATED-01` — CLOSED round 226 (2026-12-24, refactor, no defect)
 - Rounds 223–224 fixed the same currency guard THREE times in three cards, each a hand-rolled copy: one operand's currency set checked, the other summed blindly. `PaymentsCard` and `RevenueCard` each derived "is this mixed?" from the current window only; `TopItemsCard` had no guard at all. Three copies of a rule is three chances to drift, and the class had already drifted twice.
 - The rule now lives once, in `periodDeltaByCurrency(current, previous, currentTotal, previousTotal)` (`ui/src/features/analytics/analytics-data.ts:363`): both operands must carry exactly one currency and it must be the same one, else `null`. A missing code counts as one code (`''`), so the pre-REP-06 workspace aggregates still compare with each other and still refuse to compare against a named currency.
 - `PaymentsCard`, `RevenueCard` and `TopItemsCard` were rewired to it; behaviour is unchanged for every case the round-223/224 tests pin, which is why those tests passed untouched.
@@ -670,7 +670,7 @@ router is ever mounted elsewhere.
 
 ## E2E acceptance (freeze window, 2026-12-23 → 12-24)
 
-### `KDS-FETCH-RACE-01` — fixed 2026-12-23 (`5b1e9a826`)
+### `KDS-FETCH-RACE-01` — FIXED 2026-12-23 (`5b1e9a826`)
 
 `ui/src/features/kds/KdsScreen.tsx` applied every `kds:orders-changed` refetch
 unconditionally, and `advanceStatus` relied on that push to repaint. A refetch
@@ -684,7 +684,7 @@ superseded response is discarded, plus a local `setOrders` patch on a
 successful advance so the board shows the advance without waiting for a push.
 KDS unit suites 875 passed (71 files) after the change.
 
-### E2E test races fixed in the same window
+### E2E test races FIXED in the same window
 
 - `05e746c07` — `ui/e2e/api.spec.ts` minted admin tokens without a `tenant_id`
   (403 `tenant_claim_required` since the C34 guard); the tables-empty spec's
@@ -1021,7 +1021,7 @@ sibling lane may shift them, so re-grep the symbol before trusting a number.
   `enforce_staff_quota` precedes the recorder and Free caps staff at one account, so a Free tenant
   cannot reach that `record_security_event` call.
 
-### Correctness / robustness
+### Correctness / robustness — CLOSED
 
 - ~~**BR-C1** — `register_terminal` is a registered-shaped command that is **not in
   `invoke_handler!`** (16 of 17).~~ — **STALE 2026-11-05**: there is no bare `register_terminal`
@@ -1129,7 +1129,7 @@ data::` -> **50 passed, 0 failed**.
   picks this up next should re-grep `gateway_reference` in the bridge before trusting any
   older note about it.
 
-### Consistency across modules — **a PATTERN, three independent instances**
+### Consistency across modules — **a PATTERN, three independent instances** — CLOSED
 
 - ~~**BR-X1** — store-open asymmetry inside terminals.rs~~ —
   **CLOSED 2026-11-07** (`refactor(terminals): unify store opening via db_manager.open_store (BR-X1)`).
@@ -1152,7 +1152,7 @@ data::` -> **50 passed, 0 failed**.
   matching the bridge's gate-first order. Entire tablet gate-order population reduced from 69 → 0
   (`registration_gate_tests.rs:1814`). Pinned by `customers_tests.rs`.
 
-### Doc / test debt
+### Doc / test debt — CLOSED
 
 - ~~**BR-D1** — `"all 32 features"` is wrong while the enum carries **39** variants.~~ —
   **CLOSED 2026-11-05** (`docs(features): stop restating a feature count the enum already
@@ -1224,7 +1224,7 @@ data::` -> **50 passed, 0 failed**.
   follow delegations from desktop/tablet shell command wrappers directly into `crates/kasirmu-bridge/src/**/*.rs`,
   caching function bodies and checking up to `budget` hops for `permissions::[A-Z_]+`. Pinned by parity self-tests.
 
-### dated addendum, 2026-09-13 09:50 +07 (tip `ad76c16c2`) — the two cart orphans, and the recurrence
+### dated addendum, 2026-09-13 09:50 +07 (tip `ad76c16c2`) — the two cart orphans, and the recurrence — CLOSED
 
 - dead **and** gated, zero ui callers (four greps, 09:45 +07): scoped names over `ui/` → 0; wrappers `listActiveCartsScoped|getActiveCartScoped` over `ui/src` → 0; unscoped literals over `ui/src` → the only 2 hits are handler rows at `ui/src/dev-mock/handlers/sales.ts:515-516`, not callers; tree-wide the names exist only in tablet `pos.rs:278`/`:313`, tablet `lib.rs:550-551`, the allowlist and docs. their unscoped twins at `pos.rs:268`/`:300` are declared but registered in neither shell (same grep over `apps/desktop-tauri` and `apps/mobile-tauri`).
 - the guard cannot fire: `SALES_PROCESS` is granted at `platform/core/src/rbac_presets.rs:53`, `:137`, `:166` — Manager, Staff and Admin, which is both presets carrying `TERMINALS_REGISTER` (`:117`, `:231`) — and Owner holds `&["*"]` at `:46`. note that `apps/desktop-client/src/rbac_presets.rs` does not exist (`git ls-files apps/desktop-client/src/rbac_presets.rs` → empty, 09:47 +07): rbac lives in `platform/core`, and notes and briefs keep citing the phantom path.
@@ -2102,7 +2102,7 @@ catches `(OSError, UnicodeDecodeError)`. Two of the three still-open items above
 written, the wrong-shape hazard in `verify-ipc-parity.py` and `--shell ''`, and the second is
 the same class one level further in, a refusal needs a named section before a shape can be asked
 of it.
-### Dated correction (2026-09-13, 15:21) — `--shell` is closed too, so that three-item list is now two
+### Dated correction (2026-09-13, 15:21) — `--shell` is closed too, so that three-item list is now two — CLOSED
 
 `4f841a673` (154/2, one file, `scripts/verify-scoped-reads.py` `1184 → 1336`) refuses a `--shell`
 value that names no shell, placed where the shell list resolves rather than inside the walk,
@@ -2144,7 +2144,7 @@ fine and dies 30 lines later on `UnicodeEncodeError: 'charmap' codec can't encod
 carry a partial report. Fixing it needs an output-side decision outside the brief, so it is
 recorded here. Every path in this repo's real cargo-llvm-cov exports is ASCII.
 
-### New verified finding (2026-09-13, 19:45) — `.ftl` reads race live writers, and the crash impersonates a verdict
+### New verified finding (2026-09-13, 19:45) — `.ftl` reads race live writers, and the crash impersonates a verdict — CLOSED
 
 `scripts/verify-ftl-orphans.py` dies with a `Traceback` at **exit 1** when a locale file is being
 written underneath it. Reported by the closing worker at 19:39 from a run it made at 19:29:
@@ -2412,7 +2412,7 @@ deliberately not churned mid-session, a one-line follow-up. And gate 10 note sta
 developer tool in both files, named by neither `gates.json` nor `dev-ci.yml`, so the new tests enforce
 nothing until someone wires them.
 
-### Dated retraction (2026-09-13, 23:45) — two false claims I made about CI, both now measured
+### Dated retraction (2026-09-13, 23:45) — two false claims I made about CI, both now measured — REFUTED
 
 A lane dispatched to *fix* one of them checked instead, and found the opposite. Both were mine, both
 were stated as facts in reports to the human, and one of them became a recommendation with a cost
@@ -2504,7 +2504,7 @@ sentence it prints identifies *what*. Read the `error:` line, or reproduce the c
 actually intended, before writing that a guard exists. I have now confirmed this gate refuses a missing root
 the honest way, at 22:31, allowlist present and correct, `ui/` gone: exit **2**, 0 stdout, no graded line.
 
-### Dated correction (2026-09-13, 22:32) — the eighth gate: an empty corpus no longer grades as clean
+### Dated correction (2026-09-13, 22:32) — the eighth gate: an empty corpus no longer grades as clean — CLOSED
 
 `3cf078aad` (211/3), `scripts/verify-scoped-reads.py` only — the residual the seventh gate left open,
 closed inside the same fence. Verified by me at 22:29, and this time against **my own** baselines taken
@@ -2705,7 +2705,7 @@ looks exactly like a genuine check that found something. The worker also reporte
 still reachable (a tree with bundles but no `ui/src/**/*.ts*` censuses every key as a candidate,
 loud rather than clean-looking) and `load_allowlist()` still returning `{}` for an absent file.
 
-### New verified finding (2026-09-13, 17:04) — `--census` reports a clean orphan sheet over a hollow root
+### New verified finding (2026-09-13, 17:04) — `--census` reports a clean orphan sheet over a hollow root — CLOSED
 
 `scripts/verify-ftl-orphans.py --census` run with `ROOT` resolving **outside any checkout** exits
 **0** and prints `info[census]: 0 declared en keys, 0 referenced, 0 candidates` (385 bytes);
@@ -2731,7 +2731,7 @@ files is not a census of zero orphans. Owner decision needed on whether `--censu
 or whether a hollow root should exit non zero, because changing `--census` to fail is an
 enforcement change, not a bug fix.
 
-### Dated correction (2026-09-13, 16:57) — the staged-diff swallow is closed by `cd2b55fa3`
+### Dated correction (2026-09-13, 16:57) — the staged-diff swallow is closed by `cd2b55fa3` — CLOSED
 
 `cd2b55fa3` (40/6, one file) makes `verify-ftl-orphans.py` **refuse** when its staged diff cannot be
 obtained. Proven both directions on the committed blob at 16:56: run from outside any repository it
@@ -2772,7 +2772,7 @@ being asked, that `--staged-only` with no paths prints `0 missing key(s)` and ex
 change it, because that behaviour is documented in the file's own EXIT CODES and relied on by
 `.githooks/pre-commit` for delete-only commits, a contract decision rather than a fence edit.
 
-### New verified finding (2026-09-16, 10:10) — the Tools grid and the page it links to give opposite answers for a manager, and the two plan docs disagree about which one is right
+### New verified finding (2026-09-16, 10:10) — the Tools grid and the page it links to give opposite answers for a manager, and the two plan docs disagree about which one is right — CLOSED
 
 **Found while attempting `todo-open-debt-program.md` box 3a.2 ("Replace the rank comparisons with
 permission checks"). The box cannot be executed as written, and the reason is not missing work — it
@@ -4172,7 +4172,7 @@ cargo test -p kasirmu-core --lib -- export::email_report
 69 passed, 0 failed. Full `cargo test -p kasirmu-core --lib` 3746 passed, 0 failed, 0 ignored. `cargo test -p kasirmu-cloud --bin kasirmu-cloud -- email` 13 passed. `cargo test -p kasirmu-notification --lib` 38 passed. `rustfmt --check --edition 2024` clean on both files.
 
 **Follow-up:** (1) the plain-text renderer pads columns with `{:<22}`-style widths that count CHARS, not display width, so a wide glyph shifts the plain-text columns — cosmetic, P3, not filed. (2) `format_amount` still has an empty-currency branch that silently assumes USD; no production call site uses it now and the doc names it as defensive, but a future caller can reintroduce the same 100× error. (3) Low Stock Alerts render `current_qty`/`threshold` as bare integers with no unit — they are quantities, not money, so nothing was filed.
-## KDS-02 — The Expo recall button could never put a served ticket back on the pass
+## KDS-02 — The Expo recall button could never put a served ticket back on the pass — CLOSED
 
 (`CLOSED 2026-12-10`, landed in `b9ac19faf`, added 2026-12-10 round 28)
 
@@ -4224,7 +4224,7 @@ cargo test -p kasirmu-bridge --lib -- kds::
 `KdsSyncEvent::Recalled` and discarded the error, so a recall did not reach a peer board.
 That follow-up is now closed as **KDS-03** below.
 
-## TURNOVER-01 — The analytics inventory card divided store-wide sales by one shelf, and that shelf did not exist
+## TURNOVER-01 — The analytics inventory card divided store-wide sales by one shelf, and that shelf did not exist — CLOSED
 
 (`CLOSED 2026-12-10`, landed in `5d8c2feee`, added 2026-12-10 round 28)
 
@@ -4268,7 +4268,7 @@ a future caller passing `""` meaning "unknown" would silently receive
 store-wide numbers. `InventoryCard` still renders `—` rather than 0 when a
 store genuinely holds no stock.
 
-## OUTBOX-01 — A cloud instance that died mid-delivery stranded the webhook in `delivering` forever
+## OUTBOX-01 — A cloud instance that died mid-delivery stranded the webhook in `delivering` forever — CLOSED
 
 (`CLOSED 2026-12-10`, landed in `b4fc1f39c`, added 2026-12-10 round 28)
 
@@ -4688,7 +4688,7 @@ module doc, two FTL strings, a Tauri command surface, and a bundle config). The 
 of each is already correct, so a reader following the docs will not be misled by any of them — which
 is exactly the condition the doc-first rule asks for before a flag can wait.
 
-### Dated correction (2026-12-09) — a fifth drift: double-encoded UTF-8 in the Android Bluetooth transport
+### Dated correction (2026-12-09) — a fifth drift: double-encoded UTF-8 in the Android Bluetooth transport — CLOSED
 
 Found while re-auditing `crates/kasirmu-hal/README.md` (the driver table was missing
 `drivers/bt_android_printer.rs` entirely). The driver's own doc comment is fine; the transport it
@@ -5048,7 +5048,7 @@ backstop landed in the same change so the GI-5 trap is not repeated.
   as text. Follow-up (c) stands unchanged — the tool that wrote the corruption through a non-UTF-8 pipe was never
   identified, so nothing prevents the next file arriving the same way, only its detection one commit later.
 
-### Dated correction (2026-12-10, 10:33 +07) — GI-5 item 2 REPAIRED, in both of the halves the re-confirmation above named
+### Dated correction (2026-12-10, 10:33 +07) — GI-5 item 2 REPAIRED, in both of the halves the re-confirmation above named — CLOSED
 
 Both defects are repaired in `scripts/verify-ftl-orphans.py` and in the CI job that was carrying its backstop.
 
@@ -5087,7 +5087,7 @@ Both defects are repaired in `scripts/verify-ftl-orphans.py` and in the CI job t
   and rung 2 of the ladder caught it — a fixture that had been passing on the pre-fix code. The ladder is the reason
   the bug did not reach the commit.
 
-## 2026-12-10 — SC-3's own gate: the split moved the list, the sweeps kept the old file
+## 2026-12-10 — SC-3's own gate: the split moved the list, the sweeps kept the old file — CLOSED
 
 **Recorded as a follow-on of the SC-3 split above, in `TODO` until the described repair lands.**
 Both shells' `tauri::generate_handler![...]` left `lib.rs` for `app_builder.rs` — desktop 1428 -> 147
@@ -5126,7 +5126,7 @@ panics. GREEN: `cargo test -p kasirmu-mobile --lib` 724 passed / 0 failed / 0 ig
 `rustfmt --edition 2024` clean on the three modified files. Full entry in
 `docs/records/journal/JOURNAL-part-9.md` (line 540).
 
-## 2026-12-10 — SC-3 closed: the two oversize crates split below the §6.2 ceiling
+## 2026-12-10 — SC-3 CLOSED: the two oversize crates split below the §6.2 ceiling
 
 Two mechanical, behaviour-preserving splits closed the P2 that no gate was measuring: at HEAD
 `scripts/verify-core-size.py` has no per-file rule at all (another lane's uncommitted work adds one),
@@ -5229,7 +5229,7 @@ the docs-budget plan are untouched. That plan's scope card, "2 oversized files .
 measured grounds" (re-derived 2026-12-08), and its round table's "docs-budget | 1 — the 3
 lane-blocked files (intended)" both predate this file.
 
-## 2026-12-10 — ROOT-01: the root-policy gate was red at step 01 on the E2E build-stamp file, now allowlisted
+## 2026-12-10 — ROOT-01: the root-policy gate was red at step 01 on the E2E build-stamp file, now allowlisted — CLOSED
 
 **CLOSED 2026-12-10 in `693eb011f`.** `bash scripts/check.sh` stopped at its first step this
 round: `python3.12 scripts/verify-root-policy.py` exited **1** with exactly one finding — "stray
@@ -5263,7 +5263,7 @@ contracted".
 **Not touched:** the checker's scope and its CI wiring are unchanged, and the docs-budget red that
 JOURNAL-01 records above is unaffected.
 
-## 2026-12-10 (later) — JOURNAL-01 addendum: deferred, gate green in `cd4e7e988`
+## 2026-12-10 (later) — JOURNAL-01 addendum: DEFERRED, gate green in `cd4e7e988`
 
 **DECISION — the split is DEFERRED, and this is the record of it.** The docs-budget gate was red at
 HEAD on part 8 (2,066 lines), which aborted `scripts/check.sh` at its 06 step and with it the
@@ -5712,7 +5712,7 @@ trustworthy table. The same ten-checker slice that pre-fix had 6 SURVIVED is now
 genuinely notices nothing — that weakness was real before this round and is what the 48 false rows
 were covering. Improving those three self-tests is not part of this round's fix and stays open.
 
-## 2026-12-10 — DEAD-REFS-01: the runbook cited a file the split lane never committed, so seven references resolved to nothing
+## 2026-12-10 — DEAD-REFS-01: the runbook cited a file the split lane never committed, so seven references resolved to nothing — CLOSED
 
 **CLOSED 2026-12-10.** `check-dead-refs.py` was **RED at a pristine HEAD** — not on a dirty tree,
 which is what made this one worth separating from CITE-LINES-01. Seven unresolved references, all
@@ -5916,7 +5916,7 @@ carried out of the harvest because they are the pair a later lane would otherwis
 Severity: **none** — P2-polish at most, on the permissive-fallback arm. No sale total, no money
 write and no gate depends on either shape.
 
-### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 16): the six copies of the guard became one shared module
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 16): the six copies of the guard became one shared module — CLOSED
 
 The repair above left **six copies** of the same compare in the tree. That was deliberate at the
 time (a runner's tail moved in a commit of its own), and the duplication was recorded as
@@ -5963,7 +5963,7 @@ that census reads only SRC_TREES = ["apps", "crates", "platform", "modules", "fo
 website/scripts/ .mjs files) cannot reach. The drift belongs to another lane's uncommitted
 Rust edits in those trees; it is recorded here so the red is not re-attributed to this module.
 
-### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 17): a gate refuses a seventh raw copy of the compare
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 17): a gate refuses a seventh raw copy of the compare — CLOSED
 
 The consolidation above closed the drift that had already happened; this update closes the possibility.
 `scripts/check-entry-point-guard.mjs` (new) fails when any `.mjs` file in the repo compares
@@ -6138,7 +6138,7 @@ The same grep that found `TOPOLOGY-AUDIT-01` surfaced one further candidate, and
 
 **Census figures (area 2 = `apps/cloud-server/src/` + `crates/kasirmu-api/src/`, measured 2026-12-10).** 212 write-matches under `apps/cloud-server/src`, 94 under `crates/kasirmu-api/src`, the great majority `*_tests.rs` seeds; 80+ distinct production write sites after those are excluded, of which exactly one swallowed a data write. The three further `let _ =` sites in the area are all test or housekeeping: `crates/kasirmu-api/src/routes/topology_tests.rs:70` (seed helper), `sync_store.rs:517,521` (RELEASE SAVEPOINT) and `prune.rs:343` (SET LOCAL ROLE).
 
-### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 18): the guard runs in CI, so its label is required
+### TOOLING-SYMLINKGUARD-01 — UPDATE (2026-12-10, round 18): the guard runs in CI, so its label is required — CLOSED
 
 **Why the label was advisory, and what released it.** The round-17 roster row shipped as
 `advisory` for the C25 reason `data-testid-compliance` records: a `required` label with no
@@ -7694,7 +7694,7 @@ unless the canonical path is adopted wholesale. Recorded, not started.
 
 **Commit:** `ebd060e8f`
 
-### Cleared, not a finding: `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`)
+### Cleared, not a finding: `repair_store_db_from_global_rows` (`crates/kasirmu-bridge/src/workspaces.rs:147`/`:160`) — NO FINDING
 
 Triaged and dismissed in the same round. It is the detector's other remaining `multi` door, and it is not an atomicity gap: every statement is `INSERT OR IGNORE` keyed on the global row's id, so a partial pass is idempotent and self-healing on the next boot; the function's contract is explicitly per-row reporting ("Every failure is REPORTED, never swallowed" — its own doc), and a parent-row failure is already named in the warn as the reason the instances below will be rejected. Wrapping it in one transaction would change a repair nobody can observe into a repair that either fully lands or none does — a behaviour change with no caller able to see it, which is exactly what round 54's plan warned against for dormant code. Recorded so the next round does not re-measure it.
 
@@ -9378,7 +9378,7 @@ into the status fix so the two changes stay separately reviewable.
 
 **Structure repaired 2026-12-22 round 59.** This section's round-121 fix block had been appended under `## CLI-CATEGORY-EMPTY-ID-01` (an unrelated OPEN finding), leaving this FIXED heading with no fix text and that OPEN heading with a stranger's. Moved here verbatim.
 
-### Fix round 121 — `SalesByHourRow` carries its currency (`8befb9761`, `e7c34800f`)
+### Fix round 121 — `SalesByHourRow` carries its currency (`8befb9761`, `e7c34800f`) — FIXED
 
 - **Backend.** `SalesByHourRow` (`crates/kasirmu-core/src/db/sales.rs:94`) gained `currency: String`, and
   `export_sales_by_hour` now selects it and groups `BY hour, currency` — one row per `(hour, currency)` instead of one
@@ -9589,7 +9589,7 @@ subtotals are 100 000 IDR and 5 000 USD and which never contain 105 000; each sh
 a single-currency period yields one unchanged sheet. `npm run typecheck` and eslint clean. Note the screen's call
 site is covered by typecheck only — the decision lives in the tested pure module.
 
-### Amendment round 117 — the analytics Revenue card and trend chart are per-currency now (`592823b25`)
+### Amendment round 117 — the analytics Revenue card and trend chart are per-currency now (`592823b25`) — FIXED
 
 - `loadRevenue` (`ui/src/features/analytics/analytics-data.ts`) summed every row for a day key and returned one
   `Bucket` stamped with no currency at all, so `RevenueCard`'s KPI (`short(total)`) and `RevenueTrendChart`'s single
@@ -9610,7 +9610,7 @@ site is covered by typecheck only — the decision lives in the tested pure modu
   `currency`. Both suites now pass (184 tests). This is fixture drift, not a product defect: the API types already
   require the code, so the card's `fmtIn(r.currency)` call is correct and the fixtures were the stale side.
 
-### Amendment round 118 — the analytics heatmap's cells read per currency (`3906ee929`)
+### Amendment round 118 — the analytics heatmap's cells read per currency (`3906ee929`) — FIXED
 
 - `heatTotals` (`ui/src/features/analytics/analytics-data.ts`) sums per cell key across currencies; the doc comment
   called that "the single aggregation rule behind the intensity levels, the busiest-time insight, and the per-cell
@@ -9625,7 +9625,7 @@ site is covered by typecheck only — the decision lives in the tested pure modu
 - RED: reverting the cell formatter to `fmt(cell.minor)` fails the new assertion
   `expect(tip).toContain('IDR')`; 185 tests green with the fix.
 
-### Amendment round 119 — the payment-method mix is per currency (`1a74f35ac`)
+### Amendment round 119 — the payment-method mix is per currency (`1a74f35ac`) — FIXED
 
 - `PaymentsCard` (`ui/src/features/analytics/cards/PaymentsCard.tsx`) reduced the whole `PaymentMethodRow[]` into one
   `total`, then took each method's share of it. Rows are per `(method, currency)` (the API type says so in as many
@@ -9638,7 +9638,7 @@ site is covered by typecheck only — the decision lives in the tested pure modu
   rows carried no `currency`, so the card grouped to zero and the screen test saw an empty legend. Rows repaired;
   the 100 % assertion now exercises the real grouping.
 
-### Amendment round 120 — AOV divides inside one currency (`c3ecfbd3c`)
+### Amendment round 120 — AOV divides inside one currency (`c3ecfbd3c`) — PARTIAL (KPI FIXED, trend chart OPEN)
 
 - `loadAov` (`ui/src/features/analytics/analytics-data.ts`) summed every `(key, currency)` row into one revenue figure
   and one order count, then divided: USD 100.00 + IDR 50 000 over 7 orders = `8571`, an average true in no currency,
@@ -9796,7 +9796,7 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
    tender is now Rp 120.000 (change Rp 11.000), which is what a completed sale prints.
    (`receiptLogic.ts:271`, the `cash` constant.)
 
-### Fix round 125 — the toggle writes the key the printer reads (`b8fc30246`)
+### Fix round 125 — the toggle writes the key the printer reads (`b8fc30246`) — FIXED
 
 - **RED.** The screen test formerly titled *PINNED DIVERGENCE* asserted only the preview's own text; extended with
   `expect(setSettingScopedMock).toHaveBeenCalledWith(anything, 'currency.thousands_separator', 'dot')` it failed
@@ -9820,7 +9820,7 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 
 **Evidence.** Three tests, each RED against the pre-fix tree: `crates/kasirmu-bridge/src/sync_tests.rs::a_padded_server_url_is_stored_trimmed` (was `"  https://sync.example.com/  "`), `::the_probe_url_is_trimmed_before_use` (candidate and saved, tabs/newlines), and `platform/sync/src/transport_tests.rs::transport_trims_surrounding_whitespace` (asserts the joined push URL as well as `base_url`). After: bridge `sync::` 44, `platform-sync --lib` 521 passed/4 ignored, clippy clean on both crates.
 
-### Fix round 126 — the preview's symbol is the printer's symbol (`58ece6135`)
+### Fix round 126 — the preview's symbol is the printer's symbol (`58ece6135`) — FIXED
 
 - **RED.** New parity case in `receiptPreviewPrintAgreement.test.ts` (`it.each` over USD/SGD/HKD/EUR/GBP/JPY/IDR/MYR/
   PHP/THB/KRW/BRL/CHF/INR) failed in 6+ arms before the change (`expected '$' to be 'USD'` once the parser was right);
@@ -9857,7 +9857,7 @@ it with `("cash", 5000)`) and `::a_split_tender_records_one_payment_row_per_meth
 150 on a 350 sale → exactly those two rows). So the drawer expectation (which sums
 `payments.amount_minor`, `shifts.rs:239-262`) is right, and the reprint fix has sound data to read.
 
-### Fix round 128 — the sample bill is actually paid (`73c703072`)
+### Fix round 128 — the sample bill is actually paid (`73c703072`) — FIXED
 
 - **RED.** `computeReceiptPreview(...).change` was `0` in all four sample tests (`// 100.000 - 109.000 floors at zero`) —
   the `Math.max(0, cash - total)` guard doing its job on a sample that underpaid by Rp 9.000.
@@ -9865,7 +9865,7 @@ it with `("cash", 5000)`) and `::a_split_tender_records_one_payment_row_per_meth
   `ReceiptPreviewResult.change` now says why the number must clear the total.
 - **Verified.** 99 receipt/screen tests green; typecheck + lint clean.
 
-### Fix round 129 — an uncounted stock-count line moved stock (`e083ffbc8`)
+### Fix round 129 — an uncounted stock-count line moved stock (`e083ffbc8`) — FIXED
 
 `STOCK-COUNT-UNCOUNTED-LINE-01`. `complete_stock_count` read `line.counted_qty.unwrap_or(line.expected_qty)`
 (`stock_counts.rs:586`), then diffed it against the LIVE baseline. So pressing Complete on a half-counted sheet wrote one
@@ -9877,7 +9877,7 @@ already read `None` as "difference 0", so completion was the inconsistent half.
   inventory SET qty = 7`; completion returned one adjustment and qty 10. **Fix:** `let Some(counted_qty) = … else {
   continue }`. Core lib **3810 passed**; bridge + CLI `--all-targets` check clean.
 
-### Queue — purchase-order / warehouse audit (subagent `po-auditor`, 2026-12-23)
+### Queue — purchase-order / warehouse audit (subagent `po-auditor`, 2026-12-23) — PARTIAL
 
 1. `PO-RECEIVE-SKIPS-LINE-COLUMNS-01` — FIXED 2026-12-23 (`cd1c5213b`): both halves. The receive loop now writes
    `received_qty=qty, damaged_qty=0` per line and the returned struct agrees; `PurchaseOrderLineDto` carries both fields.
@@ -9928,7 +9928,7 @@ already read `None` as "difference 0", so completion was the inconsistent half.
    the payable; a zero-total PO moved stock, then `create_payable` refused `<= 0` (`payables.rs:69-72`) and the retry was
    blocked by the status gate (`purchase_orders.rs:383`), so the debt was lost while the toast said the receipt failed.
 
-### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23)
+### Queue — cloud auth/sync audit (subagent `cloud-authz-auditor`, 2026-12-23) — FIXED
 
 1. `CLOUD-SALE-ID-UNSCOPED-01` (HIGH, conditional) — FIXED 2026-12-23 (`d4ea3c0bf`): all four statements now carry
    `AND tenant_id = $n` (the read, the status pre-read, the compare-and-swap UPDATE and the lost-race re-read), so the
@@ -10161,7 +10161,7 @@ adjustment is a feature this door never had. Pinned by
 `products_tests::adjusting_stock_through_the_scoped_command_lands`, which reproduced the exact FK error before the fix
 (10 units + 5 through the real session, store DB and canonical writer → 15). kasirmu-bridge 1638 passed afterwards.
 
-## Queue — stock-invariant audit (2026-12-23, subagent, not yet fixed)
+## Queue — stock-invariant audit (2026-12-23, subagent, PARTIAL)
 
 1. `SC-COUNT-NEGATIVE-BLOCKS-COMPLETION` (MED) — `crates/kasirmu-core/src/db/stock_counts.rs:629`
    `validate_non_negative("previous_qty", previous_qty)?` aborts completion when the live `SUM(stock_summary)` is
@@ -10672,14 +10672,14 @@ New test `export_eod_report_scoped_does_not_sum_across_currencies` asserts headl
 Sabotage (restore the cross-sum) → `left: 505000 right: 500000`, exactly the measured defect. Restored: mobile
 lib suite `810 passed; 0 failed`.
 
-### Accompanying build repair
+### Accompanying build repair — FIXED
 
 `apps/mobile-tauri/src/commands/purchasing_tests.rs` fixtures were missing the `location_id` field that
 `c638a4e38` added to `PurchaseOrder` / `CreatePurchaseOrderArgs`, so the mobile test target did not compile at
 HEAD; the two `PurchaseOrder` literals and one `CreatePurchaseOrderArgs` literal now pass `location_id: None`
 (the canonical default location, ADR-18/ADR-19).
 
-### Follow-up: one builder, two shells (commit `c7f5234a6`)
+### Follow-up: one builder, two shells (commit `c7f5234a6`) — FIXED
 
 The round-89 fix repaired the tablet's *copy* of the EOD aggregation, which left the class alive: the tablet still
 carried its own `EodReport`/`PaymentBreakdown` DTOs (no `totals_by_currency`, no `mixed_currency`, no receivable
@@ -10746,7 +10746,7 @@ The desktop path reaches this through `get_staff_analytics_scoped` → `ui/src/f
 which sorts by `sale_total_minor` and formats with the store's default currency (`useMoney().short`), so the table
 orders one cashier's USD sales above another's IDR sales and prints both in Rp.
 
-### Why it is not fixed here
+### Why it is not fixed here — SUPERSEDED
 
 The two halves need different things:
 
@@ -10761,7 +10761,7 @@ Both a headline filter and a per-shift currency are product decisions for the ow
 non-headline currencies from a *ranking* (acceptable on a sheet, questionable on a per-person score), the second is
 a schema change plus open-shift forms on two shells.
 
-### Candidate repair (when unfrozen)
+### Candidate repair (when unfrozen) — SUPERSEDED
 
 `Store::analytics_headline_currency(from, to)` + a `currency` parameter on both staff queries, then `StaffAnalyticsDto`
 / `StaffAnalyticsDailyDto` gain `currency` and the card switches to `fmtIn`; shifts stay documented as mixed until
@@ -10831,7 +10831,7 @@ files' `#[cfg(test)] #[path = …_tests.rs] mod tests;` footers were restored af
 a whole-file rewrite that loses a test wiring loses its tests silently (caught by `cargo test … --lib currencies::`
 reporting 0 matched tests).
 
-### The sweep had a matching blind spot (fixed in the same commit)
+### The sweep had a matching blind spot (fixed in the same commit) — FIXED
 
 The tablet's registration-gate sweep classifies a delegating command as gated only when the bridge file stem
 equals the shell module name. `currencies` and `exchange_rates` are both served by
@@ -11189,7 +11189,7 @@ to only one door, fails there. customers family **34 passed**, core **3856 passe
 Worth recording as a process lesson: the size ceiling is what surfaced four copies of a mapper
 that forty review rounds had walked past.
 
-## `CLIPPY-BUDGET-TOOLCHAIN-DRIFT-01` — the budget gate is only meaningful under the pin (ENVIRONMENT, no code fix)
+## `CLIPPY-BUDGET-TOOLCHAIN-DRIFT-01` — the budget gate is only meaningful under the pin (ENVIRONMENT, no code fix) — OBSERVATION
 
 `scripts/verify/check-clippy-allow-budget.py` failed on this host with
 `clippy::assert_is_empty: 223 > 0 (+223)`, on test code that predates this session. The cause is
@@ -12355,7 +12355,7 @@ Reds: `a_credit_ceiling_cannot_be_negative` and `a_store_currency_must_be_a_thre
 (`crates/kasirmu-core/src/db/product_bundles.rs:106`) refuses `qty <= 0` and a negative override
 (MSL-51), so the audited "raw write" hypothesis does not hold. No change made.
 
-## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending)
+## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — OPEN
 
 `0630cd906` made `add_line_scoped` demand `SALES_OVERRIDE_PRICE` whenever the caller's price differs
 from the catalog. The warning in `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` below was right, and this is
@@ -12490,7 +12490,7 @@ Reds: `a_creation_records_the_id_it_created` (middleware: `None`) and
 `a_creation_audits_the_row_it_created` (sink: `target_id: None`). Verified: kasirmu-api **405**,
 kasirmu-local-api **29**. Commit `100d7408b` (5 files, +131/−1).
 
-## `LOCAL-API-UNAUDITED-START-01` — documented, not patched (`c5f325067`)
+## `LOCAL-API-UNAUDITED-START-01` — documented, not patched (`c5f325067`) — OPEN
 
 `kasirmu_local_api::start` (`lib.rs:441`) forwards to `start_with_audit(.., None)`, so a headless
 deployment driven by the module doc's own entry point serves writes with NO audit trail, while the doc
@@ -12744,7 +12744,7 @@ Repair options, all needing the owner: a points-currency column (migration) and 
 redemption; or denomination of points in the store currency with a refusal on mismatch (would change
 the pinned test); or an explicit exchange rate per redemption.
 
-## Checked and cleared (round 128)
+## Checked and cleared (round 128) — NO FINDING
 
 No float money conversion exists in either shell's command layer: a search for `* 100.0`, `/ 100.0`,
 `round() as i64` and `as i64` across `apps/desktop-tauri/src/commands` and
@@ -12865,7 +12865,7 @@ NOT changed, and named here so nobody re-derives it: this releases the ceiling, 
 defaulter. A shop that wants to refuse a customer after a write-off needs a customer-level credit flag,
 which this schema does not have.
 
-## Bridge money-layer audit (round 135) — four findings, one fixed
+## Bridge money-layer audit (round 135) — four findings, FIXED (all four)
 
 Subagent `bridge-money-auditor` swept `crates/kasirmu-bridge/src` for client-supplied money that the
 core layer assumes is sane. Triage below; every claim was re-read against the tree.
@@ -12938,7 +12938,7 @@ Test `run_sale_status_display_is_canonical_and_parsing_accepts_any_case`. Verifi
 clippy clean; binary probe `sale list` shows `completed`, `sale get` shows `Status: completed`, and
 `sale update-status <id> Completed` parses (refused only by the terminal-state transition rule).
 
-### The price-override fix (round 136)
+### The price-override fix (round 136) — FIXED
 
 `add_line_scoped` now resolves the SKU's catalog price (variant price first, then the
 product's) and requires `SALES_OVERRIDE_PRICE` when the requested unit price differs in amount
@@ -12953,7 +12953,7 @@ with the guard short-circuited the same call returned
 audit predicted. Verified: bridge **1660** (no existing add-line test regressed; they price at
 catalog or hold the override role).
 
-### The receivables-summary fix (round 137)
+### The receivables-summary fix (round 137) — FIXED
 
 Core gained `customer_outstanding_totals_by_currency` (`db/receivables.rs:248-274`), a
 `GROUP BY currency` over the same open/partial rows. The bridge summary no longer hardcodes
@@ -12978,7 +12978,7 @@ calls exactly that command (`ui/src/contexts/CurrencyContext.tsx:63`). Changing 
 provider-ordering decision, not a missing guard. Left OPEN for the owner, downgraded to
 informational.
 
-### Addendum 2026-12-24 (round 129): the last live write is retired
+### Addendum 2026-12-24 (round 129): the last live write is retired — FIXED
 
 `6ec8b8d38` removes `set_default_currency` from BOTH shells (command body, registration and
 module doc) and deletes the `setDefaultCurrency` wrapper; `CurrencyContext.setCurrency(code,
@@ -13073,7 +13073,7 @@ OPEN, same audit thread (`preview-differ`), not fixed:
 
 **Proof.** New `the_row_bound_note_does_not_advise_raising_a_limit_already_at_the_ceiling` (`crates/kasirmu-cli/src/commands/stock_variance_tests.rs`): ceiling-length capped slice must contain `already at its hard ceiling` and `--min-difference` and must not contain `Re-run with a higher --limit`; below-ceiling slice still contains that phrase. `cargo test -p kasirmu-cli --lib stock_variance` → 11 passed; `cargo test -p kasirmu-cli --lib` → 250 passed.
 
-## 2026-12-24 — refund, AR and KDS closure batch (rounds 140–150)
+## 2026-12-24 — refund, AR and KDS closure batch (rounds 140–150) — FIXED
 
 Written as one batch because each round's ledger rename silently no-op'd against an anchor that a
 previous round had already failed to create — the journal recorded every fix while this register
@@ -13114,7 +13114,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   completed sale whose refund list had answered, including one refunded in full — the click could only end
   in a server refusal. `isFullyRefunded` counts refunded units per line across every refund row.
 
-## 2026-12-24 — refutation: the refund header may legitimately exceed its lines
+## 2026-12-24 — refutation: the refund header may legitimately exceed its lines — REFUTED
 
 - **`REFUND-HEADER-UNCHECKED-AGAINST-LINES-01` — REFUTED (round 151).** Suspect: `create_refund`
   persists `refunds.total_minor` without checking it against `SUM(refund_lines.line_minor)`, and the
@@ -13127,7 +13127,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   customer gets back. Reverted; refund suite 91 green. A header BELOW Σ lines was not observed in any
   production path (the bridge folds it), so no narrower guard was added rather than one that guesses.
 
-## 2026-12-24 — a refund could be issued against a cart nobody had paid for
+## 2026-12-24 — a refund could be issued against a cart nobody had paid for — CLOSED
 
 - **`REFUND-MINTS-STOCK-FOR-AN-UNCOMPLETED-SALE-01`** — **closed** in `b5185cbb9`. `create_refund`
   read the sale's total, currency, customer, base total and tenant, but never its `status`. The
@@ -13143,7 +13143,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   **93** green, KDS suite **189** green.
 
 
-## 2026-12-24 — export-csv on an empty report wrote zero bytes
+## 2026-12-24 — export-csv on an empty report wrote zero bytes — FIXED
 
 - **`CLI-EXPORT-CSV-EMPTY-HEADER-01` — FIXED (round 34).** `export-csv daily-summary` and
   `export-csv sales-by-hour` wrote 0 bytes to stdout when the report had no rows, because
@@ -13154,7 +13154,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   row-bearing reports are unchanged. Test `run_export_csv_emits_the_header_even_with_no_rows`; CLI lib
   251 passed.
 
-## 2026-12-24 — the stale reaper minted units for a sale that had already been refunded
+## 2026-12-24 — the stale reaper minted units for a sale that had already been refunded — CLOSED
 
 - **`REAP-CREDITS-A-REFUNDED-PENDING-SALE-01`** — **closed** in `1fdc1f618`. A pending sale
   (checkout wrote it, stock already deducted, kitchen tickets raised) is refundable and stays
@@ -13167,7 +13167,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   mutation — guard removed — restores 11. Reaper 1, void-pending 8, integration `payment_failure` 14,
   core lib **3895** green.
 
-## 2026-12-24 — finalising a refunded sale credited the customer with money they got back
+## 2026-12-24 — finalising a refunded sale credited the customer with money they got back — CLOSED
 
 - **`FINALIZE-ACCRUES-THE-REFUNDED-AMOUNT-01`** — **closed** in `7c7274f0f`. `finalize_sale`
   accrues lifetime spend and loyalty points on the sale's stored total. A refund against a PENDING
@@ -13180,7 +13180,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `finalize_accrues_only_what_the_customer_actually_paid` (1000 vs 600) and
   `finalize_scales_refunds_onto_the_base_currency_basis` (9,000). Finalize suite 11, loyalty 63.
 
-## 2026-12-24 — two latent cross-currency summers, removed rather than left as traps
+## 2026-12-24 — two latent cross-currency summers, removed rather than left as traps — CLOSED
 
 - **`RECEIVABLE-CROSS-CURRENCY-TOTAL-01`** — **closed** in `27fc648b1`. `outstanding_receivable_total`
   and `customer_outstanding_total` each returned a single `i64` from
@@ -13193,11 +13193,11 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   two buckets) — the consequence a single total cannot express. Core receivables 17, bridge 9.
 
 
-## 2026-12-24 — a failed table auto-create left the floor plan silently wrong
+## 2026-12-24 — a failed table auto-create left the floor plan silently wrong — CLOSED
 
 - **`TABLE-AUTO-CREATE-SILENT-FAIL-01`** — **closed**. `PaymentModal.tsx` has two copies of the dine-in table-claim block (`settleGatewaySale` and `complete`). When the typed table number matched no existing table it tried `create_table_scoped`; a rejection was caught and only `console.warn`-ed, leaving `match` null so `assign_table_order_scoped` never ran and no toast was shown. Staff hold `tables:assign` but not `tables:create` (`rbac_presets.rs`), and `create_table_scoped` refuses with PermissionDenied (`crates/kasirmu-bridge/src/tables.rs:73`), so a Staff cashier typing an unregistered table number completed the sale with the floor plan still showing the table AVAILABLE and zero operator signal. The inner catch now rethrows into the outer catch, which toasts `payment-toast-table-assign-failed` (the existing "table was not marked occupied — re-assign it on the floor plan" warning). Reds `TELLS THE CASHIER when auto-creating the table fails on the cash path` and `... on the gateway settle path too` in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (both failed with the alert area empty before the fix). PaymentModalSaleFlow 74/74; eslint + tsc clean on both files.
 
-## 2026-12-24 — the credit ceiling added a debt in another currency to the sale's own
+## 2026-12-24 — the credit ceiling added a debt in another currency to the sale's own — CLOSED
 
 - **`CREDIT-CEILING-SUMS-CURRENCIES-01`** — **closed** in `2efdb4355`. `complete_sale`'s ceiling
   check compared `credit_requested` (denominated in the SALE's currency) against
@@ -13209,7 +13209,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   invisible to this one, which is the honest single-denomination reading of a single-figure ceiling.
   Red `the_credit_ceiling_does_not_add_a_debt_in_another_currency`; credit family 23 green.
 
-## 2026-12-24 — a failed finalize voided a sale the customer had already paid for
+## 2026-12-24 — a failed finalize voided a sale the customer had already paid for — CLOSED
 
 - **`FINALIZE-VOID-PAID-SALE-01`** — **closed**. `PaymentModal.tsx` has two copies of the
   post-`completeSaleScoped` finalize block. The gateway/QRIS path (`settleGatewaySale`, QRIS Auto
@@ -13227,7 +13227,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   before the fix); suite 75/75, eslint + tsc clean.
 
 
-## 2026-12-24 — list rows printed money without its currency code
+## 2026-12-24 — list rows printed money without its currency code — FIXED
 
 - **`CLI-LIST-CURRENCY-CODE-01` — FIXED (round 35).** `product list` printed `format_minor(...)`
   alone — `1200` for an IDR product and `12.00` for a USD one — and `sale list` printed its Total
@@ -13238,7 +13238,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   columns widened from 10 to 14 to fit it. Test `list_rows_format_money_with_its_currency_code`
   pins USD/IDR/KWD and a negative sub-major amount; CLI lib 252 passed.
 
-## 2026-12-24 — the best-seller ranking counted returned units as sold
+## 2026-12-24 — the best-seller ranking counted returned units as sold — CLOSED
 
 - **`TOP-PRODUCTS-IGNORES-REFUNDS-01`** — **closed** in `4f5d6824f`. `top_products` summed
   `sale_lines` as sold with no refund netting, while the shift report (REP-08) nets refunded units and
@@ -13259,7 +13259,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   in its GROUP BY). `db/payables.rs:176` is the same dead cross-currency summer removed for receivables
   in `27fc648b1` — still uncalled, left as a documented trap for the owner's cleanup.
 
-## 2026-12-24 — two more reports showed revenue the till had given back
+## 2026-12-24 — two more reports showed revenue the till had given back — CLOSED
 
 - **`CATEGORY-BREAKDOWN-IGNORES-REFUNDS-01`** and **`INVENTORY-TREND-IGNORES-REFUNDS-01`** —
   **closed** in `d60255c46`. Both summed sale lines gross. The category donut and the emailed
@@ -13272,7 +13272,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   mutation — gross sums restored — reads 3,000/2,000 and 3/2. Integration reports 4 green.
 
 
-## 2026-12-24 — a staged gift card was redeemed against the next sale
+## 2026-12-24 — a staged gift card was redeemed against the next sale — CLOSED
 
 - **`GIFT-CARD-STALE-APPLIED-01`** — **closed**. `PaymentModal.tsx` stages a gift card with
   `setGiftCardApplied({ cardNumber, amountMinor })` and the two post-commit redeem blocks (direct
@@ -13288,7 +13288,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (failed with one `redeem_gift_card_scoped`
   call before the fix); suite 76/76, eslint + tsc clean.
 
-## 2026-12-24 — the exported CSVs dropped the one column that made their figures readable
+## 2026-12-24 — the exported CSVs dropped the one column that made their figures readable — CLOSED
 
 - **`EXPORT-CSV-DROPS-CURRENCY-01`** — **closed** in `129a9cd0a`. The analytics bundle export writes
   three files whose SQL groups by currency (REP-06: one row per category/heatmap cell/product AND
@@ -13300,7 +13300,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   cell of each header and row. Pin `csv_export_top_products_lead_with_currency` (USD 5000 and IDR
   5000 rows); export suite 162 green.
 
-## 2026-12-24 — the payables side kept the same cross-currency sum the receivables side had removed
+## 2026-12-24 — the payables side kept the same cross-currency sum the receivables side had removed — CLOSED
 
 - **`PAYABLE-CROSS-CURRENCY-TOTAL-01`** — **closed** in the same round family. `outstanding_payable_total`
   summed `amount_minor - paid_minor` over open/partial payables with no `GROUP BY currency` and returned a
@@ -13310,7 +13310,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `HashMap<currency, minor>`. Tests retargeted, plus `outstanding_totals_do_not_add_currencies`
   (IDR 1,000 + USD 500 → two buckets, the old reading would have been 1500). Payables family 19 green.
 
-## 2026-12-24 — the payable write-off promised to be audited and was not
+## 2026-12-24 — the payable write-off promised to be audited and was not — CLOSED
 
 - **`PAYABLE-WRITEOFF-UNAUDITED-01`** — **closed**. `kasirmu-bridge/src/payables.rs:260-262`
   documents `write_off_payable_scoped` as "a money-destruction action, terminal and **audited**",
@@ -13327,7 +13327,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `write_off_records_the_forgiveness_in_the_audit_chain` (1,000 payable, 400 paid, 600 forgiven,
   actor `user-7`); core payables 20, bridge payables 11.
 
-## 2026-12-24 — the receivable write-off carried the payables promise too
+## 2026-12-24 — the receivable write-off carried the payables promise too — CLOSED
 
 - **`RECEIVABLE-WRITEOFF-UNAUDITED-01`** — **closed**. The mirror image of
   `PAYABLE-WRITEOFF-UNAUDITED-01`: `write_off_receivable_scoped`'s doc comment says "terminal and
@@ -13339,7 +13339,7 @@ quietly did not. Lesson recorded in the journal: an unasserted `str.replace` is 
   `write_off_records_the_forgiveness_in_the_audit_chain` (900 receivable, 300 paid, 600 forgiven,
   chained `hash`). Core receivables 19, bridge receivables 9.
 
-## 2026-12-24 — the drawer could be closed, and the count recorded, with nobody named
+## 2026-12-24 — the drawer could be closed, and the count recorded, with nobody named — CLOSED
 
 - **`SHIFT-CLOSE-UNAUDITED-01`** — **closed**. `close_shift` records the counted cash, the expected
   cash and the variance — the first three numbers a cash investigation reads — and wrote no
@@ -13374,7 +13374,7 @@ Pin: `ui/src/__tests__/RefundModal.test.tsx` "keeps the submit path live after a
 arrived before the session was ready" — red before the fix (0 calls after the second click),
 green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
 
-## 2026-12-24 — the same sale completion was audited on one door and silent on the other
+## 2026-12-24 — the same sale completion was audited on one door and silent on the other — CLOSED
 
 - **`FINALIZE-SALE-SILENT-01`** — **closed**. `crates/kasirmu-core/src/db/sales_lifecycle.rs:155`
   `finalize_sale` (and `:179` `finalize_sale_in_tx`, the sync daemon's apply path) flips a captured
@@ -13396,7 +13396,7 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   without the lead having read each body yet**, so they are queued for verification, not asserted as
   defects. `finalize_sale` was the one this round verified and fixed.
 
-## 2026-12-24 — stored value could be spent with nobody's name on it
+## 2026-12-24 — stored value could be spent with nobody's name on it — CLOSED
 
 - **`GIFT-CARD-CONSUME-UNAUDITED-01`** — **closed**. Verified the sweep's claim by reading the body:
   `redeem_gift_card` (`gift_cards.rs:387`) deducts stored value and writes a
@@ -13417,7 +13417,7 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   `remote-sync`). These stay queued as **not defects** unless a future round shows a ledger row that
   omits the actor in a way that matters — downgraded from "unaudited" to "ledgered".
 
-## 2026-12-24 — two UI write latches wedged themselves on a validation early return
+## 2026-12-24 — two UI write latches wedged themselves on a validation early return — CLOSED
 
 - **`REENTRY-LATCH-BEFORE-EARLY-RETURN-01`** — **closed** (UI/Tauri area; sibling of
   `REFUND-MODAL-LATCHED-ON-EARLY-RETURN-01`). Both `InventoryAdjustmentScreen.handleSubmit`
@@ -13434,7 +13434,7 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   `StockTransfersScreen.test.tsx` 'still confirms a valid receipt after a fractional quantity
   is rejected' (0 → 1 IPC call). Commits: `35aa53532` fix(ui), `cd599c260` fix(ui).
 
-## 2026-12-24 — piping a listing into head killed the CLI
+## 2026-12-24 — piping a listing into head killed the CLI — FIXED
 
 - **`CLI-BROKEN-PIPE-PANIC-01` — FIXED (round 36).** `println!`/`print!` panic when
   the stdout write fails, so `kasir --db store.db sale list | head -1` ended with
@@ -13452,7 +13452,7 @@ green after (1 call). `RefundModal.test.tsx` 24/24, lint + typecheck clean.
   `stock-variance | true`, `credential-deltas | true` and `sale list | head -1` all
   exit 0; `sale list | wc -l` still prints all 182 rows.
 
-## 2026-12-24 — the EDC terminal form wedged its own Save on a validation return
+## 2026-12-24 — the EDC terminal form wedged its own Save on a validation return — CLOSED
 
 - **`EDC-TERMINAL-LATCH-BEFORE-EARLY-RETURN-01`** — **closed** (UI/Tauri area; third instance of
   `REENTRY-LATCH-BEFORE-EARLY-RETURN-01`). `EdcTerminalsCard.handleSubmit`
@@ -13499,7 +13499,7 @@ imported `escapeCsvField` (it also missed CR). Pins: 6 cases per test file (`csv
 `exportCsv.test.ts`) — escapeCsv/escapeCsvField over `=`, `+`, `-`, `@`, TAB and a HYPERLINK
 payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
 
-## 2026-12-24 — the promotions picker offered discounts the checkout then refused
+## 2026-12-24 — the promotions picker offered discounts the checkout then refused — CLOSED
 
 - **`PROMO-PICKER-OFFERS-DEAD-PROMOTIONS-01`** — **closed**. The POS picker filters the
   *unfiltered* `list_promotions` result (`kasirmu-bridge/src/promotions.rs:77` calls
@@ -13523,7 +13523,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   and subtracted from sale amounts in whatever currency the sale carries: a 50,000 minimum written for
   IDR also matches 500.00 USD, and a 5,000 fixed discount takes 50.00 USD off a USD sale.
 
-## 2026-12-24 — two checkout doors, one plugin
+## 2026-12-24 — two checkout doors, one plugin — FIXED
 
 - **`CHECKOUT-SHORTFALL-DOOR-SKIPS-PLUGINS-01` — FIXED.** The register has TWO
   checkout doors: `complete_sale_scoped` (`crates/kasirmu-bridge/src/pos/checkout.rs:710`)
@@ -13541,7 +13541,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   `set_discount`) and applies the plugin percent over the caller's
   `discount_percent`, exactly as the main door's `cart.set_discount` does.
 
-## 2026-12-24 — the sales screen's own preview had both gaps
+## 2026-12-24 — the sales screen's own preview had both gaps — FIXED
 
 - **`PREVIEW-LINES-TWIN-SKIPS-PLUGINS-01` — FIXED.** The two earlier preview
   fixes covered `preview_promoted_total_scoped` (the stored-cart door). The one
@@ -13561,7 +13561,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   caller without SALES_DISCOUNT now gets the checkout's refusal at preview time
   instead of a total the checkout would not honour.
 
-## 2026-12-24 — the preview promised a sale the checkout would refuse
+## 2026-12-24 — the preview promised a sale the checkout would refuse — FIXED
 
 - **`PREVIEW-SKIPS-ORDER-VALIDATION-01` — FIXED.** `complete_sale_scoped` runs
   the plugin's `validate_order` hook and refuses the sale with
@@ -13578,7 +13578,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   is an EVENT, not a refusal, and firing it from a read-only door would run the
   plugin's side effects twice per sale.
 
-## 2026-12-24 — the preview did not know a plugin was discounting
+## 2026-12-24 — the preview did not know a plugin was discounting — FIXED
 
 - **`PREVIEW-SKIPS-PLUGIN-DISCOUNT-01` — FIXED.** `complete_sale_scoped`
   resolves the plugin's cart discount — legacy `apply_discount` hook, then the
@@ -13607,7 +13607,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   REFUSE on validation still previews. That is a refusal-parity gap, not a wrong
   number.
 
-## 2026-12-24 — a preview that promised what the import would refuse
+## 2026-12-24 — a preview that promised what the import would refuse — FIXED
 
 - **`IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01` — FIXED.** `import_data` ran
   `gate_import_product_batch` (`crates/kasirmu-bridge/src/data.rs:619`),
@@ -13625,7 +13625,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   (product batch gate, staff batch gate, then per-row decode + money check in
   the import's own row numbering), so the preview cannot drift from the import
   again.
-## 2026-12-24 — a gate on the create door is not a gate on the type
+## 2026-12-24 — a gate on the create door is not a gate on the type — FIXED
 
 - **`INVENTORY-LOCATION-TYPE-SWITCH-BYPASSES-QUOTA-01` — FIXED.**
   `create_inventory_location` gates
@@ -13646,7 +13646,7 @@ payload. 50/50 CSV tests, 52/52 SalesReportScreen, lint + typecheck clean.
   **A finite-cap race does not exist to close:** no tier has a warehouse cap
   between 0 and unlimited, so the create path's in-tx armed re-check has no
   analogue to add here.
-## 2026-12-24 — three writers of one column, two of them gated
+## 2026-12-24 — three writers of one column, two of them gated — PARTIAL
 
 A read-only door-parity audit of `crates/kasirmu-bridge/src` (subagent
 `bridge-door-auditor`) diffed every create/update, scoped/plain, preview/apply
@@ -13682,7 +13682,7 @@ are registered OPEN with their lines.
   runs none, so a package with a negative cost or an over-quota catalog
   previews as clean and fails on import.
 
-## 2026-12-24 — a save that persists nothing and says it worked
+## 2026-12-24 — a save that persists nothing and says it worked — FIXED
 
 - **`BUNDLE-UPDATE-MISSING-ID-01` — FIXED.** `update_bundle` ran
   `UPDATE product_bundles … WHERE id = ?1` and never looked at the affected
@@ -13701,7 +13701,7 @@ are registered OPEN with their lines.
   rounds (after `custom_report_invalid_columns_filtered`), which suggests the
   family: a test written from the implementation's behaviour rather than from
   the contract.
-## 2026-12-24 — a rule the schema states and no writer enforces
+## 2026-12-24 — a rule the schema states and no writer enforces — FIXED
 
 - **`BUNDLE-MIXED-CURRENCY-01` — FIXED.** `20260813_init.sql:394` states the
   rule in the column comment — "Currency (must match component currencies)" —
@@ -13727,7 +13727,7 @@ are registered OPEN with their lines.
   `regional.rs:879` and the alert-dedup probe are EXISTS-shaped, so any matched
   row answers the same question; `loyalty.rs` guards duplicate redemptions
   before the `LIMIT 1` read.
-## 2026-12-24 — an existence probe with two matching arms
+## 2026-12-24 — an existence probe with two matching arms — FIXED
 
 - **`TERMINAL-LOOKUP-AMBIGUOUS-OR-01` — FIXED.**
   `ensure_terminal_addressable` (`terminals.rs:190`) probed existence with
@@ -13749,7 +13749,7 @@ are registered OPEN with their lines.
   and the precedence is deliberate there; the asymmetry with
   `ensure_terminal_addressable` (device first) is worth a test if the two are
   ever called with values that disagree.
-## 2026-12-24 — an unknown column was dropped, not refused
+## 2026-12-24 — an unknown column was dropped, not refused — FIXED
 
 - **`COLUMN-WHITELIST-SILENT-DROP-01` — FIXED.** `build_custom_report`
   (`export/mod.rs:680-700`) filtered the requested columns through the dataset
@@ -13773,7 +13773,7 @@ are registered OPEN with their lines.
   was the example in the old test: a caller asking for a security-relevant
   column would have been told the export succeeded.
 
-## 2026-12-24 — a paginated read whose sort key ties is not a partition
+## 2026-12-24 — a paginated read whose sort key ties is not a partition — FIXED
 
 - **`SALES-HISTORY-PAGE-ORDER-01` — FIXED.** `list_sales_for_customer`
   (`sales_crud.rs:593-620`) ordered `created_at DESC` and paged with
@@ -13810,7 +13810,7 @@ are registered OPEN with their lines.
   two, expected `Alf, Mid, Zed`; pre-fix the two pages came back in insertion
   order (`Zed, Mid, Alf`) and the test failed.
 
-## 2026-12-24 — a zero-worth application refused the real discount at settlement
+## 2026-12-24 — a zero-worth application refused the real discount at settlement — CLOSED
 
 - **`PROMO-ZERO-ROW-BLOCKS-CHECKOUT-01`** — **closed**. The apply door learned that a 0-worth
   application is history, not a claim on the once-per-sale slot
@@ -13825,7 +13825,7 @@ are registered OPEN with their lines.
   (a second real application is still refused). Promotions suite 44 green.
 
 
-## 2026-12-24 — `sale list --format json` was documented but clap refused it
+## 2026-12-24 — `sale list --format json` was documented but clap refused it — FIXED
 
 - **`CLI-SALE-LIST-FORMAT-01` — FIXED (round 37).** The CLI README documented
   `kasir sale list|get [--format text|json]`, but `SaleAction::List` was a unit
@@ -13851,7 +13851,7 @@ are registered OPEN with their lines.
   `sale get <id> --format json` still has 3 lines; `sale list` text unchanged (182-row
   store: 182 lines); `sale list --format yaml` exit 1 with the unknown-format message.
 
-## 2026-12-24 — the staff report added minor units of different currencies
+## 2026-12-24 — the staff report added minor units of different currencies — CLOSED
 
 - **`ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01`** — **closed by co-change** (core + bridge + UI, one commit).
   `staff_analytics_summary` grouped completed sales by `user_id` alone, so `SUM(sales.total_minor)` put
@@ -13869,7 +13869,7 @@ are registered OPEN with their lines.
   chart needed a sum guard; noted so the next reader does not go looking for one.
 
 
-## 2026-12-24 — restore into a fresh path announced a snapshot of nothing
+## 2026-12-24 — restore into a fresh path announced a snapshot of nothing — FIXED
 
 - **`CLI-RESTORE-FRESH-SNAPSHOT-01` — FIXED (round 38).** `open_for_command`
   validator first then `open_db` created an empty destination file when `restore`
@@ -13938,7 +13938,7 @@ are registered OPEN with their lines.
   `ui/src/dev-mock/handlers/system.ts`; **pin:** `OFFLINE_REMOTE_SCOPED` it.each in
   `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (48/48 pass).
 
-## 2026-12-24 — the status-bar gateway pill could never light in the browser mock
+## 2026-12-24 — the status-bar gateway pill could never light in the browser mock — CLOSED
 
 - **`DEV-MOCK-GATEWAY-STATUS-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 11; fixed in
   `26e611352`). `useGatewayStatus` polls `gateway_status` every 60 s and does
@@ -13952,7 +13952,7 @@ are registered OPEN with their lines.
   `ui/src/__tests__/dev-mock-scoped-aliases.test.ts` (`GATEWAY_STATUS_CMDS` it.each: no
   unhandled-command warn, Stripe entry shape, gateway-name order). Re-ran the file: 49/49.
 
-## 2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock
+## 2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock — CLOSED
 
 - **`DEV-MOCK-CUSTOMER-SCOPED-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 12; test
   `98b9e477b`, fix `743ab8451`). `CustomerManagementScreen.tsx:385,391,423` (through
@@ -13969,7 +13969,7 @@ are registered OPEN with their lines.
   it.each (no unhandled-command warn) plus one mutation case (create → list grows, update →
   persisted name/notes, delete → list shrinks back); 53/53 pass, tsc and eslint clean.
 
-## 2026-12-24 — the Local API settings panel was a dead screen in the browser mock
+## 2026-12-24 — the Local API settings panel was a dead screen in the browser mock — CLOSED
 
 - **`DEV-MOCK-LOCAL-API-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 13; tests
   `e4c583565` + `a649ac694`, fix `aa78db6f0`). `LocalApiSection.tsx` loads through
@@ -13989,7 +13989,7 @@ are registered OPEN with their lines.
   camelCase status shape, full lifecycle (disable → enable → port 4123 → reject 80 → store-1 →
   reject store-nope → primary → rotate → mint → disable). 61/61 pass, tsc and eslint clean.
 
-## 2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock
+## 2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock — CLOSED
 
 - **`DEV-MOCK-PAYMENT-GATEWAY-NULL-01`** — **CLOSED 2026-12-24** (UI/Tauri area, round 14; test
   `487a1f3cb`, fix `45de02da4`). `RestaurantPaymentsScreen.tsx:503-531` loads the saved Midtrans and
@@ -14139,7 +14139,7 @@ are registered OPEN with their lines.
   (`ui/e2e/restaurant-tab-conflict.spec.ts`, `ui/e2e/restaurant-tables-tab-conflict.spec.ts`) still
   stand in for the second terminal with the DOM event; no e2e over a real LAN wire yet.
 
-## 2026-12-24 — sale get text detail printed a unit price with no currency
+## 2026-12-24 — sale get text detail printed a unit price with no currency — FIXED
 
 - **`CLI-SALE-GET-LINE-CURRENCY-01` — FIXED (round 39).** The text body of
   `sale get` printed each line's `Unit` column with `format_minor(...)` alone —
@@ -14159,7 +14159,7 @@ are registered OPEN with their lines.
   `Unit`. CLI lib 263 passed; clippy clean (also dropped the now-unused
   `format_minor` import in `commands/sale.rs`).
 
-## 2026-12-24 — `kasir migrate` called a first-run provision "up to date"
+## 2026-12-24 — `kasir migrate` called a first-run provision "up to date" — FIXED
 
 - **`CLI-MIGRATE-UP-TO-DATE-LIE-01` — FIXED (round 40).** `run_migrate` printed
   `migrations up to date` after EVERY successful run, including the first run
@@ -14180,7 +14180,7 @@ are registered OPEN with their lines.
   output: `scripts/check.sh:624-631`, `docs/operations/agent-gates.md` heavy-step
   table, and `crates/kasirmu-cli/README.md` migrate row.
 
-## 2026-12-24 — stock-variance called an empty ledger "clean"
+## 2026-12-24 — stock-variance called an empty ledger "clean" — FIXED
 
 - **`CLI-STOCK-VARIANCE-VACUOUS-EMPTY-01` — FIXED (round 41).** With zero
   rows returned, `run_stock_variance` printed the same sentence as a clean
@@ -14201,7 +14201,7 @@ are registered OPEN with their lines.
   `init-db` store → no-history line; after one `inventory adjust` → agreement
   line naming `1 pair(s)`. CLI lib 267 passed; clippy clean.
 
-## 2026-12-24 — kasirpkg header named a version that never wrote it
+## 2026-12-24 — kasirpkg header named a version that never wrote it — FIXED
 
 - **`CLI-KASIRPKG-APP-VERSION-01` — FIXED (round 42).** `kasir --version`
   reported `kasir 0.0.43`, but every `kasir export` package carried
@@ -14220,7 +14220,7 @@ are registered OPEN with their lines.
   still fails on pre-existing `topology_stress_tests.rs` needless_range_loop,
   untouched by this change.)
 
-## 2026-12-24 — product update conflict printed a different casing than create
+## 2026-12-24 — product update conflict printed a different casing than create — FIXED
 
 - **`CLI-PRODUCT-UPDATE-CONFLICT-CASE-01` — FIXED (round 43).** A duplicate
   barcode (or SKU) on `product update` printed the raw core Display spelling
@@ -14238,7 +14238,7 @@ are registered OPEN with their lines.
   `crates/kasirmu-cli/src/commands_tests.rs`. CLI lib 269 passed; clippy clean;
   binary probe now prints the capitalised wording.
 
-## 2026-12-24 — export-csv wrote formula cells raw while the UI escapers neutralised them
+## 2026-12-24 — export-csv wrote formula cells raw while the UI escapers neutralised them — FIXED
 
 - **`CLI-EXPORT-CSV-FORMULA-01` — FIXED (round 44).** The UI CSV escapers
   neutralise OWASP CSV formula injection (`=`, `+`, `-`, `@`, TAB or CR at the
@@ -14257,7 +14257,7 @@ are registered OPEN with their lines.
   271 passed; clippy clean; binary probe: `export-csv daily-summary` over a seed
   with `id = '=1+1'` prints `'=1+1,1150,USD,...`.
 
-## 2026-12-24 — GUI package import restored customers with zero balances
+## 2026-12-24 — GUI package import restored customers with zero balances — FIXED
 
 - **`CLI-KASIRPKG-FRESH-CUSTOMER-BALANCE-01` (bridge twin) — FIXED (round 45).**
   The CLI's `.kasirpkg` customer INSERT was fixed in round 33 to carry the
@@ -14272,7 +14272,7 @@ are registered OPEN with their lines.
   `crates/kasirmu-bridge/src/data_tests.rs`; bridge `data::` tests 76 passed;
   clippy `-p kasirmu-bridge --lib` clean.
 
-## 2026-12-24 — refused sale transitions printed Debug status spellings
+## 2026-12-24 — refused sale transitions printed Debug status spellings — FIXED
 
 - **`CLI-SALE-TRANSITION-SPELLING-02` — FIXED (round 46).**
   The read lanes (`sale list`, `sale get`, `sales export`) print the stored
@@ -14364,7 +14364,7 @@ tablet's raw value completes. Copying either side changes behaviour on the other
 so this needs a product ruling on what `sales.payment_method` means for a split
 sale (a marker, or the dominant rail), not a repair.
 
-### Amendment 2026-12-24 — the marker is no longer refused, so the ruling is the only thing left
+### Amendment 2026-12-24 — the marker is no longer refused, so the ruling is the only thing left — OPEN (entry stays open)
 
 Reproduced the refusal at HEAD with a test, then fixed the core half
 (`fix(sales): validate a split sale's rails, not its header marker`): with a market rail surface
@@ -14384,7 +14384,7 @@ names: does `sales.payment_method` mean the marker (`split`, both doors) or the 
 today)? ADR-73 proposes the marker with per-rail decomposition; its §Context paragraph should read
 "the marker used to be refused and now is not" rather than "is refused". The entry stays OPEN.
 
-### Amendment (later same day) — the two DOORS agree; what disagrees is the STORED HISTORY
+### Amendment (later same day) — the two DOORS agree; what disagrees is the STORED HISTORY — OPEN (entry stays open)
 
 Reading the tablet's own acceptance test reframes the entry: `pos_tests.rs`
 `scoped_args_accept_every_field_the_shipped_ui_sends` pins the payload as "the union of what the two
@@ -14438,7 +14438,7 @@ tables 6 → 8 (desktop and tablet; the tablet's own count went stale when `5406
 its lease doors), desktop pos 18 → 21, tablet pos 20 → 21 and products 8 → 9 (the round-178
 gates). 26 gate-audit tests pass.
 
-## 2026-12-24 — CLI restore left an older candidate unmigrated
+## 2026-12-24 — CLI restore left an older candidate unmigrated — FIXED
 
 - **`CLI-RESTORE-OLDER-CANDIDATE-NOT-MIGRATED-01` — FIXED (round 47).**
   `validate_candidate` accepts a pre-chain/unmigrated snapshot as
@@ -14455,7 +14455,7 @@ gates). 26 gate-audit tests pass.
   clippy clean. Verified end-to-end with a marker-only `.bak`: restore
   applied 84 migrations and `sale list` printed `No sales found.` (rc 0).
 
-## 2026-12-24 — CLI import into a migrated-only store failed inside the transaction
+## 2026-12-24 — CLI import into a migrated-only store failed inside the transaction — FIXED
 
 - **`CLI-IMPORT-MIGRATED-ONLY-ROLES-MISSING-01` — FIXED (round 48).**
   `require_migrated_store` checked only the `settings` table, so a store
@@ -14474,7 +14474,7 @@ gates). 26 gate-audit tests pass.
   `--lib` 273 passed; clippy clean; binary probe: migrate-only target refused
   with the init-db message and no writes, init-db target imported 112 records.
 
-## 2026-12-24 (round 192) — the ten multi-write doors, triaged
+## 2026-12-24 (round 192) — the ten multi-write doors, triaged — NO FINDING
 
 `scripts/db/check-write-transactions.py` reports ten multi-write doors (four in
 `core-db`, six in `rest`) and calls each one "an atomicity gap". Triaged at HEAD:
@@ -14522,7 +14522,7 @@ now, with the same rationale (the ring has already overwritten what was missed).
 for the desktop shell, which always attaches an uplink handler, but reachable from any
 other embedder.
 
-## 2026-12-24 (round 193) — three medium LAN findings, registered not fixed
+## 2026-12-24 (round 193) — three medium LAN findings, PARTIAL (2 FIXED, 1 OPEN)
 
 Read-only audit of `kds_sync.rs`, `table_sync.rs`, `replay.rs`, `noise.rs`, `peer.rs`
 (auth excluded). Three land outside this session's fix budget ahead of a ruling:
@@ -14553,7 +14553,7 @@ transitions are forward-only, lease expiry uses one `> now` boundary everywhere 
 TTL), replay caps drop the true oldest and `assert_invariants` pins the accounting, and the
 phase-2 write-failure path re-queues without loss.
 
-## `RECEIPT-USER-TEXT-INJECTS-ESC-POS-01`
+## `RECEIPT-USER-TEXT-INJECTS-ESC-POS-01` — FIXED
 
 - **Found:** 2026-12-24, print/HAL audit (review round). **Status:** FIXED (`112831960`).
 - **Defect:** every user-supplied string on a receipt (`store.name`, `store.address`,
@@ -14577,7 +14577,7 @@ phase-2 write-failure path re-queues without loss.
   stop summing to the printed total); no `ESC t` codepage means the column separator is 3x
   wide and non-ASCII is mojibake; per-field currency with no cross-check.
 
-## `QRIS-CHARGE-WITHOUT-CURRENCY-GUARD-01`
+## `QRIS-CHARGE-WITHOUT-CURRENCY-GUARD-01` — FIXED
 
 - **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`81f9873e7`).
 - **Defect:** `charge_qris` sent `amount.minor_units` as the Midtrans `gross_amount` and
@@ -14603,7 +14603,7 @@ phase-2 write-failure path re-queues without loss.
   truncates a fractional amount and accepts `"0"`, and `crc_tests.rs:11-18` pins no expected
   CRC value (the algorithm is correct — the Bank Jatim sticker recomputes to `A923`).
 
-## `STRIPE-AUTHORIZE-REPORTS-ZERO-01`
+## `STRIPE-AUTHORIZE-REPORTS-ZERO-01` — FIXED
 
 - **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`600ecaeaa`).
 - **Defect:** `intent_result` read `amount_received.unwrap_or(amount)`. Stripe reports
@@ -14618,7 +14618,7 @@ phase-2 write-failure path re-queues without loss.
   `amount_received.unwrap_or(amount)` fails `left: 0, right: 5000`. A second pin keeps the
   non-zero capture figure.
 
-## `SQUARE-PENDING-REFUND-IS-SUCCESS-01`
+## `SQUARE-PENDING-REFUND-IS-SUCCESS-01` — FIXED
 
 - **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`c404800c0`).
 - **Defect:** the refund mapping reported `success: true, phase: Confirmed` for
@@ -14632,7 +14632,7 @@ phase-2 write-failure path re-queues without loss.
   `a_completed_or_approved_square_refund_is_success`; re-adding `"PENDING"` to the success
   set fails with `a pending refund is not money returned`.
 
-## `QRIS-STATUS-BODY-CODE-IGNORED-01`
+## `QRIS-STATUS-BODY-CODE-IGNORED-01` — FIXED
 
 - **Found:** 2026-12-24, payment audit (subagent). **Status:** FIXED (`9bd624373`).
 - **Defect:** `poll_status` parsed any JSON object into `TransactionStatusResponse` (every
@@ -14649,7 +14649,7 @@ phase-2 write-failure path re-queues without loss.
 - **Not pinned:** the wiring inside `poll_status` has no integration test (the poll loop needs
   a mocked status endpoint). Stated, not implied.
 
-## `QRIS-AMOUNT-FRACTION-TRUNCATED-01`
+## `QRIS-AMOUNT-FRACTION-TRUNCATED-01` — FIXED
 
 - **Found:** 2026-12-24, payment/QRIS audit (subagent). **Status:** FIXED (`eaaf960d6`).
 - **Defect:** `parse_amount` cut the string at the dot and parsed the integer part, so
@@ -14662,7 +14662,7 @@ phase-2 write-failure path re-queues without loss.
 - **Proof:** `a_fractional_amount_is_refused_not_truncated` and `the_canonical_forms_still_parse`;
   removing the check fails with `fractional rupiah is invalid`. qris-core 50 + 9 + 14 green.
 
-## `USB-SHORT-WRITE-REPORTED-OK-01`
+## `USB-SHORT-WRITE-REPORTED-OK-01` — FIXED
 
 - **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`0d4516d72`).
 - **Defect:** `write_to_endpoint` called `handle.write_bulk(ep_out, &data_owned, timeout)`
@@ -14681,7 +14681,7 @@ phase-2 write-failure path re-queues without loss.
   lost); the default `get_status` (`traits/printer.rs:84`) still reports every USB/serial/TCP
   printer as healthy, so the paper-empty guard can only fire against a mock.
 
-## `TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`
+## `TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01` — FIXED
 
 - **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`2eebee7c8`).
 - **Defect:** `write_to_stream` retried with `tcp::write_all(&mut stream, data)` — from byte
@@ -14701,7 +14701,7 @@ phase-2 write-failure path re-queues without loss.
   deterministically without a shrunken socket buffer. The decision helpers are pinned; the
   async wiring is not. Stated, not implied.
 
-## `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01`
+## `RECEIPT-DATE-UNRESOLVABLE-ZONE-SILENT-UTC-01` — PARTIAL (warn+normalise FIXED; refusal OPEN)
 
 **Filed:** 2026-12-24, round 152.
 
@@ -14736,7 +14736,7 @@ it would change what a report boundary accepts. Pin
 receipt door (loud, but blocks a sale until the setting is fixed) — the warn now exists, the
 refusal does not.
 
-## `RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01`
+## `RECEIPT-NO-SEPARATOR-TRUNCATES-EACH-FIELD-01` — FIXED
 
 - **Found:** 2026-12-24, print/HAL audit (subagent). **Status:** FIXED (`51e6aebf5`).
 - **Defect:** with `DecimalSeparator::None` the formatter dropped the fraction, so USD 12.99
@@ -16856,7 +16856,7 @@ Recorded after the fix and its records were committed: the per-suite runs were g
 **Tests.** New case in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` ('prices a staff sale total in the code its row names', red first: `expected 'undefined 2000000' to be 'IDR 2000000'`), asserting both currency rows carry their own code and their own amount.
 
 **Follow-ups.** `shift_sales` still shows a store-currency figure on a per-currency row — documented in the exporter, but a reader of the file can still misread it; dropping the column on split rows or naming the store currency in its header would settle it.
-## Detector (round 108) — the exporter currency walker
+## Detector (round 108) — the exporter currency walker — PINNED
 
 Rounds 106-107 fixed four analytics CSV exports by reading them, and the follow-up recorded on all four was the same: nothing walks the exporters, so the next unlabelled export would be found by hand. `ui/src/__tests__/exporterCurrencyColumns.test.ts` is that gate, in two rules.
 
