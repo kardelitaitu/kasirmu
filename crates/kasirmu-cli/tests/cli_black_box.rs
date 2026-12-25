@@ -1293,6 +1293,44 @@ fn maintenance_mutations_report_json() {
     assert_eq!(doc["days"], 1);
 }
 
+/// `--quiet` suppresses progress on stderr. The maintenance lanes printed with
+/// bare `eprintln!` and ignored the flag; the security warning about the seeded
+/// PIN is not progress and stays visible.
+#[test]
+fn quiet_suppresses_progress_on_maintenance_lanes() {
+    let store = Store::new();
+
+    let migrate = store.run(&["migrate", "--quiet"]);
+    assert_eq!(code(&migrate), 0, "stderr: {}", stderr(&migrate));
+    assert!(!stderr(&migrate).contains("applying migrations..."));
+    assert!(stderr(&migrate).contains("applied"));
+
+    let init = store.run(&["init-db", "--quiet"]);
+    assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
+    assert!(!stderr(&init).contains("seeding database with preset"));
+    assert!(!stderr(&init).contains("seeding currencies"));
+    assert!(stderr(&init).contains("default admin PIN"));
+    assert!(stderr(&init).contains("database initialised successfully"));
+
+    let backup_path = std::path::Path::new(&store.db).with_file_name("quiet-backup.db");
+    let backup = store.run(&[
+        "backup",
+        "--output",
+        backup_path.to_str().unwrap(),
+        "--quiet",
+    ]);
+    assert_eq!(code(&backup), 0, "stderr: {}", stderr(&backup));
+    assert!(!stderr(&backup).contains("creating backup"));
+    assert!(stderr(&backup).contains("backup complete"));
+
+    let seed = store.run(&["seed-demo", "--retail", "--days", "1", "--quiet"]);
+    assert_eq!(code(&seed), 0, "stderr: {}", stderr(&seed));
+    assert!(!stderr(&seed).contains("Seeding retail"));
+    assert!(!stderr(&seed).contains("✅"));
+    assert!(!stderr(&seed).contains("day 1 of 1"));
+    assert!(stderr(&seed).contains("Done."));
+}
+
 #[test]
 fn every_list_family_pages() {
     let store = Store::new();

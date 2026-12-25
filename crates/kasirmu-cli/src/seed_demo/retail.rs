@@ -45,7 +45,7 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
             params![id, name, colour, now],
         )?;
     }
-    eprintln!("  ✅ {} categories", categories.len());
+    crate::output::status_line(format_args!("  ✅ {} categories", categories.len()));
 
     // ── Tax rate ────────────────────────────────────────────────
     let tax_id = "tax-ppn-11";
@@ -136,7 +136,7 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         }
         product_ids.push(pid);
     }
-    eprintln!("  ✅ {} products", products.len());
+    crate::output::status_line(format_args!("  ✅ {} products", products.len()));
 
     // ── Customers ───────────────────────────────────────────────
     let customer_data = [
@@ -197,7 +197,7 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         };
         customer_ids.push(cid);
     }
-    eprintln!("  ✅ {} customers", customer_data.len());
+    crate::output::status_line(format_args!("  ✅ {} customers", customer_data.len()));
 
     // ── Staff — skipped (roles are seeded at runtime, not in migrations) ──
     let staff_ids: Vec<String> = vec!["owner".into()];
@@ -289,15 +289,15 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
             total_sales += 1;
         }
         if day_offset % 10 == 0 {
-            eprintln!(
+            crate::output::status_line(format_args!(
                 "  ... day {} of {} ({} sales so far)",
                 days - day_offset,
                 days,
                 total_sales
-            );
+            ));
         }
     }
-    eprintln!("  ✅ {total_sales} sales over {days} days");
+    crate::output::status_line(format_args!("  ✅ {total_sales} sales over {days} days"));
 
     // CLI-SEED-CUSTOMER-SPEND-01: the seeded sales carry `customer_id` on
     // ~40% of rows, but nothing ever accrued a completed sale into the
