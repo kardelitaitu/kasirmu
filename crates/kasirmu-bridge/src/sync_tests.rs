@@ -1313,3 +1313,741 @@ fn a_padded_pg_target_is_stored_trimmed() {
         Some("secret")
     );
 }
+
+// ── Slice 11: scoped sync doors (refusal / CRUD / conflicts) ────────
+
+#[tokio::test]
+async fn slice11_sync_scoped_doors_refuse_invalid_session() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let bad = "slice11-bogus-token";
+
+    assert!(matches!(
+        get_sync_settings_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_pg_sync_settings_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_pg_sync_settings_scoped(
+            &ctx,
+            bad,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        request_sync_token_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_sync_plan_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        test_sync_connection_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        sync_run_scoped(&ctx, bad).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            bad,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        settings_changed_sink_scoped(&ctx, bad, "sync.enabled", Some("true".into())).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_sync_conflicts_scoped(&ctx, bad, ListSyncConflictsArgs::default()).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            bad,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn slice11_sync_manage_gate_is_exact_and_unconfigured_doors_answer() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    // A real grant of a DIFFERENT permission: if any door below swapped
+    // its gate to products:read (or dropped it), this token would pass.
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    // Unconfigured answers come first, before any URL is saved: token
+    // and plan must report not-configured, never mint or fetch.
+    let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+    assert!(!token.ok);
+    assert!(token.token.is_none());
+    assert!(token.status.contains("No server URL"), "{}", token.status);
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(!plan.ok);
+    assert!(plan.plan.is_none());
+    assert!(plan.status.contains("not configured"), "{}", plan.status);
+    let run = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((run.synced, run.failed, run.plan_required), (0, 0, false));
+    assert!(
+        run.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{run:?}"
+    );
+    let pull = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        Path::new("/tmp/slice11-main.db"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            pull.products_pulled,
+            pull.tax_rates_pulled,
+            pull.users_pulled
+        ),
+        (0, 0, 0)
+    );
+    assert!(
+        pull.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{pull:?}"
+    );
+    // No server configured in the global DB: conflict doors answer
+    // empty / not-resolved rather than erroring.
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    // Point the scoped probe at a closed loopback port so the manage
+    // token exercises the probe without leaving the machine; sync
+    // stays disabled, so run/pull/plan above keep their shape.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        update_sync_settings_data(
+            &db,
+            &UpdateSyncSettingsArgs {
+                server_url: Some("http://127.0.0.1:1".into()),
+                api_key: None,
+                enabled: false,
+            },
+        )
+        .unwrap();
+    }
+    let probe = test_sync_connection_scoped(&ctx, &manage).await.unwrap();
+    assert!(
+        !probe.ok,
+        "closed loopback port must not probe ok: {probe:?}"
+    );
+    assert!(probe.auth.is_none(), "no stored key, no auth verdict");
+
+    // The other-permission token is denied at every gated door.
+    assert!(matches!(
+        update_sync_settings_scoped(
+            &ctx,
+            &other,
+            UpdateSyncSettingsArgs {
+                server_url: Some("https://sync.example.com".into()),
+                api_key: None,
+                enabled: true,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_pg_sync_settings_scoped(
+            &ctx,
+            &other,
+            UpdatePgSyncSettingsArgs {
+                enabled: false,
+                host: None,
+                port: None,
+                dbname: None,
+                user: None,
+                password: None,
+                require_tls: None,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        request_sync_token_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_sync_plan_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        test_sync_connection_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        sync_run_scoped(&ctx, &other).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            &other,
+            SyncPullArgs {
+                confirm_destructive: true
+            },
+            Path::new("/tmp/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sync_conflicts_scoped(&ctx, &other, ListSyncConflictsArgs::default()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &other,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    let initial = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert!(initial.server_url.is_none());
+    assert!(!initial.has_api_key);
+    assert!(!initial.enabled);
+    assert!(!initial.resolved_origin.is_empty());
+    assert!(!initial.resolved_origin_source.is_empty());
+    // The two settings reads are deliberately ungated (key/password
+    // reduced to presence bools): a non-manage session still reads.
+    assert!(get_sync_settings_scoped(&ctx, &other).await.is_ok());
+    assert!(get_pg_sync_settings_scoped(&ctx, &other).await.is_ok());
+    // The settings-changed sink authenticates, then no-ops.
+    settings_changed_sink_scoped(&ctx, &other, "anything", None)
+        .await
+        .unwrap();
+
+    update_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdateSyncSettingsArgs {
+            server_url: Some(" https://sync.example.com ".into()),
+            api_key: Some("key-1".into()),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let saved = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(
+        saved.server_url.as_deref(),
+        Some("https://sync.example.com")
+    );
+    assert!(saved.has_api_key);
+    assert!(saved.enabled);
+
+    // Enabling with no URL through the scoped door refuses and the
+    // previously saved target survives untouched.
+    let err = update_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdateSyncSettingsArgs {
+            server_url: None,
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("enabled without URL must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let after = get_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(
+        after.server_url.as_deref(),
+        Some("https://sync.example.com")
+    );
+    assert!(after.enabled);
+
+    // PG settings round-trip through the scoped doors.
+    update_pg_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("db.example.com".into()),
+            port: Some("5433".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: Some("secret".into()),
+            require_tls: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+    let pg = get_pg_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert!(pg.enabled);
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+    assert_eq!(pg.port.as_deref(), Some("5433"));
+    assert!(pg.has_password);
+    assert!(pg.require_tls);
+
+    // A bad port refuses at the scoped door and changes nothing.
+    let err = update_pg_sync_settings_scoped(
+        &ctx,
+        &manage,
+        UpdatePgSyncSettingsArgs {
+            enabled: true,
+            host: Some("other.example.com".into()),
+            port: Some("70000".into()),
+            dbname: Some("kasirmu".into()),
+            user: Some("sync_user".into()),
+            password: None,
+            require_tls: None,
+        },
+    )
+    .await
+    .expect_err("out-of-range PG port must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let pg = get_pg_sync_settings_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!(pg.host.as_deref(), Some("db.example.com"));
+    assert_eq!(pg.port.as_deref(), Some("5433"));
+    assert!(
+        pg.require_tls,
+        "absent require_tls preserves the stored flag"
+    );
+
+    // The unscoped global writer shares the same validation.
+    update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("https://global.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    let err = update_sync_settings(
+        &ctx,
+        UpdateSyncSettingsArgs {
+            server_url: Some("ftp://global.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+    )
+    .await
+    .expect_err("non-http global target must refuse");
+    assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    let global = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&global).unwrap().as_deref(),
+        Some("https://global.example.com")
+    );
+}
+
+#[tokio::test]
+async fn slice11_sync_pull_consent_gate_order() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let other = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let ctx = bridge.ctx();
+
+    // Consent is checked before the unconfigured answer: a manage
+    // caller without consent gets the Invalid refusal, not a pull
+    // result that looks like a completed no-op.
+    let err = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: false,
+        },
+        Path::new("/tmp/slice11-main.db"),
+    )
+    .await
+    .expect_err("pull without consent must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(msg) if msg.contains("confirm_destructive")),
+        "{err:?}"
+    );
+    // Permission precedes consent: the denied caller learns nothing
+    // about the consent shape.
+    assert!(matches!(
+        sync_pull_scoped(
+            &ctx,
+            &other,
+            SyncPullArgs {
+                confirm_destructive: false
+            },
+            Path::new("/tmp/slice11-main.db"),
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn slice11_sync_conflict_outcome_mapping_refusals() {
+    use reqwest::StatusCode;
+
+    assert!(conflict_list_http_outcome(StatusCode::OK, "{}").is_ok());
+    assert!(conflict_list_http_outcome(StatusCode::NO_CONTENT, "").is_ok());
+    // Only a 403 carrying plan_required is the subscription refusal.
+    let err = conflict_list_http_outcome(StatusCode::FORBIDDEN, r#"{"error":"plan_required"}"#)
+        .expect_err("plan gate must refuse");
+    assert!(
+        matches!(&err, BridgeError::Core { message, .. } if message.contains("paid plan")),
+        "{err:?}"
+    );
+    for (status, body) in [
+        (StatusCode::FORBIDDEN, r#"{"error":"forbidden"}"#),
+        (StatusCode::INTERNAL_SERVER_ERROR, "plan_required"),
+        (StatusCode::UNAUTHORIZED, ""),
+    ] {
+        let err = conflict_list_http_outcome(status, body).expect_err("refusal must surface");
+        assert!(
+            matches!(&err, BridgeError::Internal(msg) if msg.contains(&status.as_u16().to_string())),
+            "{status}: {err:?}"
+        );
+    }
+
+    assert!(conflict_resolve_outcome(StatusCode::OK).unwrap());
+    assert!(conflict_resolve_outcome(StatusCode::NO_CONTENT).unwrap());
+    assert!(!conflict_resolve_outcome(StatusCode::NOT_FOUND).unwrap());
+    for status in [StatusCode::FORBIDDEN, StatusCode::INTERNAL_SERVER_ERROR] {
+        let err = conflict_resolve_outcome(status).expect_err("refusal must surface");
+        assert!(matches!(err, BridgeError::Internal(_)), "{status}: {err:?}");
+    }
+
+    // Wire shapes: omitted filters mean every status/severity; a
+    // resolve without its decision does not deserialize.
+    let args: ListSyncConflictsArgs = serde_json::from_str("{}").unwrap();
+    assert!(args.status.is_none() && args.severity.is_none());
+    let args: ListSyncConflictsArgs =
+        serde_json::from_str(r#"{"status":"open","severity":"high"}"#).unwrap();
+    assert_eq!(args.status.as_deref(), Some("open"));
+    assert_eq!(args.severity.as_deref(), Some("high"));
+    assert!(
+        serde_json::from_str::<ResolveSyncConflictArgs>(r#"{"id":"conf-1"}"#).is_err(),
+        "resolution is required"
+    );
+}
+
+#[tokio::test]
+async fn slice11_sync_conflicts_loopback_list_resolve_and_refusals() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Four sequential answers: list ok, resolve ok, list plan-gated,
+    // resolve unknown. Captures each request for path/auth/body pins.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let responses: [(u16, &str, String); 4] = [
+            (
+                200,
+                "OK",
+                r#"{"conflicts":[{"id":"conf-1","entity_type":"stock.adjusted","entity_id":"p1","local_terminal_id":"term-a","local_vector":"{}","remote_vector":"{}","local_payload":"{\"qty\":1}","remote_payload":"{\"qty\":2}","severity":"high","status":"open","resolution":null,"resolved_by":null,"resolved_at":null,"created_at":"2026-01-01T00:00:00Z"}]}"#
+                    .to_string(),
+            ),
+            (200, "OK", "{}".to_string()),
+            (403, "Forbidden", r#"{"error":"plan_required"}"#.to_string()),
+            (404, "Not Found", "{}".to_string()),
+        ];
+        let mut requests = Vec::new();
+        for (code, reason, body) in responses {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut buf = vec![0_u8; 8192];
+            loop {
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&raw);
+                if let Some(split) = text.find("\r\n\r\n") {
+                    let content_length = text[..split]
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if text.len() >= split + 4 + content_length {
+                        break;
+                    }
+                }
+            }
+            requests.push(String::from_utf8_lossy(&raw).into_owned());
+            let response = format!(
+                "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+        requests
+    });
+
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        // Conflict credentials come from the global DB on this ctx.
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &server_url).unwrap();
+        Settings::set_sync_api_key(&global, "conflict-key").unwrap();
+    }
+
+    let conflicts = list_sync_conflicts_scoped(
+        &ctx,
+        &manage,
+        ListSyncConflictsArgs {
+            status: Some("open".into()),
+            severity: Some("high".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].id, "conf-1");
+    assert_eq!(conflicts[0].entity_type, "stock.adjusted");
+    assert_eq!(conflicts[0].severity, "high");
+    assert!(conflicts[0].resolution.is_none());
+
+    assert!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-1".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    let err = list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+        .await
+        .expect_err("plan-gated list must refuse as subscription");
+    assert!(matches!(err, BridgeError::Core { .. }), "{err:?}");
+
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-gone".into(),
+                resolution: "remote".into(),
+            },
+        )
+        .await
+        .unwrap(),
+        "404 is not-resolved, not an error"
+    );
+
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[0].starts_with("GET /api/sync/conflicts?status=open&severity=high "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer conflict-key"),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/sync/conflicts/conf-1/resolve "),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[1].contains(r#""resolution":"local""#),
+        "{}",
+        requests[1]
+    );
+}
+
+#[test]
+fn slice11_sync_probe_and_target_validation_edges() {
+    // Candidate wins over saved; a blank candidate falls through to
+    // the saved URL; both blank with no fallback resolves to nothing.
+    assert_eq!(
+        resolve_sync_probe_url(
+            Some("https://candidate.example.com".into()),
+            Some("https://saved.example.com".into()),
+            false,
+        )
+        .as_deref(),
+        Some("https://candidate.example.com")
+    );
+    assert_eq!(
+        resolve_sync_probe_url(
+            Some("   ".into()),
+            Some("https://saved.example.com".into()),
+            false,
+        )
+        .as_deref(),
+        Some("https://saved.example.com")
+    );
+    assert_eq!(
+        resolve_sync_probe_url(Some(String::new()), Some("  ".into()), false),
+        None
+    );
+
+    // Disabled saves anything (operator mid-edit); enabled requires
+    // an absolute http(s) URL with something after the scheme.
+    assert!(validate_sync_target(None, false).is_ok());
+    assert!(validate_sync_target(Some("not a url"), false).is_ok());
+    assert!(validate_sync_target(Some("http://host"), true).is_ok());
+    assert!(validate_sync_target(Some(" https://host "), true).is_ok());
+    for bad in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("http://"),
+        Some("https://"),
+        Some("ftp://host"),
+    ] {
+        let err = validate_sync_target(bad, true).expect_err("unusable enabled target");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{bad:?}: {err:?}");
+    }
+
+    // PG target: a single missing field names itself; whitespace is
+    // missing, not a host.
+    let conn = crate::testing::temp_conn();
+    for (host, dbname, user) in [
+        (Some("  "), Some("kasirmu"), Some("sync_user")),
+        (Some("db.example.com"), None, Some("sync_user")),
+        (Some("db.example.com"), Some("kasirmu"), Some("")),
+    ] {
+        let err = update_pg_sync_settings_data(
+            &conn,
+            &UpdatePgSyncSettingsArgs {
+                enabled: true,
+                host: host.map(str::to_string),
+                port: None,
+                dbname: dbname.map(str::to_string),
+                user: user.map(str::to_string),
+                password: None,
+                require_tls: None,
+            },
+        )
+        .expect_err("incomplete PG target must refuse");
+        assert!(matches!(err, BridgeError::Invalid(_)), "{err:?}");
+    }
+    assert!(!run_get_pg_sync_settings(&conn).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn slice11_store_linked_terminal_issued_without_halves_refuses() {
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    for cred in [
+        kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some("term-1".into()),
+            device_secret: None,
+            reason: None,
+        },
+        kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: None,
+            device_secret: Some("secret".into()),
+            reason: None,
+        },
+    ] {
+        let err = store_linked_terminal(&ctx, Some(&cred))
+            .await
+            .expect_err("issued credential missing a half must refuse");
+        assert!(matches!(err, BridgeError::Internal(_)), "{err:?}");
+    }
+    let global = ctx.lock_global().await;
+    assert!(
+        !Settings::is_sync_enabled(&global).unwrap(),
+        "a refused credential must not enable sync"
+    );
+}
