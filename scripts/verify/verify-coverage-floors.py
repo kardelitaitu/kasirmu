@@ -104,6 +104,10 @@ CRATE_PREFIXES = {
     # Lua floor added 2026-12-26 (see _ratchet_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-lua": "crates/kasirmu-lua/",
+    # Api/security floors added 2026-12-26 (see _ratchet_stale_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored as unmeasurable.
+    "kasirmu-api": "crates/kasirmu-api/",
+    "kasirmu-security": "crates/kasirmu-security/",
 }
 
 

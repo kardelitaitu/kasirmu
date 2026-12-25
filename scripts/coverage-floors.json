@@ -12,7 +12,7 @@
     },
     "measured_workspace_pct": 73.9
   },
-  "_policy": "Each floor sits 2 percentage points BELOW the measured value. A ratchet, not a target: it freezes the level reached so a regression fires, without demanding work nobody has agreed to fund. Floors are not uniform because the crates are not; some floors are phantom-loose against post-clean measurements (platform-sync 56.6 vs 89.73 measured) and owe ratcheting measured-minus-2, recorded per _moving_a_floor.",
+  "_policy": "Each floor sits 2 percentage points BELOW the measured value. A ratchet, not a target: it freezes the level reached so a regression fires, without demanding work nobody has agreed to fund. Floors are not uniform because the crates are not; phantom-loose floors owe ratcheting measured-minus-2, recorded per _moving_a_floor (platform-sync ratcheted 2026-12-26, see _ratchet_stale_2026_12_26).",
   "_moving_a_floor": "Lowering a floor is the failure this gate exists to catch, so it must be a deliberate, recorded act: change the number here, update _measured with a fresh date and command, and say in the commit message which crate regressed and why the loss is acceptable. Raising a floor is encouraged and needs no justification beyond the measurement.",
   "_measurement_protocol": {
     "_why": "A floor is only as honest as the measurement that set it, and this measurement has failure modes that produce a plausible-looking percentage from the wrong object set. Measured 2026-12-25: 27 controlled runs at one HEAD (e2e599a25) gave identical denominators in every dev-profile variant, while one earlier round reported an appliers.rs denominator of 691 against the repeatable 1071 -- an object-set artifact from the shared llvm-cov-target (concurrent run or report regeneration against mixed artifacts), never reproduced under controlled conditions. The rules below are what make a number evidence rather than noise.",
@@ -59,8 +59,6 @@
     "floors_not_lowered": "foundation (97), kasirmu-core (81) and modules-inventory (76) keep their 2026-09-27 workspace-measured floors. Their per-crate diagnostics (95.56 / 73.92 / 92.12) are not evidence to lower or raise: the canonical workspace run decides."
   },
   "_not_floored": {
-    "kasirmu-security": "Critical target 90, NO floor: unmeasurable 2026-12-25 -- 2 macOS keychain tests fail over SSH (user interaction not allowed), llvm-cov aborts, no JSON. Floor it from the first green workspace/CI measurement, not by guessing.",
-    "kasirmu-api": "Platform/API target 85, NO floor: unmeasurable 2026-12-25 -- 3 Postgres tests failed (resource unreachable + schema error) against uncommitted changes. CI has the PG service; floor from a workspace run.",
     "kasirmu-export": "Modules/support target 80, NO floor yet: new crate 2026-12-25 (policy-E extraction from kasirmu-core); its tests moved with the code, but no canonical-protocol measurement exists. Floor it measured-minus-2 from the first green per-crate/workspace llvm-cov run, not by guessing.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
@@ -101,17 +99,19 @@
     "foundation": 97.0,
     "kasirmu-core": 81.0,
     "modules-inventory": 76.0,
-    "platform-sync": 56.6,
+    "platform-sync": 87.7,
     "kasirmu-payment": 92.6,
     "qris-core": 91.0,
     "kasirmu-crypto": 91.7,
     "modules-sales": 89.7,
     "modules-tax": 91.5,
     "modules-currency": 94.3,
-    "kasirmu-notification": 48.9,
+    "kasirmu-notification": 94.6,
     "kasirmu-plugin": 90.1,
     "kasirmu-bridge": 71.1,
-    "kasirmu-lua": 91.1
+    "kasirmu-lua": 91.1,
+    "kasirmu-api": 89.2,
+    "kasirmu-security": 89.6
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -166,6 +166,19 @@
       "kasirmu-plugin": { "line_pct": 92.11, "floor": "60.4 -> 90.1" }
     },
     "repeatability": "Twice identical.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_stale_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise stale floors at measured minus 2, rounded down, and floor kasirmu-api and kasirmu-security for the first time (previously _not_floored as unmeasurable 2026-12-25). Targets unchanged: kasirmu-notification Modules/support 80, kasirmu-api Platform/API 85, kasirmu-security and platform-sync Critical 90; platform-sync 89.73 sits just under its 90 target, so its floor freezes just under target.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential. Platform-sync figure is the post-full-clean measurement already recorded in _measurement_protocol.stale_object_phantom (5784/6446 = 89.73, covered lines identical to the phantom run); _policy recorded it as owing ratcheting measured-minus-2.",
+    "measured": {
+      "kasirmu-notification": { "line_pct": 96.66, "floor": "48.9 -> 94.6" },
+      "kasirmu-api": { "line_pct": 91.29, "floor": "none -> 89.2 (new floor, Platform/API target 85)" },
+      "kasirmu-security": { "line_pct": 91.67, "floor": "none -> 89.6 (new floor, Critical target 90)" },
+      "platform-sync": { "covered_total": "5784/6446", "line_pct": 89.73, "floor": "56.6 -> 87.7" }
+    },
+    "modules_inventory_not_applied": "modules-inventory floor stays 76.0: the file records its per-crate diagnostic (92.12) is not evidence to raise, the canonical workspace run decides (_measured_2026_12_25.floors_not_lowered). No workspace measurement is recorded, so no ratchet is applied for it in this change.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
