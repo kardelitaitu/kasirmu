@@ -66,6 +66,8 @@ mengalirkan segera, tarik untuk menyegarkan, atau hapus item yang macet.
 Item dari server yang berulang kali gagal diterapkan dikarantina dan dapat
 diantrekan ulang setelah penyebabnya diperbaiki.
 
+Antrean macet? Lihat [Pemecahan Masalah](../troubleshooting/) untuk langkah perbaikannya.
+
 ## Konflik
 
 Karena setiap register bekerja dengan data lokalnya sendiri dan penggabungan

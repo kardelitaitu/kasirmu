@@ -66,6 +66,8 @@ oldest pending item is. Use **Sync All** to drain immediately, pull to
 refresh, or delete a stuck item. Items from the server that repeatedly fail
 to apply are quarantined and can be requeued once the cause is fixed.
 
+Stuck queue? See [Troubleshooting](../troubleshooting/) for the step-by-step fix.
+
 ## Conflicts
 
 Because each register works on its own local data and merges are

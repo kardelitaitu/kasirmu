@@ -80,6 +80,8 @@ expiry date plus a grace period, then degrades to the free tier. See
 
 ---
 
+Activation refused? See [Troubleshooting](../troubleshooting/).
+
 Keep reading · **Previous:** [Setup Wizard](../setup-wizard/) · **Next:** [Your First Sale](../first-sale/)
 
 <!--

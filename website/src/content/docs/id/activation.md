@@ -82,6 +82,8 @@ paket gratis. Lihat [Lisensi & Paket](../licensing/).
 
 ---
 
+Aktivasi ditolak? Lihat [Pemecahan Masalah](../troubleshooting/).
+
 Lanjut membaca · **Sebelumnya:** [Wizard Pengaturan](../setup-wizard/) · **Berikutnya:** [Transaksi Pertama Anda](../first-sale/)
 
 <!--
