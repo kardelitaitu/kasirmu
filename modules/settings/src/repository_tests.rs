@@ -212,3 +212,30 @@ fn the_repository_is_scoped_to_its_own_namespace() {
         "expected Foreign on sales, got {err:?}"
     );
 }
+
+#[test]
+fn set_and_get_refuse_empty_or_padded_key() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // A padded/empty key writes a row no canonical reader reads; the
+    // tracked funnel refuses these shapes, so the mirror must too.
+    for key in ["", "   ", " store.name", "store.name ", "\tstore.name"] {
+        let err = repo
+            .set(key, "Toko")
+            .expect_err("empty/padded key must refuse on write");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {key:?}, got {err:?}"
+        );
+        assert!(
+            repo.get(key).is_err(),
+            "empty/padded key {key:?} must refuse on read"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no malformed-key row may land");
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}

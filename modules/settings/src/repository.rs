@@ -46,11 +46,19 @@ impl<'a> SettingsRepository<'a> {
         }
     }
 
-    /// Refuse a deny-listed credential key before either door touches the
-    /// table. The predicate is platform-core's, reached through the
+    /// Validate a key before either door touches the table: empty or
+    /// whitespace-padded keys write rows no canonical reader reads (the
+    /// tracked funnel refuses the same shapes), and deny-listed credential
+    /// keys refuse via platform-core's predicate, reached through the
     /// kasirmu-core re-export — the deny list itself is never copied here.
     /// The refusal names the key, never the value.
-    fn refuse_credential_key(key: &str) -> Result<(), SettingsError> {
+    fn validate_key(key: &str) -> Result<(), SettingsError> {
+        if key.trim().is_empty() || key.trim() != key {
+            return Err(SettingsError::validation(
+                "key",
+                "settings key must be non-empty and unpadded",
+            ));
+        }
         if is_secret_setting_key(key) {
             return Err(SettingsError::validation(
                 "key",
@@ -65,7 +73,7 @@ impl<'a> SettingsRepository<'a> {
     /// Retrieve setting value by key. Deny-listed credential keys refuse:
     /// a row seeded by another door must not read back through this one.
     pub fn get(&self, key: &str) -> Result<Option<String>, SettingsError> {
-        Self::refuse_credential_key(key)?;
+        Self::validate_key(key)?;
         let rows = self.ns.own().query(
             "SELECT value FROM settings WHERE key = ?1",
             rusqlite::params![key],
@@ -113,7 +121,7 @@ impl<'a> SettingsRepository<'a> {
     /// pin in `repository_tests.rs` because a single-statement UPSERT is
     /// atomic in autocommit too and no runtime assertion can tell them apart.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
-        Self::refuse_credential_key(key)?;
+        Self::validate_key(key)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The write handle is rebuilt over the transaction because `Namespace`
         // borrows the connection it was built from, and the transaction is that
