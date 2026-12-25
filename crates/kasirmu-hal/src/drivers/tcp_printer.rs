@@ -106,8 +106,12 @@ impl TcpReceiptPrinter {
 
         // Reconnect and retry once from the chunk that failed. A chunk can be
         // partially delivered, so at most one chunk's bytes may repeat — never the
-        // whole receipt.
-        let mut stream = tcp::connect(&self.addr).await?;
+        // whole receipt. A refused reconnect is a consequence of the first
+        // failure, not a replacement for it: report the cause.
+        let mut stream = match tcp::connect(&self.addr).await {
+            Ok(stream) => stream,
+            Err(retry_error) => return Err(report_cause(first_error, retry_error)),
+        };
         match tcp::write_chunks(&mut stream, data, resume_chunk(retry_from_chunk)).await {
             Ok(()) => {
                 // Cache the healthy stream for future writes.
