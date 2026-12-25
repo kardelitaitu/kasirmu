@@ -30,7 +30,7 @@ pub struct PendingDiscount {
 
 /// The target spellings `oz.apply_discount` accepts.
 ///
-/// The published contract is `docs/guides/developer/plugin-guide.md:177` —
+/// The published contract is `docs/guides/developer/plugin-guide.md:187` —
 /// `"cart"` or `"line:<SKU>"` — and it is validated HERE, at the binding,
 /// for the same reason the percent is (P0-5): the only consumer of a queued
 /// `target` that can read a value is the checkout, and it reads exactly one

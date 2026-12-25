@@ -786,7 +786,7 @@ fn the_report_states_what_an_excluded_row_means() {
 
 // -- lan_server.psk is ASKED: one case per form the key can now produce ------
 
-/// A row written by the encrypting setter (platform/core/src/settings/typed.rs:645)
+/// A row written by the encrypting setter (platform/core/src/settings/typed.rs:787)
 /// must read ENCRYPTED. Before this commit it read "CLEARTEXT(no family can seal
 /// this key)" and was COUNTED in the cleartext headline: the over-count this fixes.
 #[test]

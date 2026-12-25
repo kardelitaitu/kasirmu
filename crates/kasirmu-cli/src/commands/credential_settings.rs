@@ -117,7 +117,7 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 /// the key "answers Indeterminate, which under-claims": it does not. With no family
 /// and no other-lane claim it fell through to UnsealableCleartext, so the shipped
 /// report asserted "CLEARTEXT(no family can seal this key)" about a row that
-/// platform/core/src/settings/typed.rs:645 seals with the portable lan-psk family,
+/// platform/core/src/settings/typed.rs:787 seals with the portable lan-psk family,
 /// and COUNTED that row in the cleartext headline. Measured end to end before this
 /// commit on a throwaway store holding a real encrypt_lan_psk ciphertext: the
 /// headline read "1 of 2" and the 1 was this row. An over-count on a credential that
