@@ -4,13 +4,13 @@
 // var never overwrites the installed global at runtime.
 /** @type {(key: string) => string} */
 var t;
-/** @type {(btn: any, seconds: any, fmt: any, restore?: any) => any} */
+/** @type {(btn: HTMLElement | null, seconds: number, fmt: (s: number) => string, restore: () => string) => void} */
 var startLockoutCountdown;
-/** @type {(node: any, seconds: any, fmt: any, onEnd?: any) => any} */
+/** @type {(node: HTMLElement | null, seconds: number, fmt: (s: number) => string, onEnd?: () => void) => void} */
 var startCountdown;
-/** @type {(body: any) => string} */
+/** @type {(body: unknown) => string} */
 var exchangeUrlFrom;
-/** @type {(btn: any) => boolean} */
+/** @type {(btn: HTMLElement | null | undefined) => boolean} */
 var isLockoutActive;
 
 // API base: use relative path when hosted on kasir.mu subdomains (Worker API proxy)
@@ -27,6 +27,7 @@ let currentMode = 'otp'; // default to 'otp' since admin accounts start without 
 // B18: the OTP cooldown timer is no longer a module global — it lives on
 // the cooldown node via admin-utils.startCountdown (see startOtpCooldown).
 
+/** @param {string} msg */
 function showError(msg) {
   hideSuccess();
   const e = document.getElementById('error-msg');
@@ -41,6 +42,7 @@ function hideError() {
   if (e) e.classList.add('hidden');
 }
 
+/** @param {string} msg */
 function showSuccess(msg) {
   hideError();
   const e = document.getElementById('success-msg');
@@ -55,6 +57,7 @@ function hideSuccess() {
   if (e) e.classList.add('hidden');
 }
 
+/** @param {boolean} l @param {string} [msg] */
 function setLoading(l, msg) {
   const formEl = document.getElementById('login-form');
   const loadingEl = document.getElementById('loading-state');
@@ -68,6 +71,7 @@ function setLoading(l, msg) {
   }
 }
 
+/** @param {string} mode */
 function setAuthMode(mode) {
   // B21 fix: the mode logic now lives in admin-utils.setAuthMode
   // (unit-tested), with an in-flight veto — clicking the other tab while
@@ -103,6 +107,7 @@ function startOtpCooldown(seconds = 60) {
 }
 
 // ── Exchange token for a one-time code (hardening F1) ──────────
+/** @param {string} token */
 async function exchangeForCode(token) {
   const res = await fetch(LOGIN_API + '/api/v1/web/exchange-issue', {
     method: 'POST',
@@ -265,6 +270,7 @@ async function handleLogin() {
 }
 
 // ── Lockout countdown (429 with retry_after) ─────────────────
+/** @param {number} seconds */
 function showLockoutCountdown(seconds) {
   const btn = document.getElementById('login-btn');
   // B7 fix: delegates to admin-utils.startLockoutCountdown, which keeps

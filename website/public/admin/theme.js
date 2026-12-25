@@ -7,6 +7,7 @@
   var KEY = 'oz-admin-theme';
   var root = document.documentElement;
 
+  /** @param {string} theme */
   function apply(theme) {
     root.setAttribute('data-theme', theme);
   }
@@ -25,6 +26,7 @@
   // Expose the toggle API for admin.js.
   (/** @type {any} */ (window)).__ozAdminTheme = {
     get: function () { return root.getAttribute('data-theme') || 'dark'; },
+    /** @param {string} theme */
     set: function (theme) {
       apply(theme);
       try { localStorage.setItem(KEY, theme); } catch (e) { /* ignore */ }

@@ -13,12 +13,11 @@
     "checkJs": true,
     "noEmit": true,
     "strict": true,
-    // Legacy plain scripts leave most parameters unannotated; implicit-any
-    // would demand hundreds of JSDoc params for little signal. Everything
-    // else in strict stays on: strictNullChecks, useUnknownInCatchVariables,
-    // noImplicitThis, alwaysStrict — undefined names, wrong arity and
-    // null derefs are caught. Tighten per-function with JSDoc over time.
-    "noImplicitAny": false,
+    // noImplicitAny is ON (via strict): every parameter is JSDoc-typed —
+    // chart/payload rows are Record<string, any> (validated at the
+    // normalizeStats boundary), DOM helpers carry precise element types
+    // (el() is generic over HTMLElementTagNameMap). Keep it that way:
+    // annotate new functions rather than re-adding the opt-out.
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true
   },

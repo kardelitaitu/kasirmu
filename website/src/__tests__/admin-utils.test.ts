@@ -215,17 +215,17 @@ describe('admin-utils kpiC', () => {
   it('builds a kpi card with label + value + sub', () => {
     const k = utils.kpiC('Revenue', 'Rp 1M', 'this month');
     expect(k.className).toBe('kpi');
-    expect(k.querySelector('.kpi-label').textContent).toBe('Revenue');
-    expect(k.querySelector('.kpi-value').textContent).toBe('Rp 1M');
-    expect(k.querySelector('.kpi-sub').textContent).toBe('this month');
+    expect(k.querySelector('.kpi-label')!.textContent).toBe('Revenue');
+    expect(k.querySelector('.kpi-value')!.textContent).toBe('Rp 1M');
+    expect(k.querySelector('.kpi-sub')!.textContent).toBe('this month');
   });
 
   it('renders an icon box with the given class when icon is provided', () => {
     const k = utils.kpiC('Devices', '3', null, '<svg></svg>', 'kpi-icon-green');
     const icon = k.querySelector('.kpi-icon');
     expect(icon).not.toBeNull();
-    expect(icon.className).toContain('kpi-icon-green');
-    expect(icon.querySelector('svg')).not.toBeNull();
+    expect(icon!.className).toContain('kpi-icon-green');
+    expect(icon!.querySelector('svg')).not.toBeNull();
   });
 });
 
@@ -233,9 +233,9 @@ describe('admin-utils statC (design-language tinted stat card)', () => {
   it('builds a tinted stat card with value + label + sub', () => {
     const s = utils.statC('Orders Today', '142', 'caption', 'primary');
     expect(s.className).toBe('stat stat--primary');
-    expect(s.querySelector('.stat-value').textContent).toBe('142');
-    expect(s.querySelector('.stat-label').textContent).toBe('Orders Today');
-    expect(s.querySelector('.stat-sub').textContent).toBe('caption');
+    expect(s.querySelector('.stat-value')!.textContent).toBe('142');
+    expect(s.querySelector('.stat-label')!.textContent).toBe('Orders Today');
+    expect(s.querySelector('.stat-sub')!.textContent).toBe('caption');
   });
 
   it('maps every known variant to its class', () => {
@@ -295,7 +295,7 @@ describe('admin-utils tableCard', () => {
   it('builds a card with headers and rows', () => {
     const t = utils.tableCard('Tenants', ['Email', 'Tier'], [['a@b.com', 'pro'], ['c@d.com', 'plus']]);
     expect(t.className).toContain('card');
-    expect(t.querySelector('h2').textContent).toBe('Tenants');
+    expect(t.querySelector('h2')!.textContent).toBe('Tenants');
     expect(t.querySelectorAll('th').length).toBe(2);
     expect(t.querySelectorAll('th')[0].textContent).toBe('Email');
     expect(t.querySelectorAll('tbody tr').length).toBe(2);
@@ -1122,9 +1122,9 @@ describe('admin-utils logView / stripAnsi / logTsWib (health platform logs)', ()
   it('logView renders rows via textContent (no markup injection)', () => {
     const v = utils.logView([{ ts: '2026-09-01T12:51:17.310Z', log: '<img src=x onerror=alert(1)>' }]);
     expect(v.querySelectorAll('.log-line').length).toBe(1);
-    expect(v.querySelector('.log-msg').textContent).toBe('<img src=x onerror=alert(1)>');
-    expect(v.querySelector('.log-msg').querySelector('img')).toBeNull();
-    expect(v.querySelector('.log-ts').textContent).toBe('19:51:17');
+    expect(v.querySelector('.log-msg')!.textContent).toBe('<img src=x onerror=alert(1)>');
+    expect(v.querySelector('.log-msg')!.querySelector('img')).toBeNull();
+    expect(v.querySelector('.log-ts')!.textContent).toBe('19:51:17');
   });
 
   it('logView shows the empty state for no lines', () => {
@@ -1144,17 +1144,17 @@ describe('admin-utils cfDeployRows (health Cloudflare deployments)', () => {
     const rows = v.querySelectorAll('.deploy-row');
     expect(rows.length).toBe(2);
     const sha = rows[0].querySelector('.deploy-sha');
-    expect(sha.textContent).toBe('47e3ea90');
-    expect(rows[0].querySelector('.deploy-msg').querySelector('img')).toBeNull();
+    expect(sha!.textContent).toBe('47e3ea90');
+    expect(rows[0].querySelector('.deploy-msg')!.querySelector('img')).toBeNull();
     expect(rows[0].innerHTML).not.toContain('<img');
-    expect(rows[0].querySelector('.deploy-time').textContent).toBe('21:12:07 WIB');
+    expect(rows[0].querySelector('.deploy-time')!.textContent).toBe('21:12:07 WIB');
   });
 
   it('tags secret-triggered rows with the warning chip and falls back to —', () => {
     const v = utils.cfDeployRows(deploys);
     const rows = v.querySelectorAll('.deploy-row');
     expect(rows[1].querySelector('.deploy-chip--secret')).not.toBeNull();
-    expect(rows[1].querySelector('.deploy-msg').textContent).toBe('—');
+    expect(rows[1].querySelector('.deploy-msg')!.textContent).toBe('—');
   });
 
   it('shows the empty state for no deploys', () => {
@@ -1200,7 +1200,7 @@ describe('admin-utils relTime / sparkline / nfStatusCard / uptimeRows (health v2
       region: 'nf-europe-west', instances: 1, updatedAt: '2026-09-01T03:20:20.172Z',
     });
     expect(v.querySelector('.status-ok')).not.toBeNull();
-    expect(v.querySelector('.deploy-sha').textContent).toBe('e0046a6f');
+    expect(v.querySelector('.deploy-sha')!.textContent).toBe('e0046a6f');
     expect(v.textContent).toContain('main');
     expect(v.textContent).toContain('nf-europe-west');
   });
@@ -1218,10 +1218,10 @@ describe('admin-utils relTime / sparkline / nfStatusCard / uptimeRows (health v2
     const rows = v.querySelectorAll('.up-row');
     expect(rows.length).toBe(2);
     expect(rows[0].querySelector('.up-dot--ok')).not.toBeNull();
-    expect(rows[0].querySelector('.up-ms').textContent).toBe('42 ms');
-    expect(rows[0].querySelector('.up-vantage').textContent).toBe('edge');
+    expect(rows[0].querySelector('.up-ms')!.textContent).toBe('42 ms');
+    expect(rows[0].querySelector('.up-vantage')!.textContent).toBe('edge');
     expect(rows[1].querySelector('.up-dot--bad')).not.toBeNull();
-    expect(rows[1].querySelector('.up-err').textContent).toBe('HTTP 502');
+    expect(rows[1].querySelector('.up-err')!.textContent).toBe('HTTP 502');
     expect(rows[1].querySelector('.up-vantage')).toBeNull();
   });
 
