@@ -52,7 +52,10 @@ export function runCopyChecks({ pages, add, isLocalePage, guidesCorpus, builtPat
       continue;
     }
     const rendered = {
-      headings: [...nav[1].matchAll(/<span class="font-semibold text-ink">([\s\S]*?)<\/span>/g)].map((m) => textOf(m[1])),
+      // Headings are the nav's spans (links are anchors); match the element,
+      // not its utility classes — a restyle (e.g. adding text-sm) must not
+      // blind this check into reporting every heading missing.
+      headings: [...nav[1].matchAll(/<span\b[^>]*>([\s\S]*?)<\/span>/g)].map((m) => textOf(m[1])),
       labels: [...nav[1].matchAll(/<a[^>]*>([\s\S]*?)<\/a>/g)].map((m) => textOf(m[1])),
     };
     for (const field of ['headings', 'labels']) {

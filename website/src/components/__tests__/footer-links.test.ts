@@ -124,9 +124,28 @@ describe('footer sitemap data', () => {
     // The render is a single loop over the data, so the href must come from the
     // slug rather than a literal that could point at the wrong locale.
     expect(FOOTER_SRC).toContain('getRelativeLocaleUrl(locale, footerLinkSlug(link, locale))');
-    expect(FOOTER_SRC).toContain('class="footer-link relative w-fit');
+    expect(FOOTER_SRC).toContain('class="footer-link footer-sitemap-link relative w-fit');
     expect(FOOTER_SRC).toContain('{t(locale, link.label)}');
     expect(FOOTER_SRC).toContain('FOOTER_COLUMNS');
+  });
+
+  it('keeps sitemap columns top-aligned at a compact, uniform pitch', () => {
+    // Screenshot 2026-12-26: columns were already top-aligned, but the
+    // 44px tap-target box plus column gap-2 gave a 52px row pitch, so a
+    // three-link column looked stretched beside five-link ones and the
+    // footer ran 357px tall. The sitemap links now pull 0.25rem of that
+    // padding back with negative block margin (36px pitch, boxes overlap
+    // and partition the hit area) and the column carries no extra gap,
+    // so pitch is identical whatever the link count.
+    expect(FOOTER_SRC).toContain('flex flex-wrap items-start');
+    expect(FOOTER_SRC).toContain('<div class="flex flex-col">');
+    expect(FOOTER_SRC).not.toContain('flex flex-col gap-2');
+    expect(FOOTER_SRC).toContain('footer-link footer-sitemap-link relative w-fit');
+    const css = readFileSync(
+      join(import.meta.dirname, '..', '..', 'styles', 'global.css'),
+      'utf-8',
+    );
+    expect(css).toMatch(/\.footer-sitemap-link\s*\{\s*margin-block:\s*-0\.25rem;\s*\}/);
   });
 
   it('keeps Privacy and Terms in the Company column, and only there', () => {

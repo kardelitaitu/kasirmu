@@ -210,10 +210,16 @@ body {
   padding-block: 0.65rem;
 }
 /* Footer links are text-xs (16px line): 0.875rem block padding gives a
-   full 44px target (was ~37px at 0.65rem). With the column gap-2 the
-   row pitch goes 44.8px -> 52px, so a six-link column grows ~43px;
-   accepted for a real 44px target at the page foot. */
+   full 44px target (was ~37px at 0.65rem). */
 .footer-link { padding-block: 0.875rem; }
+/* Sitemap column links pull 0.25rem of that padding back on each side:
+   with the old column gap-2 the row pitch was 52px, so short columns
+   looked stretched beside five-link ones and the footer ran 357px
+   (screenshot 2026-12-26). Negative block margin makes the pitch 36px
+   at every link count; neighbouring 44px boxes overlap by 8px and
+   partition the hit area between them. Scoped to the sitemap so the
+   download/support inline footer-links keep their full box. */
+.footer-sitemap-link { margin-block: -0.25rem; }
 /* Light is default: sun visible, moon hidden */
 .theme-toggle .icon-sun {
   opacity: 1;

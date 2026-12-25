@@ -7,11 +7,7 @@ import { RUNTIME_CONFIG_EVENT } from '../../lib/runtime-config';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-/**
- * Deliver what the Worker's config script delivers: the global, then the event.
- * Used to model the late answer, which is the whole point of the up-front
- * decision — the script is deferred and lands after the island hydrates.
- */
+/** Deliver config as the Worker does: global, then event (late answer). */
 async function configArrives(config: Window['__OZ_CONFIG__']): Promise<void> {
   await act(async () => {
     window.__OZ_CONFIG__ = config;
@@ -20,7 +16,7 @@ async function configArrives(config: Window['__OZ_CONFIG__']): Promise<void> {
   });
 }
 
-/** Set a React-controlled input/textarea value via the native setter so React picks it up. */
+/** Set React-controlled value via native setter so React picks it up. */
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   const proto = el instanceof HTMLTextAreaElement
     ? HTMLTextAreaElement.prototype
@@ -60,9 +56,7 @@ function getInputByPlaceholder(container: HTMLElement, placeholder: string): HTM
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // The production shape: the Worker's /__oz/runtime-config.js advertises the
-  // route, and the form reads it at submit time. The unconfigured case has its
-  // own test below.
+  // Production shape: config advertises the route; read at submit.
   window.__OZ_CONFIG__ = { contactEndpoint: '/api/contact' };
 });
 
@@ -155,8 +149,7 @@ describe('ContactForm', () => {
   });
 
   it('offers a mailto fallback with the entered message in the error state', async () => {
-    // When the POST fails, the user must still have a way to reach support —
-    // the error state renders a mailto link prefilled with the message.
+    // POST failure must still offer a prefilled mailto.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 }));
     const { container, root } = await renderContact('en');
     try {
@@ -189,7 +182,7 @@ describe('ContactForm', () => {
     vi.stubGlobal('fetch', fetchMock);
     const { container, root } = await renderContact('en');
     try {
-      // The honeypot input has name="website" and is visually hidden.
+      // Honeypot: name="website", visually hidden.
       const honeypot = container.querySelector('input[name="website"]') as HTMLInputElement;
       expect(honeypot).not.toBeNull();
       expect(honeypot.closest('label')?.getAttribute('aria-hidden')).toBe('true');
@@ -198,7 +191,6 @@ describe('ContactForm', () => {
         setNativeValue(honeypot, 'https://spam-bot.example');
       });
 
-      // Fill in required fields so the form can submit.
       const nameInput = getInputByPlaceholder(container, 'Your name');
       const emailInput = getInputByPlaceholder(container, 'you@example.com');
       const messageInput = getInputByPlaceholder(container, 'How can we help?');
@@ -213,7 +205,6 @@ describe('ContactForm', () => {
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       });
 
-      // Shows success without calling fetch (bot was trapped).
       expect(fetchMock).not.toHaveBeenCalled();
       expect(container.textContent).toContain('Thanks! Your message is on its way');
     } finally {
@@ -223,11 +214,8 @@ describe('ContactForm', () => {
   });
 
   it('moves focus to the confirmation when the form is replaced by it', async () => {
-    // The submit button carries `disabled={status === 'sending'}`, so the button
-    // the visitor had just pressed was disabled mid-request and focus fell to
-    // <body>; on success the whole form is replaced, so the button that had
-    // focus no longer exists (measured in a browser 2026-09-23 at 390px and
-    // 1440px, en and id).
+    // Disabled submit + replaced form stranded focus on <body>
+    // (measured 2026-09-23, 390/1440px, en/id).
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     const { container, root } = await renderContact('en');
     try {
@@ -256,9 +244,7 @@ describe('ContactForm', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
     const { container, root } = await renderContact('en');
     try {
-      // Focus starts in a field, not on the button: the browser moved focus to
-      // <body> when the pressed button disabled, and jsdom does not model that,
-      // so the recovery has to be asserted from somewhere it is not already.
+      // Start focus in a field: jsdom doesn't model focus falling to <body>.
       const email = container.querySelector('input[type="email"]') as HTMLInputElement;
       act(() => email.focus());
       expect(document.activeElement).toBe(email);
@@ -271,8 +257,7 @@ describe('ContactForm', () => {
         await new Promise((r) => setTimeout(r, 20));
       });
 
-      // The form survives and the mailto fallback is offered; focus is the
-      // button the visitor used, which is also the retry.
+      // Form survives; focus returns to the retry button.
       expect(container.querySelector('[role="alert"]')).not.toBeNull();
       expect(document.activeElement).toBe(getSubmitButton(container));
     } finally {
@@ -282,8 +267,7 @@ describe('ContactForm', () => {
   });
 
   it('focuses the first field when "Send another message" brings the form back', async () => {
-    // The panel's only control is removed by the press, so focus would fall to
-    // <body> and the re-rendered form would start outside it.
+    // Panel control removed by the press; focus must not fall to <body>.
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     const { container, root } = await renderContact('en');
     try {
@@ -317,7 +301,6 @@ describe('ContactForm', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
     const { container, root } = await renderContact('en');
     try {
-      // Submit to reach success state (empty fields are handled by honeypot check).
       await act(async () => {
         const form = container.querySelector('form') as HTMLFormElement;
         form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -426,14 +409,11 @@ describe('ContactForm', () => {
   });
 
   it('offers the mailto fallback and posts nothing when the form is used with no route', async () => {
-    // The contract `.env.example` states for an empty PUBLIC_CONTACT_ENDPOINT.
-    // Before the fix the form POSTed to a hardcoded '/api/contact' regardless —
-    // a route no static host has — so the visitor's message was lost to a 404
-    // before the fallback appeared (measured in a browser 2026-09-23).
+    // Empty PUBLIC_CONTACT_ENDPOINT contract: no hardcoded '/api/contact'
+    // POST to a route static hosts lack (measured 2026-09-23).
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    // Reached through the engaged path now: the form was already up when the
-    // config answered, so it stays and degrades on submit exactly as before.
+    // Engaged path: form was up when config answered, degrades on submit.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -457,12 +437,9 @@ describe('ContactForm', () => {
   });
 });
 
-// ── Up-front state: does this deployment have a route at all? ─────────
-// The live host answered 503 "Webhook not configured" to every submission on
-// 2026-09-23 while still offering the form, so the visitor typed a message that
-// could not be delivered. The Worker now states the answer in the config script
-// and the island leads with its mailto path when there is no route — while
-// leaving every other deployment exactly as it was.
+// ── Up-front state: does this deployment have a route? ──
+// Live 2026-09-23: 503 on every submit while form was offered. No route
+// in config => lead with mailto; other deployments unchanged.
 
 describe('ContactForm — route availability', () => {
   const mailtoPrimary = (container: HTMLElement) =>
@@ -475,7 +452,7 @@ describe('ContactForm — route availability', () => {
       expect(container.querySelector('form')).toBeNull();
       const mailto = container.querySelector('a[href^="mailto:"]');
       expect(mailto?.getAttribute('href')).toContain('support@kasir.mu');
-      // The ONLY control left: this is the primary affordance, not a footnote.
+      // The only control left: primary affordance, not a footnote.
       expect(container.querySelectorAll('a, button').length).toBe(1);
     } finally {
       act(() => root.unmount());
@@ -510,7 +487,7 @@ describe('ContactForm — route availability', () => {
         setNativeValue(getInputByPlaceholder(container, 'Your name') as HTMLInputElement, 'Audit Tester');
       });
       await configArrives({ contactEndpoint: null });
-      // Their work survives, and the same warning moves above the form.
+      // Work survives; warning moves above the form.
       expect(container.querySelector('form')).not.toBeNull();
       expect((container.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('Audit Tester');
       expect(container.textContent).toContain('available right now');
@@ -521,9 +498,7 @@ describe('ContactForm — route availability', () => {
   });
 
   it('does not swap the form out of the field a keyboard user is sitting in', async () => {
-    // Removing the subtree that holds focus is how focus reaches <body>; a
-    // visitor tabbing through the fields at the moment the config lands must
-    // keep both the form and their place in it.
+    // Focus inside the form must survive the config landing.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -552,9 +527,7 @@ describe('ContactForm — route availability', () => {
   });
 
   it('leaves a host that never answers on the form', async () => {
-    // Silence is not an answer: a static host or local preview serves no config
-    // at all, and the form with its submit-time degrade is the right affordance
-    // there — the same behaviour as before this change.
+    // Silence is not an answer: no config (static host) keeps the form.
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderContact('en');
     try {
@@ -567,11 +540,8 @@ describe('ContactForm — route availability', () => {
   });
 });
 
-// ── Regression: input background colour ──────────────────────────────
-// Ensures ContactForm inputs/textarea never use bg-primary (brand blue).
-// Root cause: ContactForm.tsx inputClass had bg-primary instead of bg-surface,
-// making the support page name, email, and message fields solid blue (fixed in
-// the same sweep as AuthForm / SignupForm / PasswordField / DocSidebar).
+// ── Regression: input background ──
+// Inputs must use bg-surface, never bg-primary (solid-blue fields bug).
 
 describe('ContactForm — input field styling regression', () => {
   it('name input does not have a blue (bg-primary) background', async () => {
@@ -614,11 +584,8 @@ describe('ContactForm — input field styling regression', () => {
   });
 });
 
-// ── Notify-me platform prefill ─────────────────────────────────────────────
-// Download cards for coming-soon platforms link to /contact/?platform=<p>.
-// The form must carry that platform into the message (and the mailto
-// fallback subject), or the signup arrives unsegmented. Unknown platform
-// values are ignored — the param is visitor-controlled.
+// ── Notify-me platform prefill ──
+// ?platform=<p> must reach message/mailto subject; unknown values ignored.
 describe('ContactForm — notify-me platform', () => {
   it('prefills the message and shows the platform for a valid ?platform=', async () => {
     window.history.replaceState(null, '', '/en/contact/?platform=macos');
@@ -635,8 +602,7 @@ describe('ContactForm — notify-me platform', () => {
   });
 
   it('leads with mailto, not the dead form, when unconfigured and only prefilled', async () => {
-    // Live 2026-12-26: /en/contact/?platform=macos showed the form plus the
-    // unavailable warning because the prefill counted as visitor engagement.
+      // Live 2026-12-26: prefill counted as engagement, dead form shown.
     window.__OZ_CONFIG__ = { contactEndpoint: null };
     window.history.replaceState(null, '', '/en/contact/?platform=macos');
     const { container, root } = await renderContact('en');
