@@ -117,14 +117,14 @@ from the last actual sweep (a suspended laptop runs one catch-up sweep on wake i
 one interval per suspend), and that a `SweepReport` distinguishes "could not remove" from "nothing
 to remove" — the O-M60 fix.
 
-**Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:54`;
+**Re-verified, unchanged:** `#![deny(unsafe_code)]` at `crates/kasirmu-logging/src/lib.rs:71`;
 `missing_docs` inherited from `[workspace.lints]` (`crates/kasirmu-logging/Cargo.toml:10`, which
 says so in a comment); the syslog/eventlog removal still holds — the only two occurrences
-tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:46`,
+tree-wide are the `syslog` removal records themselves, at `crates/kasirmu-logging/src/lib.rs:4` and `:63`,
 not any surviving module; `RUST_LOG` fallback to `info`, including the once-only stderr warning
-when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:110`, warning
-emitted `:120`); and hourly rotation, still `tracing_appender::rolling::hourly` at
-`crates/kasirmu-logging/src/lib.rs:382` and `:455` for the two `file_appender` initialisers.
+when it is set but unparseable (`filter_for` at `crates/kasirmu-logging/src/lib.rs:226`, warning
+emitted `:249`); and hourly rotation, still `tracing_appender::rolling::hourly` at
+`crates/kasirmu-logging/src/lib.rs:539` and `:611` for the two `file_appender` initialisers.
 
 **NOT re-measured:** a live log write, and a retention sweep against a real log directory. Those
 need a running process; nothing on this page depends on their outcome.
