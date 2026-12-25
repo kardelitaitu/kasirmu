@@ -3150,3 +3150,72 @@ async fn harness_pg_unreadable_enabled_setting_is_an_error_not_disabled_idle() {
     );
     assert_eq!(status_of(&conn, &local_id), "pending");
 }
+
+/// A stored `pg_sync.port` that is not a usable port must refuse the
+/// tick naming the setting — never silently connect to 5432, which
+/// may be a different PostgreSQL than the operator configured (the
+/// bridge producer validates 1-65535 and stores trimmed, so a bad
+/// stored value is legacy/corrupt/direct-written). Absent/empty
+/// keeps the documented 5432 default, and a padded valid port is
+/// read as the producer's validator read it (trimmed).
+#[tokio::test]
+async fn harness_pg_invalid_stored_port_is_an_error_not_5432() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    for bad in ["not-a-port", "0", "65536", "-1", "15x432"] {
+        {
+            let conn = db.lock().await;
+            Settings::set_pg_sync_port(&conn, bad).unwrap();
+        }
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "port {bad:?}: not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("pg_sync.port"),
+            "port {bad:?}: the error names the setting: {err:?}"
+        );
+        assert_eq!(s.last_pushed, 0, "port {bad:?}");
+        assert_eq!(s.pending_count, 1, "port {bad:?}: backlog untouched");
+    }
+    assert!(
+        script.pushed_ids().is_empty(),
+        "invalid port: no push attempted on a guessed target"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "invalid port: no pull attempted on a guessed target"
+    );
+    assert_eq!(script.snapshot_calls(), 0);
+
+    // Empty (cleared) and padded-valid both build a config and tick.
+    for good in ["", " 15432 "] {
+        {
+            let conn = db.lock().await;
+            Settings::set_pg_sync_port(&conn, good).unwrap();
+        }
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+        let s = status.read().await;
+        assert!(
+            s.last_error.is_none(),
+            "port {good:?} is usable: {:?}",
+            s.last_error
+        );
+    }
+    let conn = db.lock().await;
+    assert_eq!(status_of(&conn, &local_id), "synced");
+}

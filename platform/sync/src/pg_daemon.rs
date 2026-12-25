@@ -331,11 +331,31 @@ impl PgSyncDaemon {
                         .map_err(|e| format!("could not read pg_sync.host: {e}"))?
                         .unwrap_or_default();
                     // The port keeps its literal default, which is what an absent
-                    // setting already means; only a READ failure is fatal.
-                    let port: String = Settings::get_pg_sync_port(&conn)
-                        .map_err(|e| format!("could not read pg_sync.port: {e}"))?
-                        .filter(|p| !p.is_empty())
-                        .unwrap_or_else(|| "5432".into());
+                    // or cleared setting already means. A PRESENT value that is
+                    // not a usable port is a different fact: it used to reach
+                    // the transport construction as `parse().unwrap_or(5432)`,
+                    // silently connecting to 5432 -- possibly a different
+                    // PostgreSQL than the operator configured -- and reporting
+                    // whatever that target answered as this sync's outcome.
+                    // The bridge producer validates 1-65535 (trimmed) and
+                    // stores trimmed, so an unusable stored value is
+                    // legacy/corrupt/direct-written; refuse it naming the
+                    // setting, like the missing-target refusal below. Trimming
+                    // here mirrors the producer's validator, so a padded
+                    // legacy value still means the port it names.
+                    let port_raw = Settings::get_pg_sync_port(&conn)
+                        .map_err(|e| format!("could not read pg_sync.port: {e}"))?;
+                    let port: u16 = match port_raw.as_deref().map(str::trim) {
+                        None | Some("") => 5432,
+                        Some(raw) => match raw.parse::<u16>() {
+                            Ok(parsed) if parsed > 0 => parsed,
+                            _ => {
+                                return Err(format!(
+                                    "pg_sync.port {raw:?} is not a usable port (1-65535); refusing to connect to a guessed target"
+                                ));
+                            }
+                        },
+                    };
                     let dbname = Settings::get_pg_sync_dbname(&conn)
                         .map_err(|e| format!("could not read pg_sync.dbname: {e}"))?
                         .unwrap_or_default();
@@ -492,7 +512,9 @@ impl PgSyncDaemon {
                 require_tls,
                 sync_terminal_id,
             )) => {
-                let port_u16: u16 = port.parse().unwrap_or(5432);
+                // Already validated in the read phase: no parse, no guessed
+                // 5432 fallback at construction time.
+                let port_u16: u16 = *port;
                 pull_tenant = Some(tenant_id.clone());
                 match PgTransport::new_with_tls(
                     host,
