@@ -455,53 +455,20 @@ impl Store<'_> {
         // not an enforcement point: never trust the UI. Every tender a sale claims --
         // the header's `payment_method` and every split row -- is checked against the
         // site's EFFECTIVE rail surface before a single row is written. A market with
-        // no surface configured refuses nothing (see the predicate's doc comment), so
-        // this cannot break a store that has not set rails up yet.
+        // no surface configured refuses no RAIL (see the predicate's doc comment), so
+        // this cannot break a store that has not set rails up yet; the ADR-73 split
+        // marker rules in `validate_sale_tenders` apply regardless of surface.
         //
         // `credit` is deliberately absent from the surface: it is a CORE rail gated
         // by its own settings (F23/F24, enforced above), not a `local_payment_methods`
         // row. Checking it here would refuse every credit sale on every configured
         // site, which is the opposite of the intent.
-        let mut tenders: Vec<&str> = Vec::new();
-        if let Some(header_method) = sale.payment_method.as_deref() {
-            // The split MARKER is not a rail. `PaymentModal` writes "split" on the
-            // header whenever the sale spans rails, and the per-rail truth lives in
-            // `payment_splits`; re-validating the marker against the site surface
-            // refused every split sale at a store that configures rails (measured
-            // 2026-12-24 — `payment rail "split" is not offered at this location`).
-            // The splits themselves are still checked, below.
-            let is_split_marker =
-                header_method.eq_ignore_ascii_case("split") && !payment_splits.is_empty();
-            if !is_split_marker {
-                tenders.push(header_method);
-            }
-        }
-        for split in payment_splits {
-            tenders.push(split.method.as_str());
-        }
-        for tender in tenders {
-            if tender.eq_ignore_ascii_case("credit") {
-                continue;
-            }
-            // Safety rule 4 first: a tier that never included dynamic QRIS refuses it
-            // regardless of what the site configured. `None` (no tier supplied) skips the
-            // check rather than denying -- the desktop does not always have a signed
-            // subscription row, and "unknown tier" must not read as "Free".
-            if let Some(refusal) =
-                effective_tier.and_then(|tier| Self::tier_withholds_tender(tender, tier))
-            {
-                return Err(CoreError::Validation {
-                    field: "payment_method",
-                    message: refusal.message(),
-                });
-            }
-            if let Some(refusal) = self.refuse_unoffered_tender(&primary_location, tender)? {
-                return Err(CoreError::Validation {
-                    field: "payment_method",
-                    message: refusal.message(),
-                });
-            }
-        }
+        self.validate_sale_tenders(
+            &primary_location,
+            sale.payment_method.as_deref(),
+            payment_splits,
+            effective_tier,
+        )?;
 
         // ── Phase 1: stock check + shortfall collection ────────────
         let mut deductions: Vec<StockDeduction> = Vec::with_capacity(sale.lines.len());

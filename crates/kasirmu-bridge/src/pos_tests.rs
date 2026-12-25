@@ -1760,6 +1760,94 @@ async fn a_split_tender_records_one_payment_row_per_method() {
         stored_header, "split",
         "a split sale's header is the marker, not the first tender's rail"
     );
+    // ADR-73 D2/D4: the payment-mix breakdown decomposes the marker per rail
+    // — the same rows the tablet parity test asserts for its split sale.
+    Store::new(&db).finalize_sale(&sale.sale_id).unwrap();
+    let rows = Store::new(&db)
+        .payment_method_breakdown("2000-01-01", "2099-12-31")
+        .unwrap();
+    assert!(
+        rows.iter().all(|r| r.payment_method != "split"),
+        "the breakdown has no split segment: {rows:?}"
+    );
+    let by = |m: &str| rows.iter().find(|r| r.payment_method == m).unwrap();
+    assert_eq!(by("cash").total_minor, 200);
+    assert_eq!(by("card").total_minor, 150);
+}
+
+/// ADR-73 D1 on the bridge's shortfall-retry door: it stamped the raw
+/// `payment_method` arg even with splits present, so a split sale settled
+/// after a stock resolution filed under one rail — the tablet defect, on
+/// the desktop.
+#[tokio::test]
+async fn a_bridge_shortfall_split_sale_stamps_the_split_marker() {
+    let bridge = replay_guard_bridge();
+    let settled = complete_sale_with_resolved_shortfalls_scoped(
+        &bridge.ctx(),
+        "replay-tok",
+        CompleteSaleWithResolvedShortfallsArgs {
+            cart_id: CartId::new(),
+            payment_method: "cash".into(),
+            tendered_minor: Some(700),
+            customer_id: None,
+            payment_splits: Some(vec![
+                kasirmu_core::PaymentSplitArg {
+                    method: "cash".into(),
+                    amount_minor: 400,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+                kasirmu_core::PaymentSplitArg {
+                    method: "card".into(),
+                    amount_minor: 300,
+                    gateway_reference: None,
+                    gateway_status: None,
+                    gateway_response: None,
+                    idempotency_key: None,
+                },
+            ]),
+            customer_name: None,
+            serial_numbers: None,
+            lines: vec![CartLineData {
+                sku: "REPLAY-COFFEE".into(),
+                qty: 2,
+                unit_price_minor: 350,
+                unit_price_currency: None,
+                course: None,
+                modifiers_json: None,
+                note: None,
+            }],
+            total_minor: 700,
+            currency: "USD".into(),
+            discount_percent: 0,
+            discount_label: None,
+            promotion_ids: None,
+            resolutions: vec![],
+            base_currency: None,
+            base_total_minor: None,
+            tender_rate_millionths: None,
+            tip_minor: None,
+            service_charge_minor: None,
+            attempt_id: Some("att-bridge-sf-split".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let store_conn = bridge
+        .db_manager()
+        .open_store("store-replay-guard")
+        .unwrap();
+    let db = store_conn.lock().unwrap();
+    let header: String = db
+        .query_row(
+            "SELECT COALESCE(payment_method, '') FROM sales WHERE id = ?1",
+            rusqlite::params![settled.sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(header, "split", "the retry door stamps the marker too");
 }
 
 #[tokio::test]

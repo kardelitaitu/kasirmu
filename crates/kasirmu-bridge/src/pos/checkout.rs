@@ -626,7 +626,10 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
 
     let mut sale = kasirmu_core::Sale::from_cart_with_user(&cart, Some(session.user_id.clone()))
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
-    sale.payment_method = Some(args.payment_method.clone());
+    sale.payment_method = Some(PaymentKind::stamped_method(
+        &args.payment_method,
+        args.payment_splits.as_deref(),
+    ));
     sale.tendered_minor = args.tendered_minor;
     sale.customer_id = args.customer_id.clone();
     // CUR-02: record tender-currency metadata when multi-currency checkout
@@ -942,12 +945,10 @@ pub async fn complete_sale_scoped(
 
     let mut sale = kasirmu_core::Sale::from_cart_with_user(&cart, Some(session.user_id.clone()))
         .ok_or_else(|| BridgeError::Invalid("cart total overflowed i64".into()))?;
-    let kind = if args.payment_splits.as_ref().is_some_and(|s| !s.is_empty()) {
-        PaymentKind::Split
-    } else {
-        PaymentKind::Single
-    };
-    sale.payment_method = Some(kind.wire_method(&args.payment_method.to_ascii_lowercase()));
+    sale.payment_method = Some(PaymentKind::stamped_method(
+        &args.payment_method,
+        args.payment_splits.as_deref(),
+    ));
     sale.tendered_minor = args.tendered_minor;
     sale.customer_id = args.customer_id.clone();
     // CUR-02: record tender-currency metadata when multi-currency checkout

@@ -404,6 +404,19 @@ impl Store<'_> {
         // not "unbound" — it means the binding could not be read, so the store must
         // refuse rather than deduct somewhere arbitrary.
 
+        // ADR-73 D3: the retry settles the same sale the main door priced,
+        // so it owes the same tender validation — marker accepted exactly
+        // with legs, every leg checked against the rail surface. No tier
+        // is supplied on this door, matching the main door's unknown-tier
+        // narrowing. Before this, a split retry could settle a rail the
+        // main door had just refused.
+        self.validate_sale_tenders(
+            &primary_location,
+            sale.payment_method.as_deref(),
+            payment_splits,
+            None,
+        )?;
+
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for line in &sale.lines {
             // Check product info to determine if this line tracks inventory.
