@@ -114,6 +114,7 @@ describe('FAQPage schema honesty', () => {
       ['src/components/VerticalLanding.astro', 'faqPageSchema(v.faq)'],
       ['src/components/LandingPage.astro', 'faqPageSchema(v.faq)'],
       ['src/pages/[locale]/support.astro', 'faqPageSchema(faq)'],
+      ['src/pages/[locale]/pricing.astro', 'faqPageSchema(faq)'],
     ] as const) {
       const src = readFileSync(file, 'utf8');
       expect(src, file).toContain('faq-item');
@@ -126,7 +127,6 @@ describe('FAQPage schema honesty', () => {
   it('pages without a visible FAQ ship no FAQPage', () => {
     for (const file of [
       'src/pages/[locale]/index.astro',
-      'src/pages/[locale]/pricing.astro',
       // Guide cards are not questions; cara lists guides, it does not FAQ them.
       'src/pages/[locale]/cara.astro',
     ]) {

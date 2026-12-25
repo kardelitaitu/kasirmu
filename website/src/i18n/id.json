@@ -327,7 +327,34 @@
       "yearly": "Tahunan",
       "yearlyNote": "2 bulan gratis",
       "billedYearly": "Ditagih tahunan · 2 bulan gratis"
-    }
+    },
+    "faqTitle": "Pertanyaan yang sering diajukan",
+    "faq": [
+      {
+        "q": "Bagaimana cara membayar paket?",
+        "a": "Di Indonesia, paket dihargai dalam rupiah dan dibayar melalui Midtrans. Pembayaran kartu internasional melalui Paddle belum diaktifkan, jadi pembayaran global saat ini belum tersedia — hubungi sales@kasir.mu dan kami akan membantu Anda berlangganan."
+      },
+      {
+        "q": "Apakah paket saya diperpanjang otomatis?",
+        "a": "Tergantung penyedia pembayaran. Langganan Paddle diperpanjang otomatis hingga dibatalkan. Pembayaran Midtrans berlaku untuk periode yang Anda pilih dan tidak diperpanjang otomatis — Anda membayar lagi untuk melanjutkan. Pembatalan menghentikan perpanjangan berikutnya, dan akses tetap berjalan hingga akhir periode yang sudah dibayar."
+      },
+      {
+        "q": "Apa itu Paket Pemula Restoran?",
+        "a": "Paket ini menggabungkan paket Plus dengan Layar Dapur (KDS) untuk restoran, dengan harga bundel alih-alih membeli terpisah. Aktifkan pada kartu Plus di atas untuk melihat harga bundel bulanan atau tahunan."
+      },
+      {
+        "q": "Apa batasan paket Gratis?",
+        "a": "Gratis selamanya untuk satu lokasi dan satu register, sepenuhnya offline, dengan riwayat penjualan 3 bulan dan QRIS dinamis. Sinkronisasi cloud serta multi-register atau multi-lokasi memerlukan paket berbayar."
+      },
+      {
+        "q": "Bisakah saya berganti paket nanti?",
+        "a": "Bisa. Anda dapat naik paket kapan saja dan data Anda tetap di tempatnya — tidak ada yang dihapus saat berpindah ke paket yang lebih tinggi. Untuk turun paket atau perubahan di tengah periode, hubungi support@kasir.mu dan kami akan membantunya bersama Anda."
+      },
+      {
+        "q": "Bisakah saya mendapatkan faktur atau kuitansi?",
+        "a": "Bisa. Kuitansi transaksi tersedia di bagian Tagihan & Kuitansi pada akun Anda. Untuk faktur pajak perusahaan resmi, hubungi sales@kasir.mu dengan rincian NPWP perusahaan Anda."
+      }
+    ]
   },
   "download": {
     "title": "Unduh kasir.mu",

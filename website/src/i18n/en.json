@@ -323,7 +323,34 @@
       "yearly": "Yearly",
       "yearlyNote": "2 months free",
       "billedYearly": "Billed yearly · 2 months free"
-    }
+    },
+    "faqTitle": "Frequently asked questions",
+    "faq": [
+      {
+        "q": "How can I pay for a plan?",
+        "a": "In Indonesia, plans are priced in rupiah and paid through Midtrans. International card payments through Paddle are not enabled yet, so global checkout is currently unavailable — contact sales@kasir.mu and we will help you subscribe."
+      },
+      {
+        "q": "Does my plan renew automatically?",
+        "a": "It depends on the payment provider. Paddle subscriptions renew automatically until cancelled. Midtrans payments cover the period you selected and do not renew automatically — you pay again to continue. Cancelling stops future renewal, and access runs until the end of the period you paid for."
+      },
+      {
+        "q": "What is the Restaurant Starter bundle?",
+        "a": "It combines the Plus plan with the Kitchen Display (KDS) for restaurants, at a bundle price instead of buying them separately. Toggle it on the Plus card above to see the bundle price for monthly or yearly billing."
+      },
+      {
+        "q": "What are the Free plan limits?",
+        "a": "Free is free forever for one location and one register, fully offline, with 3-month sales history and dynamic QRIS. Cloud sync and multi-register or multi-location setups need a paid plan."
+      },
+      {
+        "q": "Can I switch plans later?",
+        "a": "Yes. You can upgrade at any time and your data stays in place — nothing is deleted when you move to a higher plan. For downgrades or plan changes mid-period, contact support@kasir.mu and we will sort it out with you."
+      },
+      {
+        "q": "Can I get an invoice or receipt?",
+        "a": "Yes. Transaction receipts are available from your account's Billing & Receipts section. For a formal corporate tax invoice, contact sales@kasir.mu with your company NPWP/VAT details."
+      }
+    ]
   },
   "download": {
     "title": "Download kasir.mu",
