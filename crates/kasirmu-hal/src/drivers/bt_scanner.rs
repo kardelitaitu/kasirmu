@@ -106,18 +106,25 @@ impl BarcodeScanner for BtBarcodeScanner {
             }));
         }
 
-        let mut port = open_port(&self.port_name, self.baud_rate).map_err(|e| {
-            HalError::Bluetooth(format!(
-                "failed to open BT SPP port {}: {e}",
-                self.port_name
-            ))
-        })?;
-
-        // Set read timeout so poll() doesn't block forever.
-        port.set_timeout(std::time::Duration::from_millis(500))
-            .map_err(|e| {
-                HalError::Bluetooth(format!("BT set_timeout on {}: {e}", self.port_name))
+        // Opening a port is a blocking OS call, and a paired-but-absent
+        // Bluetooth SPP port can stall it for tens of seconds. Running it
+        // inline would occupy a runtime worker for the whole stall, so it
+        // goes to a blocking thread — as the serial scanner already does.
+        let port_name = self.port_name.clone();
+        let baud_rate = self.baud_rate;
+        let port = spawn_blocking(move || {
+            let mut port = open_port(&port_name, baud_rate).map_err(|e| {
+                HalError::Bluetooth(format!("failed to open BT SPP port {port_name}: {e}"))
             })?;
+
+            // Set read timeout so poll() doesn't block forever.
+            port.set_timeout(std::time::Duration::from_millis(500))
+                .map_err(|e| HalError::Bluetooth(format!("BT set_timeout on {port_name}: {e}")))?;
+
+            Ok::<Box<dyn serialport::SerialPort>, HalError>(port)
+        })
+        .await
+        .map_err(|e| HalError::Bluetooth(format!("BT open join error: {e}")))??;
 
         *guard = Some(port);
 

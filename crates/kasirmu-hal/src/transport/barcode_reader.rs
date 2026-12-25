@@ -28,6 +28,12 @@ next: none | perf: 64-byte reads; a 13-char barcode is one read() not thirteen
 //! - **Read errors and `n == 0` end the poll.** Whatever was accumulated is
 //!   returned (trimmed); with nothing accumulated the poll yields `None`.
 //!   Unchanged from the byte-at-a-time loop.
+//! - **Empty and garbage frames are not barcodes.** A frame that trims to
+//!   nothing (whitespace only) or is not valid UTF-8 (line noise at the
+//!   wrong baud) is discarded and scanning continues with the bytes behind
+//!   it, exactly like a leading terminator. It must never surface as an
+//!   empty `Barcode` or a lossy-decoded replacement-character string that
+//!   a product lookup then fails on opaquely.
 //! - **Bounded.** At most [`MAX_BARCODE_LEN`] bytes are held in total (current
 //!   code plus retained remainder), so a silent port cannot grow the buffer.
 
@@ -121,7 +127,9 @@ impl BarcodeReader {
 
             let room = max_len.saturating_sub(self.buffered_bytes());
             if room == 0 {
-                return Ok(Some(self.take_current()));
+                // Full buffer (or a degenerate zero cap): hand over the
+                // accumulated code if it is one; never an empty Barcode.
+                return Ok(self.take_current());
             }
 
             let mut chunk = [0u8; READ_CHUNK];
@@ -165,34 +173,59 @@ impl BarcodeReader {
     /// Returns the completed barcode; anything after its terminator stays in
     /// `pending` for the next call.
     fn scan_pending(&mut self, max_len: usize) -> Option<Barcode> {
+        if max_len == 0 {
+            return None;
+        }
         while let Some(&byte) = self.pending.front() {
             if self.current.len() >= max_len {
-                return None;
+                // The buffer holds a full code. A terminator sitting at
+                // exactly the cap belongs to THIS code, so consume it;
+                // anything else stays in `pending` for the next poll.
+                // (Returning None here, as before, stranded a complete
+                // code in `current` and relied on the caller's room check
+                // to rescue it.)
+                if is_terminator(byte) {
+                    self.pending.pop_front();
+                }
+                if let Some(code) = self.take_current() {
+                    return Some(code);
+                }
+                // A full buffer of whitespace/noise is discarded; keep
+                // scanning the bytes behind it.
+                continue;
             }
             self.pending.pop_front();
             if is_terminator(byte) {
-                if self.current.is_empty() {
-                    continue;
+                if let Some(code) = self.take_current() {
+                    return Some(code);
                 }
-                return Some(self.take_current());
+                continue;
             }
             self.current.push(byte);
+        }
+        // Pending exhausted with a full buffer: the code is complete by
+        // cap even though no terminator arrived.
+        if self.current.len() >= max_len {
+            return self.take_current();
         }
         None
     }
 
-    fn take_current(&mut self) -> Barcode {
-        let code = String::from_utf8_lossy(&self.current).trim().to_owned();
+    /// Take the accumulated bytes as a barcode, if they are one.
+    ///
+    /// `None` — with the bytes discarded — when they trim to nothing or
+    /// are not valid UTF-8. Valid multibyte UTF-8 is preserved.
+    fn take_current(&mut self) -> Option<Barcode> {
+        let code = std::str::from_utf8(&self.current)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         self.current.clear();
-        Barcode::new(code)
+        code.map(Barcode::new)
     }
 
     fn flush_if_any(&mut self) -> Option<Barcode> {
-        if self.current.is_empty() {
-            None
-        } else {
-            Some(self.take_current())
-        }
+        self.take_current()
     }
 }
 

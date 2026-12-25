@@ -495,3 +495,103 @@ fn poll_does_not_block_past_its_timeout() {
         "poll must respect its timeout"
     );
 }
+
+// ── HAL-4: empty/garbage frames must not become barcodes ────────
+
+#[test]
+fn whitespace_only_frame_is_skipped_and_next_code_served_same_poll() {
+    let mut port = ScriptedPort::new(vec![bytes("   \rABC\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "ABC",
+        "a whitespace-only frame is not a barcode and must not block the real code behind it"
+    );
+    assert_eq!(port.read_count(), 1);
+}
+
+#[test]
+fn whitespace_only_frame_then_silence_yields_none() {
+    let mut port = ScriptedPort::new(vec![bytes(" \t \r"), Step::WouldBlock]);
+    let mut reader = BarcodeReader::new();
+    assert!(reader.next_barcode(&mut port, 100).unwrap().is_none());
+}
+
+#[test]
+fn whitespace_only_partial_on_timeout_yields_none() {
+    let mut port = ScriptedPort::new(vec![bytes("   "), Step::WouldBlock]);
+    let mut reader = BarcodeReader::new();
+    assert!(reader.next_barcode(&mut port, 30).unwrap().is_none());
+}
+
+#[test]
+fn invalid_utf8_frame_is_skipped_and_next_code_served_same_poll() {
+    let mut port = ScriptedPort::new(vec![Step::Bytes(vec![
+        0xFF, 0xFE, b'\r', b'A', b'B', b'C', b'\r',
+    ])]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "ABC",
+        "line noise must not be lossy-decoded into a garbage barcode"
+    );
+}
+
+#[test]
+fn invalid_utf8_partial_on_read_error_yields_none() {
+    let mut port = ScriptedPort::new(vec![Step::Bytes(vec![0xFF, 0x41]), Step::Fail]);
+    let mut reader = BarcodeReader::new();
+    assert!(reader.next_barcode(&mut port, 100).unwrap().is_none());
+}
+
+#[test]
+fn valid_utf8_multibyte_code_is_preserved() {
+    let mut port = ScriptedPort::new(vec![bytes("é-123\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "é-123"
+    );
+}
+
+#[test]
+fn interior_whitespace_is_preserved() {
+    let mut port = ScriptedPort::new(vec![bytes("AB CD\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "AB CD"
+    );
+}
+
+#[test]
+fn cap_exactly_at_terminator_returns_code_and_retains_remainder() {
+    let mut reader = BarcodeReader::new();
+    reader.pending = b"12345\rNEXT\r".iter().copied().collect();
+    assert_eq!(reader.scan_pending(5).unwrap().code, "12345");
+    assert_eq!(
+        reader.scan_pending(5).unwrap().code,
+        "NEXT",
+        "bytes after a cap-boundary terminator belong to the next code"
+    );
+}
+
+#[test]
+fn cap_full_of_whitespace_is_discarded_and_scanning_continues() {
+    let mut reader = BarcodeReader::new();
+    reader.pending = b"     \rABC\r".iter().copied().collect();
+    assert_eq!(reader.scan_pending(5).unwrap().code, "ABC");
+}
+
+#[test]
+fn zero_cap_yields_no_empty_barcode() {
+    let mut port = ScriptedPort::new(vec![bytes("ABC\r")]);
+    let mut reader = BarcodeReader::new();
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 10, 0)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(port.read_count(), 0);
+}

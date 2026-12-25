@@ -25,8 +25,12 @@ struct FakeState {
 
 impl FakePort {
     fn new(chunks: Vec<&str>) -> Self {
+        Self::new_bytes(chunks.iter().map(|c| c.as_bytes().to_vec()).collect())
+    }
+
+    fn new_bytes(chunks: Vec<Vec<u8>>) -> Self {
         let state = FakeState::default();
-        *state.script.lock().unwrap() = chunks.iter().map(|c| c.as_bytes().to_vec()).collect();
+        *state.script.lock().unwrap() = chunks.into();
         Self {
             inner: Arc::new(state),
         }
@@ -39,6 +43,20 @@ impl FakePort {
 /// the `read()` calls the poll made.
 fn connected(chunks: Vec<&str>) -> (SerialBarcodeScanner, Arc<FakeState>) {
     let fake_port = FakePort::new(chunks);
+    let counter = fake_port.inner.clone();
+    let scanner = SerialBarcodeScanner::new_default(SerialPortInfo {
+        port_name: "FAKE".into(),
+        description: "FAKE".into(),
+        vid: None,
+        pid: None,
+    });
+    *scanner.port.blocking_lock() = Some(Box::new(fake_port));
+    (scanner, counter)
+}
+
+/// Like [connected], but with raw byte chunks (invalid UTF-8 included).
+fn connected_bytes(chunks: Vec<Vec<u8>>) -> (SerialBarcodeScanner, Arc<FakeState>) {
+    let fake_port = FakePort::new_bytes(chunks);
     let counter = fake_port.inner.clone();
     let scanner = SerialBarcodeScanner::new_default(SerialPortInfo {
         port_name: "FAKE".into(),
@@ -340,4 +358,74 @@ fn barcode_len_cap_is_still_re_exported() {
         MAX_BARCODE_LEN,
         crate::transport::barcode_reader::MAX_BARCODE_LEN
     );
+}
+
+// ── HAL-4 ───────────────────────────────────────────────────────
+
+#[test]
+fn driver_poll_skips_whitespace_only_frame_before_real_code() {
+    let (mut scanner, _counter) = connected(vec!["   \rABC\r"]);
+    let out = poll_once(&mut scanner, 200)
+        .expect("poll ok")
+        .expect("barcode");
+    assert_eq!(out.code, "ABC");
+}
+
+#[test]
+fn driver_poll_skips_invalid_utf8_frame_before_real_code() {
+    let (mut scanner, _counter) =
+        connected_bytes(vec![vec![0xFF, 0xFE, b'\r', b'A', b'B', b'C', b'\r']]);
+    let out = poll_once(&mut scanner, 200)
+        .expect("poll ok")
+        .expect("barcode");
+    assert_eq!(out.code, "ABC");
+}
+
+#[test]
+fn connect_when_already_connected_shares_the_port() {
+    let (mut scanner, _counter) = connected(vec!["ONE\rTWO\r"]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let mut clone = rt
+        .block_on(scanner.connect())
+        .expect("already-connected connect is idempotent");
+    let first = rt
+        .block_on(clone.poll(200))
+        .expect("poll ok")
+        .expect("first");
+    assert_eq!(first.code, "ONE");
+    let second = poll_once(&mut scanner, 200)
+        .expect("poll ok")
+        .expect("second");
+    assert_eq!(
+        second.code, "TWO",
+        "the clone shares the same port and reader"
+    );
+}
+
+#[test]
+fn cancel_is_ok_without_hardware() {
+    let (scanner, _counter) = connected(vec![]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    rt.block_on(scanner.cancel()).expect("cancel ok");
+}
+
+#[test]
+fn connect_to_nonexistent_port_fails_with_notfound() {
+    let scanner = SerialBarcodeScanner::new_default(SerialPortInfo {
+        port_name: "/dev/kasirmu-hal4-nonexistent".into(),
+        description: "FAKE".into(),
+        vid: None,
+        pid: None,
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    match rt.block_on(scanner.connect()) {
+        Err(e) => assert!(matches!(e, HalError::NotFound(_)), "got {e:?}"),
+        Ok(_) => panic!("connecting to a nonexistent port must fail"),
+    }
 }
