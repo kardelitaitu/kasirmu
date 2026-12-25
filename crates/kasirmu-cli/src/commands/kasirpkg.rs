@@ -375,6 +375,17 @@ pub(crate) fn run_export_kasirpkg(
         data_types.push("settings".into());
     }
 
+    // Capture the per-arm counts before the payload takes ownership of the
+    // vectors; the JSON result is printed after the package is encrypted.
+    let arm_counts = serde_json::json!({
+        "products": products.len(),
+        "categories": categories.len(),
+        "sales": sales.as_ref().map(Vec::len),
+        "customers": customers.as_ref().map(Vec::len),
+        "users": users.as_ref().map(Vec::len),
+        "settings": settings.as_ref().map(Vec::len),
+    });
+
     let payload = KasirpkgPayload {
         products,
         categories,
@@ -389,6 +400,9 @@ pub(crate) fn run_export_kasirpkg(
         .unwrap_or_else(|| "kasir.mu Store".into());
 
     eprintln!("  encrypting with Argon2id + AES-256-GCM...");
+    // `data_types` moves into the header inside `export_kasirpkg`; the JSON
+    // result below still needs the same list.
+    let exported_types = data_types.clone();
     let kasirpkg_bytes = export_kasirpkg(
         password,
         &store_name,
@@ -414,6 +428,20 @@ pub(crate) fn run_export_kasirpkg(
     std::fs::write(output, &kasirpkg_bytes).with_context(|| format!("writing {output}"))?;
 
     eprintln!("exported to {output} ({} bytes)", kasirpkg_bytes.len());
+    if crate::output::is_json() {
+        crate::output::json(&serde_json::json!({
+            "ok": true,
+            "output": output,
+            "bytes": kasirpkg_bytes.len(),
+            "types": exported_types,
+            "products": arm_counts["products"].clone(),
+            "categories": arm_counts["categories"].clone(),
+            "sales": arm_counts["sales"].clone(),
+            "customers": arm_counts["customers"].clone(),
+            "users": arm_counts["users"].clone(),
+            "settings": arm_counts["settings"].clone(),
+        }))?;
+    }
     Ok(())
 }
 
@@ -539,6 +567,28 @@ impl ImportSummary {
     }
 }
 
+/// The JSON summary of one package, shared by the dry-run and committed paths.
+fn package_summary_json(
+    header: &kasirmu_core::kasirpkg::KasirpkgHeader,
+    payload: &kasirmu_core::kasirpkg::KasirpkgPayload,
+    dry_run: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "dry_run": dry_run,
+        "store_name": header.store_name,
+        "app_version": header.app_version,
+        "created_at": header.created_at,
+        "types": header.data_types,
+        "products": payload.products.len(),
+        "categories": payload.categories.len(),
+        "sales": payload.sales.as_ref().map(Vec::len),
+        "customers": payload.customers.as_ref().map(Vec::len),
+        "users": payload.users.as_ref().map(Vec::len),
+        "settings": payload.settings.as_ref().map(Vec::len),
+    })
+}
+
 /// Import data from an encrypted .kasirpkg file.
 pub(crate) fn run_import_kasirpkg(
     conn: &Connection,
@@ -553,28 +603,33 @@ pub(crate) fn run_import_kasirpkg(
 
     eprintln!("  decrypting...");
     let (header, payload) = import_kasirpkg(&data, password).context("decrypting import file")?;
+    // Counts must be taken before the write arms consume the payload vectors.
+    let summary_base = package_summary_json(&header, &payload, false);
 
-    // Show metadata.
-    println!();
-    println!("Store:      {}", header.store_name);
-    println!("Version:    {}", header.app_version);
-    println!("Created:    {}", header.created_at);
-    println!("Types:      {}", header.data_types.join(", "));
-    println!("Products:   {}", payload.products.len());
-    println!("Categories: {}", payload.categories.len());
-    if let Some(sales) = &payload.sales {
-        println!("Sales:      {}", sales.len());
+    // Metadata is human output; JSON consumers get the same facts from the
+    // summary object printed on the dry-run and committed paths below.
+    if !crate::output::is_json() {
+        println!();
+        println!("Store:      {}", header.store_name);
+        println!("Version:    {}", header.app_version);
+        println!("Created:    {}", header.created_at);
+        println!("Types:      {}", header.data_types.join(", "));
+        println!("Products:   {}", payload.products.len());
+        println!("Categories: {}", payload.categories.len());
+        if let Some(sales) = &payload.sales {
+            println!("Sales:      {}", sales.len());
+        }
+        if let Some(customers) = &payload.customers {
+            println!("Customers:  {}", customers.len());
+        }
+        if let Some(users) = &payload.users {
+            println!("Users:      {}", users.len());
+        }
+        if let Some(settings) = &payload.settings {
+            println!("Settings:   {}", settings.len());
+        }
+        println!();
     }
-    if let Some(customers) = &payload.customers {
-        println!("Customers:  {}", customers.len());
-    }
-    if let Some(users) = &payload.users {
-        println!("Users:      {}", users.len());
-    }
-    if let Some(settings) = &payload.settings {
-        println!("Settings:   {}", settings.len());
-    }
-    println!();
 
     // CLI-IMPORT-UNMIGRATED-STORE-01: an import into a file that exists but
     // has not been migrated (an empty SQLite database, or any other SQLite
@@ -590,7 +645,11 @@ pub(crate) fn run_import_kasirpkg(
     }
 
     if dry_run {
-        println!("Dry-run mode — no data written.");
+        if crate::output::is_json() {
+            crate::output::json(&package_summary_json(&header, &payload, true))?;
+        } else {
+            println!("Dry-run mode — no data written.");
+        }
         return Ok(ImportSummary::default());
     }
 
@@ -1145,6 +1204,12 @@ pub(crate) fn run_import_kasirpkg(
         records_written: total.get(),
         sales_skipped: sales_skipped_total,
     };
+    if crate::output::is_json() {
+        let mut value = summary_base;
+        value["records_written"] = serde_json::json!(summary.records_written);
+        value["sales_skipped"] = serde_json::json!(summary.sales_skipped);
+        crate::output::json(&value)?;
+    }
     eprintln!("{}", summary.completion_line());
     Ok(summary)
 }

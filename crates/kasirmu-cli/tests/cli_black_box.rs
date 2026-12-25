@@ -283,6 +283,76 @@ fn json_mode_emits_one_document_and_keeps_stderr_clean() {
 }
 
 #[test]
+fn package_export_and_dry_run_import_report_json() {
+    let store = Store::new();
+    assert_eq!(
+        code(&store.run(&["init-db"])),
+        0,
+        "stderr: {}",
+        stderr(&store.run(&["init-db"]))
+    );
+    assert_eq!(
+        code(&store.run(&["product", "create", "SKU-PKG", "Packaged", "900"])),
+        0
+    );
+
+    let package = store.root().join("export.kasirpkg");
+    let package_arg = package.to_str().expect("scratch path is UTF-8");
+    let exported = store.run(&[
+        "--format",
+        "json",
+        "export",
+        "--output",
+        package_arg,
+        "--types",
+        "products",
+        "--password",
+        "correct-horse-battery",
+    ]);
+    assert_eq!(code(&exported), 0, "stderr: {}", stderr(&exported));
+    let document: serde_json::Value =
+        serde_json::from_slice(&exported.stdout).expect("export prints one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["output"], package_arg);
+    assert_eq!(document["types"], serde_json::json!(["products"]));
+    assert_eq!(document["products"], 1);
+    assert!(document["bytes"].as_u64().expect("byte count") > 0);
+    assert!(package.exists(), "the package file is written");
+
+    let dry = store.run(&[
+        "--format",
+        "json",
+        "import",
+        "--input",
+        package_arg,
+        "--password",
+        "correct-horse-battery",
+        "--dry-run",
+    ]);
+    assert_eq!(code(&dry), 0, "stderr: {}", stderr(&dry));
+    let document: serde_json::Value =
+        serde_json::from_slice(&dry.stdout).expect("dry-run prints one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["dry_run"], true);
+    assert_eq!(document["products"], 1);
+    assert!(
+        document["store_name"]
+            .as_str()
+            .is_some_and(|n| !n.is_empty()),
+        "the package names its store: {document}"
+    );
+    assert!(
+        document.get("records_written").is_none(),
+        "a dry run writes nothing: {document}"
+    );
+    assert!(
+        !stdout(&dry).contains("Store:      "),
+        "metadata prose must not share stdout with the JSON document: {}",
+        stdout(&dry)
+    );
+}
+
+#[test]
 fn json_errors_land_on_stderr_as_one_document() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);

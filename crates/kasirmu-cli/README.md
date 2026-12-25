@@ -23,8 +23,8 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir backup --output <path> [--verify]` | Online SQLite backup to a file; `--verify` reopens the snapshot read-only, runs the integrity check, keeps the file even on failure, and exits 1 on findings |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
 | `kasir export-csv <kind>` | CSV report (`daily-summary` or `sales-by-hour`): today by default, or an inclusive `--from`/`--to` `YYYY-MM-DD` window (both bounds together — a lone bound is exit 4); `--output <path>` writes the file instead of stdout (parent created) and reports `{ok,kind,from,to,output,rows}` in JSON, while stdout mode stays raw CSV; an empty report still carries its header |
-| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01) |
-| `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing. Both `export` and `import` also accept the legacy `.ozpkg` extension |
+| `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01); `--format json` reports `{ok,output,bytes,types,products,categories,sales,customers,users,settings}` after the file is written |
+| `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing; `--format json` reports one document `{ok,dry_run,store_name,app_version,created_at,types,products,categories,sales,customers,users,settings}` (the committed path adds `records_written`/`sales_skipped`). Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
 | `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row |
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
@@ -47,7 +47,7 @@ and stdout stays empty. `--quiet` suppresses progress on stderr only.
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
 `inventory get`, `stock-variance`, plus `db status|check|vacuum`,
 `migrate --check` and `backup --verify`. `credential-deltas`, `export`,
-`import` stays text-only on stdout; `export-csv --output` reports its JSON summary because stdout is then empty. The JSON key
+`import`/`export` print exactly one JSON document under `--format json` (their prose moves to stderr); `export-csv --output` reports its JSON summary because stdout is then empty. The JSON key
 sets are frozen by `tests/cli_black_box.rs`; a change is a CLI contract change.
 
 ## Notes
