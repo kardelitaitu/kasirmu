@@ -542,3 +542,69 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
         .unwrap();
     assert_eq!(local_status, "synced");
 }
+
+#[tokio::test]
+async fn http_harness_pull_transport_error_retains_anchor_then_recovers() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![
+            Err(crate::SyncError::Transport("connection refused".into())),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("pull phase")),
+            "transport failure surfaces as a pull error: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(store.get_stock("prod-coffee").unwrap(), 50);
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "a failed pull must not move the durable anchor"
+        );
+    }
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        script.pull_calls(),
+        vec![
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+        ],
+        "recovery re-pulls from the retained anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    assert!(
+        s.last_error.is_none(),
+        "recovery clears the error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(store.get_stock("prod-coffee").unwrap(), 60);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z")
+    );
+}
