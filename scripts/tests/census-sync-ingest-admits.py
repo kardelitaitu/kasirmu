@@ -24,7 +24,7 @@ import os
 import re
 import sys
 
-REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir))
 KEYS_RS = os.path.join(REPO, "platform", "core", "src", "settings", "keys.rs")
 RAW_RS = os.path.join(REPO, "platform", "core", "src", "settings", "raw.rs")
 

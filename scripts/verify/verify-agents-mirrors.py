@@ -199,7 +199,7 @@ def resolve_root(start: Path | None = None) -> tuple[Path, str]:
     top = _git_toplevel(here)
     if top:
         return Path(top), "git rev-parse --show-toplevel"
-    return here.parent, "script-relative fallback, git could not answer"
+    return here.parent.parent, "script-relative fallback, git could not answer"
 
 
 DEFAULT_ROOT, ROOT_SOURCE = resolve_root()
