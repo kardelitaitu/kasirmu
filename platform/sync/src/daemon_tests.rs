@@ -1872,7 +1872,7 @@ async fn daemon_publishes_settings_updated_for_remote_settings_change() {
 /// * The write is UNTRACKED. `persist_migration_url` (daemon_tick.rs:284-:300) calls
 ///   `Settings::set_sync_server_url`, which is the bare `Self::set`
 ///   (platform/core/src/settings/typed.rs:406 -> raw.rs:37), NOT `set_with_policy`
-///   (raw.rs:98). The row therefore changes with no delta-ledger entry and no audit
+///   (raw.rs:208). The row therefore changes with no delta-ledger entry and no audit
 ///   row — and no assertion can read a missing record, which is why this is a
 ///   comment and not a fourth test.
 /// * The escalation is worse than the write. The next tick rebuilds the transport with

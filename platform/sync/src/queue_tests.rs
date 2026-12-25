@@ -1358,6 +1358,141 @@ fn apply_push_conflict_routes_sale_status_dag() {
     );
 }
 
+/// Clock-skew policy on the push-conflict lane (follow-up to the
+/// 2026-12-25 ingest gate): a server stamp beyond the 24h future
+/// tolerance must not win conflict resolution. `sale.create` with no
+/// `status`/`version` falls through the sale DAG and version LWW to
+/// created-at LWW, so a far-future server stamp would otherwise win
+/// forever and mark the local row resolved behind it. The gate sits
+/// before `resolve_conflict`, so it also quarantines a version-LWW
+/// winner (`product.update` v99) carrying such a stamp: the stamp is
+/// the broken/hostile clock signal, whichever field would have
+/// decided. Preserve-and-quarantine, mirroring the unknown-action
+/// gate: local stays pending, the server item dead-letters on first
+/// failure with its payload retained for operator requeue after the
+/// producer clock or `OZ_SYNC_MAX_FUTURE_SKEW_HOURS` is fixed. A
+/// stamp within tolerance (+23h) still resolves, remote-won.
+#[test]
+fn apply_push_conflict_far_future_server_stamp_preserves_and_quarantines() {
+    let stamp = |hours: i64| {
+        (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string()
+    };
+    for (action, local_payload, server_payload, created_at) in [
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            stamp(25),
+        ),
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            "9999-12-31T23:59:59.999Z".to_string(),
+        ),
+        (
+            "product.update",
+            r#"{"version":5,"name":"Local"}"#,
+            r#"{"version":99,"name":"Server"}"#,
+            stamp(25),
+        ),
+    ] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        let local = store.enqueue_offline(action, local_payload).unwrap();
+        let mut server_item = OfflineQueueItem::new(action, server_payload);
+        server_item.id = "server-far-future".into();
+        server_item.created_at = created_at.clone();
+
+        queue
+            .apply_push_conflict(&store, &local, &server_item)
+            .unwrap();
+
+        let all = store.list_all_offline().unwrap();
+        assert_eq!(
+            all.len(),
+            1,
+            "{action} far-future {created_at}: no winner may be enqueued"
+        );
+        assert_eq!(
+            all[0].status,
+            OfflineQueueStatus::Pending,
+            "{action} far-future {created_at}: local item must stay pending"
+        );
+        assert!(
+            !all[0]
+                .last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("resolved: conflict"),
+            "{action} far-future {created_at}: local item must not be marked resolved, got {:?}",
+            all[0].last_error
+        );
+        assert!(
+            store
+                .is_remote_failure_dead_lettered("server-far-future")
+                .unwrap(),
+            "{action} far-future {created_at}: server item must dead-letter on first failure"
+        );
+        let failures = store.list_remote_failures().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            failures[0].payload, server_payload,
+            "the quarantined payload is retained for operator inspection"
+        );
+        assert!(
+            failures[0].last_error.contains("future")
+                && failures[0]
+                    .last_error
+                    .contains("OZ_SYNC_MAX_FUTURE_SKEW_HOURS"),
+            "the quarantine reason must name the skew and its knob, got: {}",
+            failures[0].last_error
+        );
+    }
+
+    // Within tolerance: the newer server stamp still wins created-at
+    // LWW and resolves exactly as before the gate.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = store
+        .enqueue_offline("sale.create", r#"{"total":100}"#)
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new("sale.create", r#"{"total":100}"#);
+    server_item.id = "server-within-skew".into();
+    server_item.created_at = stamp(23);
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        all[0].status,
+        OfflineQueueStatus::Synced,
+        "a within-tolerance server stamp must still resolve the conflict"
+    );
+    assert!(
+        all[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("resolved: conflict (remote won)"),
+        "the tolerated newer server item wins, got: {:?}",
+        all[0].last_error
+    );
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered("server-within-skew")
+            .unwrap(),
+        "a within-tolerance server item must not quarantine"
+    );
+}
+
 // ── C3 S3a: the receipt is keyed on the EFFECT, not the item ────
 
 /// The receipt must record the effect the item had, not only that the item
@@ -2208,7 +2343,7 @@ fn legacy_apply_remote_leaves_a_refused_key_absent_from_the_database() {
 ///
 /// 1. **The sender is not an authority.** Nothing in transport or sync_api signs or MACs
 ///    a settings item (queue.rs:10-12), and the server stores a pushed payload opaquely
-///    (apps/cloud-server/src/sync_store.rs:201), so any peer inside the tenant — or the
+///    (apps/cloud-server/src/sync_store.rs:462), so any peer inside the tenant — or the
 ///    server operator — can name the key.
 /// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:76 sends
 ///    `Authorization: Bearer <sync api key>` to whatever sync_server_url currently holds,
@@ -2305,7 +2440,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// are crates/kasirmu-bridge/src/sync.rs:71, apps/mobile-tauri/src/commands/sync.rs:87,
 /// apps/desktop-tauri/src/sync_bootstrap.rs:83 and platform/sync/src/daemon_tick.rs:83,
 /// none of which calls Store::enqueue_settings_update_superseding
-/// (crates/kasirmu-core/src/db/offline.rs:194). That is what makes this set safe to
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
 #[test]
 fn remote_settings_update_refuses_the_named_hazard_set() {
