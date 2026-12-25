@@ -388,13 +388,13 @@ impl StripePaymentProcessor {
         expected_id: Option<&str>,
         expected_amount: Option<&Money>,
     ) -> Result<(), PaymentError> {
-        if let Some(id) = expected_id {
-            if intent.id != id {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "response is for intent {}, not {id}",
-                    intent.id
-                )));
-            }
+        if let Some(id) = expected_id
+            && intent.id != id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "response is for intent {}, not {id}",
+                intent.id
+            )));
         }
         if let Some(expected) = expected_amount {
             let currency = Self::to_currency(&intent.currency)?;
@@ -428,12 +428,12 @@ impl StripePaymentProcessor {
                 "refund response carries no refund id".into(),
             ));
         }
-        if let Some(intent) = refund.payment_intent.as_deref() {
-            if intent != transaction_id {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "refund response is for intent {intent}, not {transaction_id}"
-                )));
-            }
+        if let Some(intent) = refund.payment_intent.as_deref()
+            && intent != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for intent {intent}, not {transaction_id}"
+            )));
         }
         match refund.status.as_str() {
             "succeeded" | "pending" | "failed" | "canceled" | "requires_action" => {}

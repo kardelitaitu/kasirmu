@@ -408,7 +408,7 @@ impl QrisPaymentProcessor {
             msg.push(0);
         }
         msg.extend_from_slice(&bit_len.to_be_bytes());
-        for chunk in msg.chunks_exact(64) {
+        for chunk in msg.as_chunks::<64>().0 {
             let mut w = [0u32; 64];
             for i in 0..16 {
                 w[i] = u32::from_be_bytes([
@@ -1133,12 +1133,12 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 "refund amount {refunded_minor} for {transaction_id} is not positive"
             )));
         }
-        if let Some(expected) = expected_amount {
-            if refunded_minor != expected {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
-                )));
-            }
+        if let Some(expected) = expected_amount
+            && refunded_minor != expected
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
+            )));
         }
 
         Ok(PaymentResult {

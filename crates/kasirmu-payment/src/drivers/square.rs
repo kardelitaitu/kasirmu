@@ -375,12 +375,12 @@ impl SquarePaymentProcessor {
                 "refund response carries no refund id".into(),
             ));
         }
-        if let Some(payment_id) = refund.payment_id.as_deref() {
-            if payment_id != transaction_id {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "refund response is for payment {payment_id}, not {transaction_id}"
-                )));
-            }
+        if let Some(payment_id) = refund.payment_id.as_deref()
+            && payment_id != transaction_id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund response is for payment {payment_id}, not {transaction_id}"
+            )));
         }
         match refund.status.as_str() {
             "PENDING" | "COMPLETED" | "APPROVED" | "FAILED" | "REJECTED" => {}
@@ -447,13 +447,13 @@ impl SquarePaymentProcessor {
         expected_id: Option<&str>,
         expected_amount: Option<&Money>,
     ) -> Result<(), PaymentError> {
-        if let Some(id) = expected_id {
-            if payment.id != id {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "response is for payment {}, not {id}",
-                    payment.id
-                )));
-            }
+        if let Some(id) = expected_id
+            && payment.id != id
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "response is for payment {}, not {id}",
+                payment.id
+            )));
         }
         if let Some(expected) = expected_amount {
             let currency = Self::to_currency(&payment.amount_money.currency)?;
