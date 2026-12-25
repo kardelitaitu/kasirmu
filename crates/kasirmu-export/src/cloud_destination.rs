@@ -851,6 +851,10 @@ mod sql_tests;
 #[path = "cloud_export_sealing_tests.rs"]
 mod sealing_tests;
 
+#[cfg(test)]
+#[path = "cloud_destination_coverage_tests.rs"]
+mod coverage_tests;
+
 /// Save the cloud export configuration to the settings table.
 ///
 /// The two credential FIELDS -- the BigQuery service-account key and the
