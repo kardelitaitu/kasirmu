@@ -108,6 +108,10 @@ export function probePlanFor(origin) {
       ...['/', '/en/pricing/', '/en/download/', '/en/docs/'].map((p) => ({ url: `https://${host}${p}`, kind: 'marketing' })),
       // Prototypes are local-only: a shipped /dev/ is a strip bypass.
       { url: `https://${host}/dev/`, kind: 'dev-absent' },
+      // Support form lives only if runtime-config advertises the endpoint:
+      // contactEndpoint null (CONTACT_WEBHOOK_URL unset) shipped a dead form
+      // behind a green deploy (2026-12-26) because nothing read the body.
+      { url: `https://${host}/__oz/runtime-config.js`, kind: 'runtime-config' },
     ];
   }
   if (host === 'admin.kasir.mu') return [{ url: origin, kind: 'admin' }];
@@ -118,6 +122,7 @@ export function probePlanFor(origin) {
 /** Status expectation per kind; null when the status is the expected shape. Pure. */
 export function statusProblem(kind, status, headers) {
   if (kind === 'dev-absent') return status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`;
+  if (kind === 'runtime-config') return status === 200 ? null : `expected 200 for runtime-config, got ${status}`;
   if (kind === 'marketing' || kind === 'admin') {
     if (status !== 200) return `expected 200, got ${status}`;
     return String(headers?.['content-type'] ?? '').includes('text/html') ? null : 'expected text/html content-type';
@@ -134,6 +139,18 @@ export function statusProblem(kind, status, headers) {
     return `expected 2xx/3xx for generic route, got ${status}`;
   }
   return null;
+}
+
+/** Body problems for runtime-config: contactEndpoint must be /api/contact. Pure. */
+export function runtimeConfigProblems(kind, status, body) {
+  if (kind !== 'runtime-config' || status !== 200) return [];
+  let value;
+  try {
+    const text = String(body ?? '');
+    value = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)).contactEndpoint;
+  } catch { value = undefined; }
+  return value === '/api/contact' ? []
+    : [`runtime-config contactEndpoint is ${JSON.stringify(value ?? null)}, expected "/api/contact" (support form dead; CONTACT_WEBHOOK_URL unset?)`];
 }
 
 const HSTS = 'max-age=31536000; includeSubDomains';
@@ -235,6 +252,7 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
     'content-security-policy-report-only': `script-src 'self' ${h}; report-uri /__oz/csp-report`,
   };
   const byUrl = (url) => {
+    if (url.endsWith('/__oz/runtime-config.js')) return { status: 200, headers: { 'content-type': 'application/javascript' }, body: 'window.__OZ_CONFIG__={"licenseApiUrl":"https://license.kasir.mu","contactEndpoint":"/api/contact"};' };
     if (url.endsWith('/dev/')) return { status: 404, headers: marketing };
     if (url.startsWith('https://admin.')) return { status: 200, headers: admin };
     if (url.startsWith('https://www.') || url.startsWith('https://dashboard.')) {
@@ -250,8 +268,8 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         const seen = [];
         const r = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => { seen.push(u); return byUrl(u); } });
         assert(r.exit === 0, `exit ${r.exit}: ${r.stderr}`);
-        assert(seen.length === 8, `probed ${seen.length}: ${seen.join(' ')}`);
-        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://kasir.mu/dev/') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
+        assert(seen.length === 9, `probed ${seen.length}: ${seen.join(' ')}`);
+        assert(seen.includes('https://kasir.mu/en/pricing/') && seen.includes('https://kasir.mu/dev/') && seen.includes('https://kasir.mu/__oz/runtime-config.js') && seen.includes('https://admin.kasir.mu/'), seen.join(' '));
       },
     },
     {
@@ -265,6 +283,11 @@ export function routeMatrixCases(runMain, tomlWith, assert) {
         assert(noHsts.exit === 1 && /strict-transport-security/.test(noHsts.stderr), noHsts.stderr);
         const weak = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u === 'https://kasir.mu/' ? { status: 200, headers: { ...marketing, 'x-frame-options': 'ALLOWALL' } } : byUrl(u) });
         assert(weak.exit === 1 && /x-frame-options/.test(weak.stderr), weak.stderr);
+        // Null contactEndpoint = support form dead behind a green deploy.
+        for (const body of ['window.__OZ_CONFIG__={"contactEndpoint":null};', 'window.__OZ_CONFIG__={"contactEndpoint":"https://evil.example/x"};', 'not config', undefined]) {
+          const dead = await runMain({ toml: tomlWith(real), promote: true, fetchStatus: async (u) => u.endsWith('/__oz/runtime-config.js') ? { status: 200, headers: { 'content-type': 'application/javascript' }, body } : byUrl(u) });
+          assert(dead.exit === 1 && /contactEndpoint/.test(dead.stderr), `body ${body}: ${dead.stderr}`);
+        }
       },
     },
     {

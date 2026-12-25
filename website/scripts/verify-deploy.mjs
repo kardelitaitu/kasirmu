@@ -6,13 +6,10 @@
  * 200 (2026-09-23) and the deploy reported success.
  *
  * Derives one origin per route, expands known hosts to the route
- * matrix (verify-deploy-headers.mjs: marketing _headers values,
- * admin's stricter policy, /dev/ 404, redirect hosts 3xx-to-apex;
- * extras probe root generic), retries propagation, and fails on
- * wrong status shape or weakened security headers.
+ * matrix (verify-deploy-headers.mjs), retries propagation, and fails
+ * on wrong status shape, weakened headers, or a dead contact form.
  * CSP mode comes from the durable scripts/csp-mode.json marker.
  * Cache-Control is not asserted (admin legitimately no-store).
- * Content correctness is not this guard's job.
  * Exit: 0 reachable · 1 failed · 2 self-test failed.
  * `--self-test` grades all decisions on fixtures, no network.
  */
@@ -20,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
-import { cspPromoteWiringCase, headerProblems, kindHeaderProblems, probePlanFor, routeMatrixCases, statusProblem } from './verify-deploy-headers.mjs';
+import { cspPromoteWiringCase, headerProblems, kindHeaderProblems, probePlanFor, runtimeConfigProblems, routeMatrixCases, statusProblem } from './verify-deploy-headers.mjs';
 import { cspPromote } from './csp-mode.mjs';
 
 export { headerProblems };
@@ -145,7 +142,10 @@ async function probeOf(origin) {
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    return { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+    const out = { status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+    // Only runtime-config is graded on its body (contactEndpoint).
+    if (origin.includes('/__oz/runtime-config.js')) out.body = await res.text();
+    return out;
   } catch (error) {
     return error instanceof Error ? `error: ${error.name}` : 'error';
   }
@@ -167,24 +167,22 @@ export function reachable(status) {
 export function verdict(attemptStatuses, { promote = CSP_PROMOTE, kind = 'generic' } = {}) {
   const attempts = attemptStatuses.length;
   const last = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
-  // An attempt is a probe object { status, headers }, or — from the older
-  // fakes in the self-test — a bare status / error string, which carries no
-  // header evidence and so raises no header problems.
+  // An attempt is a probe object, or (older self-test fakes) a bare
+  // status/error string carrying no header/body evidence.
   const status = last !== null && typeof last === 'object' ? last.status : last;
-  // Status shape applies even to a bare-status probe; only header
-  // evidence (content-type, redirect location) needs the object form.
-  // Bare marketing/admin 404 and redirect 200 passed before this: the
-  // shape check was wired for generic only.
+  // Status shape applies even to bare probes; header/body evidence
+  // needs the object form.
   const bareShape = typeof status !== 'number' ? null
     : kind === 'marketing' || kind === 'admin' ? (status === 200 ? null : `expected 200, got ${status}`)
     : kind === 'dev-absent' ? (status === 404 ? null : `expected 404 for /dev/ (prototypes must not ship), got ${status}`)
+    : kind === 'runtime-config' ? (status === 200 ? null : `expected 200 for runtime-config, got ${status}`)
     : kind === 'redirect' ? (status >= 300 && status < 400 ? null : `expected 3xx redirect to apex, got ${status}`)
     : statusProblem('generic', status, {});
   const shape = last !== null && typeof last === 'object' ? statusProblem(kind, status, last.headers) : bareShape;
   const problems = [
     ...(shape ? [shape] : []),
     ...(last !== null && typeof last === 'object'
-      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote })]
+      ? [...headerProblems(status, last.headers, { promote, kind }), ...kindHeaderProblems(kind, status, last.headers, { promote }), ...runtimeConfigProblems(kind, status, last.body)]
       : []),
   ];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
@@ -194,8 +192,7 @@ async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStat
   const tried = [];
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     tried.push(await fetchStatus(origin));
-    // A reachable answer missing its security headers retries like a 5xx: a
-    // deploy still propagating can serve the previous build's headers briefly.
+    // Missing headers retry like a 5xx (propagation can serve the old build).
     if (verdict(tried, { promote, kind }).ok) return verdict(tried, { promote, kind });
     // A fresh deploy can still be propagating; retry before calling it dead.
     if (attempt < retries) await new Promise((r) => setTimeout(r, delayMs));
@@ -226,7 +223,7 @@ export function report(results, { declared = [] } = {}) {
     }
     failed += 1;
     const extra = declared.includes(r.origin) ? '' : ' (extra origin)';
-    const headers = r.headerProblems?.length ? ` (security headers: ${r.headerProblems.join('; ')})` : '';
+    const headers = r.headerProblems?.length ? ` (problems: ${r.headerProblems.join('; ')})` : '';
     lines.push({ stream: 'stderr', text: `  FAIL ${label}${extra}${missing}${headers}` });
   }
 
@@ -250,8 +247,8 @@ export function report(results, { declared = [] } = {}) {
       ? 'A 5xx here after a deploy usually means the route is missing: `wrangler deploy`\n' +
         "replaces the zone route set with wrangler.toml's `routes` array, so a route\n" +
         'that lives only in the Cloudflare dashboard is deleted by the next deploy.'
-      : 'Every origin answered; the failures above are security headers the /* rule\n' +
-        'in website/public/_headers declares but the live HTML response did not carry.';
+      : 'Every origin answered; the failures above are header/contact problems\n' +
+        'the live responses did not satisfy (see each FAIL line).';
     return {
       exit: 1,
       lines: [
@@ -659,8 +656,8 @@ const CASES = [
         },
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
-      assert(/^verify-deploy: 8 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
-      assert(seen.length === 8 && seen.includes('https://kasir.mu/en/pricing/'), `fetched ${JSON.stringify(seen)}`);
+      assert(/^verify-deploy: 9 probe\(s\) reachable$/m.test(r.stdout), r.stdout);
+      assert(seen.length === 9 && seen.includes('https://kasir.mu/en/pricing/'), `fetched ${JSON.stringify(seen)}`);
     },
   },
   {
@@ -671,7 +668,7 @@ const CASES = [
         fetchStatus: async (origin) => (origin === 'https://kasir.mu/' ? 522 : origin.endsWith('/dev/') ? 404 : origin.includes('www.') || origin.includes('dashboard.') ? 302 : 200),
       });
       assert(r.exit === 1, `exit ${r.exit}`);
-      assert(/verify-deploy: 1 of 8 probe\(s\) failed verification/.test(r.stderr), r.stderr);
+      assert(/verify-deploy: 1 of 9 probe\(s\) failed verification/.test(r.stderr), r.stderr);
       assert(!/probe\(s\) reachable/.test(r.stdout), `clean sentence printed: ${r.stdout}`);
     },
   },
