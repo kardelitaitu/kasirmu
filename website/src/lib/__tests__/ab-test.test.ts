@@ -8,7 +8,12 @@ import {
   getStoredAbAssignment,
   readPricingEvents,
   recordPricingEvent,
+  pricingEventsToCsv,
+  pricingEventsToJson,
+  pricingSummaryToCsv,
   resolveAbAssignment,
+  summarizePricingEvents,
+  type PricingEvent,
 } from '../ab-test';
 
 describe('A/B assignment persistence', () => {
@@ -90,5 +95,71 @@ describe('pricing outcome event log (local only)', () => {
     clearPricingEvents();
     expect(readPricingEvents()).toEqual([]);
     expect(localStorage.getItem(PRICING_EVENTS_KEY)).toBeNull();
+  });
+});
+
+describe('A/B readout aggregation + export (local only)', () => {
+  const events: PricingEvent[] = [
+    { type: 'pricing_view', variant: 'pro_price', region: 'global', locale: 'en', ts: 1000 },
+    { type: 'pricing_view', variant: 'pro_price', region: 'global', locale: 'en', ts: 2000 },
+    { type: 'pricing_view', variant: 'control', region: 'global', locale: 'en', ts: 3000 },
+    { type: 'pricing_view', variant: null, region: 'id', locale: 'id', ts: 4000 },
+    { type: 'bundle_toggle', bundle: 'restaurant_starter', selected: true, variant: 'pro_price', ts: 5000 },
+    { type: 'bundle_toggle', bundle: 'restaurant_starter', selected: false, variant: 'pro_price', ts: 6000 },
+    { type: 'checkout_click', tier: 'pro', provider: 'paddle', variant: 'pro_price', period: 'monthly', ts: 7000 },
+    { type: 'checkout_click', tier: 'pro', provider: 'paddle', variant: 'control', period: 'yearly', ts: 8000 },
+    { type: 'checkout_click', tier: 'plus', provider: 'midtrans', variant: null, period: 'monthly', bundle: 'restaurant_starter', ts: 9000 },
+  ];
+
+  it('summarizes by variant with views by region and clicks by period/provider', () => {
+    const summary = summarizePricingEvents(events);
+    expect(summary.totalEvents).toBe(9);
+    expect(summary.firstTs).toBe(1000);
+    expect(summary.lastTs).toBe(9000);
+    const byVariant = Object.fromEntries(summary.byVariant.map((r) => [r.variant, r]));
+    expect(byVariant.pro_price).toMatchObject({
+      views: 2, viewsByRegion: { global: 2, id: 0 },
+      checkoutClicks: 1, clicksByPeriod: { monthly: 1, yearly: 0 },
+      clicksByProvider: { paddle: 1, midtrans: 0 },
+      bundleSelected: 1, bundleDeselected: 1, clickThroughRate: 0.5,
+    });
+    expect(byVariant.control).toMatchObject({ views: 1, checkoutClicks: 1, clickThroughRate: 1 });
+    expect(byVariant.unassigned).toMatchObject({
+      views: 1, viewsByRegion: { global: 0, id: 1 },
+      checkoutClicks: 1, clicksByProvider: { paddle: 0, midtrans: 1 },
+    });
+    expect(summary.caveats.length).toBeGreaterThan(0);
+  });
+
+  it('click-through rate is null, never NaN/Infinity, when a variant has clicks but no views', () => {
+    const summary = summarizePricingEvents([
+      { type: 'checkout_click', tier: 'pro', provider: 'paddle', variant: 'control', period: 'monthly', ts: 1 },
+    ]);
+    expect(summary.byVariant.find((r) => r.variant === 'control')?.clickThroughRate).toBeNull();
+    expect(summarizePricingEvents([])).toMatchObject({ totalEvents: 0, firstTs: null, lastTs: null });
+  });
+
+  it('exports raw events as CSV with escaping and no extra fields', () => {
+    const csv = pricingEventsToCsv(events);
+    const lines = csv.trimEnd().split('\n');
+    expect(lines[0]).toBe('type,ts,variant,region,locale,tier,provider,period,bundle,selected');
+    expect(lines).toHaveLength(10);
+    expect(lines[1]).toBe('pricing_view,1000,pro_price,global,en,,,,,');
+    expect(lines[9]).toBe('checkout_click,9000,, , ,plus,midtrans,monthly,restaurant_starter,'.replace(/ /g, ''));
+    const tricky = pricingEventsToCsv([
+      { type: 'bundle_toggle', bundle: 'a,"b"', selected: true, variant: null, ts: 5 },
+    ]);
+    expect(tricky).toContain('"a,""b"""');
+  });
+
+  it('exports summary CSV and JSON with caveats, deterministically', () => {
+    const summaryCsv = pricingSummaryToCsv(summarizePricingEvents(events));
+    expect(summaryCsv.split('\n')[0]).toContain('variant,views,views_global,views_id,checkout_clicks');
+    expect(summaryCsv).toContain('pro_price,2,2,0,1,1,0,1,0,1,1,0.5');
+    const json = JSON.parse(pricingEventsToJson(events));
+    expect(json.events).toHaveLength(9);
+    expect(json.summary.totalEvents).toBe(9);
+    expect(json.caveats.join(' ')).toMatch(/not.*purchase|intent/i);
+    expect(pricingEventsToJson(events)).toBe(pricingEventsToJson(events));
   });
 });

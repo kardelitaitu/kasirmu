@@ -147,3 +147,172 @@ export function recordPricingEvent(event: PricingEventInput, now: number = Date.
 export function clearPricingEvents(): void {
   storageRemove(PRICING_EVENTS_KEY);
 }
+
+/**
+ * Readout aggregation + export (pure, local-only).
+ *
+ * Honest-reading caveats — these numbers are a directional proxy, not an
+ * experiment result:
+ * - pricing_view is a page-view count, not unique visitors or impressions;
+ *   one person reloading counts repeatedly, and there is no identity to
+ *   dedupe by (by design — see the privacy contract above).
+ * - checkout_click is purchase INTENT, not a purchase: no payment outcome
+ *   is recorded, so clickThroughRate is clicks/views, never conversion to
+ *   paid. Do not report it as a conversion rate.
+ * - The variant label rides on yearly checkout clicks even though the
+ *   variant price is monthly-only; segment by period before comparing
+ *   buckets. Id-region events carry variant null (Midtrans has no variant
+ *   amount path), so "unassigned" mixes never-assigned global visitors
+ *   with the whole id region — viewsByRegion separates the view side, but
+ *   clicks carry provider, not region.
+ * - The ring buffer caps at PRICING_EVENTS_MAX and lives in one browser:
+ *   totals truncate silently at the cap and never aggregate across people.
+ *   This readout is for eyeballing a single browser / support session and
+ *   for shaping the future vendor drain, not for deciding the experiment.
+ */
+export const PRICING_READOUT_CAVEATS: readonly string[] = [
+  'pricing_view counts page views, not unique visitors or impressions; no dedupe identity exists.',
+  'checkout_click is purchase intent, not a purchase; clickThroughRate is clicks per view, not paid conversion.',
+  'Variant labels yearly clicks although the variant price is monthly-only; segment by period.',
+  'Unassigned mixes never-assigned global visitors with id-region events (variant is null there).',
+  `Local ring buffer only: capped at ${PRICING_EVENTS_MAX} events in one browser, totals truncate at the cap.`,
+];
+
+export type PricingVariantBucket = AbAssignment | 'unassigned';
+
+export interface PricingVariantSummary {
+  variant: PricingVariantBucket;
+  views: number;
+  viewsByRegion: Record<Region, number>;
+  checkoutClicks: number;
+  clicksByPeriod: Record<'monthly' | 'yearly', number>;
+  clicksByProvider: Record<'paddle' | 'midtrans', number>;
+  bundleSelected: number;
+  bundleDeselected: number;
+  /** clicks/views, or null when views is 0 (never NaN/Infinity). */
+  clickThroughRate: number | null;
+}
+
+export interface PricingEventSummary {
+  totalEvents: number;
+  firstTs: number | null;
+  lastTs: number | null;
+  /** Always all three buckets, in pro_price/control/unassigned order. */
+  byVariant: PricingVariantSummary[];
+  caveats: readonly string[];
+}
+
+function emptyVariantSummary(variant: PricingVariantBucket): PricingVariantSummary {
+  return {
+    variant,
+    views: 0,
+    viewsByRegion: { global: 0, id: 0 },
+    checkoutClicks: 0,
+    clicksByPeriod: { monthly: 0, yearly: 0 },
+    clicksByProvider: { paddle: 0, midtrans: 0 },
+    bundleSelected: 0,
+    bundleDeselected: 0,
+    clickThroughRate: null,
+  };
+}
+
+export function summarizePricingEvents(events: readonly PricingEvent[]): PricingEventSummary {
+  const buckets: Record<PricingVariantBucket, PricingVariantSummary> = {
+    pro_price: emptyVariantSummary('pro_price'),
+    control: emptyVariantSummary('control'),
+    unassigned: emptyVariantSummary('unassigned'),
+  };
+  let firstTs: number | null = null;
+  let lastTs: number | null = null;
+  for (const event of events) {
+    firstTs = firstTs === null ? event.ts : Math.min(firstTs, event.ts);
+    lastTs = lastTs === null ? event.ts : Math.max(lastTs, event.ts);
+    const bucket = buckets[event.variant ?? 'unassigned'];
+    switch (event.type) {
+      case 'pricing_view':
+        bucket.views += 1;
+        bucket.viewsByRegion[event.region] += 1;
+        break;
+      case 'bundle_toggle':
+        if (event.selected) bucket.bundleSelected += 1;
+        else bucket.bundleDeselected += 1;
+        break;
+      case 'checkout_click':
+        bucket.checkoutClicks += 1;
+        bucket.clicksByPeriod[event.period] += 1;
+        bucket.clicksByProvider[event.provider] += 1;
+        break;
+    }
+  }
+  const byVariant = [buckets.pro_price, buckets.control, buckets.unassigned];
+  for (const bucket of byVariant) {
+    bucket.clickThroughRate = bucket.views > 0 ? bucket.checkoutClicks / bucket.views : null;
+  }
+  return { totalEvents: events.length, firstTs, lastTs, byVariant, caveats: PRICING_READOUT_CAVEATS };
+}
+
+function csvCell(value: string | number | boolean | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function csvRow(cells: readonly (string | number | boolean | null | undefined)[]): string {
+  return cells.map(csvCell).join(',');
+}
+
+/** Raw event export: exactly the recorded fields, nothing widened. */
+export function pricingEventsToCsv(events: readonly PricingEvent[]): string {
+  const rows = [csvRow(['type', 'ts', 'variant', 'region', 'locale', 'tier', 'provider', 'period', 'bundle', 'selected'])];
+  for (const event of events) {
+    rows.push(
+      csvRow([
+        event.type,
+        event.ts,
+        event.variant,
+        event.type === 'pricing_view' ? event.region : null,
+        event.type === 'pricing_view' ? event.locale : null,
+        event.type === 'checkout_click' ? event.tier : null,
+        event.type === 'checkout_click' ? event.provider : null,
+        event.type === 'checkout_click' ? event.period : null,
+        event.type === 'bundle_toggle' ? event.bundle : event.type === 'checkout_click' ? (event.bundle ?? null) : null,
+        event.type === 'bundle_toggle' ? event.selected : null,
+      ]),
+    );
+  }
+  return `${rows.join('\n')}\n`;
+}
+
+export function pricingSummaryToCsv(summary: PricingEventSummary): string {
+  const rows = [
+    csvRow([
+      'variant', 'views', 'views_global', 'views_id', 'checkout_clicks',
+      'clicks_monthly', 'clicks_yearly', 'clicks_paddle', 'clicks_midtrans',
+      'bundle_selected', 'bundle_deselected', 'click_through_rate',
+    ]),
+  ];
+  for (const bucket of summary.byVariant) {
+    rows.push(
+      csvRow([
+        bucket.variant, bucket.views, bucket.viewsByRegion.global, bucket.viewsByRegion.id,
+        bucket.checkoutClicks, bucket.clicksByPeriod.monthly, bucket.clicksByPeriod.yearly,
+        bucket.clicksByProvider.paddle, bucket.clicksByProvider.midtrans,
+        bucket.bundleSelected, bucket.bundleDeselected, bucket.clickThroughRate,
+      ]),
+    );
+  }
+  return `${rows.join('\n')}\n`;
+}
+
+/**
+ * JSON export bundling raw events + summary + caveats so the honesty notes
+ * travel with the numbers. Deterministic for a given event list (no clock
+ * read); callers wanting an export timestamp add it outside this module.
+ */
+export function pricingEventsToJson(events: readonly PricingEvent[]): string {
+  return JSON.stringify(
+    { events, summary: summarizePricingEvents(events), caveats: PRICING_READOUT_CAVEATS },
+    null,
+    2,
+  );
+}
