@@ -26,7 +26,7 @@ interface Props {
   initialEmail: string;
   onBack: () => void;
   /** Called after the reset issues a session; AuthForm redirects. */
-  onAuthenticated: () => void;
+  onAuthenticated: () => Promise<void> | void;
   /** Keeps AuthForm's remembered reset email current for a reopen. */
   onEmailChange: (email: string) => void;
 }
@@ -128,7 +128,7 @@ export default function PasswordResetForm({
       if (typeof token !== 'string' || !token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, token);
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
-      onAuthenticated();
+      await onAuthenticated();
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));

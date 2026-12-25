@@ -1,6 +1,7 @@
 import { t, type Labels } from '../i18n/labels';
 import { sameOriginPath } from './safe-next';
 import { timedFetch } from './timed-fetch';
+import { clearSession } from './session';
 
 /**
  * Shared funnel plumbing for the auth islands: localized server errors and
@@ -116,8 +117,11 @@ export async function freshSessionTarget(
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       });
       if (res.ok) {
-        const body = await res.json() as { code?: string };
-        if (body.code) {
+        const body = await res.json() as { code?: unknown };
+        // Validate, never cast: a truthy non-string code would navigate
+        // with code=[object Object], skip stale-cookie expiry, and let
+        // the previous cookie identity win over the fresh token.
+        if (typeof body.code === 'string' && body.code) {
           const u = new URL(target, window.location.origin);
           u.searchParams.set('code', body.code);
           return u.pathname + u.search + u.hash;
@@ -130,10 +134,22 @@ export async function freshSessionTarget(
 }
 
 /** Expire any prior cookie identity without touching fresh sessionStorage. */
-export async function clearStaleSessionCookie(): Promise<void> {
+export async function clearStaleSessionCookie(timeoutMs = 3_000): Promise<void> {
   try {
-    await authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, 3_000);
+    await authFetch('/__oz/logout', { method: 'POST', redirect: 'manual' }, timeoutMs);
   } catch { /* no Worker: storage fallback already owns identity */ }
+}
+
+/**
+ * A server-confirmed dead session (401): clear storage AND expire the
+ * cookie. Clearing storage alone left the dead cookie token to resurrect
+ * on the next cookie-first probe — header/checkout said signed-in while
+ * the account page said anon, looping through the same 401. Storage
+ * clears synchronously; cookie expiry is bounded best-effort.
+ */
+export async function expireDeadSession(): Promise<void> {
+  clearSession();
+  await clearStaleSessionCookie(1_000);
 }
 
 /** Tier/bundle hints the pricing gate carries; shape-checked, never trusted raw. */

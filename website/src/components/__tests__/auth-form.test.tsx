@@ -36,6 +36,15 @@ async function renderAuthForm(locale: string, oauthReason?: string) {
   return { container, root };
 }
 
+/** jsdom location stub (its href setter is inert); returns the live holder. */
+function stubLocation(search = '', href = '', origin?: string, pathname = '/en/login') {
+  const loc: { href: string; search: string; pathname: string; origin?: string } =
+    { href, search, pathname };
+  if (origin) loc.origin = origin;
+  Object.defineProperty(window, 'location', { value: loc, writable: true });
+  return loc;
+}
+
 function setText(container: HTMLElement, testId: string, value: string): void {
   const el = container.querySelector(`[data-testid="${testId}"]`) as HTMLInputElement | null;
   if (!el) throw new Error(`[data-testid="${testId}"] not found`);
@@ -120,10 +129,10 @@ afterEach(() => {
 
 describe('AuthForm — OTP login flow', () => {
   it('shows OAuth failure reason from the URL, not a build-time prop', async () => {
-    Object.defineProperty(window, 'location', { value: { href: '', search: '?oauth=state', pathname: '/en/login' }, writable: true });
+    stubLocation('?oauth=state');
     const { container, root } = await renderAuthForm('en');
     try { expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy(); }
-    finally { act(() => root.unmount()); container.remove(); Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true }); }
+    finally { act(() => root.unmount()); container.remove(); stubLocation(); }
   });
 
   it('sends OTP on email submit and advances to code step', async () => {
@@ -498,17 +507,7 @@ describe('AuthForm — open redirect guard', () => {
       return okJson({ ok: true });
     });
     const originalHref = window.location.href;
-    // jsdom's location.href setter doesn't work; we need to define it.
-    let capturedHref = originalHref;
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?next=https://evil.com/steal',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?next=https://evil.com/steal', originalHref);
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -522,11 +521,11 @@ describe('AuthForm — open redirect guard', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
       // Should redirect to /en/account, not the external URL.
-      expect(capturedHref).toBe('/en/account');
+      expect(loc.href).toBe('/en/account');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: originalHref, search: '', pathname: '/en/login' }, writable: true });
+      stubLocation('', originalHref);
     }
   });
 
@@ -535,16 +534,7 @@ describe('AuthForm — open redirect guard', () => {
       if (url.includes('verify-otp')) return okJson({ token: 'tok-next-002' });
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?next=/en/pricing',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?next=/en/pricing');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -557,11 +547,11 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      expect(capturedHref).toBe('/en/pricing');
+      expect(loc.href).toBe('/en/pricing');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
@@ -579,16 +569,7 @@ describe('AuthForm — open redirect guard', () => {
       }
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/settings',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -602,13 +583,13 @@ describe('AuthForm — open redirect guard', () => {
         await new Promise((r) => setTimeout(r, 30));
       });
       expect(exchangeCalled).toBe(true);
-      expect(capturedHref).toContain('https://dashboard.kasir.mu/settings');
-      expect(capturedHref).toContain('code=one-time-code-123');
-      expect(capturedHref).not.toContain('token=');
+      expect(loc.href).toContain('https://dashboard.kasir.mu/settings');
+      expect(loc.href).toContain('code=one-time-code-123');
+      expect(loc.href).not.toContain('token=');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
@@ -624,16 +605,7 @@ describe('AuthForm — open redirect guard', () => {
       }
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/settings',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/settings');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -648,11 +620,11 @@ describe('AuthForm — open redirect guard', () => {
       });
       expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-identity');
       expect(authHeaders).toEqual(['Bearer tok-fresh-identity']);
-      expect(capturedHref).toContain('code=code-fresh');
+      expect(loc.href).toContain('code=code-fresh');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
@@ -664,7 +636,7 @@ describe('AuthForm — open redirect guard', () => {
       if (url.includes('exchange-issue')) return badRequest(500);
       return okJson({ ok: true });
     });
-    let capturedHref=''; Object.defineProperty(window,'location',{value:{get href(){return capturedHref;},set href(v:string){capturedHref=v;},search:'',pathname:'/en/login',origin:'https://kasir.mu'},writable:true});
+    const loc = stubLocation('', '', 'https://kasir.mu');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'b@example.com'); clickSubmit(container);
@@ -673,8 +645,37 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
       expect(calls).toContain('POST /__oz/logout');
       expect(sessionStorage.getItem('oz_session')).toBe('tok-fresh-b');
-      expect(capturedHref).toBe('/en/account');
-    } finally { act(() => root.unmount()); container.remove(); Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true }); }
+      expect(loc.href).toBe('/en/account');
+    } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
+  });
+
+  it('keeps the form disabled while the fresh-identity exchange is pending', async () => {
+    // redirectAfterAuth now awaits a bounded exchange (up to 15s) plus a
+    // possible 3s stale-cookie expiry. If loading cleared first, the form
+    // re-enabled mid-exchange and a second submit could race a different
+    // identity against the first exchange/clear.
+    let releaseExchange: (() => void) | undefined;
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-pending-b' });
+      if (url.includes('exchange-issue')) {
+        return new Promise((resolve) => {
+          releaseExchange = () => resolve(okJson({ code: 'code-b' }));
+        }) as never;
+      }
+      return okJson({ ok: true });
+    });
+    const loc = stubLocation('', '', 'https://kasir.mu');
+    const { container, root } = await renderAuthForm('en');
+    try {
+      setEmail(container, 'b@example.com'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      setCode(container, '123456'); clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+      const submit = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      expect(submit.disabled).toBe(true);
+      await act(async () => { releaseExchange?.(); await new Promise((r) => setTimeout(r, 10)); });
+      expect(loc.href).toContain('code=code-b');
+    } finally { act(() => root.unmount()); container.remove(); stubLocation(); }
   });
 
   it('lands on the clean dashboard URL when the exchange fails (no token in URL)', async () => {
@@ -683,16 +684,7 @@ describe('AuthForm — open redirect guard', () => {
       if (url.includes('exchange-issue')) return badRequest(500);
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://dashboard.kasir.mu/',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://dashboard.kasir.mu/');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -705,13 +697,13 @@ describe('AuthForm — open redirect guard', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));
       });
-      expect(capturedHref).toContain('https://dashboard.kasir.mu/');
-      expect(capturedHref).not.toContain('token=');
-      expect(capturedHref).not.toContain('code=');
+      expect(loc.href).toContain('https://dashboard.kasir.mu/');
+      expect(loc.href).not.toContain('token=');
+      expect(loc.href).not.toContain('code=');
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 
@@ -722,16 +714,7 @@ describe('AuthForm — open redirect guard', () => {
       if (url.includes('exchange-issue')) { exchangeCalled = true; return okJson({ code: 'x' }); }
       return okJson({ ok: true });
     });
-    let capturedHref = '';
-    Object.defineProperty(window, 'location', {
-      value: {
-        get href() { return capturedHref; },
-        set href(v: string) { capturedHref = v; },
-        search: '?redirect=https://evil.example.com/steal',
-        pathname: '/en/login',
-      },
-      writable: true,
-    });
+    const loc = stubLocation('?redirect=https://evil.example.com/steal');
     const { container, root } = await renderAuthForm('en');
     try {
       setEmail(container, 'alice@example.com');
@@ -745,15 +728,15 @@ describe('AuthForm — open redirect guard', () => {
         await new Promise((r) => setTimeout(r, 30));
       });
       // The open-redirect guard holds: never redirected to the evil host.
-      expect(capturedHref).not.toContain('evil.example.com');
-      expect(capturedHref.startsWith('/')).toBe(true);
+      expect(loc.href).not.toContain('evil.example.com');
+      expect(loc.href.startsWith('/')).toBe(true);
       // R1: the account-portal exchange now runs (so the Worker can set the
       // httpOnly cookie) — the target is same-origin, never the evil host.
       expect(exchangeCalled).toBe(true);
     } finally {
       act(() => root.unmount());
       container.remove();
-      Object.defineProperty(window, 'location', { value: { href: '', search: '', pathname: '/en/login' }, writable: true });
+      stubLocation();
     }
   });
 });
@@ -883,10 +866,7 @@ describe('AuthForm — input field styling regression', () => {
 describe('AuthForm — funnel leftovers (server errors, Google next, loading)', () => {
   it('Google entry preserves validated ?next= and tier', async () => {
     const original = window.location.href;
-    Object.defineProperty(window, 'location', {
-      value: { href: original, search: '?next=/id/pricing&tier=pro&bundle=restaurant_starter', pathname: '/id/login', origin: 'https://kasir.mu' },
-      writable: true,
-    });
+    stubLocation('?next=/id/pricing&tier=pro&bundle=restaurant_starter', original, 'https://kasir.mu', '/id/login');
     try {
       const { container, root } = await renderAuthForm('id');
       const link = container.querySelector('a[href*="/api/v1/web/oauth/google/start"]');
@@ -896,7 +876,7 @@ describe('AuthForm — funnel leftovers (server errors, Google next, loading)', 
       act(() => root.unmount());
       container.remove();
     } finally {
-      Object.defineProperty(window, 'location', { value: { href: original, search: '', pathname: '/en/login' }, writable: true });
+      stubLocation('', original);
     }
   });
 

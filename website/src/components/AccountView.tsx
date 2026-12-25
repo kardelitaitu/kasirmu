@@ -6,7 +6,7 @@ import { type Region, getRegion, getExplicitRegion, setRegion } from '../lib/reg
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { clearSession, getSessionToken } from '../lib/session';
-import { authFetch, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
+import { authFetch, expireDeadSession, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
 import AccountProfile from './account/AccountProfile';
 import { fetchDevices, fetchIdentities, fetchMe, signOut, type MeResponse } from './account/accountApi';
 import type { Device, DevicesState } from './account/AccountDevices';
@@ -464,7 +464,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         },
         body: JSON.stringify({ password, password_confirm: pwConfirm }),
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         if (mountedRef.current) {
@@ -582,7 +582,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         const codeKeys: Record<string, string> = {
@@ -632,7 +632,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ pause_months: months }),
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         const codeKeys: Record<string, string> = {
@@ -671,7 +671,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) throw new Error(t(labels, 'account.revokeError'));
       // The revoke is a destructive action with no navigation and no dialog to
       // dismiss, so without this the only feedback was a badge flipping in a
@@ -709,7 +709,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (res.status === 401) { void expireDeadSession(); if (mountedRef.current) setState('anon'); return; }
       if (!res.ok) throw new Error(String(res.status));
       // Same reason as the revoke line above: the row disappearing IS the only
       // feedback otherwise, and it is silent to a screen reader.

@@ -12,6 +12,8 @@ var startCountdown;
 var exchangeUrlFrom;
 /** @type {(btn: HTMLElement | null | undefined) => boolean} */
 var isLockoutActive;
+/** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
+var fetchWithTimeout;
 
 // API base: use relative path when hosted on kasir.mu subdomains (Worker API proxy)
 // to eliminate CORS and in-handler origin restrictions. Fall back to direct backend URL locally.
@@ -109,11 +111,13 @@ function startOtpCooldown(seconds = 60) {
 // ── Exchange token for a one-time code (hardening F1) ──────────
 /** @param {string} token */
 async function exchangeForCode(token) {
-  const res = await fetch(LOGIN_API + '/api/v1/web/exchange-issue', {
+  // fetchWithTimeout, never raw AbortSignal.timeout: the static is
+  // Safari 16+/WebView 103+ and calling it unguarded threw on older
+  // browsers, breaking login entirely (B20).
+  const res = await fetchWithTimeout(undefined, LOGIN_API + '/api/v1/web/exchange-issue', {
     method: 'POST',
-    signal: AbortSignal.timeout(15000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
-  });
+  }, 15000);
   if (!res.ok) throw new Error('exchange failed');
   const body = await res.json();
   // B13 fix: validated via admin-utils.exchangeUrlFrom — the old code
@@ -152,12 +156,11 @@ async function handleLogin() {
         // Step 1: Request OTP code
         setLoading(true, t('login.sendingCode'));
         try {
-          const res = await fetch(LOGIN_API + '/api/v1/web/request-otp', {
+          const res = await fetchWithTimeout(undefined, LOGIN_API + '/api/v1/web/request-otp', {
             method: 'POST',
-    signal: AbortSignal.timeout(15000),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email })
-          });
+          }, 15000);
           const body = await res.json();
           if (res.status === 200) {
             otpGroup.classList.remove('hidden');
@@ -201,14 +204,13 @@ async function handleLogin() {
       }
       setLoading(true, t('login.verifyingCode'));
       try {
-        const res = await fetch(LOGIN_API + '/api/v1/web/verify-otp', {
+        const res = await fetchWithTimeout(undefined, LOGIN_API + '/api/v1/web/verify-otp', {
           method: 'POST',
-    signal: AbortSignal.timeout(15000),
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, code })
-        });
+        }, 15000);
         const body = await res.json();
-        if (res.status === 200 && body.token) {
+        if (res.status === 200 && typeof body.token === 'string' && body.token) {
           showSuccess(t('login.codeVerified'));
           await exchangeForCode(body.token);
           return;
@@ -240,14 +242,13 @@ async function handleLogin() {
     }
     setLoading(true, t('login.signingIn'));
     try {
-      const res = await fetch(LOGIN_API + '/api/v1/web/login', {
+      const res = await fetchWithTimeout(undefined, LOGIN_API + '/api/v1/web/login', {
         method: 'POST',
-    signal: AbortSignal.timeout(15000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
-      });
+      }, 15000);
       const body = await res.json();
-      if (res.status === 200 && body.token) {
+      if (res.status === 200 && typeof body.token === 'string' && body.token) {
         showSuccess(t('login.signingInNow'));
         await exchangeForCode(body.token);
         return;

@@ -12,28 +12,20 @@ import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, freshSe
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
- * Signup form (website-plan.md §5) — the password-first registration path
- * on /signup, distinct from the login page's OTP self-signup:
- *
- *   register (email + password) → confirmation code email →
- *   verify-otp → session token (+ cached email)
- *
- * The server creates the tenant with email_verified=false and emails a
- * 6-digit code; verify-otp proves inbox ownership, flips the flag, and
- * issues the session. Registration rejects existing accounts (409), which
- * is why this page exists separately from request-otp's register-or-login
- * semantics. The password strength meter mirrors the server policy (≥8
- * chars, ≥3 of 4 classes) and gates the submit button. After verify the
- * user is sent to ?next= or the account dashboard. Degrades to a "not
- * configured" notice when PUBLIC_LICENSE_API_URL is unset.
+ * Signup form (website-plan.md §5): password-first registration on /signup,
+ * distinct from login's OTP self-signup — register → emailed 6-digit code →
+ * verify-otp → session token (+ cached email). The server creates the tenant
+ * email_verified=false; verify-otp proves inbox ownership and issues the
+ * session. Existing accounts are rejected (409), unlike request-otp's
+ * register-or-login. The strength meter mirrors the server policy (≥8 chars,
+ * ≥3 of 4 classes) and gates submit. After verify: ?next= or the dashboard.
+ * Degrades to "not configured" when PUBLIC_LICENSE_API_URL is unset.
  */
 
 /**
- * Strings this island reads — itself, `PasswordField` and `PasswordStrength`.
- * `signup.astro` turns the list into the `labels` prop with `labelMap`, so the
- * browser gets these strings in the document instead of both locale dictionaries
- * in the JS bundle; `src/__tests__/island-label-coverage.test.ts` keeps the list
- * honest.
+ * Strings this island reads (itself, `PasswordField`, `PasswordStrength`);
+ * `signup.astro` maps them to the `labels` prop via `labelMap`, keeping both
+ * locale dictionaries out of the bundle. island-label-coverage.test.ts pins it.
  */
 export const SIGNUP_FORM_LABELS = [
   'legal.privacyTitle',
@@ -153,10 +145,9 @@ export default function SignupForm({ locale, labels }: Props) {
   // Default follows the page locale like pricing display (id -> Indonesia);
   // a stored region still wins via the effect below.
   const [region, setRegionState] = useState<Region>(locale === 'id' ? 'id' : 'global');
-  // Read the persisted choice after hydration to avoid SSR/client mismatch.
-  // Through the region owner rather than localStorage directly: `oz_region` is
-  // spelled in lib/region.ts and nowhere else, so this read cannot name a
-  // different key than setRegion writes.
+  // Persisted choice, read after hydration (SSR/client mismatch) via the
+  // region owner: `oz_region` is spelled only in lib/region.ts, so this read
+  // cannot name a different key than setRegion writes.
   useEffect(() => {
     const saved = getExplicitRegion();
     if (saved && saved !== region) setRegionState(saved);
@@ -292,14 +283,14 @@ export default function SignupForm({ locale, labels }: Props) {
         return;
       }
       const data = (await res.json()) as { token?: string };
-      if (!data.token) throw new Error('no token');
+      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
       // Cache the verified email so checkout can prefill it without a
       // round-trip to /me (see paddle.getSessionEmail).
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       // Persist region for pricing and checkout routing.
       setRegion(region);
-      redirectAfterAuth();
+      await redirectAfterAuth();
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));

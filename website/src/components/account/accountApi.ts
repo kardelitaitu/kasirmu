@@ -1,5 +1,5 @@
 import { clearSession, getSessionToken } from '../../lib/session';
-import { authFetch } from '../../lib/auth-flow';
+import { authFetch, expireDeadSession } from '../../lib/auth-flow';
 import type { Device } from './AccountDevices';
 import type { SignInMethod } from './AccountSignInMethods';
 
@@ -142,9 +142,9 @@ export async function fetchMe(api: string | undefined): Promise<MeResponse | nul
     headers: { Authorization: `Bearer ${token}` },
   });
   if (res.status === 401) {
-    // Expired/revoked session — clear the stored token AND the cached
-    // email; caller shows anon.
-    clearSession();
+    // Expired/revoked session — clear storage AND expire the cookie, or
+    // the dead cookie identity resurrects on the next probe; caller anon.
+    await expireDeadSession();
     return null;
   }
   if (!res.ok) throw new Error('me failed');

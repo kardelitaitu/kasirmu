@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// Unit tests for the admin dashboard's pure helpers (H2 hardening).
-// The helpers live in public/admin/admin-utils.js — a UMD module that
-// exports for Node/vitest and defines window.AdminUtils in the browser.
+// Unit tests for the admin dashboard's pure helpers (H2 hardening), from
+// public/admin/admin-utils.js (UMD: Node/vitest export + window.AdminUtils).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import utils from '../../public/admin/admin-utils.js';
 
@@ -70,10 +69,8 @@ describe('admin-utils svgChart', () => {
   });
 
   it('does not crash when a row is missing the month label (B5)', () => {
-    // The M1 guard protects VALUES (NaN filtering) but the x-axis label
-    // code did d.month.slice(5) unguarded — one row without a month
-    // (new bucket shape, partial API payload) threw TypeError and killed
-    // the whole dashboard render, not just the chart.
+    // M1 guards VALUES (NaN), but d.month.slice(5) was unguarded — one
+    // month-less row threw TypeError and killed the whole dashboard.
     const data = [
       { month: '2026-01', idr: 100 },
       { idr: 200 },
@@ -309,11 +306,9 @@ describe('admin-utils tableCard', () => {
   });
 });
 
-// ── Bug hunt 2026-08-30: the i18n refactor (#73) replaced literals with
-// t(...) inside callbacks whose parameter was ALSO named t — calling a
-// tenant object as a function threw TypeError and killed the whole
-// Tenants tab. These tests pin the extracted helpers against that class
-// of shadowing regression.
+// ── Bug hunt 2026-08-30: i18n refactor (#73) put t(...) inside callbacks
+// whose parameter was ALSO named t — calling a tenant as a function killed
+// the Tenants tab. These pin the helpers against that shadowing class.
 
 describe('admin-utils tenantRow (B1: t() shadowing regression)', () => {
   const tenant = {
@@ -490,9 +485,8 @@ describe('admin-utils revokeConfirmModal (confirm-by-email guard)', () => {
 });
 
 describe('admin-utils svgBarChart (B3: churn chart read the wrong field)', () => {
-  // The server's churnPerMonth rows are monthBucket{Month, Churn} with
-  // count left at Go's zero value — a chart that reads d.count renders
-  // permanently-zero bars. valueKey must be honored.
+  // churnPerMonth rows are monthBucket{Month, Churn} with count at Go's zero
+  // value — reading d.count renders zero bars. valueKey must be honored.
   const churnData = [
     { month: '2026-01', count: 0, churn: 5 },
     { month: '2026-02', count: 0, churn: 10 },
@@ -593,10 +587,8 @@ describe('admin-utils svgStackedBars (provider revenue mix)', () => {  it('retur
 
 describe('admin-utils svgDonut single-slice (B4: invisible 100% donut)', () => {
   it('renders a visible full circle when one entry holds 100%', () => {
-    // Common early deployment state: every tenant on one tier (or one
-    // payment provider). A single SVG arc whose start point equals its end
-    // point draws NOTHING (spec behavior) — the donut looked empty while
-    // the legend claimed 100%. The full circle must be split into arcs.
+    // All tenants on one tier/provider: a single arc whose start equals its
+    // end draws NOTHING (spec) — empty donut, legend at 100%. Split the circle.
     const { svg } = utils.svgDonut('id', [{ tier: 'free', count: 5 }], 'tier', 'count');
     expect(svg).toContain('<svg');
     const arcs = svg.match(/ A /g) || [];
@@ -614,11 +606,9 @@ describe('admin-utils svgDonut single-slice (B4: invisible 100% donut)', () => {
 
 describe('admin-utils normalizeStats (B6: partial payload killed the dashboard)', () => {
   it('fills missing collections so render code never throws', () => {
-    // admin.js did m.revenueTrend.forEach(...) and m.kpis.mrrUsd BEFORE
-    // the chart guards could help — a stats payload missing any of those
-    // fields (partial response, older server build, error body with 200)
-    // threw TypeError and the dashboard showed nothing but a console
-    // error. normalizeStats guarantees the shapes the render expects.
+    // admin.js touched m.revenueTrend/m.kpis.mrrUsd before the chart guards —
+    // a payload missing them threw and blanked the dashboard. normalizeStats
+    // guarantees the shapes the render expects.
     const m = utils.normalizeStats({});
     expect(Array.isArray(m.revenueTrend)).toBe(true);
     expect(Array.isArray(m.subscriberGrowth)).toBe(true);
@@ -729,12 +719,9 @@ describe('admin-utils normalizeStats (B6: partial payload killed the dashboard)'
 });
 
 describe('admin-utils startLockoutCountdown (B7: racing 429 timers)', () => {
-  // login.js showLockoutCountdown created a NEW setInterval per 429
-  // without clearing the previous one. Two rate-limited attempts (e.g.
-  // request-otp then verify-otp) left two timers writing the same button:
-  // the label flickered between both remaining values, and the FIRST
-  // timer to expire re-enabled the button while the other still counted
-  // down — then kept overwriting the restored label.
+  // showLockoutCountdown made a NEW setInterval per 429 without clearing the
+  // old: two timers wrote one button, flickered, and the first to expire
+  // re-enabled it mid-lockout, then kept overwriting the restored label.
   const fmt = (s: number) => `Try again in ${s}s`;
   const restore = () => 'Send Verification Code';
 
@@ -774,10 +761,8 @@ describe('admin-utils startLockoutCountdown (B7: racing 429 timers)', () => {
 });
 
 describe('admin-utils fetchFxRate (B10: unbounded hang on a dead FX API)', () => {
-  // admin.js fetchFxRate awaited an un-timed fetch. When the stats payload
-  // carried no fxRate (the server's own FX lookup failed -> falsy 0), the
-  // dashboard fell into this path and hung on a captive-portal/firewalled
-  // er-api.com for the browser's full connect timeout — skeleton forever.
+  // fetchFxRate awaited an un-timed fetch: with no fxRate in the payload it
+  // hung on a firewalled er-api.com for the full connect timeout.
   it('resolves a live rate from a good payload', async () => {
     const fetchImpl = async () => ({ json: async () => ({ rates: { IDR: 16450.5 } }) });
     const r = await utils.fetchFxRate(fetchImpl, 5000);
@@ -813,10 +798,8 @@ describe('admin-utils fetchFxRate (B10: unbounded hang on a dead FX API)', () =>
 });
 
 describe('admin-utils mountModal (B11: ESC listener leak)', () => {
-  // The old inline modal code in admin.js registered a document keydown
-  // handler per open, but only the ESC path ever removed it. Closing via
-  // the Close button or a backdrop click left the listener attached —
-  // every modal open without an ESC permanently added one.
+  // Old inline modal code registered a keydown handler per open but only ESC
+  // removed it — Close/backdrop closes leaked one listener each.
   const trackKeydown = () => {
     let active = 0;
     const add = document.addEventListener.bind(document);
@@ -1361,6 +1344,15 @@ describe('admin-utils AbortSignal.timeout availability (B20: regression from B10
       expect(r.live).toBe(true);
       expect(r.rate).toBe(16000);
     });
+  });
+
+  it('login.js and admin.js logout route through the guarded helper, never raw AbortSignal.timeout', async () => {
+    const { readFileSync } = await import('node:fs');
+    for (const f of ['public/admin/login.js', 'public/admin/admin.js']) {
+      const src = readFileSync(f, 'utf8');
+      expect(src, f).not.toContain('AbortSignal.timeout(');
+      expect(src, f).toContain('fetchWithTimeout');
+    }
   });
 
   it('restores the primitive afterwards (no test pollution)', () => {

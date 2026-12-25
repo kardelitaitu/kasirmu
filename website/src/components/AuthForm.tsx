@@ -198,8 +198,8 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           });
           if (res.ok) {
-            const body = await res.json() as { code?: string };
-            if (body.code) {
+            const body = await res.json() as { code?: unknown };
+            if (typeof body.code === 'string' && body.code) {
               u.searchParams.set('code', body.code);
               window.location.href = u.toString();
               return;
@@ -282,12 +282,12 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
         return;
       }
       const data = (await res.json()) as { token?: string };
-      if (!data.token) throw new Error('no token');
+      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
       // Cache the verified email so checkout can prefill it without a
       // round-trip to /me (see paddle.getSessionEmail).
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
-      redirectAfterAuth();
+      await redirectAfterAuth();
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));
@@ -340,10 +340,10 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
         return;
       }
       const data = (await res.json()) as { token?: string };
-      if (!data.token) throw new Error('no token');
+      if (typeof data.token !== 'string' || !data.token) throw new Error('no token');
       sessionStorage.setItem(SESSION_STORAGE_KEY, data.token);
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
-      redirectAfterAuth();
+      await redirectAfterAuth();
     } catch {
       setServiceFault(true);
       setError(localizedNetworkError(labels));
@@ -394,7 +394,7 @@ export default function AuthForm({ locale, labels, oauthReason: oauthReasonProp 
         api={API}
         initialEmail={email || resetEmail}
         onBack={() => setView('login')}
-        onAuthenticated={() => void redirectAfterAuth()}
+        onAuthenticated={redirectAfterAuth}
         onEmailChange={setResetEmail}
       />
     );

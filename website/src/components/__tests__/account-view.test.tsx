@@ -360,6 +360,7 @@ describe('AccountView — 401 session expiry', () => {
     try {
       assertText(container, "You're not signed in.");
       expect(sessionStorage.getItem('oz_session')).toBeNull();
+      expect(fetchMockCalls()).toContain('/__oz/logout');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2314,7 +2315,7 @@ describe('Account security/billing audit (H3)', () => {
     const save = src.slice(src.indexOf('const savePassword'), src.indexOf('const subscribe'));
     expect(save).toContain('authFetch');
     expect(save).toContain('res.status === 401');
-    expect(save).toContain('clearSession()');
+    expect(save).toContain('expireDeadSession()');
     expect(save).toContain('passwordSame');
   });
 });

@@ -200,9 +200,23 @@ export async function getSessionEmail(): Promise<string | null> {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { tenant?: { email?: string } };
-    const email = data.tenant?.email ?? null;
-    if (email) window.sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+    const data: unknown = await res.json();
+    const tenant = data !== null && typeof data === 'object'
+      ? (data as { tenant?: unknown }).tenant
+      : undefined;
+    const rawEmail = tenant !== null && typeof tenant === 'object'
+      ? (tenant as { email?: unknown }).email
+      : undefined;
+    const email = typeof rawEmail === 'string' && rawEmail ? rawEmail : null;
+    // Cache only when no DIFFERENT stored identity owns the cache (the
+    // cookie-only path, storage empty, still caches for prefill).
+    // Caching divergent cookie B's email over stored A's cache poisons
+    // the fallback: cookie expires, storage token A resolves again, and
+    // the cached B email would be returned for A.
+    const storedToken = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (email && (!storedToken || token === storedToken)) {
+      window.sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
+    }
     return email;
   } catch {
     return null;

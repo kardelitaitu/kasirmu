@@ -354,6 +354,22 @@ describe('getSessionEmail — identity binding', () => {
       json: async () => url.includes('/__oz/session') ? { token: 'token-b' } : { tenant: { email: 'b@example.com' } },
     })));
     expect(await getSessionEmail()).toBe('b@example.com');
-    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBe('b@example.com');
+    // The divergent cookie email must NOT be cached over A's stored
+    // identity: if B's cookie later expires, the storage fallback is A
+    // again and a cached b@ would be returned for A's token (checkout
+    // would attach to B's tenant). A's cache stays bound to A's token.
+    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBe('a@example.com');
+  });
+
+  it('rejects a non-string /me email instead of caching or returning it', async () => {
+    sessionStorage.clear();
+    sessionStorage.setItem(SESSION_STORAGE_KEY, 'token-a');
+    window.__OZ_CONFIG__ = { licenseApiUrl: 'https://license.test' };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({
+      ok: true, status: 200,
+      json: async () => url.includes('/__oz/session') ? { token: 'token-a' } : { tenant: { email: 12345 } },
+    })));
+    expect(await getSessionEmail()).toBeNull();
+    expect(sessionStorage.getItem(EMAIL_STORAGE_KEY)).toBeNull();
   });
 });
