@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Generate Tauri shell command shims from scripts/shell-shims/manifest.json.
 
-Pilot domains: receivables, shifts, legal_entities. Both shells get the
+Pilot domains: receivables, shifts, legal_entities; band domains:
+inventory, reports, loyalty, fiscal, edc, promotions, locations,
+analytics, stock_transfers, purchasing. Both shells get the
 same generated body; the manifest is the single source for command name,
 bridge path, argument list/order, return type, permission (enforced in
 the bridge, recorded here so a shim review sees the gate), and the
@@ -35,7 +37,7 @@ def load_manifest(path: Path = MANIFEST) -> dict:
 
 
 def _wrap_reexports(domain: dict) -> list[str]:
-    names = sorted(domain["reexports"], key=lambda s: (s.isupper(), s))
+    names = sorted(domain["reexports"])
     one = f"pub use kasirmu_bridge::{domain['module']}::{{{', '.join(names)}}};"
     if len(one) <= 100:
         return [one]
@@ -53,26 +55,31 @@ def _wrap_reexports(domain: dict) -> list[str]:
     return lines
 
 
-def render_command(cmd: dict) -> list[str]:
-    lines = [f"/// {cmd['doc']}"]
+def render_command(cmd: dict, shell: str = "desktop") -> list[str]:
+    cmd = {**cmd, **cmd.get("overrides", {}).get(shell, {})}
+    docs = cmd["doc"] if isinstance(cmd["doc"], list) else [cmd["doc"]]
+    lines = [f"/// {doc}" if doc else "///" for doc in docs]
+    lines.append("#[tauri::command]")
     if cmd.get("specta"):
         lines.append("#[specta::specta]")
-    lines.append("#[tauri::command]")
+    lines.extend(cmd.get("attrs", []))
     lines.append(f"pub async fn {cmd['command']}(")
-    for arg in cmd["args"]:
+    args = list(cmd["args"])
+    if not any(arg["name"] == "state" for arg in args):
+        args.append({"name": "state", "type": "State<'_, AppState>"})
+    for arg in args:
         lines.append(f"    {arg['name']}: {arg['type']},")
-    lines.append("    state: State<'_, AppState>,")
     lines.append(f") -> Result<{cmd['returns']}, AppError> {{")
     lines.append("    let ctx = state.bridge_ctx();")
     call = f"    {cmd['bridge_path']}({', '.join(cmd['call'])})"
-    if len(call) <= 100:
+    if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92):
         lines.append(call)
     else:
         lines.append(f"    {cmd['bridge_path']}(")
         for piece in cmd["call"]:
             lines.append(f"        {piece},")
         lines.append("    )")
-    indent = "        " if len(call) <= 100 else "    "
+    indent = "        " if len(call) <= 100 and not (".as_deref()" in call and len(cmd["call"]) >= 4 and len(call) > 92) else "    "
     lines.append(f"{indent}.await")
     lines.append(f"{indent}.map_err(Into::into)")
     lines.append("}")
@@ -89,10 +96,22 @@ def render_domain(domain: dict, shell: str) -> str:
     lines.append("use crate::error::AppError;")
     lines.append("use crate::state::AppState;")
     lines.append("")
-    lines.extend(_wrap_reexports(domain))
+    if domain.get("reexports"):
+        lines.extend(_wrap_reexports(domain))
+    prelude = domain.get("prelude", {}).get(shell, [])
+    if prelude:
+        if domain.get("reexports"):
+            lines.append("")
+        lines.extend(prelude)
     for cmd in domain["commands"]:
+        if shell not in cmd.get("shells", ["desktop", "mobile"]):
+            continue
         lines.append("")
-        lines.extend(render_command(cmd))
+        lines.extend(render_command(cmd, shell))
+    epilogue = domain.get("epilogue", {}).get(shell, [])
+    if epilogue:
+        lines.append("")
+        lines.extend(epilogue)
     test_module = domain.get("test_modules", {}).get(shell)
     if test_module:
         lines.append("")

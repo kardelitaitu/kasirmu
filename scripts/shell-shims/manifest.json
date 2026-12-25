@@ -43,6 +43,576 @@
         {"command": "create_legal_entity_scoped", "bridge_path": "kasirmu_bridge::legal_entities::create_legal_entity_scoped", "doc": "Create a Legal Entity for the authenticated Organization/Tenant.", "args": [{"name": "args", "type": "CreateLegalEntityArgs"}, {"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token", "args"], "returns": "LegalEntityDto", "permission": "SETTINGS_EDIT", "specta": false},
         {"command": "update_legal_entity_scoped", "bridge_path": "kasirmu_bridge::legal_entities::update_legal_entity_scoped", "doc": "Update a Legal Entity for the authenticated Organization/Tenant.", "args": [{"name": "args", "type": "UpdateLegalEntityArgs"}, {"name": "session_token", "type": "String"}], "call": ["&ctx", "&session_token", "args"], "returns": "LegalEntityDto", "permission": "SETTINGS_EDIT", "specta": false}
       ]
+    },
+    {
+      "module": "inventory",
+      "doc": ["Inventory Tauri commands.", "Bodies live in kasirmu_bridge::inventory; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "use crate::commands::authz::require_permission_for_user;",
+          "#[allow(unused_imports)] // sibling *_tests.rs depends on it",
+          "use kasirmu_core::availability::UsageCounts;",
+          "#[allow(unused_imports)] // sibling *_tests.rs depends on it",
+          "use kasirmu_core::entitlements::Entitlements;",
+          "",
+          "#[allow(unused_imports)] // sibling *_tests.rs depends on it",
+          "use kasirmu_core::{",
+          "    InventoryLocation, InventoryShift, InventoryTransaction, InventoryTransactionLine,",
+          "    StockThreshold, Store, WorkspaceInventoryLocation,",
+          "    db::inventory::InventoryTransactionLineInput,",
+          "    inventory_transaction::InventoryTransactionType,",
+          "    location_resolver::{",
+          "        WorkspaceLocationBinding, get_workspace_locations, invalidate_location_cache,",
+          "    },",
+          "};",
+          "",
+          "/// Check a permission against the GLOBAL identity DB (ADR #4/#7).",
+          "///",
+          "/// Users and roles are global authentication records; the store-scoped DBs",
+          "/// contain no users. Every inventory command must authorise through this",
+          "/// helper rather than `require_permission_for_user(&store, \u2026)` on the store",
+          "/// connection, which would fail with \"user not found\" for every caller.",
+          "#[allow(dead_code)] // command bodies now delegate to the bridge gate",
+          "async fn require_inventory_permission(",
+          "    state: &AppState,",
+          "    user_id: &str,",
+          "    permission: &str,",
+          ") -> Result<(), AppError> {",
+          "    let db = state.db.lock().await;",
+          "    let store = Store::new(&db);",
+          "    require_permission_for_user(&store, user_id, permission)",
+          "}",
+          "",
+          "// \u2500\u2500 Locations CRUD \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        ],
+        "mobile": [
+          "use crate::commands::authz::require_permission_for_user;",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::availability::UsageCounts;",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::entitlements::Entitlements;",
+          "",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::{",
+          "    InventoryLocation, InventoryShift, InventoryTransaction, InventoryTransactionLine,",
+          "    StockThreshold, Store, WorkspaceInventoryLocation,",
+          "    db::inventory::InventoryTransactionLineInput,",
+          "    inventory_transaction::InventoryTransactionType,",
+          "    location_resolver::{",
+          "        WorkspaceLocationBinding, get_workspace_locations, invalidate_location_cache,",
+          "    },",
+          "};",
+          "",
+          "/// Check a permission against the GLOBAL identity DB (ADR #4/#7).",
+          "#[allow(dead_code)]",
+          "async fn require_inventory_permission(",
+          "    state: &AppState,",
+          "    user_id: &str,",
+          "    permission: &str,",
+          ") -> Result<(), AppError> {",
+          "    let db = state.db.lock().await;",
+          "    let store = Store::new(&db);",
+          "    require_permission_for_user(&store, user_id, permission)",
+          "}",
+          "",
+          "// \u2500\u2500 Locations CRUD \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        ]
+      },
+      "commands": [
+        {"command": "create_inventory_location", "bridge_path": "kasirmu_bridge::inventory::create_inventory_location", "doc": ["Create a new inventory location.", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) \u2014 location", "management is a dedicated capability, not a side effect of sales processing."], "args": [{"name": "session_token", "type": "String"}, {"name": "name", "type": "String"}, {"name": "location_type", "type": "String"}, {"name": "description", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "name", "location_type", "description"], "returns": "String", "permission": "INVENTORY_LOCATIONS_MANAGE", "specta": true, "overrides": {"mobile": {"doc": ["Create a new inventory location.", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06)."]}}},
+        {"command": "list_inventory_locations", "bridge_path": "kasirmu_bridge::inventory::list_inventory_locations", "doc": ["List all inventory locations.", "", "Requires `INVENTORY_VIEW` permission (LOC-06) \u2014 reading the picker list", "needs only stock visibility, not sales processing."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<InventoryLocation>", "permission": "INVENTORY_VIEW", "specta": true, "overrides": {"mobile": {"doc": ["List all inventory locations.", "", "Requires `INVENTORY_VIEW` permission (LOC-06)."]}}},
+        {"command": "update_inventory_location", "bridge_path": "kasirmu_bridge::inventory::update_inventory_location", "doc": ["Update details of an existing inventory location.", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06)."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "name", "type": "String"}, {"name": "location_type", "type": "String"}, {"name": "description", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "id", "name", "location_type", "description"], "returns": "()", "permission": "INVENTORY_LOCATIONS_MANAGE", "specta": true},
+        {"command": "deactivate_inventory_location", "bridge_path": "kasirmu_bridge::inventory::deactivate_inventory_location", "doc": ["Deactivate an inventory location (fails if contains stock or pending transfers).", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06)."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "id"], "returns": "()", "permission": "INVENTORY_LOCATIONS_MANAGE", "specta": true},
+        {"command": "get_workspace_locations_scoped", "bridge_path": "kasirmu_bridge::inventory::get_workspace_locations_scoped", "doc": ["Resolve locations bound to a workspace instance (unified resolver ADR-19 \u00a710).", "", "Requires `INVENTORY_VIEW` permission (LOC-06) \u2014 reading the bound-location", "set is a stock-visibility operation."], "args": [{"name": "session_token", "type": "String"}, {"name": "instance_id", "type": "String"}, {"name": "type_key", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "instance_id", "type_key"], "returns": "Vec<WorkspaceLocationBinding>", "permission": "INVENTORY_VIEW", "specta": true, "overrides": {"mobile": {"doc": ["Resolve locations bound to a workspace instance (unified resolver ADR-19 \u00a710).", "", "Requires `INVENTORY_VIEW` permission (LOC-06)."]}}},
+        {"command": "invalidate_location_cache_scoped", "bridge_path": "kasirmu_bridge::inventory::invalidate_location_cache_scoped", "doc": ["Invalidate the location resolver cache.", "", "Requires `INVENTORY_VIEW` permission (LOC-06) \u2014 cache invalidation is a", "read-path hygiene operation."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "()", "permission": "INVENTORY_VIEW", "specta": true, "overrides": {"mobile": {"doc": ["Invalidate the location resolver cache.", "", "Requires `INVENTORY_VIEW` permission (LOC-06)."]}}},
+        {"command": "set_workspace_inventory_locations", "bridge_path": "kasirmu_bridge::inventory::set_workspace_inventory_locations", "doc": ["Set inventory location bindings for a workspace instance.", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06) \u2014 binding is a", "stock-policy management operation."], "args": [{"name": "session_token", "type": "String"}, {"name": "instance_id", "type": "String"}, {"name": "locations", "type": "Vec<WorkspaceInventoryLocation>"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "instance_id", "locations"], "returns": "()", "permission": "INVENTORY_LOCATIONS_MANAGE", "specta": true, "overrides": {"mobile": {"doc": ["Set inventory location bindings for a workspace instance.", "", "Requires `INVENTORY_LOCATIONS_MANAGE` permission (LOC-06)."]}}},
+        {"command": "get_workspace_inventory_locations", "bridge_path": "kasirmu_bridge::inventory::get_workspace_inventory_locations", "doc": ["Get inventory location bindings for a workspace instance.", "", "Requires `INVENTORY_VIEW` permission (LOC-06)."], "args": [{"name": "session_token", "type": "String"}, {"name": "instance_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "instance_id"], "returns": "Vec<WorkspaceInventoryLocation>", "permission": "INVENTORY_VIEW", "specta": true},
+        {"command": "start_inventory_shift", "bridge_path": "kasirmu_bridge::inventory::start_inventory_shift", "doc": ["Start a new inventory shift for the current user at a location.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "notes", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "location_id", "notes"], "returns": "InventoryShift", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "end_inventory_shift", "bridge_path": "kasirmu_bridge::inventory::end_inventory_shift", "doc": ["End an active inventory shift.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "shift_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "shift_id"], "returns": "()", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "get_active_inventory_shift", "bridge_path": "kasirmu_bridge::inventory::get_active_inventory_shift", "doc": ["Retrieve the active inventory shift for the current user, if any.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Option<InventoryShift>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "list_inventory_shifts", "bridge_path": "kasirmu_bridge::inventory::list_inventory_shifts", "doc": ["List all inventory shifts history.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<InventoryShift>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "create_inventory_transaction", "bridge_path": "kasirmu_bridge::inventory::create_inventory_transaction", "doc": ["Create a new manual / staff inventory transaction audit log session.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "type_str", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "notes", "type": "String"}, {"name": "lines", "type": "Vec<InventoryTransactionLineInput>"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "type_str", "location_id", "notes", "lines"], "returns": "String", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "list_inventory_transactions", "bridge_path": "kasirmu_bridge::inventory::list_inventory_transactions", "doc": ["List all inventory transactions.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<InventoryTransaction>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "list_inventory_transactions_for_shift", "bridge_path": "kasirmu_bridge::inventory::list_inventory_transactions_for_shift", "doc": ["List inventory transactions for a specific shift (staff + location + time window).", "", "Used by the inventory shift-bar summary to avoid client-side filtering", "of all transactions. Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "since", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "location_id", "since"], "returns": "Vec<InventoryTransaction>", "permission": "SALES_PROCESS", "specta": true, "overrides": {"mobile": {"doc": ["List inventory transactions for a specific shift (staff + location + time window).", "", "Requires `SALES_PROCESS` permission."]}}},
+        {"command": "get_inventory_transaction", "bridge_path": "kasirmu_bridge::inventory::get_inventory_transaction", "doc": ["Retrieve details of a single transaction, including its lines.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "id"], "returns": "Option<(InventoryTransaction, Vec<InventoryTransactionLine>)>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "set_stock_threshold", "bridge_path": "kasirmu_bridge::inventory::set_stock_threshold", "doc": ["Set a stock alert threshold boundary.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "product_id", "type": "String"}, {"name": "location_id", "type": "Option<String>"}, {"name": "threshold", "type": "i64"}, {"name": "enabled", "type": "bool"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "product_id", "location_id", "threshold", "enabled"], "returns": "()", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "get_stock_thresholds", "bridge_path": "kasirmu_bridge::inventory::get_stock_thresholds", "doc": ["Get stock alert thresholds for a location.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "location_id", "type": "Option<String>"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "location_id"], "returns": "Vec<StockThreshold>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "delete_stock_threshold", "bridge_path": "kasirmu_bridge::inventory::delete_stock_threshold", "doc": ["Delete a stock alert threshold boundary.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "id"], "returns": "()", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "get_low_stock_alerts_at_location_scoped", "bridge_path": "kasirmu_bridge::inventory::get_low_stock_alerts_at_location_scoped", "doc": ["Get per-location low stock alerts.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "default_threshold", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "location_id", "default_threshold"], "returns": "Vec<kasirmu_core::db::reports::LowStockAlert>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "active_stock_alerts_scoped", "bridge_path": "kasirmu_bridge::inventory::active_stock_alerts_scoped", "doc": ["Get active stock alerts for a location (enriched with product SKU/name).", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "location_id"], "returns": "Vec<kasirmu_core::db::reports::StockAlertEvent>", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "acknowledge_stock_alert_scoped", "bridge_path": "kasirmu_bridge::inventory::acknowledge_stock_alert_scoped", "doc": ["Acknowledge a stock alert event (records who acknowledged it).", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "alert_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "alert_id"], "returns": "()", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "finalize_sale", "bridge_path": "kasirmu_bridge::inventory::finalize_sale", "doc": ["Transition a pending sale's status to completed after payment capture.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "sale_id"], "returns": "()", "permission": "SALES_PROCESS", "specta": true},
+        {"command": "void_pending_sale", "bridge_path": "kasirmu_bridge::inventory::void_pending_sale", "doc": ["Void a pending sale and restore stock.", "", "Requires `SALES_PROCESS` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "sale_id"], "returns": "()", "permission": "SALES_PROCESS", "specta": true}
+      ]
+    },
+    {
+      "module": "reports",
+      "doc": ["Reports Tauri commands.", "Bodies live in kasirmu_bridge::reports; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "#[allow(unused_imports)] // sibling reports_tests.rs depends on it",
+          "use kasirmu_core::db::Store;",
+          "use kasirmu_core::db::popularity::{",
+          "    CategoryForecastRow, CategoryPopularityRow, CategoryTrendPoint,",
+          "};",
+          "use kasirmu_core::db::reports::{",
+          "    BasketSizeRow, BasketTrendRow, CategoryBreakdownRow, CustomerSplitRow, DailyRevenueRow,",
+          "    DiscountsSummaryRow, HourlyHeatmapRow, HourlyOccupancyRow, InventoryTrendRow,",
+          "    InventoryTurnoverRow, LowStockAlert, MonthlyRevenueRow, PaymentMethodRow, PiutangCollectionRow,",
+          "    TableTurnoverRow, TopProductRow, VoidedItemRow, VoidedSummaryRow, WeeklyRevenueRow,",
+          "};",
+          "use kasirmu_core::export::{CustomReportRequest, CustomReportResponse};",
+          "#[allow(unused_imports)] // sibling reports_tests.rs depends on it",
+          "use kasirmu_core::permissions;",
+          "",
+          "pub use kasirmu_bridge::reports::{",
+          "    MAX_CATEGORY_TOP, MAX_TOP_PRODUCTS, MAX_TREND_CATEGORIES, validate_category_top,",
+          "    validate_top_product_limit, validate_top_product_order, validate_trend_args,",
+          "};",
+          "",
+          "/// Resolve the session's store database for a report command.",
+          "///",
+          "/// Thin `AppError` adapter over `kasirmu_bridge::reports::resolve_report_scope`; the",
+          "/// body moved with the command bodies, but the sibling tests assert on this",
+          "/// signature.",
+          "#[allow(dead_code)] // retained by the Wave-E extraction contract for sibling tests",
+          "async fn resolve_report_scope(",
+          "    state: &AppState,",
+          "    session_token: &str,",
+          "    permission: &str,",
+          ") -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, AppError> {",
+          "    let ctx = state.bridge_ctx();",
+          "    kasirmu_bridge::reports::resolve_report_scope(&ctx, session_token, permission)",
+          "        .await",
+          "        .map_err(Into::into)",
+          "}"
+        ],
+        "mobile": [
+          "use kasirmu_core::db::popularity::{",
+          "    CategoryForecastRow, CategoryPopularityRow, CategoryTrendPoint,",
+          "};",
+          "use kasirmu_core::db::reports::{",
+          "    BasketSizeRow, BasketTrendRow, CategoryBreakdownRow, CustomerSplitRow, DailyRevenueRow,",
+          "    DiscountsSummaryRow, HourlyHeatmapRow, HourlyOccupancyRow, InventoryTrendRow,",
+          "    InventoryTurnoverRow, LowStockAlert, MonthlyRevenueRow, PaymentMethodRow, PiutangCollectionRow,",
+          "    TableTurnoverRow, TopProductRow, VoidedItemRow, VoidedSummaryRow, WeeklyRevenueRow,",
+          "};",
+          "use kasirmu_core::export::{CustomReportRequest, CustomReportResponse};"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "// \u2500\u2500 Test seam \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+          "//",
+          "// The bodies now live in `kasirmu_bridge::reports`; `reports_tests.rs` drives the",
+          "// scope helper and the top-products bound directly. These forwarders keep that",
+          "// coverage pointed at the production implementation \u2014 including the",
+          "// `From<BridgeError> for AppError` seam, which is what the two error",
+          "// assertions actually observe \u2014 rather than at a private copy that could drift",
+          "// from it. `#[cfg(test)]` because nothing in a release build calls them: the",
+          "// doors above reach the bridge directly.",
+          "",
+          "#[cfg(test)]",
+          "async fn resolve_report_scope(",
+          "    state: &AppState,",
+          "    session_token: &str,",
+          "    permission: &str,",
+          ") -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, AppError> {",
+          "    let ctx = state.bridge_ctx();",
+          "    kasirmu_bridge::reports::resolve_report_scope(&ctx, session_token, permission)",
+          "        .await",
+          "        .map_err(Into::into)",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "fn validate_top_product_limit(limit: i64) -> Result<(), AppError> {",
+          "    Ok(kasirmu_bridge::reports::validate_top_product_limit(limit)?)",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"reports_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "get_menu_engineering_scoped", "bridge_path": "kasirmu_bridge::reports::get_menu_engineering_scoped", "doc": ["Get menu engineering for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "kasirmu_reporting::menu_engineering::MenuEngineeringResult", "permission": "REPORTS_VIEW", "specta": true, "attrs": ["#[allow(clippy::too_many_arguments)]"]},
+        {"command": "get_sale_line_margins_scoped", "bridge_path": "kasirmu_bridge::reports::get_sale_line_margins_scoped", "doc": ["Get per-line cost and margin for a single sale (HPP exposure).", "", "Enriches every line of the sale with the product's current cost, the", "line margin, and the margin percentage (see `kasirmu_reporting::margin`)."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&sale_id"], "returns": "Vec<kasirmu_reporting::margin::SaleLineMargin>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_daily_revenue_scoped", "bridge_path": "kasirmu_bridge::reports::get_daily_revenue_scoped", "doc": ["Get daily revenue for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<DailyRevenueRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_weekly_revenue_scoped", "bridge_path": "kasirmu_bridge::reports::get_weekly_revenue_scoped", "doc": ["Get weekly revenue for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<WeeklyRevenueRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_monthly_revenue_scoped", "bridge_path": "kasirmu_bridge::reports::get_monthly_revenue_scoped", "doc": ["Get monthly revenue for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<MonthlyRevenueRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_top_products_scoped", "bridge_path": "kasirmu_bridge::reports::get_top_products_scoped", "doc": ["Get top products for the session's store with a bounded limit."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "limit", "type": "i64"}, {"name": "order_by", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date", "limit", "&order_by"], "returns": "Vec<TopProductRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_category_popularity_scoped", "bridge_path": "kasirmu_bridge::reports::get_category_popularity_scoped", "doc": ["Get per-category popularity standings for the session's store: each", "category's mean score, its ratio to the catalog average, and its", "top products ranked by popularity (ADR #37 per-category evolution)."], "args": [{"name": "session_token", "type": "String"}, {"name": "top_per_category", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "top_per_category"], "returns": "Vec<CategoryPopularityRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_category_popularity_trend_scoped", "bridge_path": "kasirmu_bridge::reports::get_category_popularity_trend_scoped", "doc": ["Get the per-period popularity trend for the session's store: each of the", "top categories' score over `start_date..=end_date`, bucketed by", "`granularity` (`daily` | `weekly` | `monthly`) \u2014 the same ADR #37 blend", "as the materialized scores, so the lines read against current standings."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "granularity", "type": "String"}, {"name": "top_categories", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date", "&granularity", "top_categories"], "returns": "Vec<CategoryTrendPoint>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_category_forecast_scoped", "bridge_path": "kasirmu_bridge::reports::get_category_forecast_scoped", "doc": ["Get the next-period demand forecast per top category (simple linear fit", "over the popularity trend series' recent units) for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "granularity", "type": "String"}, {"name": "top_categories", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date", "&granularity", "top_categories"], "returns": "Vec<CategoryForecastRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_hourly_heatmap_scoped", "bridge_path": "kasirmu_bridge::reports::get_hourly_heatmap_scoped", "doc": ["Get hourly heatmap for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<HourlyHeatmapRow>", "permission": "REPORTS_VIEW", "specta": true, "overrides": {"mobile": {"doc": ["Get hourly heatmap data for the session's store."]}}},
+        {"command": "get_low_stock_alerts_scoped", "bridge_path": "kasirmu_bridge::reports::get_low_stock_alerts_scoped", "doc": ["Get low stock alerts for the session's default store location."], "args": [{"name": "session_token", "type": "String"}, {"name": "threshold", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "threshold"], "returns": "Vec<LowStockAlert>", "permission": "REPORTS_VIEW", "specta": true, "overrides": {"mobile": {"doc": ["Get low-stock alerts for the session's store default location."]}}},
+        {"command": "get_category_breakdown_scoped", "bridge_path": "kasirmu_bridge::reports::get_category_breakdown_scoped", "doc": ["Get category breakdown for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<CategoryBreakdownRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_piutang_collections_scoped", "bridge_path": "kasirmu_bridge::reports::get_piutang_collections_scoped", "doc": ["Get receivable repayments collected in a date range, split by the tender the", "money actually arrived in. Separate from the payment-method breakdown on", "purpose: that reports what was SOLD, this reports what was COLLECTED."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<PiutangCollectionRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_payment_method_breakdown_scoped", "bridge_path": "kasirmu_bridge::reports::get_payment_method_breakdown_scoped", "doc": ["Get revenue split by payment method for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<PaymentMethodRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_voided_sales_summary_scoped", "bridge_path": "kasirmu_bridge::reports::get_voided_sales_summary_scoped", "doc": ["Get voided-sale totals for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<VoidedSummaryRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_voided_items_scoped", "bridge_path": "kasirmu_bridge::reports::get_voided_items_scoped", "doc": ["Get the top voided product lines for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "limit", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date", "limit"], "returns": "Vec<VoidedItemRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_basket_size_scoped", "bridge_path": "kasirmu_bridge::reports::get_basket_size_scoped", "doc": ["Get average basket size for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "BasketSizeRow", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_basket_size_trend_scoped", "bridge_path": "kasirmu_bridge::reports::get_basket_size_trend_scoped", "doc": ["Get per-day basket size (mean line count) for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<BasketTrendRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_customer_split_scoped", "bridge_path": "kasirmu_bridge::reports::get_customer_split_scoped", "doc": ["Get new vs returning customer counts for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "CustomerSplitRow", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_discounts_summary_scoped", "bridge_path": "kasirmu_bridge::reports::get_discounts_summary_scoped", "doc": ["Get discount usage summary for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "DiscountsSummaryRow", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_inventory_turnover_scoped", "bridge_path": "kasirmu_bridge::reports::get_inventory_turnover_scoped", "doc": ["Get a stock-turnover snapshot for the session's store.", "", "An EMPTY `location_id` counts stock at EVERY location (the analytics", "card's store-wide reading); a real `inventory_locations` id narrows it to", "that location. A location-PROFILE id such as `\"default\"` matches no", "stock row at all (TURNOVER-01)."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "location_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date", "&location_id"], "returns": "InventoryTurnoverRow", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_inventory_trend_scoped", "bridge_path": "kasirmu_bridge::reports::get_inventory_trend_scoped", "doc": ["Get daily units sold (the inventory trend line) for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<InventoryTrendRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_table_turnover_scoped", "bridge_path": "kasirmu_bridge::reports::get_table_turnover_scoped", "doc": ["Completed table-bound orders per day for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<TableTurnoverRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "get_hourly_occupancy_scoped", "bridge_path": "kasirmu_bridge::reports::get_hourly_occupancy_scoped", "doc": ["Completed table-bound orders per hour of day for the session's store."], "args": [{"name": "session_token", "type": "String"}, {"name": "start_date", "type": "String"}, {"name": "end_date", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&start_date", "&end_date"], "returns": "Vec<HourlyOccupancyRow>", "permission": "REPORTS_VIEW", "specta": true},
+        {"command": "build_custom_report_scoped", "bridge_path": "kasirmu_bridge::reports::build_custom_report_scoped", "doc": ["Build a custom report for the session's store.", "", "Custom reports can expose customer and staff data, so exporting them", "requires the stronger `reports:export` permission."], "args": [{"name": "session_token", "type": "String"}, {"name": "request", "type": "CustomReportRequest"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "request"], "returns": "CustomReportResponse", "permission": "REPORTS_EXPORT", "specta": true}
+      ]
+    },
+    {
+      "module": "loyalty",
+      "doc": ["Loyalty Tauri commands.", "Bodies live in kasirmu_bridge::loyalty; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "// Retained for the sibling test module, which reaches these through its",
+          "// glob import of this module; the command bodies no longer name them.",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::db::Store;",
+          "use kasirmu_core::loyalty::{",
+          "    LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,",
+          "};",
+          "",
+          "// Retained for the sibling test module (gate keys);",
+          "// the shims no longer name the permission constants.",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::permissions;",
+          "",
+          "pub use kasirmu_bridge::loyalty::RedeemResult;",
+          "",
+          "/// Verify a loyalty permission against the global identity database.",
+          "///",
+          "/// Thin adapter over `kasirmu_bridge::loyalty::require_loyalty_permission`: the",
+          "/// name, parameter list and `Result<_, AppError>` type are unchanged so the",
+          "/// sibling test module keeps exercising the global-identity-DB gate (ADR #4 /",
+          "/// ADR #7) through `AppState`.",
+          "#[allow(dead_code)] // retained by the Wave-B extraction contract for sibling tests",
+          "async fn require_loyalty_permission(",
+          "    state: &AppState,",
+          "    user_id: &str,",
+          "    permission: &str,",
+          ") -> Result<(), AppError> {",
+          "    let ctx = state.bridge_ctx();",
+          "    kasirmu_bridge::loyalty::require_loyalty_permission(&ctx, user_id, permission)",
+          "        .await",
+          "        .map_err(AppError::from)",
+          "}"
+        ],
+        "mobile": [
+          "use kasirmu_core::loyalty::{",
+          "    LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,",
+          "};",
+          "",
+          "pub use kasirmu_bridge::loyalty::RedeemResult;"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "/// Verify a loyalty permission against the global identity database.",
+          "///",
+          "/// Users and roles are global authentication records; loyalty business data",
+          "/// is read from the store-scoped connection after this check succeeds.",
+          "///",
+          "/// Kept only as a test seam: the doors above reach the bridge directly, and",
+          "/// this forwards rather than re-implements so the assertions in",
+          "/// `loyalty_tests.rs` still observe the production gate \u2014 including the",
+          "/// `From<BridgeError> for AppError` translation that turns a",
+          "/// `CoreError::PermissionDenied` into the `AppError::PermissionDenied` they",
+          "/// match on.",
+          "#[cfg(test)]",
+          "async fn require_loyalty_permission(",
+          "    state: &AppState,",
+          "    user_id: &str,",
+          "    permission: &str,",
+          ") -> Result<(), AppError> {",
+          "    let ctx = state.bridge_ctx();",
+          "    kasirmu_bridge::loyalty::require_loyalty_permission(&ctx, user_id, permission)",
+          "        .await",
+          "        .map_err(Into::into)",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"loyalty_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "get_loyalty_account_scoped", "bridge_path": "kasirmu_bridge::loyalty::get_loyalty_account_scoped", "doc": ["Retrieves a loyalty account from the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "customer_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&customer_id"], "returns": "Option<LoyaltyAccountWithDetails>", "permission": "LOYALTY_VIEW", "specta": false},
+        {"command": "list_loyalty_accounts_scoped", "bridge_path": "kasirmu_bridge::loyalty::list_loyalty_accounts_scoped", "doc": ["Lists loyalty accounts from the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<LoyaltyAccountWithDetails>", "permission": "LOYALTY_VIEW", "specta": false},
+        {"command": "earn_loyalty_points_scoped", "bridge_path": "kasirmu_bridge::loyalty::earn_loyalty_points_scoped", "doc": ["Awards loyalty points in the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "customer_id", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "total_minor", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&customer_id", "&sale_id", "total_minor"], "returns": "LoyaltyTransaction", "permission": "LOYALTY_EARN", "specta": false},
+        {"command": "redeem_loyalty_points_scoped", "bridge_path": "kasirmu_bridge::loyalty::redeem_loyalty_points_scoped", "doc": ["Redeems loyalty points in the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "customer_id", "type": "String"}, {"name": "points", "type": "i64"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&customer_id", "points", "&sale_id"], "returns": "RedeemResult", "permission": "LOYALTY_REDEEM", "specta": false},
+        {"command": "list_loyalty_tiers_scoped", "bridge_path": "kasirmu_bridge::loyalty::list_loyalty_tiers_scoped", "doc": ["Lists loyalty tiers from the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<LoyaltyTier>", "permission": "LOYALTY_VIEW", "specta": false},
+        {"command": "update_loyalty_tier_scoped", "bridge_path": "kasirmu_bridge::loyalty::update_loyalty_tier_scoped", "doc": ["Updates a loyalty tier in the store resolved by the active session."], "args": [{"name": "session_token", "type": "String"}, {"name": "tier", "type": "LoyaltyTier"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&tier"], "returns": "LoyaltyTier", "permission": "LOYALTY_MANAGE", "specta": false},
+        {"command": "get_points_value_scoped", "bridge_path": "kasirmu_bridge::loyalty::get_points_value_scoped", "doc": ["Converts loyalty points into minor currency units in the active store."], "args": [{"name": "session_token", "type": "String"}, {"name": "points", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "points"], "returns": "i64", "permission": "LOYALTY_VIEW", "specta": false},
+        {"command": "get_or_create_loyalty_account_scoped", "bridge_path": "kasirmu_bridge::loyalty::get_or_create_loyalty_account_scoped", "doc": ["Retrieves or creates a loyalty account in the active store."], "args": [{"name": "session_token", "type": "String"}, {"name": "customer_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&customer_id"], "returns": "LoyaltyAccount", "permission": "LOYALTY_VIEW", "specta": false}
+      ]
+    },
+    {
+      "module": "fiscal",
+      "doc": ["Fiscal Tauri commands.", "Bodies live in kasirmu_bridge::fiscal; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "use kasirmu_core::db::fiscal::{DocumentNumberSequence, FiscalScheme};",
+          "",
+          "// Retained for the sibling test module, which reaches these through",
+          "// `use super::*`; the command bodies themselves no longer name them.",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::db::Store;",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::db::fiscal::ResetPeriod;",
+          "",
+          "pub use kasirmu_bridge::fiscal::UpsertDocumentNumberSequenceArgs;"
+        ],
+        "mobile": [
+          "use kasirmu_core::db::fiscal::{DocumentNumberSequence, FiscalScheme};",
+          "",
+          "// ADR #49: the argument struct is the bridge's, re-exported rather than restated.",
+          "// The two definitions were identical apart from the derive path",
+          "// (`serde::Deserialize` vs `Deserialize`) \u2014 same five fields, same doc comments,",
+          "// same `rename_all = \"camelCase\"` \u2014 so the wire is unchanged.",
+          "pub use kasirmu_bridge::fiscal::UpsertDocumentNumberSequenceArgs;"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "// \u2500\u2500 Tests \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"fiscal_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "get_document_number_sequence_scoped", "bridge_path": "kasirmu_bridge::fiscal::get_document_number_sequence_scoped", "doc": ["Read the statutory number series for one legal entity and document kind,", "in the store resolved from a session token. ADR #7.", "", "`settings:read` on the backend; entity-scope resource, so no", "location-resource gate. `None` = the entity/kind pair is not configured,", "which is the honest \"no statutory numbering\" answer, not an error."], "args": [{"name": "session_token", "type": "String"}, {"name": "legal_entity_id", "type": "String"}, {"name": "document_kind", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&legal_entity_id", "&document_kind"], "returns": "Option<DocumentNumberSequence>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["Read the statutory number series for one legal entity and document kind,", "in the store resolved from a session token. ADR #7. Tablet mirror of the", "desktop command.", "", "`settings:read` on the backend; entity-scope resource, so no", "location-resource gate. `None` = the entity/kind pair is not configured,", "which is the honest \"no statutory numbering\" answer, not an error.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "upsert_document_number_sequence_scoped", "bridge_path": "kasirmu_bridge::fiscal::upsert_document_number_sequence_scoped", "doc": ["Create or update the statutory number series for one legal entity and", "document kind, in the store resolved from a session token. ADR #7.", "", "`settings:edit` on the backend. The upsert is keyed on", "(legal_entity_id, document_kind) \u2014 the table's UNIQUE pair \u2014 so this one", "command covers both create and reconfiguration; the counter is NEVER", "reset by a reconfiguration (a statutory series must not gap)."], "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpsertDocumentNumberSequenceArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "()", "permission": "SETTINGS_EDIT", "specta": false, "overrides": {"mobile": {"doc": ["Create or update the statutory number series for one legal entity and", "document kind, in the store resolved from a session token. ADR #7.", "Tablet mirror of the desktop command.", "", "`settings:edit` on the backend. The upsert is keyed on", "(legal_entity_id, document_kind) \u2014 the table's UNIQUE pair \u2014 so this one", "command covers both create and reconfiguration; the counter is NEVER", "reset by a reconfiguration (a statutory series must not gap).", "", "ADR #49: the body is the bridge's. The RFC-3339 millisecond stamp that stood", "here now comes from the bridge's `run_upsert`, which computes the same", "`chrono::Utc::now()` value with the same `SecondsFormat::Millis` \u2014 the bridge", "owns the clock, and its module note says so."]}}},
+        {"command": "list_document_number_sequences_scoped", "bridge_path": "kasirmu_bridge::fiscal::list_document_number_sequences_scoped", "doc": ["List every statutory number series configured for the tenant, ordered by", "(legal entity, document kind), in the store resolved from a session", "token. ADR #7. W5-C: the management overview's read surface.", "", "`settings:read` on the backend; entity-scope resource, so no", "location-resource gate. `current_value` is the LIVE counter \u2014 it never", "resets on reconfiguration, so what this reports is what the next", "statutory number continues from."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<DocumentNumberSequence>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["List every statutory number series configured for the tenant, ordered by", "(legal entity, document kind), in the store resolved from a session", "token. ADR #7. Tablet mirror of the desktop command. W5-C.", "", "`settings:read` on the backend; entity-scope resource, so no", "location-resource gate. `current_value` is the LIVE counter \u2014 it never", "resets on reconfiguration.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "list_document_number_sequences_for_entity_scoped", "bridge_path": "kasirmu_bridge::fiscal::list_document_number_sequences_for_entity_scoped", "doc": ["The configured series for ONE legal entity (the overview's per-entity", "drill-down), in the store resolved from a session token. ADR #7.", "", "`settings:read` on the backend; ordered by document kind."], "args": [{"name": "session_token", "type": "String"}, {"name": "legal_entity_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&legal_entity_id"], "returns": "Vec<DocumentNumberSequence>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["The configured series for ONE legal entity (the overview's per-entity", "drill-down), in the store resolved from a session token. ADR #7.", "Tablet mirror of the desktop command.", "", "`settings:read` on the backend; ordered by document kind.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "list_fiscal_schemes_scoped", "bridge_path": "kasirmu_bridge::fiscal::list_fiscal_schemes_scoped", "doc": ["List the tenant's fiscal schemes \u2014 the entity-level statutory", "configuration anchor the number series hang off \u2014 ordered by", "(legal entity, scheme code). ADR #7. W5-C.", "", "`settings:read` on the backend. INACTIVE schemes are included: the", "overview shows the full configuration surface; consumers filter by", "`is_active` per their own contract."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<FiscalScheme>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["List the tenant's fiscal schemes \u2014 the entity-level statutory", "configuration anchor the number series hang off \u2014 ordered by", "(legal entity, scheme code). ADR #7. Tablet mirror of the desktop", "command. W5-C.", "", "`settings:read` on the backend. INACTIVE schemes are included: the", "overview shows the full configuration surface; consumers filter by", "`is_active` per their own contract.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "issue_tax_invoice_scoped", "bridge_path": "kasirmu_bridge::fiscal::issue_tax_invoice_scoped", "doc": ["Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token.", "", "Gated by `sales:process`."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&sale_id"], "returns": "String", "permission": "SALES_PROCESS", "specta": false},
+        {"command": "get_sale_statutory_number_scoped", "bridge_path": "kasirmu_bridge::fiscal::get_sale_statutory_number_scoped", "doc": ["Read the statutory document number stamped on a sale in the store resolved from a session token.", "", "Gated by `sales:view`."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&sale_id"], "returns": "Option<String>", "permission": "SALES_VIEW", "specta": false}
+      ]
+    },
+    {
+      "module": "edc",
+      "doc": ["Edc Tauri commands.", "Bodies live in kasirmu_bridge::edc; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "/*",
+          "last audited 29-09-26 by Antigravity (multi-terminal routing + scoped CRUD)",
+          "crate: kasirmu-app | status: SAFE | lint: CLEAN",
+          "findings: added terminal_id parameter to payment and status commands for R4 multi-terminal routing, with backward-compatible None fallback to DEFAULT_TERMINAL_ID (\"default\"). Added scoped CRUD commands (list_edc_terminals_scoped, create_edc_terminal_scoped, update_edc_terminal_scoped, delete_edc_terminal_scoped) with dynamic DriverRegistry synchronization.",
+          "*/",
+          "",
+          "pub use kasirmu_bridge::edc::{",
+          "    CreateEdcTerminalArgs, DEFAULT_TERMINAL_ID, EdcResultDto, EdcSettlementDto, EdcStatusDto,",
+          "    EdcTerminalDto, UpdateEdcTerminalArgs,",
+          "};"
+        ],
+        "mobile": [
+          "pub use kasirmu_bridge::edc::{",
+          "    CreateEdcTerminalArgs, DEFAULT_TERMINAL_ID, EdcResultDto, EdcSettlementDto, EdcStatusDto,",
+          "    EdcTerminalDto, UpdateEdcTerminalArgs,",
+          "};"
+        ]
+      },
+      "epilogue": {
+        "desktop": [
+          "#[cfg(test)]",
+          "#[path = \"edc_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "edc_terminal_status", "bridge_path": "kasirmu_bridge::edc::edc_terminal_status", "doc": ["Query the EDC terminal's current status."], "args": [{"name": "state", "type": "State<'_, AppState>"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "terminal_id.as_deref()"], "returns": "EdcStatusDto", "permission": null, "specta": false, "shells": ["desktop"]},
+        {"command": "edc_terminal_status_scoped", "bridge_path": "kasirmu_bridge::edc::edc_terminal_status_scoped", "doc": ["Session-scoped variant of [`edc_terminal_status`]."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "terminal_id.as_deref()"], "returns": "EdcStatusDto", "permission": null, "specta": false, "overrides": {"mobile": {"doc": ["Query the EDC terminal's current status (scoped)."]}}},
+        {"command": "edc_sale", "bridge_path": "kasirmu_bridge::edc::edc_sale", "doc": ["Process a card-present sale (authorize + capture in one call).", "", "`amount_minor` is in the currency's minor units (e.g. cents for USD,", "rupiah for IDR). `currency` is an ISO-4217 code.", "`reference` is an optional invoice or order reference."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "amount_minor", "type": "i64"}, {"name": "currency", "type": "String"}, {"name": "terminal_id", "type": "Option<String>"}, {"name": "reference", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "amount_minor", "&currency", "terminal_id.as_deref()", "reference.as_deref()"], "returns": "EdcResultDto", "permission": "SALES_PROCESS", "specta": false, "overrides": {"mobile": {"doc": ["Process a card-present sale (authorize + capture in one call)."]}}},
+        {"command": "edc_refund", "bridge_path": "kasirmu_bridge::edc::edc_refund", "doc": ["Refund a previously captured card transaction."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "transaction_id", "type": "String"}, {"name": "amount_minor", "type": "i64"}, {"name": "currency", "type": "String"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "&transaction_id", "amount_minor", "&currency", "terminal_id.as_deref()"], "returns": "EdcResultDto", "permission": "SALES_REFUND", "specta": false, "overrides": {"mobile": {"doc": ["Refund a previous card-present transaction."]}}},
+        {"command": "edc_void", "bridge_path": "kasirmu_bridge::edc::edc_void", "doc": ["Void a pending authorisation before capture."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "transaction_id", "type": "String"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "&transaction_id", "terminal_id.as_deref()"], "returns": "EdcResultDto", "permission": "SALES_VOID", "specta": false, "overrides": {"mobile": {"doc": ["Void an unsettled card-present transaction."]}}},
+        {"command": "edc_settle", "bridge_path": "kasirmu_bridge::edc::edc_settle", "doc": ["Perform batch settlement on the EDC terminal."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "terminal_id.as_deref()"], "returns": "EdcSettlementDto", "permission": "SALES_PROCESS|SETTINGS_EDIT", "specta": false},
+        {"command": "edc_inquiry", "bridge_path": "kasirmu_bridge::edc::edc_inquiry", "doc": ["Query or reconcile transaction status by invoice reference."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "invoice", "type": "String"}, {"name": "terminal_id", "type": "Option<String>"}], "call": ["&ctx", "&session_token", "&invoice", "terminal_id.as_deref()"], "returns": "EdcResultDto", "permission": "SALES_PROCESS", "specta": false},
+        {"command": "list_edc_terminals_scoped", "bridge_path": "kasirmu_bridge::edc::list_edc_terminals_scoped", "doc": ["List configured card-payment terminals (session-scoped)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<EdcTerminalDto>", "permission": "SETTINGS_READ|SALES_PROCESS", "specta": false, "overrides": {"mobile": {"doc": ["List all EDC terminals for the active store (scoped - ADR #7)."]}}},
+        {"command": "create_edc_terminal_scoped", "bridge_path": "kasirmu_bridge::edc::create_edc_terminal_scoped", "doc": ["Create a new card-payment terminal (session-scoped)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "args", "type": "CreateEdcTerminalArgs"}], "call": ["&ctx", "&session_token", "args"], "returns": "EdcTerminalDto", "permission": "SETTINGS_EDIT", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreateEdcTerminalArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Register a new EDC terminal for the active store (scoped - ADR #7)."]}}},
+        {"command": "update_edc_terminal_scoped", "bridge_path": "kasirmu_bridge::edc::update_edc_terminal_scoped", "doc": ["Update an existing card-payment terminal (session-scoped)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "args", "type": "UpdateEdcTerminalArgs"}], "call": ["&ctx", "&session_token", "args"], "returns": "EdcTerminalDto", "permission": "SETTINGS_EDIT", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpdateEdcTerminalArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Update an existing EDC terminal configuration (scoped - ADR #7)."]}}},
+        {"command": "delete_edc_terminal_scoped", "bridge_path": "kasirmu_bridge::edc::delete_edc_terminal_scoped", "doc": ["Delete a card-payment terminal (session-scoped)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}, {"name": "id", "type": "String"}], "call": ["&ctx", "&session_token", "&id"], "returns": "()", "permission": "SETTINGS_EDIT", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Soft-delete (deactivate) an EDC terminal (scoped - ADR #7)."]}}}
+      ]
+    },
+    {
+      "module": "promotions",
+      "doc": ["Promotions Tauri commands.", "Bodies live in kasirmu_bridge::promotions; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "use kasirmu_core::{Promotion, PromotionApplication};",
+          "",
+          "pub use kasirmu_bridge::promotions::CreatePromotionArgs;"
+        ],
+        "mobile": [
+          "use kasirmu_core::{Promotion, PromotionApplication};",
+          "// Retained for the sibling test module, which reaches it through `use super::*`.",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::Store;",
+          "",
+          "pub use kasirmu_bridge::promotions::CreatePromotionArgs;"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "#[cfg(test)]",
+          "#[path = \"promotions_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "list_promotions_scoped", "bridge_path": "kasirmu_bridge::promotions::list_promotions_scoped", "doc": ["List promotions for the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<Promotion>", "permission": null, "specta": false},
+        {"command": "get_promotion_scoped", "bridge_path": "kasirmu_bridge::promotions::get_promotion_scoped", "doc": ["Get a promotion from the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "Option<Promotion>", "permission": null, "specta": false},
+        {"command": "create_promotion_scoped", "bridge_path": "kasirmu_bridge::promotions::create_promotion_scoped", "doc": ["Create a promotion in the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreatePromotionArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "Promotion", "permission": "PROMOTIONS_CREATE", "specta": false},
+        {"command": "update_promotion_scoped", "bridge_path": "kasirmu_bridge::promotions::update_promotion_scoped", "doc": ["Update a promotion in the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "promotion", "type": "Promotion"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "promotion"], "returns": "Promotion", "permission": "PROMOTIONS_EDIT", "specta": false},
+        {"command": "delete_promotion_scoped", "bridge_path": "kasirmu_bridge::promotions::delete_promotion_scoped", "doc": ["Delete a promotion in the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "()", "permission": "PROMOTIONS_DELETE", "specta": false},
+        {"command": "apply_promotion_scoped", "bridge_path": "kasirmu_bridge::promotions::apply_promotion_scoped", "doc": ["Apply a promotion in the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "promotion_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&sale_id", "&promotion_id"], "returns": "PromotionApplication", "permission": "PROMOTIONS_APPLY", "specta": false},
+        {"command": "get_sale_promotions_scoped", "bridge_path": "kasirmu_bridge::promotions::get_sale_promotions_scoped", "doc": ["Get sale promotions from the store resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "sale_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&sale_id"], "returns": "Vec<PromotionApplication>", "permission": null, "specta": false}
+      ]
+    },
+    {
+      "module": "locations",
+      "doc": ["Locations Tauri commands.", "Bodies live in kasirmu_bridge::locations; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "pub use kasirmu_bridge::locations::{CreateLocationArgs, LocationProfileDto, UpdateLocationArgs};"
+        ],
+        "mobile": [
+          "pub use kasirmu_bridge::locations::{CreateLocationArgs, LocationProfileDto, UpdateLocationArgs};"
+        ]
+      },
+      "commands": [
+        {"command": "list_locations_scoped", "bridge_path": "kasirmu_bridge::locations::list_locations_scoped", "doc": ["List location profiles for the session's tenant (ADR #7)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<LocationProfileDto>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["List all location profiles for the session's tenant (ADR #7)."]}}},
+        {"command": "get_location_profile_scoped", "bridge_path": "kasirmu_bridge::locations::get_location_profile_scoped", "doc": ["Get a location profile for the session's tenant (ADR #7)."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "Option<LocationProfileDto>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["Get a location profile by ID for the session's tenant (ADR #7)."]}}},
+        {"command": "get_primary_location_scoped", "bridge_path": "kasirmu_bridge::locations::get_primary_location_scoped", "doc": ["Get the primary location for the session's tenant (ADR #7)."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Option<LocationProfileDto>", "permission": "SETTINGS_READ", "specta": false},
+        {"command": "create_location_profile_scoped", "bridge_path": "kasirmu_bridge::locations::create_location_profile_scoped", "doc": ["Create a location profile for the session's tenant (ADR #7)."], "args": [{"name": "args", "type": "CreateLocationArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "LocationProfileDto", "permission": "SETTINGS_EDIT", "specta": false},
+        {"command": "update_location_profile_scoped", "bridge_path": "kasirmu_bridge::locations::update_location_profile_scoped", "doc": ["Update a location profile for the session's tenant (ADR #7)."], "args": [{"name": "args", "type": "UpdateLocationArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&args"], "returns": "LocationProfileDto", "permission": "SETTINGS_EDIT", "specta": false},
+        {"command": "set_primary_location_scoped", "bridge_path": "kasirmu_bridge::locations::set_primary_location_scoped", "doc": ["Set a location as primary for the session's tenant (ADR #7)."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "LocationProfileDto", "permission": "SETTINGS_EDIT", "specta": false},
+        {"command": "delete_location_profile_scoped", "bridge_path": "kasirmu_bridge::locations::delete_location_profile_scoped", "doc": ["Delete a location profile for the session's tenant (ADR #7)."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "()", "permission": "SETTINGS_EDIT", "specta": false},
+        {"command": "get_location_ticket_prefix_scoped", "bridge_path": "kasirmu_bridge::locations::get_location_ticket_prefix_scoped", "doc": ["Read one location's KDS ticket prefix for the session's tenant.", "", "`None` means \"no prefix\" \u2014 the same sentinel the column stores as `''`.", "There is no fallback to the legal entity's statutory fiscal prefix, by", "design: a fiscal re-registration must not retitle kitchen tickets."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "Option<String>", "permission": "SETTINGS_READ", "specta": false, "overrides": {"mobile": {"doc": ["Read one location's KDS ticket prefix for the session's tenant."]}}},
+        {"command": "set_location_ticket_prefix_scoped", "bridge_path": "kasirmu_bridge::locations::set_location_ticket_prefix_scoped", "doc": ["Set (or clear) one location's KDS ticket prefix.", "", "Returns the value AS STORED, after the core's normalization (trim +", "ASCII-uppercase), so the caller echoes what will be enforced rather than", "what was typed \u2014 `\" kds-a \"` comes back as `Some(\"KDS-A\")`. An empty or", "whitespace-only prefix clears it. Unknown ids are `NotFound`; a prefix", "already used by another location of this tenant surfaces the partial", "unique index's violation, unsmoothed."], "args": [{"name": "id", "type": "String"}, {"name": "prefix", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id", "&prefix"], "returns": "Option<String>", "permission": "SETTINGS_EDIT", "specta": false, "overrides": {"mobile": {"doc": ["Set (or clear) one location's KDS ticket prefix."]}}}
+      ]
+    },
+    {
+      "module": "analytics",
+      "doc": ["Analytics Tauri commands.", "Bodies live in kasirmu_bridge::analytics; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "#[allow(unused_imports)] // sibling analytics_tests.rs depends on it",
+          "use kasirmu_core::db::Store;",
+          "",
+          "pub use kasirmu_bridge::analytics::{StaffAnalyticsDailyDto, StaffAnalyticsDto};"
+        ],
+        "mobile": [
+          "pub use kasirmu_bridge::analytics::{StaffAnalyticsDailyDto, StaffAnalyticsDto};"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "#[cfg(test)]",
+          "#[path = \"analytics_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "get_staff_analytics_scoped", "bridge_path": "kasirmu_bridge::analytics::get_staff_analytics_scoped", "doc": ["Per-staff shift + sales summary for the session's store over `[from, to]`."], "args": [{"name": "session_token", "type": "String"}, {"name": "from", "type": "String"}, {"name": "to", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "from", "to"], "returns": "Vec<StaffAnalyticsDto>", "permission": "ANALYTICS_VIEW", "specta": true},
+        {"command": "get_staff_analytics_daily_scoped", "bridge_path": "kasirmu_bridge::analytics::get_staff_analytics_daily_scoped", "doc": ["Per-day shift + sales series for one staff member over `[from, to]`."], "args": [{"name": "session_token", "type": "String"}, {"name": "user_id", "type": "String"}, {"name": "from", "type": "String"}, {"name": "to", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "user_id", "from", "to"], "returns": "Vec<StaffAnalyticsDailyDto>", "permission": "ANALYTICS_VIEW", "specta": true}
+      ]
+    },
+    {
+      "module": "stock_transfers",
+      "doc": ["Stock Transfers Tauri commands.", "Bodies live in kasirmu_bridge::stock_transfers; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "use kasirmu_core::stock_transfer::{StockTransfer, StockTransferLine};",
+          "",
+          "// Retained for the sibling test module, which reaches these through its",
+          "// glob import of this module; the command bodies no longer name them.",
+          "#[allow(unused_imports)]",
+          "use kasirmu_core::db::Store;",
+          "",
+          "pub use kasirmu_bridge::stock_transfers::{ReceivedLineInput, TransferWithLines};"
+        ],
+        "mobile": [
+          "use kasirmu_core::stock_transfer::{StockTransfer, StockTransferLine};",
+          "",
+          "// ADR #49: both DTOs are the bridge's, re-exported rather than restated. The two",
+          "// definitions were byte-identical \u2014 same two fields each, same doc comments, and",
+          "// **no `rename_all` on either side**, so the wire stays snake_case and the",
+          "// renderer sees no change. `stock_transfers_tests.rs` reaches both through",
+          "// `use super::*`, which is why they are re-exported here rather than dropped.",
+          "pub use kasirmu_bridge::stock_transfers::{ReceivedLineInput, TransferWithLines};",
+          "",
+          "// \u2500\u2500 Session-scoped commands (ADR #7) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "#[cfg(test)]",
+          "#[path = \"stock_transfers_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "create_stock_transfer_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::create_stock_transfer_scoped", "doc": ["Create a stock transfer in the store resolved from the session token."], "args": [{"name": "session_token", "type": "String"}, {"name": "source_location", "type": "Option<String>"}, {"name": "destination_location", "type": "Option<String>"}, {"name": "source_terminal_id", "type": "Option<String>"}, {"name": "destination_terminal_id", "type": "Option<String>"}, {"name": "notes", "type": "String"}, {"name": "lines", "type": "Vec<StockTransferLine>"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "source_location.as_deref()", "destination_location.as_deref()", "source_terminal_id.as_deref()", "destination_terminal_id.as_deref()", "&notes", "&lines"], "returns": "StockTransfer", "permission": "INVENTORY_TRANSFER", "specta": false, "attrs": ["#[allow(clippy::too_many_arguments)]"], "overrides": {"mobile": {"doc": ["Create a stock transfer in the store resolved from the session token.", "", "ADR #49: the body is the bridge's; the signature is this shell's, which is why", "the `Option<String>` locations arrive as `.as_deref()` and the `Vec` lines as a", "slice."]}}},
+        {"command": "get_stock_transfer_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::get_stock_transfer_scoped", "doc": ["Get a stock transfer from the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "Option<TransferWithLines>", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Get a stock transfer from the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "list_stock_transfers_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::list_stock_transfers_scoped", "doc": ["List stock transfers from the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<StockTransfer>", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["List stock transfers from the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "list_in_transit_transfers_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::list_in_transit_transfers_scoped", "doc": ["List in-transit transfers with their line items in one batch request.", "", "The transit audit screen previously listed all transfers and then fetched", "lines one transfer at a time (N+1). This command returns the lines in two", "SQL queries so the whole audit view loads in a single IPC round-trip.", "", "The status filter is intentionally `in_transit` only: this mirrors the", "legacy screen's behavior, and partially-received transfers (`received_partial`)", "continue to be received on the StockTransfersScreen, not the transit audit."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<TransferWithLines>", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["List in-transit transfers with their line items in one batch request.", "", "ADR #49: the body is the bridge's. The single-round-trip shape the transit", "audit screen depends on \u2014 two SQL queries rather than one per transfer \u2014 is", "the bridge's `list_transfers_with_lines_by_status` call, unchanged."]}}},
+        {"command": "get_stock_transfer_lines_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::get_stock_transfer_lines_scoped", "doc": ["Get transfer lines from the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "transfer_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&transfer_id"], "returns": "Vec<StockTransferLine>", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Get transfer lines from the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "add_stock_transfer_line_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::add_stock_transfer_line_scoped", "doc": ["Add a transfer line in the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "transfer_id", "type": "String"}, {"name": "sku", "type": "String"}, {"name": "product_name", "type": "String"}, {"name": "qty", "type": "i64"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&transfer_id", "&sku", "&product_name", "qty"], "returns": "StockTransferLine", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Add a transfer line in the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "remove_stock_transfer_line_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::remove_stock_transfer_line_scoped", "doc": ["Remove a transfer line in the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "line_id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&line_id"], "returns": "()", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Remove a transfer line in the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "send_stock_transfer_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::send_stock_transfer_scoped", "doc": ["Send a transfer in the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "StockTransfer", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Send a transfer in the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}},
+        {"command": "receive_stock_transfer_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::receive_stock_transfer_scoped", "doc": ["Receive a transfer, attributing the actor to the authenticated session."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "received_lines", "type": "Vec<ReceivedLineInput>"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id", "&received_lines"], "returns": "StockTransfer", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Receive a transfer, attributing the actor to the authenticated session.", "", "ADR #49: the body is the bridge's. The `Vec<ReceivedLineInput>` \u2192 `ReceivedLine`", "mapping that stood here \u2014 `into_iter` on this side, `iter` with a `clone` on the", "bridge's \u2014 is the same mapping, so the actor attribution is unchanged."]}}},
+        {"command": "cancel_stock_transfer_scoped", "bridge_path": "kasirmu_bridge::stock_transfers::cancel_stock_transfer_scoped", "doc": ["Cancel a transfer in the session-scoped store."], "args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token", "&id"], "returns": "StockTransfer", "permission": "INVENTORY_TRANSFER", "specta": false, "overrides": {"mobile": {"doc": ["Cancel a transfer in the session-scoped store.", "", "ADR #49: the body is the bridge's."]}}}
+      ]
+    },
+    {
+      "module": "purchasing",
+      "doc": ["Purchasing Tauri commands.", "Bodies live in kasirmu_bridge::purchasing; generated shims delegate verbatim."],
+      "prelude": {
+        "desktop": [
+          "pub use kasirmu_bridge::purchasing::{",
+          "    CreatePurchaseOrderArgs, CreateSupplierArgs, PoLineInput, PurchaseOrderDto,",
+          "    PurchaseOrderLineDto, ReceivePoLineDto, SupplierDto, UpdatePoStatusArgs, UpdateSupplierArgs,",
+          "};",
+          "",
+          "// \u2500\u2500 Supplier commands \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+          "",
+          "// \u2500\u2500 Purchase Order commands \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+          "",
+          "// \u2500\u2500 Scoped variants (ADR #7) \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        ],
+        "mobile": [
+          "pub use kasirmu_bridge::purchasing::{",
+          "    CreatePurchaseOrderArgs, CreateSupplierArgs, PoLineInput, PurchaseOrderDto,",
+          "    PurchaseOrderLineDto, ReceivePoLineDto, SupplierDto, UpdatePoStatusArgs, UpdateSupplierArgs,",
+          "};",
+          "",
+          "// \u2500\u2500 Tests \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"
+        ]
+      },
+      "epilogue": {
+        "mobile": [
+          "#[cfg(test)]",
+          "#[path = \"purchasing_tests.rs\"]",
+          "mod tests;"
+        ]
+      },
+      "commands": [
+        {"command": "list_suppliers_scoped", "bridge_path": "kasirmu_bridge::purchasing::list_suppliers_scoped", "doc": ["List suppliers resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<SupplierDto>", "permission": "PURCHASING_VIEW", "specta": false},
+        {"command": "get_supplier_scoped", "bridge_path": "kasirmu_bridge::purchasing::get_supplier_scoped", "doc": ["Get supplier resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "Option<SupplierDto>", "permission": "PURCHASING_VIEW", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Get one supplier resolved from a session token. ADR #7."]}}},
+        {"command": "create_supplier_scoped", "bridge_path": "kasirmu_bridge::purchasing::create_supplier_scoped", "doc": ["Create supplier resolved from a session token. ADR #7."], "args": [{"name": "args", "type": "CreateSupplierArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args", "&session_token"], "returns": "SupplierDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreateSupplierArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Create a supplier resolved from a session token. ADR #7."]}}},
+        {"command": "update_supplier_scoped", "bridge_path": "kasirmu_bridge::purchasing::update_supplier_scoped", "doc": ["Update supplier resolved from a session token. ADR #7."], "args": [{"name": "args", "type": "UpdateSupplierArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args", "&session_token"], "returns": "SupplierDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpdateSupplierArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Update a supplier resolved from a session token. ADR #7."]}}},
+        {"command": "list_purchase_orders_scoped", "bridge_path": "kasirmu_bridge::purchasing::list_purchase_orders_scoped", "doc": ["List purchase orders resolved from a session token. ADR #7."], "args": [{"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&session_token"], "returns": "Vec<PurchaseOrderDto>", "permission": "PURCHASING_MANAGE", "specta": false},
+        {"command": "get_purchase_order_scoped", "bridge_path": "kasirmu_bridge::purchasing::get_purchase_order_scoped", "doc": ["Get purchase order resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "Option<PurchaseOrderDto>", "permission": "PURCHASING_VIEW", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Get one purchase order resolved from a session token. ADR #7."]}}},
+        {"command": "create_purchase_order_scoped", "bridge_path": "kasirmu_bridge::purchasing::create_purchase_order_scoped", "doc": ["Create purchase order resolved from a session token. ADR #7."], "args": [{"name": "args", "type": "CreatePurchaseOrderArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "CreatePurchaseOrderArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Create a purchase order resolved from a session token. ADR #7."]}}},
+        {"command": "update_po_status_scoped", "bridge_path": "kasirmu_bridge::purchasing::update_po_status_scoped", "doc": ["Update po status resolved from a session token. ADR #7."], "args": [{"name": "args", "type": "UpdatePoStatusArgs"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&args", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "args", "type": "UpdatePoStatusArgs"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Update a purchase order's status resolved from a session token. ADR #7."]}}},
+        {"command": "receive_purchase_order_scoped", "bridge_path": "kasirmu_bridge::purchasing::receive_purchase_order_scoped", "doc": ["Receive purchase order resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "doc": ["Receive a purchase order resolved from a session token. ADR #7."]}}},
+        {"command": "receive_purchase_order_with_lines_scoped", "bridge_path": "kasirmu_bridge::purchasing::receive_purchase_order_with_lines_scoped", "doc": ["Receive a purchase order with per-line received/damaged quantities resolved from a session token. ADR #7."], "args": [{"name": "id", "type": "String"}, {"name": "lines", "type": "Vec<ReceivePoLineDto>"}, {"name": "session_token", "type": "String"}, {"name": "state", "type": "State<'_, AppState>"}], "call": ["&ctx", "&id", "&lines", "&session_token"], "returns": "PurchaseOrderDto", "permission": "PURCHASING_MANAGE", "specta": false, "overrides": {"mobile": {"args": [{"name": "session_token", "type": "String"}, {"name": "id", "type": "String"}, {"name": "lines", "type": "Vec<ReceivePoLineDto>"}, {"name": "state", "type": "State<'_, AppState>"}]}}}
+      ]
     }
   ]
 }
