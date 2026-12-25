@@ -105,12 +105,38 @@ pub(crate) fn noise_static_secret(psk: &str) -> [u8; 32] {
 /// connection-level `BufReader` (bytes already buffered past a previous
 /// frame must stay visible in exact wire order); the reference client in
 /// `lib_tests.rs` passes the raw socket.
+///
+/// EOF kinds are load-bearing: `UnexpectedEof` means a clean EOF before
+/// the first header byte — the peer closed exactly at a frame boundary,
+/// which `PeerTx::read_line` maps to `Ok(None)`. EOF anywhere inside a
+/// frame (partial header, truncated payload) is `InvalidData`, as is a
+/// length past [`NOISE_MAX_FRAME`], so a peer that vanishes mid-frame
+/// can never masquerade as a clean disconnect.
 pub(crate) async fn read_frame<R>(stream: &mut R) -> std::io::Result<Vec<u8>>
 where
     R: AsyncRead + Unpin,
 {
     let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf).await?;
+    let mut filled = 0;
+    while filled < len_buf.len() {
+        match stream.read(&mut len_buf[filled..]).await {
+            Ok(0) if filled == 0 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "clean EOF at frame boundary",
+                ));
+            }
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("truncated frame header: {filled} of 4 length bytes"),
+                ));
+            }
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > NOISE_MAX_FRAME {
         return Err(std::io::Error::new(
@@ -119,7 +145,16 @@ where
         ));
     }
     let mut buf = vec![0u8; len];
-    stream.read_exact(&mut buf).await?;
+    stream.read_exact(&mut buf).await.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("truncated frame payload: expected {len} bytes"),
+            )
+        } else {
+            e
+        }
+    })?;
     Ok(buf)
 }
 
@@ -127,11 +162,22 @@ where
 ///
 /// Generic like [`read_frame`]; writes pass straight through to the
 /// socket (a `BufReader` delegates writes to its inner stream), so frame
-/// bytes never sit in a read buffer.
+/// bytes never sit in a read buffer. Refuses payloads past
+/// [`NOISE_MAX_FRAME`] rather than emitting a frame [`read_frame`]
+/// would reject; every caller already propagates the io error.
 pub(crate) async fn write_frame<W>(stream: &mut W, data: &[u8]) -> std::io::Result<()>
 where
     W: AsyncWrite + Unpin,
 {
+    if data.len() > NOISE_MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "frame too large to write: {} > {NOISE_MAX_FRAME}",
+                data.len()
+            ),
+        ));
+    }
     stream.write_all(&(data.len() as u32).to_be_bytes()).await?;
     stream.write_all(data).await
 }
@@ -358,7 +404,13 @@ impl PeerTx {
                     Err(e) => return Err(e),
                 };
                 if frame.is_empty() {
-                    return Ok(None);
+                    // A real transport message carries at least the
+                    // 16-byte ChaChaPoly tag; a zero-length frame is
+                    // protocol garbage, not a clean disconnect.
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "empty noise frame",
+                    ));
                 }
                 let mut out = vec![0u8; frame.len() + 16];
                 let n = state.read_message(&frame, &mut out).map_err(|e| {
@@ -375,3 +427,7 @@ impl PeerTx {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "noise_tests.rs"]
+mod tests;
