@@ -353,6 +353,10 @@
       {
         "q": "Can I get an invoice or receipt?",
         "a": "Yes. Transaction receipts are available from your account's Billing & Receipts section. For a formal corporate tax invoice, contact sales@kasir.mu with your company NPWP/VAT details."
+      },
+      {
+        "q": "What support does each plan include?",
+        "a": "Every plan gets the same email support at support@kasir.mu, in Indonesian and English. We answer messages in the order they arrive, seven days a week, and usually within one business day — no plan jumps the queue."
       }
     ]
   },

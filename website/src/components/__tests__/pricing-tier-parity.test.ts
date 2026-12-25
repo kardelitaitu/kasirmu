@@ -412,7 +412,6 @@ const HAND_ROWS: Array<{ label: Record<Locale, string>; opensAt: TierKey; why: s
   { label: { en: 'Full audit logging', id: 'Log audit lengkap' }, opensAt: 'premium', why: 'enforced by the bridge audit predicate, not tier.rs' },
   { label: { en: 'Whitelabel branding', id: 'Branding whitelabel' }, opensAt: 'enterprise', why: 'packaging intent, no tier accessor' },
   { label: { en: 'Scheduled report emails', id: 'Email laporan terjadwal' }, opensAt: 'premium', why: 'scheduler has no tier gate' },
-  { label: { en: 'Priority support', id: 'Dukungan prioritas' }, opensAt: 'premium', why: 'service packaging, no code gate' },
 ];
 
 /**
@@ -544,8 +543,8 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
   });
 
   it('pins the packaging-intent rows tier.rs does not enforce yet', () => {
-    // Memo (Pro+), whitelabel (Enterprise), scheduled emails and priority
-    // support (Premium+) publish subscription-tiers.md §3 packaging, but no
+    // Memo (Pro+), whitelabel (Enterprise) and scheduled emails (Premium+)
+    // publish subscription-tiers.md §3 packaging, but no
     // tier accessor gates them — permission checks only; Midtrans (Plus+)
     // is the same shape while WIP. When enforcement lands under one of
     // these names, this pin fails and the row moves into BOOL_ROWS
@@ -556,7 +555,6 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
       'supports_branding',
       'supports_whitelabel',
       'supports_scheduled_emails',
-      'supports_priority_support',
       'supports_midtrans',
       'supports_midtrans_gateway',
     ]) {

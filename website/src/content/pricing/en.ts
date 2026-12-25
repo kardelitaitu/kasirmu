@@ -111,7 +111,6 @@ export const pricing: PricingTier[] = [
       { label: 'Unlimited registers', included: true },
       { label: 'Loyalty program', included: true },
       { label: 'Lua scripting', included: true },
-      { label: 'Priority support', included: true },
     ],
   },
   {
@@ -185,8 +184,8 @@ export const featureRows: FeatureRow[] = [
   { label: 'Cloud sync', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Daily Sales Dashboard', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Reports & analytics', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
-  // Hand-pinned rows (parity test HAND_ROWS): Memo, whitelabel, scheduled
-  // emails and priority support are packaging intent with no tier.rs
+  // Hand-pinned rows (parity test HAND_ROWS): Memo, whitelabel and scheduled
+  // emails are packaging intent with no tier.rs
   // accessor; Full audit logging is enforced by the bridge audit
   // predicate (Premium+), also outside tier.rs. Enforcement brief:
   // tier-differentiators.
@@ -197,6 +196,5 @@ export const featureRows: FeatureRow[] = [
   { label: 'Scheduled report emails', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Loyalty program', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Lua scripting', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
-  { label: 'Priority support', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Offline grace period', values: { free: '7 days', plus: '14 days', pro: '14 days', premium: '30 days', enterprise: '60 days' } },
 ];

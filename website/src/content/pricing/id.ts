@@ -125,7 +125,6 @@ export const pricing: PricingTier[] = [
       { label: 'Register tanpa batas', included: true },
       { label: 'Program loyalitas', included: true },
       { label: 'Skrip Lua', included: true },
-      { label: 'Dukungan prioritas', included: true },
     ],
   },
   {
@@ -199,8 +198,8 @@ export const featureRows: FeatureRow[] = [
   { label: 'Sinkron cloud', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Dasbor Penjualan Harian', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Laporan & analitik', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
-  // Baris terpaku manual (HAND_ROWS uji paritas): Memo, whitelabel, email
-  // terjadwal, dukungan prioritas adalah maksud pengemasan tanpa aksesor
+  // Baris terpaku manual (HAND_ROWS uji paritas): Memo, whitelabel, dan email
+  // terjadwal adalah maksud pengemasan tanpa aksesor
   // tier.rs; log audit lengkap ditegakkan predikat audit bridge
   // (Premium+), juga di luar tier.rs.
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
@@ -210,6 +209,5 @@ export const featureRows: FeatureRow[] = [
   { label: 'Email laporan terjadwal', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Program loyalitas', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Skrip Lua', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
-  { label: 'Dukungan prioritas', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },
   { label: 'Masa tenggang offline', values: { free: '7 hari', plus: '14 hari', pro: '14 hari', premium: '30 hari', enterprise: '60 hari' } },
 ];
