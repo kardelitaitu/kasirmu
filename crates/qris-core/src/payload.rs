@@ -505,21 +505,26 @@ impl QrisPayload {
         let merchant_name = require(
             merchant_name,
             TAG_MERCHANT_NAME,
-            |v| !v.is_empty(),
-            "merchant name must not be empty",
+            crate::validate::is_valid_merchant_name,
+            "merchant name must be 1-25 characters",
         )?;
         let merchant_city = require(
             merchant_city,
             TAG_MERCHANT_CITY,
-            |v| !v.is_empty(),
-            "merchant city must not be empty",
+            crate::validate::is_valid_merchant_city,
+            "merchant city must be 1-15 characters",
         )?;
 
         if merchant_accounts.is_empty() {
             return Err(QrisError::NoMerchantAccount);
         }
-        if merchant_accounts[0].nmid.is_empty() {
-            return Err(QrisError::MissingNmid);
+        // Every slot's NMID must actually be an NMID: sub-tag 02 carrying
+        // arbitrary text identifies no merchant a payer app can settle to.
+        for slot in &merchant_accounts {
+            if slot.nmid.is_empty() {
+                return Err(QrisError::MissingNmid);
+            }
+            crate::nmid::NmidInfo::parse(&slot.nmid)?;
         }
 
         // Amount/initiation consistency: static QR is reusable precisely

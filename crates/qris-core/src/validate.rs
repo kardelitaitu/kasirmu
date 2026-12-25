@@ -17,6 +17,22 @@ pub(crate) fn is_valid_country(s: &str) -> bool {
     s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase())
 }
 
+/// Merchant Name (tag 59) EMVCo cap, in characters (not bytes).
+pub(crate) const MERCHANT_NAME_MAX_CHARS: usize = 25;
+/// Merchant City (tag 60) EMVCo cap, in characters (not bytes).
+pub(crate) const MERCHANT_CITY_MAX_CHARS: usize = 15;
+
+/// Merchant name/city wire format: non-empty and within the EMVCo
+/// character cap. Overlong values are refused, never truncated — the
+/// name a payer app shows is merchant identity, and readers disagree
+/// on whether/how to cut it.
+pub(crate) fn is_valid_merchant_name(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
+}
+pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -31,19 +47,37 @@ pub fn validate(payload: &QrisPayload) -> Result<(), QrisError> {
 pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     let mut errors = Vec::new();
 
-    // Merchant accounts
+    // Merchant accounts: every slot's NMID must be a real NMID
+    // (ID + 4-digit acquirer + digit merchant number), not any string.
     if payload.merchant_accounts.is_empty() {
         errors.push(QrisError::NoMerchantAccount);
-    } else if payload.merchant_accounts[0].nmid.is_empty() {
-        errors.push(QrisError::MissingNmid);
+    }
+    for slot in &payload.merchant_accounts {
+        if slot.nmid.is_empty() {
+            errors.push(QrisError::MissingNmid);
+        } else if let Err(e) = crate::nmid::NmidInfo::parse(&slot.nmid) {
+            errors.push(e);
+        }
     }
 
     // Mandatory string fields
     if payload.merchant_name.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_NAME));
+    } else if !is_valid_merchant_name(&payload.merchant_name) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MERCHANT_NAME,
+            value: payload.merchant_name.clone(),
+            reason: "merchant name must be at most 25 characters",
+        });
     }
     if payload.merchant_city.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_CITY));
+    } else if !is_valid_merchant_city(&payload.merchant_city) {
+        errors.push(QrisError::InvalidTagValue {
+            tag: TAG_MERCHANT_CITY,
+            value: payload.merchant_city.clone(),
+            reason: "merchant city must be at most 15 characters",
+        });
     }
     if payload.merchant_category_code.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MCC));

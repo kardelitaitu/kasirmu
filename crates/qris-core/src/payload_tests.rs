@@ -440,3 +440,61 @@ fn fee_values_must_be_wire_decimals() {
         );
     }
 }
+
+#[test]
+fn invalid_nmid_in_merchant_slot_is_refused() {
+    // A sticker whose NMID is not ID<4-digit acquirer><digits> does not
+    // identify a merchant a payer app can settle to; parse used to accept
+    // any non-empty string in sub-tag 02.
+    let partial = minimal_partial();
+    let forged = reforge(&partial.replacen("ID1020001234567", "ID1020ABC123456", 1));
+    let err = QrisPayload::parse(&forged).expect_err("invalid NMID must refuse");
+    assert!(matches!(err, QrisError::InvalidNmid(_)), "got {err:?}");
+
+    // Same rule in an additional slot (tag 51 central repository).
+    let slot51 = tlv::encode_nested(
+        51,
+        &[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020ABC123"),
+        ],
+    )
+    .unwrap();
+    let forged = reforge(&partial.replacen("52045812", &format!("{slot51}52045812"), 1));
+    let err = QrisPayload::parse(&forged).expect_err("invalid slot-51 NMID must refuse");
+    assert!(matches!(err, QrisError::InvalidNmid(_)), "got {err:?}");
+}
+
+#[test]
+fn overlong_merchant_name_and_city_are_refused() {
+    // EMVCo caps tag 59 at 25 characters and tag 60 at 15; a longer
+    // value is truncated by some payer apps and shown whole by others,
+    // so the merchant identity the payer confirms is ambiguous.
+    let partial = minimal_partial();
+    let forged =
+        reforge(&partial.replacen("5913Test Merchant", &format!("5926{}", "A".repeat(26)), 1));
+    let err = QrisPayload::parse(&forged).expect_err("26-character name must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_NAME,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let forged = reforge(&partial.replacen("6007Jakarta", &format!("6016{}", "B".repeat(16)), 1));
+    let err = QrisPayload::parse(&forged).expect_err("16-character city must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_CITY,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+}

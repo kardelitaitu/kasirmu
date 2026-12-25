@@ -85,3 +85,23 @@ fn static_with_amount_and_zero_dynamic_amount_fail_validation() {
     p.amount = Some("+50000".to_string());
     assert!(validate(&p).is_err(), "signed amount is not wire format");
 }
+
+#[test]
+fn invalid_nmid_and_overlong_identity_fail_validation() {
+    let mut p = valid();
+    p.merchant_accounts[0].nmid = "ID1020ABC123".to_string();
+    assert!(validate(&p).is_err(), "non-digit merchant number in NMID");
+
+    let mut p = valid();
+    p.merchant_name = "A".repeat(26);
+    assert!(validate(&p).is_err(), "name past the 25-character cap");
+
+    let mut p = valid();
+    p.merchant_city = "B".repeat(16);
+    assert!(validate(&p).is_err(), "city past the 15-character cap");
+
+    let mut p = valid();
+    p.merchant_name = "A".repeat(25);
+    p.merchant_city = "B".repeat(15);
+    assert!(validate(&p).is_ok(), "boundary lengths are legitimate");
+}

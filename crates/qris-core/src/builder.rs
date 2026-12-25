@@ -259,7 +259,11 @@ impl QrisBuilder {
     ///
     /// # Errors
     /// - [`QrisError::MissingNmid`] — `nmid` not set
+    /// - [`QrisError::InvalidNmid`] — `nmid` is not `ID<4-digit acquirer><digits>`
     /// - [`QrisError::MissingTag`] — `merchant_name`, `merchant_city`, or `mcc` not set
+    /// - [`QrisError::InvalidTagValue`] — malformed MCC/currency/country, or
+    ///   merchant name/city past the EMVCo 25/15-character caps (refused,
+    ///   never silently truncated)
     /// - [`QrisError::InvalidAmount`] — amount string is not a valid decimal
     pub fn build(self) -> Result<QrisPayload, QrisError> {
         // Empty strings are missing values, and malformed MCC/currency/
@@ -281,6 +285,21 @@ impl QrisBuilder {
             .merchant_category_code
             .filter(|v| !v.is_empty())
             .ok_or(QrisError::MissingTag(TAG_MCC))?;
+        crate::nmid::NmidInfo::parse(&nmid)?;
+        if !crate::validate::is_valid_merchant_name(&merchant_name) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_NAME,
+                value: merchant_name,
+                reason: "merchant name must be at most 25 characters",
+            });
+        }
+        if !crate::validate::is_valid_merchant_city(&merchant_city) {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_CITY,
+                value: merchant_city,
+                reason: "merchant city must be at most 15 characters",
+            });
+        }
         if !crate::validate::is_valid_mcc(&merchant_category_code) {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MCC,

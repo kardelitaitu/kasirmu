@@ -169,3 +169,52 @@ fn builder_refuses_amounts_and_fees_the_parser_would_refuse() {
         Some(crate::payload::Tip::Prompted)
     );
 }
+
+#[test]
+fn builder_refuses_invalid_nmid_and_overlong_merchant_identity() {
+    // The builder is where a merchant's own details enter: an NMID that
+    // NmidInfo::parse refuses, or a name/city past the EMVCo caps
+    // (25/15 characters), must refuse here rather than emit a payload
+    // payer apps truncate or misattribute. No silent truncation: the
+    // name shown to the payer is merchant identity.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    assert!(matches!(
+        base().nmid("ID1020ABC123").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(matches!(
+        base().nmid("XX1020001234567").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(matches!(
+        base().nmid("ID1020\u{2019}1234567").build(),
+        Err(QrisError::InvalidNmid(_))
+    ));
+    assert!(
+        base().merchant_name("A".repeat(26)).build().is_err(),
+        "26-character merchant name exceeds the 25 cap"
+    );
+    assert!(
+        base().merchant_city("B".repeat(16)).build().is_err(),
+        "16-character merchant city exceeds the 15 cap"
+    );
+    // Boundary values build and round-trip through strict parse; the
+    // caps count characters, not bytes, so a 25-character multibyte
+    // name is legitimate.
+    let raw = base()
+        .merchant_name("\u{2019}".repeat(25))
+        .merchant_city("B".repeat(15))
+        .build()
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let parsed = QrisPayload::parse(&raw).unwrap();
+    assert_eq!(parsed.merchant_name.chars().count(), 25);
+    assert_eq!(parsed.merchant_city.chars().count(), 15);
+}
