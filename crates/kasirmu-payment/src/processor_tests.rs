@@ -93,3 +93,71 @@ async fn device_info_returns_mock_identity() {
     assert_eq!(info.vendor, "kasir.mu");
     assert_eq!(info.model, "Mock Payment Processor");
 }
+
+// ── Default sale with no transaction id ───────────────────────
+// authorize() reporting success without a transaction id left the
+// default sale() nothing to capture, and it returned that authorize
+// result as a completed sale — money booked as captured on a hold
+// that may not exist.
+
+struct IdlessAuthorize;
+
+#[async_trait::async_trait]
+impl PaymentProcessor for IdlessAuthorize {
+    async fn authorize(
+        &self,
+        request: &PaymentRequest,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        Ok(crate::types::PaymentResult::confirmed(
+            true,
+            None,
+            None,
+            request.amount,
+            Some("approved".into()),
+        ))
+    }
+    async fn capture(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!("capture must not run without a transaction id")
+    }
+    async fn refund(
+        &self,
+        _transaction_id: &str,
+        _amount: Option<Money>,
+        _idempotency_key: Option<&str>,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!()
+    }
+    async fn void(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!()
+    }
+    async fn receipt(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentReceipt, crate::error::PaymentError> {
+        unreachable!()
+    }
+    fn device_info(&self) -> kasirmu_hal::types::DeviceInfo {
+        kasirmu_hal::types::DeviceInfo::new("test", "idless", "0")
+    }
+}
+
+#[tokio::test]
+async fn default_sale_without_a_transaction_id_is_not_a_completed_sale() {
+    let req = PaymentRequest {
+        amount: Money::from_major(10, usd()).unwrap(),
+        reference: None,
+        description: None,
+        idempotency_key: None,
+    };
+    let err = IdlessAuthorize.sale(&req).await.unwrap_err();
+    assert!(
+        matches!(err, crate::error::PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}

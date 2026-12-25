@@ -125,7 +125,13 @@ pub trait PaymentProcessor: Send + Sync {
         if let Some(ref txn_id) = auth.transaction_id {
             self.capture(txn_id).await
         } else {
-            Ok(auth)
+            // Success without a transaction id leaves nothing to capture
+            // and no handle to reconcile on. Returning the authorize
+            // result would book a completed sale on a hold that may not
+            // exist.
+            Err(PaymentError::InvalidResponse(
+                "authorize reported success without a transaction id; sale cannot capture".into(),
+            ))
         }
     }
 
