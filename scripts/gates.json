@@ -280,7 +280,7 @@
           "Website coverage floors"
         ]
       },
-      "_note": "Added 2026-12-25 (gate ratchets). Floors in website/vitest.config.mjs sit 2 points below the measured widened scope (lib + top-level components .tsx/.ts + account components); re-measured 2026-12-25 at lines 90.06 / statements 88.15 / functions 89.64 / branches 84.00, floors 88/86/87/82. The dev-ci step re-runs the suite under coverage because prebuild has no coverage mode; deploy workflow deliberately does not repeat the ratchet. No check.sh runner: the step is the enforcement."
+      "_note": "Added 2026-12-25 (gate ratchets). Floors in website/vitest.config.mjs sit ~2 points below the measured widened scope (lib + top-level components .tsx/.ts + account components); re-measured 2026-12-25 at lines 90.81 / statements 88.64 / functions 88.78 / branches 85.05, floors raised to 89/87/88/83. The dev-ci step re-runs the suite under coverage because prebuild has no coverage mode; deploy workflow deliberately does not repeat the ratchet. No check.sh runner: the step is the enforcement."
     },
     {
       "id": "website-admin-types",
@@ -293,7 +293,7 @@
           "Website admin type check"
         ]
       },
-      "_note": "Added 2026-12-25. public/admin/*.js (3,273 lines) is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, strict with noImplicitAny relaxed, rationale in the config) plus the check:admin script type-check it; the dev-ci step is the enforcement. No check.sh runner."
+      "_note": "Added 2026-12-25. public/admin/*.js is served as-is, outside astro check and coverage. tsconfig.admin.json (checkJs, full strict — noImplicitAny turned ON 2026-12-25, closing 244 flag-on errors with JSDoc only) plus the check:admin script type-check it; enforced in dev-ci.yml#website and repeated in website.yml before deploy. No check.sh runner."
     },
     {
       "id": "website-e2e",
@@ -306,7 +306,7 @@
           "Website E2E + accessibility smoke"
         ]
       },
-      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, and an axe WCAG A/AA scan gating serious/critical on /, /en/pricing/, /en/download/, /id/panduan/. Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in the job for the Mermaid render, so the gate adds no browser download. No check.sh runner: it audits dist/, which is gitignored build output."
+      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, search lazy-load, form flows (signup invalid-email hint, signed-out CTA login redirect preserving next/tier, contact validation, locale switcher), and an axe WCAG A/AA + best-practice scan gating zero violations at any impact on 7 routes (/, /en/pricing/, /en/download/, /id/panduan/, /en/docs/, a guide article, a docs article). Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in both jobs for the Mermaid render, so the gate adds no browser download. Enforced in dev-ci.yml#website and repeated in website.yml post-build, before deploy. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
       "id": "rust-clippy",
@@ -2892,7 +2892,7 @@
         "workflow": "dev-ci.yml",
         "job": "website"
       },
-      "_note": "The budgets checker is warning-only over dist/, so its verdict function needs a graded case; CI runs it in the website job's 'Website checker self-tests' step."
+      "_note": "The budgets checker is a failing gate over dist/ (exit 1 on breach or missing dist/, promoted 2026-12-25), so its verdict functions need graded cases; the self-test pins evaluate/evaluatePageJs including the JS chunk and per-page JS rows. CI runs it in the website job's 'Website checker self-tests' step; the live leg is website-budget-live."
     },
     {
       "id": "website-size-selftest",

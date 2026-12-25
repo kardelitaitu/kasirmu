@@ -42,15 +42,15 @@ export default defineConfig({
     testTimeout: 20_000,
     // Coverage ratchet, same policy as Rust/UI: floors sit 2 points below
     // the 2026-12-25 re-measurement over the widened scope below (lib +
-    // top-level components .tsx/.ts + account components): lines 90.06,
-    // statements 88.15, functions 89.64, branches 84.00. Enforced by the
+    // top-level components .tsx/.ts + account components): lines 90.81,
+    // statements 88.64, functions 88.78, branches 85.05. Enforced by the
     // dev-ci website job's coverage step. Raise by re-measuring; lowering
     // is a deliberate, recorded act. Run: npm run test:coverage
     coverage: {
       provider: 'v8',
       include: ['src/lib/**', 'src/components/*.tsx', 'src/components/*.ts', 'src/components/account/*.tsx'],
       reporter: ['text-summary'],
-      thresholds: { lines: 88, statements: 86, functions: 87, branches: 82 },
+      thresholds: { lines: 89, statements: 87, functions: 88, branches: 83 },
     },
   },
 });

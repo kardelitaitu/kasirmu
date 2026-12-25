@@ -155,6 +155,19 @@ jobs:
         run: cd website && npm run check:budgets
       - name: Website file-size check (live, post-build)
         run: cd website && npm run check:sizes
+      # Gate: scripts/gates.json -> "website-e2e". Same Playwright smoke
+      # + axe suite dev-ci.yml#website runs, against the dist/ about to
+      # ship: a deploy must not publish what the PR gate would reject.
+      # Chromium is already installed above for the Mermaid render, so
+      # no extra download.
+      - name: Website E2E + accessibility smoke
+        run: cd website && npm run test:e2e
+      # Gate: scripts/gates.json -> "website-admin-types". The admin
+      # panel scripts are served as-is outside astro check; checkJs
+      # (tsconfig.admin.json, full strict) is their only type gate, so
+      # the deploy repeats it rather than trusting the PR run.
+      - name: Website admin type check
+        run: cd website && npm run check:admin
       # SKIP_BUILD=1: dist/ was just built and gated above, and rebuilding
       # would only duplicate it. wrangler-deploy.sh then deploys AND verifies
       # one origin per declared route (website/scripts/verify-deploy.mjs) — the

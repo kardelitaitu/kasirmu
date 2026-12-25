@@ -30,7 +30,7 @@ const SECTIONS = [
   { kind: 'docs', label: { en: 'Documentation', id: 'Dokumentasi' } },
 ];
 
-const escapeXml = (s) =>
+export const escapeXml = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** Frontmatter title: quoted or bare, first `title:` inside the --- block. */
