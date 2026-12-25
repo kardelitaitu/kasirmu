@@ -156,7 +156,9 @@ fn capabilities_reflect_free_tier_and_zero_usage() {
         assert_eq!(dto.max_locations, Some(1));
         assert_eq!(dto.max_staff_users, Some(1));
         assert_eq!(dto.sales_history_days, Some(90));
-        assert!(!dto.supports_qris);
+        // Dynamic QRIS is included on every tier, Free included
+        // (owner ruling, c862c21fec); fail-closed/expired still lock it.
+        assert!(dto.supports_qris);
         assert!(!dto.supports_analytics);
         assert!(!dto.supports_loyalty);
     }
