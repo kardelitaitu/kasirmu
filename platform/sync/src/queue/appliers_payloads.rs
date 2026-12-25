@@ -211,3 +211,79 @@ pub(super) struct PaymentPayload {
     #[serde(default)]
     pub(super) idempotency_key: Option<String>,
 }
+
+/// Payload for the `location.created` / `location.updated` sync
+/// actions (locations-quota slice 2). Carries the WHOLE
+/// `LocationProfile` the originator holds, flat — the producer
+/// (`enqueue_location_profile_in_tx` in kasirmu-core) serialises the
+/// profile itself, with no tenant stamp and no invented `version`.
+///
+/// Every field is REQUIRED, deliberately without `#[serde(default)]`:
+/// the producer always sends all nine, so a missing field is wire
+/// drift that must dead-letter as permanent Validation, not a
+/// plausible empty address/currency/timezone receipted as applied.
+/// Unknown extra fields are tolerated (no `deny_unknown_fields`), so
+/// a later origin build can add one without breaking this applier.
+#[derive(Deserialize)]
+pub(super) struct LocationPayload {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) address: String,
+    pub(super) tax_id: String,
+    pub(super) currency: String,
+    pub(super) timezone: String,
+    pub(super) is_primary: bool,
+    pub(super) created_at: String,
+    pub(super) updated_at: String,
+}
+
+impl LocationPayload {
+    /// The profile this payload names. An empty (or whitespace-only)
+    /// id names no location: upserting it would mint a row no delete
+    /// or quota count could ever address, so it refuses as permanent
+    /// Validation before any write, like the other arms' empty
+    /// identity gates.
+    pub(super) fn into_profile(
+        self,
+    ) -> Result<kasirmu_core::LocationProfile, kasirmu_core::error::CoreError> {
+        if self.id.trim().is_empty() {
+            return Err(kasirmu_core::error::CoreError::Validation {
+                field: "payload",
+                message: "invalid pull payload: location id must not be empty".to_string(),
+            });
+        }
+        Ok(kasirmu_core::LocationProfile {
+            id: self.id,
+            name: self.name,
+            address: self.address,
+            tax_id: self.tax_id,
+            currency: self.currency,
+            timezone: self.timezone,
+            is_primary: self.is_primary,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+/// Payload for the `location.deleted` sync action: the id alone,
+/// exactly what the producer enqueues. A full-profile payload from
+/// a later build still parses (extra fields ignored); a missing or
+/// empty id is malformed, not "already satisfied" — an absent ROW
+/// is the benign case, a payload naming nothing is drift.
+#[derive(Deserialize)]
+pub(super) struct LocationDeletedPayload {
+    pub(super) id: String,
+}
+
+impl LocationDeletedPayload {
+    pub(super) fn into_id(self) -> Result<String, kasirmu_core::error::CoreError> {
+        if self.id.trim().is_empty() {
+            return Err(kasirmu_core::error::CoreError::Validation {
+                field: "payload",
+                message: "invalid pull payload: location id must not be empty".to_string(),
+            });
+        }
+        Ok(self.id)
+    }
+}

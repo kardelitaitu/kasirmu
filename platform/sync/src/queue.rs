@@ -71,6 +71,7 @@ use appliers::{
     refuse_unparseable_payment_currency, remote_effect_key, remote_sync_admits,
     sale_completed_here_in_tx, stock_movement_already_applied, validated_settings_value,
 };
+use appliers_payloads::{LocationDeletedPayload, LocationPayload};
 
 /// Wraps the offline queue database operations with sync-specific helpers.
 pub struct SyncQueue;
@@ -837,6 +838,37 @@ impl SyncQueue {
                     product_type,
                 )?;
             }
+            // Locations-quota slice 2: a location created or updated on
+            // another terminal upserts by id through the core pull
+            // helper (which never enqueues — no echo loop — and never
+            // demotes this terminal's primary). Created and updated
+            // share the arm: an update for a row this terminal never
+            // saw is an upsert, not a dead-letter, because its create
+            // may predate this terminal joining. A stale replay is a
+            // no-op inside the helper (monotonic `updated_at` guard)
+            // and still receipts as applied.
+            "location.created" | "location.updated" => {
+                let payload: LocationPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let profile = payload.into_profile()?;
+                let _written = Store::new(tx).upsert_location_profile_in_tx(tx, &profile)?;
+            }
+            // A location deleted on another terminal. Absent locally
+            // means the deletion is already satisfied (the helper
+            // returns false); deleting THIS terminal's primary is
+            // refused by the helper as permanent Validation.
+            "location.deleted" => {
+                let payload: LocationDeletedPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let id = payload.into_id()?;
+                let _deleted = Store::new(tx).delete_location_profile_in_tx(tx, &id)?;
+            }
             "stock.movement" => {
                 let payload: Value =
                     serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
@@ -1210,6 +1242,34 @@ impl SyncQueue {
                         product_type,
                     )?;
                 }
+                Ok(())
+            }
+            // Locations-quota slice 2 parity: the legacy dispatcher
+            // upserts/deletes through the same core pull helpers, in
+            // its own transaction, with the same absent-row and
+            // stale-replay semantics as the atomic arm.
+            "location.created" | "location.updated" => {
+                let payload: LocationPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let profile = payload.into_profile()?;
+                let tx = store.conn().unchecked_transaction()?;
+                let _written = Store::new(&tx).upsert_location_profile_in_tx(&tx, &profile)?;
+                tx.commit()?;
+                Ok(())
+            }
+            "location.deleted" => {
+                let payload: LocationDeletedPayload =
+                    serde_json::from_str(&item.payload).map_err(|e| CoreError::Validation {
+                        field: "payload",
+                        message: format!("invalid pull payload: {e}"),
+                    })?;
+                let id = payload.into_id()?;
+                let tx = store.conn().unchecked_transaction()?;
+                let _deleted = Store::new(&tx).delete_location_profile_in_tx(&tx, &id)?;
+                tx.commit()?;
                 Ok(())
             }
             // ADR #6: Remote stock movement from another store or register.

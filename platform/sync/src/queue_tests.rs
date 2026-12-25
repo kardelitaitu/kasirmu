@@ -7490,3 +7490,236 @@ fn settings_stamp_normalises_offset_and_naive_producer_shapes() {
         Some("Newer")
     );
 }
+
+fn remote_location_payload(id: &str, name: &str, updated_at: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","name":"{name}","address":"1 Main St","tax_id":"TAX-1","currency":"IDR","timezone":"Asia/Jakarta","is_primary":false,"created_at":"2025-06-01T10:00:00.000Z","updated_at":"{updated_at}"}}"#
+    )
+}
+
+/// Locations-quota slice 2: `location.created` / `location.updated`
+/// upsert the profile on both dispatchers. An update for a row this
+/// terminal never saw is an upsert, not a dead-letter: the create
+/// may have predated this terminal joining, and refusing would
+/// strand the location (and its quota count) forever.
+#[test]
+fn remote_location_created_and_updated_upsert_on_both_arms() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-remote-1", "Remote One", "2025-06-01T10:00:00.000Z"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &created).unwrap());
+    let profile = store
+        .get_location_profile("loc-remote-1")
+        .unwrap()
+        .expect("created location must land");
+    assert_eq!(profile.name, "Remote One");
+    assert_eq!(profile.currency, "IDR");
+    assert_eq!(profile.timezone, "Asia/Jakarta");
+    assert!(!profile.is_primary);
+
+    let updated = OfflineQueueItem::new(
+        "location.updated",
+        remote_location_payload(
+            "loc-remote-1",
+            "Remote One Renamed",
+            "2025-06-01T11:00:00.000Z",
+        ),
+    );
+    assert!(queue.apply_remote_atomic(&store, &updated).unwrap());
+    assert_eq!(
+        store
+            .get_location_profile("loc-remote-1")
+            .unwrap()
+            .expect("updated location must remain")
+            .name,
+        "Remote One Renamed"
+    );
+
+    // Absent-row update: upsert, never dead-letter.
+    let absent_update = OfflineQueueItem::new(
+        "location.updated",
+        remote_location_payload("loc-remote-2", "Remote Two", "2025-06-01T10:00:00.000Z"),
+    );
+    assert!(
+        queue.apply_remote_atomic(&store, &absent_update).unwrap(),
+        "an update for an unseen location must upsert"
+    );
+    assert!(
+        store
+            .get_location_profile("loc-remote-2")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered(&absent_update.id)
+            .unwrap()
+    );
+
+    // Legacy mirror parity.
+    let legacy_created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-remote-3", "Remote Three", "2025-06-01T10:00:00.000Z"),
+    );
+    queue.apply_remote(&store, &legacy_created).unwrap();
+    let legacy_updated = OfflineQueueItem::new(
+        "location.updated",
+        remote_location_payload(
+            "loc-remote-3",
+            "Remote Three Renamed",
+            "2025-06-01T11:00:00.000Z",
+        ),
+    );
+    queue.apply_remote(&store, &legacy_updated).unwrap();
+    assert_eq!(
+        store
+            .get_location_profile("loc-remote-3")
+            .unwrap()
+            .expect("legacy location must land")
+            .name,
+        "Remote Three Renamed"
+    );
+}
+
+/// `location.deleted` removes the row on both dispatchers; a delete
+/// for a row this terminal never had is already satisfied.
+#[test]
+fn remote_location_deleted_removes_and_tolerates_absent_on_both_arms() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-del-1", "To Delete", "2025-06-01T10:00:00.000Z"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &created).unwrap());
+    let deleted = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-del-1"}"#);
+    assert!(queue.apply_remote_atomic(&store, &deleted).unwrap());
+    assert!(store.get_location_profile("loc-del-1").unwrap().is_none());
+
+    let absent = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-never-here"}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &absent).unwrap(),
+        "an absent location delete must not fail the pull"
+    );
+
+    let legacy_created = OfflineQueueItem::new(
+        "location.created",
+        remote_location_payload("loc-del-2", "Legacy To Delete", "2025-06-01T10:00:00.000Z"),
+    );
+    queue.apply_remote(&store, &legacy_created).unwrap();
+    let legacy_deleted = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-del-2"}"#);
+    queue.apply_remote(&store, &legacy_deleted).unwrap();
+    assert!(store.get_location_profile("loc-del-2").unwrap().is_none());
+    let legacy_absent = OfflineQueueItem::new("location.deleted", r#"{"id":"loc-never-2"}"#);
+    queue.apply_remote(&store, &legacy_absent).unwrap();
+}
+
+/// A malformed location payload — a missing required profile field
+/// or an empty id — is permanent Validation: it quarantines on the
+/// FIRST failure, is never receipted, and writes no row. The legacy
+/// mirror refuses the same shapes.
+#[test]
+fn malformed_location_payloads_quarantine_on_first_failure() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    for (id, action, payload) in [
+        (
+            "loc-missing-name",
+            "location.created",
+            r#"{"id":"loc-bad-1","address":"1 Main St","tax_id":"T","currency":"IDR","timezone":"Asia/Jakarta","is_primary":false,"created_at":"2025-06-01T10:00:00.000Z","updated_at":"2025-06-01T10:00:00.000Z"}"#,
+        ),
+        (
+            "loc-empty-id",
+            "location.updated",
+            r#"{"id":"","name":"No Id","address":"1 Main St","tax_id":"T","currency":"IDR","timezone":"Asia/Jakarta","is_primary":false,"created_at":"2025-06-01T10:00:00.000Z","updated_at":"2025-06-01T10:00:00.000Z"}"#,
+        ),
+        ("loc-delete-empty-id", "location.deleted", r#"{"id":"  "}"#),
+        ("loc-delete-no-id", "location.deleted", r#"{}"#),
+    ] {
+        let mut remote = OfflineQueueItem::new(action, payload);
+        remote.id = id.into();
+        let result = queue.apply_remote_atomic(&store, &remote);
+        assert!(
+            matches!(result, Err(CoreError::Validation { .. })),
+            "{action} payload {payload} must refuse as permanent Validation, got {result:?}"
+        );
+        assert!(
+            store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{id} must quarantine on the first failure"
+        );
+        assert!(!store.is_remote_item_applied(id).unwrap());
+        let legacy = OfflineQueueItem::new(action, payload);
+        assert!(
+            matches!(
+                queue.apply_remote(&store, &legacy),
+                Err(CoreError::Validation { .. })
+            ),
+            "legacy arm must refuse {action} payload {payload}"
+        );
+    }
+    assert!(store.get_location_profile("loc-bad-1").unwrap().is_none());
+}
+
+/// Effect keys: a create and a delete each name one effect; an
+/// update deliberately names none (the settings lesson — successive
+/// updates to the same row are distinct effects, and keying by id
+/// would silently drop every update after the first).
+#[test]
+fn location_effect_keys_name_create_and_delete_but_not_update() {
+    let payload = remote_location_payload("loc-key-1", "Keyed", "2025-06-01T10:00:00.000Z");
+    assert_eq!(
+        remote_effect_key("location.created", &payload).as_deref(),
+        Some("location:loc-key-1:create")
+    );
+    assert_eq!(remote_effect_key("location.updated", &payload), None);
+    assert_eq!(
+        remote_effect_key("location.deleted", r#"{"id":"loc-key-1"}"#).as_deref(),
+        Some("location:loc-key-1:delete")
+    );
+    assert_eq!(
+        remote_effect_key("location.created", r#"{"id":""}"#),
+        None,
+        "an empty id names no effect"
+    );
+}
+
+/// Old-client quarantine: an action this build does not implement
+/// (a newer client's verb) is a permanent refusal on both
+/// dispatchers — quarantined on the first failure, never receipted
+/// as applied, so an operator can requeue it after upgrading.
+#[test]
+fn unknown_remote_action_quarantines_instead_of_silent_success() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let mut remote = OfflineQueueItem::new("location.merged", r#"{"id":"loc-1"}"#);
+    remote.id = "unknown-verb-item".into();
+    let result = queue.apply_remote_atomic(&store, &remote);
+    assert!(
+        matches!(result, Err(CoreError::Validation { .. })),
+        "an unimplemented action must refuse permanently, got {result:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("unknown-verb-item")
+            .unwrap(),
+        "the unknown item must quarantine on the first failure"
+    );
+    assert!(!store.is_remote_item_applied("unknown-verb-item").unwrap());
+
+    let legacy = OfflineQueueItem::new("warehouse.teleported", r#"{"id":"wh-1"}"#);
+    assert!(matches!(
+        queue.apply_remote(&store, &legacy),
+        Err(CoreError::Validation { .. })
+    ));
+}

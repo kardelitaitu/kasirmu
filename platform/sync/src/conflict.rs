@@ -11,7 +11,7 @@ next: none | perf: N/A
 //!
 //! | Action prefix           | Strategy                | Key field   |
 //! |-------------------------|-------------------------|-------------|
-//! | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | `version`   |
+//! | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`, `location.*` | Version LWW | `version`   |
 //! | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | `status` |
 //! | `stock.*`               | CRDT merge              | —           |
 //! | `*` (fallback)          | Created-at LWW          | `created_at`|
@@ -86,7 +86,9 @@ pub fn resolve_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> Resol
 ///
 /// If either payload lacks a `version` field, falls back to `created_at` LWW.
 ///
-/// **Used for:** `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`
+/// **Used for:** `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`,
+/// `location.*` (whose producer emits no `version` today, so the
+/// missing-field fallback — created-at LWW — is the live rule)
 pub fn resolve_version_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
     let local_ver = extract_version(&local.payload);
     let remote_ver = extract_version(&remote.payload);
@@ -373,6 +375,7 @@ pub fn is_known_sync_action(action: &str) -> bool {
         || action.starts_with("tax.")
         || action.starts_with("user.")
         || action.starts_with("staff.")
+        || action.starts_with("location.")
         || action.starts_with("setting.")
         || action.starts_with("settings.")
         || action.starts_with("preference.")
@@ -409,6 +412,8 @@ pub fn conflict_entity(action: &str) -> &str {
         "user"
     } else if action.starts_with("staff.") {
         "staff"
+    } else if action.starts_with("location.") {
+        "location"
     } else if action.starts_with("setting.")
         || action.starts_with("settings.")
         || action.starts_with("preference.")
@@ -426,7 +431,7 @@ pub fn conflict_entity(action: &str) -> &str {
 ///
 /// | Action prefix | Strategy | Behaviour |
 /// |---|---|---|
-/// | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | Higher `version` wins |
+/// | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*`, `location.*` | Version LWW | Higher `version` wins |
 /// | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | Higher `status` rank wins |
 /// | `stock.*` | CRDT merge | Both deltas preserved |
 /// | `*` (fallback) | Created-at LWW | Later `created_at` wins |
@@ -471,6 +476,7 @@ pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
         || action.starts_with("tax.")
         || action.starts_with("user.")
         || action.starts_with("staff.")
+        || action.starts_with("location.")
         || action.starts_with("setting.")
         || action.starts_with("settings.")
         || action.starts_with("preference.")

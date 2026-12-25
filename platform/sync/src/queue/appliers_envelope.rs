@@ -26,7 +26,13 @@ use serde_json::Value;
 /// - `payment.recorded`→ `payment:<payment_id>`
 /// - `stock.movement`  → `stock_movement:<movement_id>`
 /// - `product.created` → `product:<sku>:create`
-/// - `settings.update` / `settings.change` → `setting:<key>`
+/// - `product.deleted` → `product:<sku>:delete`
+/// - `location.created` → `location:<id>:create`
+/// - `location.deleted` → `location:<id>:delete`
+///
+/// `settings.update` / `settings.change` and `location.updated`
+/// deliberately name NO effect (see the arms below): successive
+/// writes to the same row are distinct effects.
 ///
 /// TWO ARMS CANNOT CARRY A SINGLE KEY, and they return `None` rather than a
 /// fabricated one:
@@ -227,6 +233,18 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         "stock.movement" if !is_crdt_envelope => Some(format!("stock_movement:{}", field("id")?)),
         "product.created" => Some(format!("product:{}:create", field("sku")?)),
         "product.deleted" => Some(format!("product:{}:delete", field("sku")?)),
+        "location.created" => Some(format!("location:{}:create", field("id")?)),
+        "location.deleted" => Some(format!("location:{}:delete", field("id")?)),
+        // NOT keyed by the location id, for the same reason settings
+        // are not keyed by name below: the arm upserts the whole
+        // profile, so each update is a distinct effect on that row —
+        // a rename, then a rename back, are two effects, and a
+        // `location:<id>:update` key would apply only the first and
+        // silently drop the rest. The create/delete keys above are
+        // safe because each names a once-per-row-identity transition
+        // the receipt must not replay; delivery-level dedup by item
+        // id is the honest receipt for updates.
+        "location.updated" => None,
         // NOT keyed by the setting's NAME. The arm writes the VALUE
         // (`set_with_policy` overwrites the row), so each update is a distinct
         // effect on that value, not a repeat of the first write: two terminals

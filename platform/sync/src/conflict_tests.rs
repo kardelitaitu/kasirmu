@@ -1892,3 +1892,61 @@ fn version_and_created_at_extremes_are_bounded_and_lexicographic() {
         );
     }
 }
+
+/// Locations-quota slice 2: the `location.` family joins the sync
+/// vocabulary. It is a known action, created/updated/deleted are one
+/// entity (so a delete-vs-update pair resolves instead of
+/// quarantining as cross-family), and dispatch is version LWW like
+/// the other reference-data families. A near-miss stem stays
+/// unknown, a cross-family pair is still refused, and an unknown
+/// action still never wins against a location item.
+#[test]
+fn location_family_is_known_same_entity_and_version_lww() {
+    for action in ["location.created", "location.updated", "location.deleted"] {
+        assert!(is_known_sync_action(action), "{action} must be known");
+        assert_eq!(conflict_entity(action), "location");
+    }
+    assert!(!is_known_sync_action("locations.created"));
+    assert!(!is_known_sync_action("locationx.created"));
+
+    // Created (local, v5, older) vs updated (remote, v3, newer):
+    // version decides, not recency and not the verb.
+    let local = make_item_with_version(
+        "2025-06-01T10:00:00.000Z",
+        "location.created",
+        5,
+        r#""id":"loc-1""#,
+    );
+    let remote = make_item_with_version(
+        "2025-06-01T12:00:00.000Z",
+        "location.updated",
+        3,
+        r#""id":"loc-1""#,
+    );
+    assert_eq!(
+        resolve_conflict(&local, &remote).winner.id,
+        local.id,
+        "location created-vs-updated must resolve by version LWW"
+    );
+
+    // Cross-family: a location local must not version-compare a
+    // product payload, however high its version.
+    let product = make_item_with_version(
+        "2025-06-01T12:00:00.000Z",
+        "product.updated",
+        99,
+        r#""sku":"TEA""#,
+    );
+    assert_eq!(resolve_conflict(&local, &product).winner.id, local.id);
+    assert_eq!(resolve_conflict(&product, &local).winner.id, product.id);
+
+    // Unknown still never wins, in either seat.
+    let unknown = make_item_with_version(
+        "2025-06-01T12:00:00.000Z",
+        "unknown.action",
+        99,
+        r#""id":"loc-1""#,
+    );
+    assert_eq!(resolve_conflict(&local, &unknown).winner.id, local.id);
+    assert_eq!(resolve_conflict(&unknown, &local).winner.id, unknown.id);
+}
