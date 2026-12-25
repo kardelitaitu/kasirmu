@@ -288,7 +288,13 @@ fn route_through_logged_invoke(generated: &str) -> Result<String, String> {
             "generated bindings had no Tauri invoke import to route through loggedInvoke".into(),
         );
     }
-    if out.contains("@tauri-apps/api/core") {
+    // tauri-specta rc.29 also emits a type-only InvokeOptions import from
+    // @tauri-apps/api/core; that cannot call raw invoke. Any other
+    // reference to the module is the raw-invoke leak this guards against.
+    if out
+        .lines()
+        .any(|l| l.contains("@tauri-apps/api/core") && !l.starts_with("import type "))
+    {
         return Err("generated bindings still reference raw Tauri invoke".into());
     }
     Ok(out)

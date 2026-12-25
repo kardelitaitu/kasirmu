@@ -327,9 +327,8 @@ pub fn import_kasirpkg(
     // 4. Decrypt with AES-256-GCM.
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| CoreError::Internal(format!("AES-GCM init: {e}")))?;
-    let mut nonce_array = [0u8; NONCE_LEN];
-    nonce_array.copy_from_slice(&nonce_bytes);
-    let nonce = aes_gcm::aead::array::Array::from(nonce_array);
+    let nonce = aes_gcm::aead::array::Array::try_from(&nonce_bytes[..])
+        .map_err(|_| CoreError::Internal("invalid nonce length".into()))?;
     let compressed = cipher
         .decrypt(
             &nonce,

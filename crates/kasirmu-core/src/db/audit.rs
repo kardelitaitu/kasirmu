@@ -118,7 +118,7 @@ const MAX_DETAIL_LEN: usize = 4000;
 /// Maximum number of rows returned by a server-side audit export (AUD-09).
 /// Guards memory/response size while still covering full incident and
 /// retention windows.
-pub const MAX_AUDIT_EXPORT_ROWS: u64 = 100_000;
+pub const MAX_AUDIT_EXPORT_ROWS: i64 = 100_000;
 
 /// True when any key in the JSON tree matches a sensitive key name
 /// (case-insensitive). Used to decide whether re-serialisation is needed.
@@ -1046,9 +1046,7 @@ impl Store<'_> {
         let (where_sql, mut params, idx) =
             build_audit_where(outcome, query, None, None, None, None, None);
 
-        params.push(Box::new(
-            i64::try_from(MAX_AUDIT_EXPORT_ROWS).unwrap_or(i64::MAX),
-        ));
+        params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
@@ -1102,9 +1100,7 @@ impl Store<'_> {
             None,
         );
 
-        params.push(Box::new(
-            i64::try_from(MAX_AUDIT_EXPORT_ROWS).unwrap_or(i64::MAX),
-        ));
+        params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"

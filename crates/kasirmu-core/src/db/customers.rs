@@ -138,7 +138,8 @@ impl Store<'_> {
         offset: u64,
     ) -> Result<(Vec<Customer>, u64), CoreError> {
         let trimmed = query.trim();
-        let bounded = limit.clamp(1, 100);
+        let bounded = i64::try_from(limit.clamp(1, 100)).unwrap_or(i64::MAX);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         // Escape the LIKE wildcards so user input with literal % or _ does
         // not broaden the match beyond intent (e.g. searching "50%" must not
         // match every row).
@@ -164,14 +165,7 @@ impl Store<'_> {
              -- on one page and skip another. `id` makes the order total.
              FROM customers WHERE {filter} ORDER BY name, id LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map(
-            params![
-                pattern,
-                i64::try_from(bounded).unwrap_or(i64::MAX),
-                i64::try_from(offset).unwrap_or(i64::MAX)
-            ],
-            row_to_customer,
-        )?;
+        let rows = stmt.query_map(params![pattern, bounded, offset], row_to_customer)?;
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;

@@ -33,7 +33,11 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
         errs.append(f"{name}: missing @generated header")
     if 'import { loggedInvoke as __TAURI_INVOKE } from "../../utils/logged-invoke";' not in text:
         errs.append(f"{name}: generated calls do not route through loggedInvoke")
-    if "@tauri-apps/api/core" in text:
+    # tauri-specta rc.29 emits a type-only InvokeOptions import from
+    # @tauri-apps/api/core; that cannot call raw invoke. Any other
+    # reference to the module is the raw-invoke leak this guards against.
+    if any("@tauri-apps/api/core" in line and not line.startswith("import type ")
+           for line in text.splitlines()):
         errs.append(f"{name}: raw Tauri invoke import present")
     for cmd in commands:
         if f'"{cmd}"' not in text:

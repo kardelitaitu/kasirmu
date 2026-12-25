@@ -21,7 +21,7 @@
 // This fuzz target is `no_main` and compiled only with cargo-fuzz.
 // It does not use `unsafe` directly.
 //
-// kasirmu-lua migrated from rlua to mlua 0.9 (vendored Lua 5.4); the sandbox
+// kasirmu-lua migrated from rlua to mlua (vendored Lua 5.4); the sandbox
 // checks below use `mlua::Value` types. `LuaRuntime` is used behind a
 // Mutex in production; fuzzing is single-threaded, so no concurrency
 // concerns apply.
