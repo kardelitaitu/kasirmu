@@ -193,6 +193,20 @@ pub struct UpdateEdcTerminalArgs {
     pub is_active: bool,
 }
 
+/// Whether a stored row names the loopback simulator rather than hardware.
+fn is_simulator_terminal(row: &EdcTerminalConfig) -> bool {
+    row.address.trim().starts_with("loopback")
+        || row.transport == "loopback"
+        || row.connection_type == "loopback"
+        || row.vendor.as_deref() == Some("loopback")
+        || row.vendor.as_deref() == Some("simulator")
+}
+
+/// Simulator rows register only where simulation is allowed (debug builds).
+fn simulator_registration_allowed(row: &EdcTerminalConfig, allow_simulator: bool) -> bool {
+    !is_simulator_terminal(row) || allow_simulator
+}
+
 /// Synchronize a terminal row into the runtime HAL driver registry.
 async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
     if !row.is_active {
@@ -206,12 +220,19 @@ async fn sync_terminal_driver(ctx: &BridgeCtx<'_>, row: &EdcTerminalConfig) {
         return;
     }
 
-    if address.starts_with("loopback")
-        || row.transport == "loopback"
-        || row.connection_type == "loopback"
-        || row.vendor.as_deref() == Some("loopback")
-        || row.vendor.as_deref() == Some("simulator")
-    {
+    if is_simulator_terminal(row) {
+        // Development simulator only: it approves card sales with no
+        // acquirer behind it, so a release build must never register it
+        // from an operator-configured row (fail closed, like an
+        // unconfigured terminal).
+        if !simulator_registration_allowed(row, cfg!(debug_assertions)) {
+            tracing::warn!(
+                terminal_id = %row.id,
+                "ignoring loopback/simulator EDC terminal row in release build"
+            );
+            ctx.registry.unregister_terminal(&row.id).await;
+            return;
+        }
         let sim = Arc::new(kasirmu_hal::drivers::edc::LoopbackEdcTerminal::from_address(address));
         ctx.registry.register_resilient_terminal(&row.id, sim).await;
         return;

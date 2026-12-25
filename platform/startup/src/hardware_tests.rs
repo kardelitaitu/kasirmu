@@ -601,6 +601,16 @@ fn a_simulator_vendor_maps_to_a_loopback_terminal() {
 }
 
 #[test]
+fn a_simulator_row_maps_to_nothing_when_simulation_is_disabled() {
+    // Release builds pass allow_simulator=false: a stored loopback row
+    // must register nothing (fail closed), never an approving simulator.
+    let mut r = row("t-1", "wired", "tcp", "loopback://approve");
+    r.vendor = Some("simulator".into());
+    assert_eq!(terminal_connection_with_simulation(&r, false), None);
+    assert!(terminal_connection_with_simulation(&r, true).is_some());
+}
+
+#[test]
 fn whitespace_around_the_address_is_trimmed_before_mapping() {
     // Addresses are operator-typed; padding must not turn a serial port
     // into a different port name, nor hide the loopback prefix.

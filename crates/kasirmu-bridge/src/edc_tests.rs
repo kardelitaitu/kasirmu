@@ -519,3 +519,28 @@ async fn edc_bad_currency_and_refund_amount_refuse_before_terminal() {
         0
     );
 }
+
+#[test]
+fn simulator_terminal_registration_is_refused_when_simulation_disabled() {
+    // Release builds pass allow_simulator=false: every spelling of a
+    // simulator row must be refused, real hardware rows unaffected.
+    let mut row = EdcTerminalConfig {
+        id: "sim-1".into(),
+        name: "Simulator".into(),
+        connection_type: "wired".into(),
+        transport: "serial".into(),
+        address: "loopback://approve".into(),
+        vendor: Some("simulator".into()),
+        model: None,
+        is_active: true,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        updated_at: "2026-01-01T00:00:00Z".into(),
+    };
+    assert!(is_simulator_terminal(&row));
+    assert!(!simulator_registration_allowed(&row, false));
+    assert!(simulator_registration_allowed(&row, true));
+    row.address = "COM3".into();
+    row.vendor = Some("ingenico".into());
+    assert!(!is_simulator_terminal(&row));
+    assert!(simulator_registration_allowed(&row, false));
+}
