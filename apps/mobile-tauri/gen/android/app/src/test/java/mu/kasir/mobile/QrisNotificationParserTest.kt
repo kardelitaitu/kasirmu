@@ -219,6 +219,64 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun negativeSignedFigureNeverParsesAsPayment() {
+        // A signed figure is money leaving, not arriving: the amount regex
+        // used to skip the minus and read "-Rp 50.000" as a 50.000 payment.
+        // Same vectors as Rust test_negative_signed_figure_never_parses_as_payment.
+        for (text in listOf(
+            "QRIS masuk -Rp 50.000",
+            "QRIS masuk \u2212Rp 50.000",
+            "QRIS masuk -50.000 Rp",
+            "QRIS masuk Rp -50.000"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(
+                QrisNotificationParser.parse(
+                    packageName = "com.bca",
+                    title = null,
+                    content = text,
+                    postTime = 1726400000000L
+                )
+            )
+        }
+        // A labelled negative balance beside a real payment stays set aside,
+        // and a spaced dash is punctuation, not a sign.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000, saldo -Rp 1.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk - Rp 50.000"))
+    }
+
+    @Test
+    fun senderNameNeverCapturesAmountOrKeywordText() {
+        // "dari" followed by an amount or payment phrasing is not a sender:
+        // recording "Rp 50.000" as the payer name pollutes dedupe/receipts.
+        // Same vectors as Rust test_sender_name_never_captures_amount_or_keyword_text.
+        for (text in listOf(
+            "Pembayaran diterima dari Rp 50.000 telah masuk",
+            "Dana masuk dari QRIS sebesar Rp 50.000",
+            "Transfer masuk dari pembayaran QRIS Rp 50.000",
+            "Dana masuk dari pelanggan QRIS Rp 50.000"
+        )) {
+            assertNull(QrisNotificationParser.extractSenderName(text))
+        }
+        // Real names and phone numbers still extract.
+        assertEquals("SITI NURHALIZA", QrisNotificationParser.extractSenderName(
+            "QRIS Masuk: Rp 150.000 dari SITI NURHALIZA 15/09 11:20:05"))
+        assertEquals("081234567890", QrisNotificationParser.extractSenderName(
+            "Terima dana QRIS Rp25.500 dari 081234567890."))
+        // And parse() carries the sender, like Rust BankNotification.sender_name.
+        val result = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "QRIS Masuk: Rp 150.000 dari SITI NURHALIZA 15/09 11:20:05",
+            postTime = 1726400000000L
+        )
+        assertNotNull(result)
+        assertEquals("SITI NURHALIZA", result!!.senderName)
+    }
+
+    @Test
     fun busDedupesIdenticalAndRejectsFuture() {
         val now = System.currentTimeMillis()
         val event = ParsedQrisPayment("BCA", 50000L, "Rp 50.000",

@@ -6,7 +6,10 @@ data class ParsedQrisPayment(
     val amountFormatted: String,
     val rawText: String,
     val packageName: String,
-    val timestamp: Long
+    val timestamp: Long,
+    // Extracted sender / customer name or phone number, if present
+    // (Rust BankNotification.sender_name).
+    val senderName: String? = null
 )
 
 /**
@@ -14,20 +17,41 @@ data class ParsedQrisPayment(
  * to extract settled QRIS payments with zero payment gateway MDR fees.
  *
  * Kotlin twin of the Rust parser in `crates/qris-core/src/notification.rs`:
- * same package allowlist, same keywords, same amount semantics, same test
- * vectors. Keep the two in sync — this listener path is the live
- * auto-confirm surface, so a laxer twin here reopens every hole the Rust
- * side closed.
+ * same package allowlist, same keywords, same amount and sender
+ * semantics, same test vectors. Keep the two in sync — this listener
+ * path is the live auto-confirm surface, so a laxer twin here reopens
+ * every hole the Rust side closed.
  */
 object QrisNotificationParser {
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
+    // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
+    // `-50.000 Rp`, unicode minus included) marks money leaving, not
+    // arriving: such a candidate is flagged signed and poisons the
+    // extraction in extractAmount unless it is a labelled balance/fee
+    // figure. A spaced dash (`- Rp 50.000`) is punctuation, not a sign.
     private val IDR_PREFIX_REGEX = Regex(
         """\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val IDR_SIGNED_PREFIX_REGEX = Regex(
+        """\b(?:rp\.?|idr)\s*[-\u2212]\s*([0-9](?:[0-9.,]*[0-9])?)""",
         RegexOption.IGNORE_CASE
     )
     private val IDR_SUFFIX_REGEX = Regex(
         """([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b""",
         RegexOption.IGNORE_CASE
+    )
+    private val SENDER_REGEX = Regex(
+        """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // First tokens after "dari" that are amount/payment phrasing, not a
+    // person ("dari Rp 50.000", "dari pembayaran QRIS"): recording that
+    // as the payer pollutes receipts and dedupe.
+    private val NON_SENDER_FIRST_TOKENS = setOf(
+        "rp", "idr", "qris", "pembayaran", "transfer",
+        "saldo", "dana", "uang", "pelanggan"
     )
 
     // Exact package names of Indonesian banks and e-wallets. Matching is
@@ -100,7 +124,8 @@ object QrisNotificationParser {
             amountFormatted = formatIdr(amountMinor),
             rawText = content,
             packageName = packageName,
-            timestamp = postTime
+            timestamp = postTime,
+            senderName = extractSenderName(content)
         )
     }
 
@@ -136,29 +161,46 @@ object QrisNotificationParser {
      * figures (labelled `saldo`, `biaya`, ...) are set aside, and the
      * remaining figures must agree on exactly one value. Distinct
      * unlabelled figures are ambiguous — guessing either could confirm
-     * the wrong sale — so the result is null. A malformed or fractional
+     * the wrong sale — so the result is null. A signed figure
+     * (`-Rp 50.000`, `Rp -50.000`, `-50.000 Rp`) is money leaving and
+     * likewise poisons the extraction, unless it is itself a labelled
+     * balance/fee figure set aside above; a spaced dash
+     * (`- Rp 50.000`) is punctuation, not a sign. A malformed or fractional
      * (non-zero sen) payment figure also refuses: whole-rupiah minor
      * units cannot represent it, and silently rescaling it (the old
      * `Rp 50,50` -> 5050) inflates the amount a hundredfold.
      */
     fun extractAmount(text: String): Long? {
-        val candidates = mutableSetOf<IntRange>()
-        for (regex in listOf(IDR_PREFIX_REGEX, IDR_SUFFIX_REGEX)) {
+        val found = mutableListOf<AmountCandidate>()
+        for ((regex, forceSigned) in listOf(
+            IDR_PREFIX_REGEX to false,
+            IDR_SIGNED_PREFIX_REGEX to true,
+            IDR_SUFFIX_REGEX to false
+        )) {
             for (match in regex.findAll(text)) {
                 val group = match.groups[1] ?: continue
-                candidates.add(group.range)
+                val attachedSign = text.getOrNull(match.range.first - 1)
+                    ?.let { it == '-' || it == '\u2212' } ?: false
+                if (found.none { it.span == group.range }) {
+                    found.add(AmountCandidate(group.range, forceSigned || attachedSign))
+                }
             }
         }
-        if (candidates.isEmpty()) return null
-        val spans = candidates.sortedBy { it.first }
+        if (found.isEmpty()) return null
+        val candidates = found.sortedWith(
+            compareBy({ it.span.first }, { it.span.last }))
 
         val lower = text.lowercase()
         var amount: Long? = null
-        for ((index, span) in spans.withIndex()) {
-            if (isNonPaymentFigure(lower, spans, index)) continue
+        for ((index, candidate) in candidates.withIndex()) {
+            if (isNonPaymentFigure(lower, candidates, index)) continue
+            if (candidate.signed) {
+                // Money leaving must never read as a payment received.
+                return null
+            }
             // A malformed/fractional payment figure poisons the extraction:
             // falling back to another figure would be guessing.
-            val value = parseIdrAmountString(text.substring(span)) ?: return null
+            val value = parseIdrAmountString(text.substring(candidate.span)) ?: return null
             when {
                 amount == null -> amount = value
                 amount != value -> return null
@@ -175,10 +217,14 @@ object QrisNotificationParser {
      * follows and is not merely introducing the next figure. The payment
      * phrase `saldo masuk` is not a balance label.
      */
-    private fun isNonPaymentFigure(lower: String, spans: List<IntRange>, index: Int): Boolean {
-        val span = spans[index]
-        val segStart = if (index == 0) 0 else spans[index - 1].last + 1
-        val segEnd = spans.getOrNull(index + 1)?.first ?: lower.length
+    private fun isNonPaymentFigure(
+        lower: String,
+        candidates: List<AmountCandidate>,
+        index: Int
+    ): Boolean {
+        val span = candidates[index].span
+        val segStart = if (index == 0) 0 else candidates[index - 1].span.last + 1
+        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: lower.length
         val before = lower.substring(segStart, span.first)
         val after = lower.substring(span.last + 1, segEnd)
 
@@ -191,7 +237,7 @@ object QrisNotificationParser {
         for (label in NON_PAYMENT_LABELS) {
             if (afterTrimmed.startsWith(label)) {
                 val rest = afterTrimmed.substring(label.length)
-                val hasNext = index + 1 < spans.size
+                val hasNext = index + 1 < candidates.size
                 if (!hasNext || rest.any { it in ".;|\n" }) return true
             }
         }
@@ -230,6 +276,21 @@ object QrisNotificationParser {
             intPart
         }
         return digits.toLongOrNull()
+    }
+
+    // Digit span of an Rp/IDR figure, and whether a sign is attached.
+    private data class AmountCandidate(val span: IntRange, val signed: Boolean)
+
+    /** Extract sender / payer name from notification body if present. */
+    fun extractSenderName(text: String): String? {
+        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value?.trim()
+            ?: return null
+        val tokens = candidate.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val firstToken = tokens.firstOrNull()?.lowercase() ?: ""
+        val notAName = firstToken in NON_SENDER_FIRST_TOKENS ||
+            tokens.any { it.equals("rp", ignoreCase = true) || it.equals("idr", ignoreCase = true) }
+        if (candidate.isEmpty() || candidate.length > 60 || notAName) return null
+        return candidate
     }
 
     private fun formatIdr(amount: Long): String {
