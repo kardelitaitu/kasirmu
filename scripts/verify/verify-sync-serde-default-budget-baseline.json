@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "scope": "platform/sync/src",
+  "counts": {
+    "platform/sync/src/queue/appliers.rs": 9,
+    "platform/sync/src/transport.rs": 25
+  },
+  "total": 34,
+  "_note": "Per-file ceilings for #[serde(default...)] in non-test platform/sync/src Rust (comments/strings stripped, *_tests.rs/*_proptests.rs/test_helpers.rs/tests/ excluded, #[cfg(test)] items removed best-effort). Measured from committed HEAD via git archive, never a dirty tree. Decrease passes; increase or a new file fails. Re-baseline only deliberately: verify-sync-serde-default-budget.py --update"
+}
