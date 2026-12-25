@@ -1586,11 +1586,15 @@ The request is a file beside the live database:
   `apps/mobile-tauri/src/recovery.rs:38`. The suffix exists as two copies on purpose (the
   bridge's is private) and is pinned against the **consumer's own literal** by a bridge test
   (`crates/kasirmu-bridge/src/data_tests.rs:995-1002`). <!-- dead-ref: ok: verified 2026-10-19; :995-1002 is the assertion block naming Kopi Senja -->
-- **Shape** — five keys (`crates/kasirmu-bridge/src/data/restore.rs:228-235`): `candidate_path`, <!-- dead-ref: ok: verified 2026-10-19; cites an Ok(space) probe inside the fn, not the fn signature -->
-  `requested_at`, `verdict`, `candidate_schema`, `confirmed_store_name`. The boot path
-  deserializes **only** `candidate_path` and re-validates everything itself, so a verdict
-  written by an earlier process is never trusted
-  (`RestoreRequest` at `apps/desktop-tauri/src/recovery.rs:67-69`).
+- **Shape** — six keys: `candidate_path`, `requested_at`, `verdict`,
+  `candidate_schema`, `confirmed_store_name`, `candidate_sha256`. The
+  boot path re-validates everything itself, so a verdict written by an
+  earlier process is never trusted — but the desktop boot path now
+  **requires** the `candidate_sha256` pin: a request with no pin, or a
+  candidate whose bytes changed since the restore was prepared, is
+  refused rather than promoted. The mobile boot path does not yet
+  verify the pin (mobile twin pending), so an unpinned request is
+  still accepted there.
 
 ### 11.2 How a restore is requested
 

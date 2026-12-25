@@ -1827,7 +1827,7 @@
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
    "class": "claims",
    "title": "ADR #51: Sealed Settings Ingest Policy",
-   "lines": 161,
+   "lines": 178,
    "headings": [
     "ADR #51: Sealed Settings Ingest Policy",
     "Context",
@@ -1836,14 +1836,14 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "keywords": "accessor admits api bridge cli core crates credential device egress every kasirmu key lane lanes list load local manager name never package platform raw read rows server set sinkronisasi smtp src sync tests",
+   "keywords": "accessor admits api bridge cli core crates device door egress kasirmu key lane lanes list local name never package platform raw read refusal rows server set sinkronisasi smtp src sync tests typed value",
    "audited": "2026-10-11"
   },
   {
    "path": "docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md",
    "class": "claims",
    "title": "ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials",
-   "lines": 175,
+   "lines": 192,
    "headings": [
     "ADR #52: Tracked Settings Funnel Refuses Cleartext Credentials",
     "Context",
@@ -1854,7 +1854,7 @@
     "Amendment — the delta ledger, decision review 2026-09-12",
     "Amendment — COR-17/30, the cloud-export credential fields are sealed (2026-10-04)"
    ],
-   "keywords": "batch both caller ciphertext config copy deny door every exception form key list never password plaintext policy raw read refusal row save set setter smtp src still store tests toko typed value write",
+   "keywords": "batch both caller ciphertext config copy deny door every exception form key list never password plaintext policy raw read refusal row save set setter sinkronisasi still store sync tests toko typed value write writer",
    "audited": "2026-10-11"
   },
   {
@@ -2220,7 +2220,7 @@
    "path": "docs/decisions/2026-10-02-adr65-compliance-chain.md",
    "class": "claims",
    "title": "ADR-65: The Compliance Chain",
-   "lines": 153,
+   "lines": 167,
    "headings": [
     "ADR-65: The Compliance Chain",
     "1. Context",
@@ -2229,7 +2229,7 @@
     "4. Consequences",
     "References"
    ],
-   "keywords": "already anchor audit build built cannot certification column core crates document exists fiscal four gateway hash kernel log migrations module nothing payments pembayaran record refund retur row rule settled src state status tests transition vocabulary",
+   "keywords": "already anchor audit build built cannot carries certification column core document fiscal four gateway hash integrity kernel log migrations module nothing payments pembayaran record refund retur row rule settled src state status tests transition vocabulary",
    "audited": "2026-10-11"
   },
   {
@@ -2735,7 +2735,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1081,
+   "lines": 1078,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -2748,7 +2748,7 @@
     "commands::categories (5)",
     "commands::currencies (6)",
     "commands::customers (7)",
-    "commands::data (12)",
+    "commands::data (10)",
     "commands::edc (11)",
     "commands::email (4)",
     "commands::exchangerates (5)",
@@ -2807,7 +2807,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan primary print produk profile quota rate read receipt record registered resolved resume retur return row sale sales scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri token toko transfer update user variant workspace",
+   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak pause payment pelanggan pembayaran pengguna penjualan print produk profile quota rate read receipt record registered resolved resume retur return row sale sales scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2848,7 +2848,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 331,
+   "lines": 337,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2869,7 +2869,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "apply because bindings cart cashier configured crates declared dev diskon edc error every fail function install kasirmu key load loaded log lua minor mode name never pajak pos read refused register required scripts signature tax time v1 write",
+   "keywords": "apply because bindings cart cashier configured crates declared dev diskon edc error every fail function install kasirmu key load loaded log lua minor mode name never pajak pos read refused register required script signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -4131,7 +4131,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1967,
+   "lines": 1971,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4205,7 +4205,7 @@
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 212,
+   "lines": 221,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
@@ -4222,7 +4222,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop app appdata boot build candidate cashier core data date dir dmg envelope exits install installer json kasir kasirmu lock migrations msi nsis path plugin pos request run schema settings sqlite src tauri update updater v2 windows without",
+   "keywords": "amplop app appdata boot build candidate cashier core data date dir dmg envelope exe exits install installer json kasir lock migrations msi nsis path plugin pos request run schema settings sqlite src tauri update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
@@ -19415,7 +19415,7 @@
     "Maintain an Information Security Policy",
     "Quick Reference — kasir.mu PCI-DSS Features"
    ],
-   "keywords": "amplop audit card cashier code core crates envelope exist file gift implemented kasirmu key last level log mask note notes nothing pan path pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified",
+   "keywords": "amplop audit card cashier code core crates envelope exist file gift implemented kasirmu key last level log mask never notes nothing pan path pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified",
    "audited": "2026-10-19"
   },
   {
@@ -19432,7 +19432,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "any api apps audit backup both cadangan cashier client cloud core crates days delete desktop device enforced exists kasirmu keys langganan licence license lisensi local memos opname path pengguna pos purge rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "any api apps audit backup both cadangan cashier client cloud core crates days delete desktop device enforced exists kasirmu key langganan licence license lisensi local memos opname path pengguna pos purge rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {

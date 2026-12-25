@@ -13,6 +13,23 @@ status: Accepted (2026-09-11)
 accessors), `531fd6cd5` (re-export and refusal tests), `3350c6d21` (sync ingest and egress), `a0b8af03d`
 (`oz-core` facade delegation), `c92600caf` (tablet egress gate), `5096169a5` (both package lanes).
 
+**Amendment 2026-12-26 — settings rows are bounded at the funnels
+(`30cb1371c`).** The namespace stays open; the rows do not. Caps: key
+128 B with a `[A-Za-z0-9._:-]` charset, value 64 KiB (`store.logo`
+keeps a 2 MiB allowance), 8192 keys total, 2048 keys per namespace,
+16 MiB total. Refusal is growth-only, so an existing over-cap row can
+always shrink. Enforcement sits at the shared funnels —
+`Settings::validated_value` for key/value shape (IPC tracked doors and
+the sync receiving door) and the policy/tracked writers for count and
+total, with per-item skip in policy ingest — so IPC, `.kasirpkg`
+import (`PortablePackage` now refuses destination-bearing keys like
+`RemoteSync`), and sync ingest answer the same. Typed local setters
+writing code-named keys through `Settings::set` are exempt: internal
+rows (CRL cache, licence payloads) may legitimately exceed the generic
+value cap and no untrusted lane reaches that door. The generic
+caller-named `set_setting` IPC door was deleted (`1244da16d`); writes
+go through the scoped/typed doors this record governs.
+
 ## Context
 
 Settings rows reach the `settings` table from four lanes: the app itself, the `.ozpkg` package lane (CLI

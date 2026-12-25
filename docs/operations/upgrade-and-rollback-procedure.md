@@ -182,14 +182,23 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
        "requested_at": "2026-12-08T00:00:00.000Z",
        "verdict": "OlderButAcceptable",
        "candidate_schema": null,
-       "confirmed_store_name": "Contoh Store"
+       "confirmed_store_name": "Contoh Store",
+       "candidate_sha256": "<sha256 of the candidate file, hex>"
      }
      ```
-     The writer records all five keys (`crates/kasirmu-bridge/src/data/dto.rs:195-206`);
-     `verdict`, `candidate_schema` and `confirmed_store_name` are what the operator
-     confirmed in the app. The boot reader acts on `candidate_path` only and
-     re-validates the candidate itself, so a hand-written request carrying
-     `candidate_path` alone is accepted and a stale verdict can never be trusted.
+     The writer records all six keys. `verdict`, `candidate_schema` and
+     `confirmed_store_name` are what the operator confirmed in the app;
+     `candidate_sha256` pins the exact candidate bytes that were
+     confirmed. The boot reader re-validates the candidate itself, so a
+     stale verdict can never be trusted — but on the **desktop** shell a
+     hand-written request carrying `candidate_path` alone is now
+     **refused**: the desktop boot path requires a non-empty
+     `candidate_sha256` matching the candidate file and rejects an
+     unpinned or changed candidate, so Method B by hand must include the
+     hash of the snapshot being restored (compute it over the file, do
+     not invent it). Mobile divergence, stated plainly: the mobile boot
+     path does not yet verify the pin, so the same hand-written request
+     is still accepted there — the pin is desktop-enforced, mobile-pending.
      On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock

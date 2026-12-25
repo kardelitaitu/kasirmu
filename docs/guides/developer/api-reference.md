@@ -280,18 +280,16 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`search_customers_scoped`** [D+T] — Search customers in the store resolved from a session token. ADR #7.
 - **`update_customer_scoped`** [D+T] — Update a customer in the store resolved from a session token. ADR #7.
 
-### `commands::data` (12)
+### `commands::data` (10)
 
-- **`create_backup`** [D] — Create backup.
-- **`create_backup_scoped`** [D] — Session-scoped variant of [`create_backup`].
+- **`create_backup_scoped`** [D] — Create backup, resolved from a session token (the ungated `create_backup` was deleted 2026-12-26).
 - **`export_data`** [D+T] — Export data.
-- **`get_backup_status`** [D] — Get backup status.
-- **`get_backup_status_scoped`** [D] — Session-scoped variant of [`get_backup_status`].
+- **`get_backup_status_scoped`** [D] — Get backup status, resolved from a session token (the ungated `get_backup_status` was deleted 2026-12-26).
 - **`import_data`** [D+T] — Import data.
 - **`import_preview`** [D+T] — Import preview.
 
 - **`create_backup_to`** [T] — Backup the database to an operator-chosen destination (tablet only).
-- **`export_data_without_session`** [D+T] — Export data on the session-less path. The command carries no `///` line in source.
+- **`export_data_without_session`** [D+T] — Session-free export twin for the revoked state only (ADR #58): refuses unless persisted revoked-state proof exists (cached device verdict or tenant subscription in the `Revoked` lifecycle); on a healthy install use the session-gated `export_data`. Also refuses to write onto an existing file or a database file.
 - **`list_restore_candidates`** [D] — List the backup generations beside the live database, each with its verdict.
 - **`restore_prepare`** [D] — Request a restore of the named candidate on the next boot (gated).
 - **`restore_status`** [D] — Report whether a restore request is pending beside the live database.
@@ -790,7 +788,6 @@ compiled cold-boot market profile.
 - **`set_credit_settings_scoped`** [D+T] — Set credit settings resolved from a session token. ADR #7.
 - **`set_hardware_settings_scoped`** [D+T] — Set hardware settings resolved from a session token. ADR #7.
 - **`set_receipt_settings_scoped`** [D+T] — Set receipt settings resolved from a session token. ADR #7.
-- **`set_setting`** [D+T] — **Deprecated — use `set_setting_scoped` (ADR #7).**
 - **`set_setting_scoped`** [D+T] — Write (or overwrite) a single setting value resolved from a session token. ADR #7.
 - **`set_settings_scoped`** [D+T] — Write (or overwrite) multiple settings in a single transaction, resolved from a session token. ADR #7.
 - **`set_store_settings_scoped`** [D+T] — Set store settings resolved from a session token. ADR #7.

@@ -13,6 +13,23 @@ status: Accepted (2026-09-12)
 plus five refusal tests); the measurements it rests on are the census test in `5a536af6a` and the
 registration of `sync.auth_token` as a credential in `b2196d701`.
 
+**Amendment 2026-12-26 — settings rows are bounded at the funnels
+(`30cb1371c`).** The namespace stays open; the rows do not. Caps: key
+128 B with a `[A-Za-z0-9._:-]` charset, value 64 KiB (`store.logo`
+keeps a 2 MiB allowance), 8192 keys total, 2048 keys per namespace,
+16 MiB total. Refusal is growth-only, so an existing over-cap row can
+always shrink. Enforcement sits at the shared funnels —
+`Settings::validated_value` for key/value shape (IPC tracked doors and
+the sync receiving door) and the policy/tracked writers for count and
+total, with per-item skip in policy ingest — so IPC, `.kasirpkg`
+import (`PortablePackage` now refuses destination-bearing keys like
+`RemoteSync`), and sync ingest answer the same. Typed local setters
+writing code-named keys through `Settings::set` are exempt: internal
+rows (CRL cache, licence payloads) may legitimately exceed the generic
+value cap and no untrusted lane reaches that door. The generic
+caller-named `set_setting` IPC door was deleted (`1244da16d`); writes
+go through the scoped/typed doors this record governs.
+
 ## Context
 
 The credential deny list (`keys::SECRET_KEY_DENY_LIST`, predicate `is_secret_setting_key`) was built as

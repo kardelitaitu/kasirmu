@@ -181,8 +181,14 @@ Lua scripts run in a hardened sandbox:
 
 - **No filesystem or network access**: `os.execute`, `os.remove`, `os.rename`,
   and `os.exit` are `nil`; read-only `os.date`/`os.time`/`os.clock` remain
-- **Instruction limit**: scripts abort after 100 000 Lua instructions
-  (prevents infinite loops)
+- **Per-invocation budget**: every invocation — hook call or script
+  load — runs under a fresh budget of 100 000 Lua instructions **and**
+  a wall-clock deadline (250 ms per hook invocation, 2 s per script
+  load). The budget is uncatchable: a `pcall`-wrapped retry loop cannot
+  reset it by catching the abort, because the VM stays poisoned until
+  the outermost invocation unwinds and each subsequent instruction
+  errors again. Nested invocations share the outermost counter and the
+  tightest deadline.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
 - **Isolated environments**: each plugin loads into its own `_ENV`, with `_G`
   pointed at that environment — a plugin writing `_G.foo = ...` cannot affect
@@ -285,7 +291,7 @@ Key requirements:
 ## Security
 
 - Lua scripts run in a sandbox with no filesystem or network access
-- CPU time and memory are limited (100 000 instructions / 10 MiB)
+- CPU time and memory are limited per invocation (100 000 instructions and 250 ms per hook, 2 s per script load, uncatchable via `pcall` / 10 MiB)
 - Each plugin loads into its own isolated environment; hooks are owner-tagged
 - Plugins can only ever unsubscribe their own hooks/callbacks
 - Manifests are validated: kebab-case plugin IDs, strict SemVer, recognised
