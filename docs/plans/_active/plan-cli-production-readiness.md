@@ -1,6 +1,6 @@
 # Plan — kasirmu-cli production readiness
 
-**Status:** PLANNED — no phase has run its acceptance command yet.
+**Status:** IN PROGRESS — Phases 0, 1 (partial) and 2 (partial) have landed; see the ledger.
 **Date:** 2026-12-25
 **Branch:** 0.0.43
 **Scope:** all six phases (owner decision, 2026-12-25: "lets do all phase carefully, everything should be tested too").
@@ -451,8 +451,8 @@ result in the progress ledger below in the same commit.
 | Phase | Status | Acceptance command | Result |
 |---|---|---|---|
 | 0 Guardrails | done 2026-12-25 (`7541e805f`, `1ea5d58b1`) | `cargo test -p kasirmu-cli` | 295 lib + 7 black-box + 2 compile tests pass; stale-name grep leaves only the real `oz-pos/at-rest-key.v1*` ids |
-| 1 Contract | not started | see §6 Phase 1 | — |
-| 2 Diagnostics | not started | see §6 Phase 2 | — |
+| 1 Contract | in progress, 2026-12-25 (`9328303f8`, `0bb020d71`, `6e939c26a`) | `cargo test -p kasirmu-cli` | 296 lib + 26 black-box + 2 compile tests pass; clippy `--no-deps` and fmt clean. Landed: exit codes 3/4/5, global `--format`/`--quiet`, JSON errors on stderr, JSON read lanes (product/category/customer/user/sale/inventory/stock-variance), mutation result objects (product/category/inventory/customer/sale/migrate/backup/restore), `UserJson` (never `pin_hash`), frozen key-set + validation + not-found matrices. Remaining: `credential-deltas`, package `export`/`import` and `export-csv` JSON; explicit per-core DTO mirrors were replaced by black-box key-set tests (decision: the key freeze is the contract; core entities still serialize directly, user is the one explicit DTO because it carries a secret) |
+| 2 Diagnostics | in progress, 2026-12-25 (`5e1920055`) | `cargo test -p kasirmu-cli` | `db status\|check\|vacuum`, `migrate --check` (read-only, no file creation), `backup --verify` land with black-box coverage (26 tests). Remaining: bounded `--limit`/`--offset` lists + truncation note, corrupt/FK fixtures |
 | 3a Settings | not started | see §6 Phase 3 | — |
 | 3b Users | not started | see §6 Phase 3 | — |
 | 3c Reports | not started | see §6 Phase 3 | — |
