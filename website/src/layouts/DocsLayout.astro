@@ -112,7 +112,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 
     <div class="mx-auto flex w-full max-w-7xl flex-1">
       <!-- Desktop sidebar -->
-      <aside class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-60 shrink-0 overflow-y-auto border-r border-ink/5 px-4 py-8 md:block">
+      <aside aria-label={t(locale, 'docs.title')} class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-60 shrink-0 overflow-y-auto border-r border-ink/5 px-4 py-8 md:block">
         <p class="px-2 text-xs font-semibold uppercase tracking-wide text-muted">
           {t(locale, 'docs.title')}
         </p>
@@ -121,6 +121,29 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 
       <main id="main" class="min-w-0 flex-1 px-4 py-10 sm:px-8">
         <article class="docs-content mx-auto max-w-3xl">
+          {/* Visible breadcrumb matching the BreadcrumbList schema in the
+              head (kasir.mu > docs.title > title), same pattern as guide
+              articles: Home label, locale URLs, current page truncated. */}
+          <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-4 text-sm">
+            <ol class="flex items-center gap-x-1">
+              <li class="shrink-0">
+                <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+                  {t(locale, 'nav.home')}
+                </a>
+              </li>
+              <li aria-hidden="true" class="shrink-0 text-muted">/</li>
+              <li class="shrink-0">
+                <a
+                  href={`/${locale}/docs/`}
+                  class="inline-flex min-h-11 items-center text-link hover:underline"
+                >
+                  {t(locale, 'docs.title')}
+                </a>
+              </li>
+              <li aria-hidden="true" class="shrink-0 text-muted">/</li>
+              <li aria-current="page" class="min-w-0 truncate font-medium text-ink">{title}</li>
+            </ol>
+          </nav>
           <h1 class="text-3xl font-bold">{title}</h1>
           {description && <p class="mt-3 text-muted">{description}</p>}
           {updated && (
@@ -184,7 +207,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
       <!-- On-this-page TOC -->
       {
         toc.length > 0 && (
-          <aside class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-56 shrink-0 overflow-y-auto px-4 py-8 xl:block">
+          <aside aria-label={t(locale, 'docs.onThisPage')} class="sticky top-[4.5rem] hidden h-[calc(100vh-4.5rem)] w-56 shrink-0 overflow-y-auto px-4 py-8 xl:block">
             <p class="text-xs font-semibold uppercase tracking-wide text-muted">
               {t(locale, 'docs.onThisPage')}
             </p>

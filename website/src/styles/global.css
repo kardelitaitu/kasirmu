@@ -305,6 +305,13 @@ body {
 .docs-content a:hover {
   text-decoration-color: var(--color-link);
 }
+/* Button-styled links inside docs prose (next-step CTA): the prose link
+   colour above outranks the text-on-primary utility and measured 1.25:1
+   on the accent ground (axe, 2026-12-25). */
+.docs-content a.bg-accent {
+  color: var(--color-on-primary);
+  text-decoration: none;
+}
 .docs-content ul {
   margin-top: 0.875rem;
   padding-left: 1.25rem;

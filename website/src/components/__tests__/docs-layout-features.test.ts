@@ -147,6 +147,24 @@ describe('DocsLayout.astro setupDocsFeatures', () => {
     });
   });
 
+  describe('visible breadcrumb', () => {
+    it('matches the BreadcrumbList schema, emitted exactly once', () => {
+      // Schema: kasir.mu > docs.title (/{locale}/docs/) > title. The
+      // visible nav mirrors it with the Home label and locale URLs,
+      // the same pattern guide articles use.
+      expect(LAYOUT_SRC.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
+      expect(LAYOUT_SRC).toContain('\"name\": \"kasir.mu\"');
+      expect(LAYOUT_SRC).toContain("t(locale, 'guides.breadcrumb')");
+      expect(LAYOUT_SRC).toContain('href={`/${locale}/`}');
+      expect(LAYOUT_SRC).toContain('href={`/${locale}/docs/`}');
+      expect(LAYOUT_SRC).toContain("t(locale, 'nav.home')");
+      expect(LAYOUT_SRC).toContain('aria-current="page"');
+      // 44px targets + truncating current item.
+      expect(LAYOUT_SRC).toContain('min-h-11 items-center text-link');
+      expect(LAYOUT_SRC).toContain('min-w-0 truncate font-medium text-ink');
+    });
+  });
+
   describe('next step and feedback copy', () => {
     const enJson = JSON.parse(
       readFileSync(join(__dirname, '../../i18n/en.json'), 'utf-8'),
