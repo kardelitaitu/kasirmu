@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from 'playwright/test';
+import { signedIn } from './helpers';
 
 /**
  * Axe scan of the key surfaces: zero violations at ANY impact
@@ -115,43 +116,10 @@ test('axe: /en/pricing/ in Indonesia region has no violations at any impact', as
 });
 
 // Signed-in account renders sections (devices badge, subscription)
-// the signed-out route never shows; stub the Worker runtime-config
-// and the licence API in their real shapes, as form-flow.spec.ts does.
+// the signed-out route never shows; signedIn() stubs the Worker
+// runtime-config and the licence API in their real shapes.
 test('axe: /en/account/ signed in has no violations at any impact', async ({ page }) => {
-  await page.addInitScript(() => {
-    sessionStorage.setItem('oz_session', 'e2e-stub-token');
-    sessionStorage.setItem('oz_email', 'owner@example.com');
-  });
-  await page.route('**/__oz/runtime-config.js', (route) =>
-    route.fulfill({
-      contentType: 'text/javascript',
-      body:
-        "window.__OZ_CONFIG__ = { licenseApiUrl: 'https://api.example.invalid', " +
-        "contactEndpoint: '/api/contact' };" +
-        "window.dispatchEvent(new Event('oz:runtime-config'));",
-    }),
-  );
-  const json = (body: unknown) => ({
-    contentType: 'application/json',
-    body: JSON.stringify(body),
-  });
-  await page.route('**/api/v1/web/me', (route) =>
-    route.fulfill(json({
-      tenant: { email: 'owner@example.com', emailVerified: true, status: 'active' },
-      license: { key: 'OZ-E2E-STUB', tierKey: 'pro', status: 'activated', expiresAt: '2027-01-01T00:00:00Z' },
-      subscription: { tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
-    })),
-  );
-  await page.route('**/api/v1/web/devices', (route) =>
-    route.fulfill(json({
-      devices: [
-        { id: 'd1', machine_id: 'POS-ONE', created: '2026-12-01T00:00:00Z', revoked_at: null, status: 'active' },
-      ],
-    })),
-  );
-  await page.route('**/api/v1/web/identities', (route) =>
-    route.fulfill(json({ identities: [] })),
-  );
+  await signedIn(page);
   await page.goto('/en/account/');
   await expect(page.getByText('owner@example.com').first()).toBeVisible();
   // Deferred sections load behind an IntersectionObserver gate:

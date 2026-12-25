@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { seedStorage } from './helpers';
+import { seedStorage, signedIn, stubRuntimeConfig } from './helpers';
 
 /**
  * CLS pins (2026-12-25): cumulative layout shift measured the way
@@ -82,7 +82,7 @@ function sessionWindowCls(shifts: Shift[]): number {
 
 test.describe('cumulative layout shift', () => {
   for (const { name, path, maxCls, ...rest } of PAGES) {
-    const signedIn = 'signedIn' in rest && rest.signedIn;
+    const isSignedIn = 'signedIn' in rest && rest.signedIn;
     for (const theme of ['light', 'dark'] as const) {
       for (const vp of VIEWPORTS) {
         test(`${name} ${theme} ${vp.name}px CLS < ${maxCls}`, async ({ page }) => {
@@ -91,50 +91,18 @@ test.describe('cumulative layout shift', () => {
           await page.emulateMedia({ colorScheme: theme });
           await installClsObserver(page);
           // Static preview has no Worker: stub runtime-config in the
-          // Worker's shape (as form-flow.spec.ts does), else auth
-          // islands collapse to their not-configured fallback and the
-          // shift measured is a preview artefact, not the deployment.
-          await page.route('**/__oz/runtime-config.js', (route) =>
-            route.fulfill({
-              contentType: 'text/javascript',
-              body:
-                "window.__OZ_CONFIG__ = { licenseApiUrl: 'https://api.example.invalid', " +
-                "contactEndpoint: '/api/contact' };" +
-                "window.dispatchEvent(new Event('oz:runtime-config'));",
-            }),
-          );
-          if (signedIn) {
-            // Signed-in account (stub shapes from a11y.spec.ts): the
-            // deferred sections + placeholder geometry are the shift
-            // risk this route pins.
-            await page.addInitScript(() => {
-              sessionStorage.setItem('oz_session', 'e2e-stub-token');
-              sessionStorage.setItem('oz_email', 'owner@example.com');
-            });
-            const json = (body: unknown) => ({
-              contentType: 'application/json',
-              body: JSON.stringify(body),
-            });
-            await page.route('**/api/v1/web/me', (route) =>
-              route.fulfill(json({
-                tenant: { email: 'owner@example.com', emailVerified: true, status: 'active' },
-                license: { key: 'OZ-E2E-STUB', tierKey: 'pro', status: 'activated', expiresAt: '2027-01-01T00:00:00Z' },
-                subscription: { tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
-              })),
-            );
-            await page.route('**/api/v1/web/devices', (route) =>
-              route.fulfill(json({
-                devices: [
-                  { id: 'd1', machine_id: 'POS-ONE', created: '2026-12-01T00:00:00Z', revoked_at: null, status: 'active' },
-                ],
-              })),
-            );
-            await page.route('**/api/v1/web/identities', (route) =>
-              route.fulfill(json({ identities: [] })),
-            );
+          // Worker's shape, else auth islands collapse to their
+          // not-configured fallback and the shift measured is a
+          // preview artefact, not the deployment. Signed-in account
+          // additionally stubs the licence API: the deferred sections
+          // + placeholder geometry are the shift risk this route pins.
+          if (isSignedIn) {
+            await signedIn(page);
+          } else {
+            await stubRuntimeConfig(page);
           }
           await page.goto(path);
-          if (signedIn) {
+          if (isSignedIn) {
             await expect(page.getByText('owner@example.com').first()).toBeVisible();
           }
           await page.waitForLoadState('networkidle');

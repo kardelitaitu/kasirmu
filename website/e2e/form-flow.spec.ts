@@ -1,5 +1,5 @@
-import { expect, test, type Page } from 'playwright/test';
-import { seedStorage } from './helpers';
+import { expect, test } from 'playwright/test';
+import { blockExternal, seedStorage } from './helpers';
 
 /**
  * Form-flow smoke: the client behaviour a visitor hits before any
@@ -10,29 +10,6 @@ import { seedStorage } from './helpers';
  * signed-out against the static preview, exactly as a first-time
  * visitor's browser would see them before login.
  */
-async function blockExternal(page: Page): Promise<void> {
-  await page.route('**/*', (route) => {
-    const url = new URL(route.request().url());
-    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
-      return route.continue();
-    }
-    return route.abort();
-  });
-  // The static preview has no Worker, so /__oz/runtime-config.js 404s
-  // and the auth islands render their not-configured fallback instead
-  // of the form. Serve the same shape the Worker emits, pointing at a
-  // reserved-invalid API host the external block above aborts anyway.
-  await page.route('**/__oz/runtime-config.js', (route) =>
-    route.fulfill({
-      contentType: 'text/javascript',
-      body:
-        "window.__OZ_CONFIG__ = { licenseApiUrl: 'https://api.example.invalid', " +
-        "contactEndpoint: '/api/contact' };" +
-        "window.dispatchEvent(new Event('oz:runtime-config'));",
-    }),
-  );
-}
-
 test.beforeEach(async ({ page }) => {
   await blockExternal(page);
 });

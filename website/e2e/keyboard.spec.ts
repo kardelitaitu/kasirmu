@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { seedStorage } from './helpers';
+import { blockExternal, seedStorage } from './helpers';
 
 /**
  * Keyboard-only funnel walk (H3): the path a visitor without a mouse
@@ -16,25 +16,6 @@ import { seedStorage } from './helpers';
  * stop must compute a solid outline (or shadow) — a component that
  * suppresses it fails here even if it looks fine to a mouse.
  */
-async function blockExternal(page: Page): Promise<void> {
-  await page.route('**/*', (route) => {
-    const url = new URL(route.request().url());
-    if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
-      return route.continue();
-    }
-    return route.abort();
-  });
-  await page.route('**/__oz/runtime-config.js', (route) =>
-    route.fulfill({
-      contentType: 'text/javascript',
-      body:
-        "window.__OZ_CONFIG__ = { licenseApiUrl: 'https://api.example.invalid', " +
-        "contactEndpoint: '/api/contact' };" +
-        "window.dispatchEvent(new Event('oz:runtime-config'));",
-    }),
-  );
-}
-
 async function expectVisibleFocus(page: Page, label: string): Promise<void> {
   const info = await page.evaluate(() => {
     const el = document.activeElement as HTMLElement | null;
