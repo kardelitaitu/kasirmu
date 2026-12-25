@@ -61,7 +61,7 @@ invariant itself:
 
 | Layer | Where | What it does |
 |---|---|---|
-| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because production callers of the deprecated `Store::adjust_stock` remain — `apps/mobile-tauri/src/commands/products.rs:76` and `crates/kasirmu-api/src/routes/products.rs:464` (re-derived 2026-12-25: the sync-replay stock arm no longer calls the wrapper, and the CLI's inventory adjust is NOT one of them: `crates/kasirmu-cli/src/commands/catalog.rs:185` calls the canonical `adjust_stock_with_reason`) — so read the floor as "guarded on the canonical path", not "unreachable" |
+| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because production callers of the deprecated `Store::adjust_stock` remain — `apps/mobile-tauri/src/commands/products.rs:76` and `crates/kasirmu-api/src/routes/products.rs:464` (re-derived 2026-12-25: the sync-replay stock arm no longer calls the wrapper, and the CLI's inventory adjust is NOT one of them: `crates/kasirmu-cli/src/commands/catalog.rs:229` calls the canonical `adjust_stock_with_reason`) — so read the floor as "guarded on the canonical path", not "unreachable" |
 | **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:290-299`) |
 
 **Measured, not assumed:** relaxing the Rust guard to `v >= i64::MIN` still fails,
@@ -124,7 +124,7 @@ admitting an unbounded one.
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
 
 **Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers.rs:1113-1119`, the
+replaying a refund (`platform/sync/src/queue/appliers.rs:1071-1077`, the
 `apply_refund_with_sale_in_tx` docstring): a partially-replicated
 history would reject legitimate items. The bound is the originator's, and the
 converged pair must not compound it — which is what the adversarial test asserts.
