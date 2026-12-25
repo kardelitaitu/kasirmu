@@ -141,7 +141,7 @@ impl Store<'_> {
     ///    `compute_tax_adds_tip_and_service_to_the_sale_total` in sales_tests.rs
     ///    (850 = 700 cart + 100 tip + 50 service). So a tipped cash sale is 10500
     ///    on BOTH sides and the "two-total sale" split that
-    ///    docs/plans/_active/manager-codebase-review.md raised is already CLOSED.
+    ///    docs/plans/_done/done-manager-codebase-review.md raised is already CLOSED.
     ///
     /// An earlier version of this doc claimed the opposite -- that
     ///    `sales.total_minor` carried no tip term and that the two aggregates

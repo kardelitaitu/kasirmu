@@ -719,3 +719,6 @@ This document was assembled by the manager from the workers' reports; every figu
 It was then audited by three independent workers before delivery - one re-deriving its numbers, one hunting for what it failed to cover, one judging it as a document - and the result was not cosmetic: two findings were added that outrank items in the original verdict (section 14), several counts were wrong and are corrected, one severity was double-labelled and is now fixed, one headline number did not reproduce and is now stated as unreproduced rather than repeated, and the "act on first" list was reordered away from the finding that reads as most alarming toward the findings with the largest merchant-visible consequence.
 
 > last audited 11-10-26 by docs-auditor
+
+
+> ARCHIVED 2026-12-25 (earned): dated snapshot of the 2026-09-23 review; its acceptance was always the checklist C-items, which stand 86/86 ticked with per-item evidence in `docs/plans/_active/manager-codebase-review-checklist.md` (the live status surface, still active) and D1-D14 settled in `docs/plans/_active/manager-codebase-review-decisions.md` (also still active; D10-A remains owed there). Nothing in this file is current status.

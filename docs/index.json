@@ -4034,7 +4034,7 @@
    "path": "docs/plans/README.md",
    "class": "in-flight",
    "title": "Plans",
-   "lines": 111,
+   "lines": 113,
    "headings": [
     "Plans",
     "Layout — the lifecycle",
@@ -4042,7 +4042,7 @@
     "Where live plans live",
     "Related"
    ],
-   "keywords": "acceptance active backlog command dated dead exist file files never records root specs todo token written",
+   "keywords": "acceptance active backlog command dated file files manager never records review root specs todo token written",
    "audited": "2026-12-08"
   },
   {
@@ -4096,35 +4096,6 @@
    "audited": "2026-10-11"
   },
   {
-   "path": "docs/plans/_active/manager-codebase-review.md",
-   "class": "in-flight",
-   "title": "Codebase Review - kasir.mu (C:/dev/ozpos)",
-   "lines": 722,
-   "headings": [
-    "Codebase Review - kasir.mu (C:/dev/ozpos)",
-    "1. Verdict",
-    "2. What this system actually is, in ten lines",
-    "3. Scorecard",
-    "4. Money and stock under concurrency",
-    "5. Offline to cloud convergence",
-    "6. Security: the code trust boundary, the money, and the data at rest",
-    "7. Tenant isolation and IPC authority",
-    "8. Reporting and tax: the numbers an owner runs the business on",
-    "9. The frontend",
-    "10. Architecture: honest where someone moved a call site",
-    "11. Claim versus executable reality",
-    "12. The delivery surfaces: what actually ships",
-    "13. Declared, documented, and inert",
-    "14. Four findings found after the first draft",
-    "15. Prioritized remediation",
-    "16. Parked decisions for the owner",
-    "17. Method and limits",
-    "Appendix - Worker roster and verification status"
-   ],
-   "keywords": "api backup cadangan cashier check core every inventory kasirmu key migration never pajak path penjualan pos sale sales src stok sync test total",
-   "audited": "2026-10-11"
-  },
-  {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
    "class": "in-flight",
    "title": "Plan — kasirmu-cli production readiness",
@@ -4143,7 +4114,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "check commands core error exit file json key list pengguna penjualan read release run sale settings src user",
+   "keywords": "check commands core error exit file json key list pengguna pin read release run settings src user",
    "token": "plan"
   },
   {
@@ -4815,6 +4786,36 @@
     "9. Out of scope (follow-ups)"
    ],
    "keywords": "api archived category chapters content copy generated guides html links note output run scripts src typedoc",
+   "audited": "2026-10-11",
+   "token": "done"
+  },
+  {
+   "path": "docs/plans/_done/done-manager-codebase-review.md",
+   "class": "in-flight",
+   "title": "Codebase Review - kasir.mu (C:/dev/ozpos)",
+   "lines": 725,
+   "headings": [
+    "Codebase Review - kasir.mu (C:/dev/ozpos)",
+    "1. Verdict",
+    "2. What this system actually is, in ten lines",
+    "3. Scorecard",
+    "4. Money and stock under concurrency",
+    "5. Offline to cloud convergence",
+    "6. Security: the code trust boundary, the money, and the data at rest",
+    "7. Tenant isolation and IPC authority",
+    "8. Reporting and tax: the numbers an owner runs the business on",
+    "9. The frontend",
+    "10. Architecture: honest where someone moved a call site",
+    "11. Claim versus executable reality",
+    "12. The delivery surfaces: what actually ships",
+    "13. Declared, documented, and inert",
+    "14. Four findings found after the first draft",
+    "15. Prioritized remediation",
+    "16. Parked decisions for the owner",
+    "17. Method and limits",
+    "Appendix - Worker roster and verification status"
+   ],
+   "keywords": "api backup cadangan cashier check core every inventory kasirmu key migration never pajak path penjualan pos sale sales src stok sync test total",
    "audited": "2026-10-11",
    "token": "done"
   },
