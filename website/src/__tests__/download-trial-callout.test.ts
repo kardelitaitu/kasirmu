@@ -296,8 +296,8 @@ describe('Download platform detection', () => {
   });
 
   it('release and checksum links are version-anchored, no invented hash', () => {
-    expect(DOWNLOAD_SRC).toContain('releases/tag/v${appVersion}');
-    expect(DOWNLOAD_SRC).toContain('releases/download/v${appVersion}/SHA256SUMS.txt');
+    expect(DOWNLOAD_SRC).toContain('github.com/kardelitaitu/kasirmu/releases');
+    expect(DOWNLOAD_SRC).not.toContain('href={checksumUrl}');
     expect(DOWNLOAD_SRC).not.toMatch(/[0-9a-f]{64}/);
   });
 });

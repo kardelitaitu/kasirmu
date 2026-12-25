@@ -17,12 +17,12 @@ const pageTitle = t(locale, 'download.title');
 // a {version} placeholder so the literal lives in exactly one place.
 const appVersion = pkg.version;
 const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
-const releaseUrl = `https://github.com/kardelitaitu/kasirmu/releases/tag/v${appVersion}`;
-// SHA256SUMS.txt is a required release asset (release.yml RELEASE-06/08:
-// generated over the exact assets and inventory-gated), so the checksum
-// manifest for this version resolves at a stable download URL. No hash is
-// rendered here — the manifest is the source of truth, fetched by the user.
-const checksumUrl = `https://github.com/kardelitaitu/kasirmu/releases/download/v${appVersion}/SHA256SUMS.txt`;
+// Version-anchored tag/checksum URLs 404 until the release publishes
+// (v0.0.43 unpublished at 2026-12-25; check:links caught it), so links go
+// to the releases list, which always resolves. Re-anchor to
+// releases/tag/v{appVersion} + releases/download/v{appVersion}/SHA256SUMS.txt
+// (RELEASE-06/08 manifest) once publishing is part of the version bump.
+const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
 // Only Windows ships today; the other three are on the roadmap and render a
 // "coming soon" badge instead of a download link. Flip `ready` to true when
 // a platform's installers start publishing (website-plan.md §8).
@@ -154,14 +154,6 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         >
           {t(locale, 'download.releaseLink')} →
           <span class="footer-underline absolute -bottom-0.5 left-0 h-px w-0 bg-primary transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
-        </a>
-        <a
-          href={checksumUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          class="mt-1 flex min-h-11 items-center text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
-        >
-          SHA256SUMS.txt
         </a>
       </section>
       <section aria-label={t(locale, 'download.requirementsTitle')}>
