@@ -260,7 +260,12 @@ impl ImagePushScheduler {
         }
 
         // Phase 3: POST the batch (no DB lock).
-        let url = format!("{}/api/v1/images:batch", config.server_url);
+        // Trim like the missing-set fetch: a trailing slash on the
+        // configured URL must not produce `//api/v1/images:batch`.
+        let url = format!(
+            "{}/api/v1/images:batch",
+            config.server_url.trim_end_matches('/')
+        );
         let resp = self
             .client
             .post(&url)

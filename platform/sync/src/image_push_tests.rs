@@ -520,3 +520,79 @@ async fn drain_once_whitespace_api_key_burns_no_attempt() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A configured server URL with a trailing slash is the same server:
+/// the missing-set fetch already trims it, but the batch POST did
+/// not, producing `//api/v1/images:batch` — a path a strict router
+/// 404s, marking every hash failed toward dead-letter while the
+/// missing-set nudge against the same config worked.
+#[tokio::test]
+async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
+    use axum::{Json, Router, extract::State, routing::any};
+
+    let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hash = "e".repeat(16);
+    let h = hash.clone();
+    async fn handle(
+        State(paths): State<Arc<std::sync::Mutex<Vec<String>>>>,
+        req: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let path = req.uri().path().to_owned();
+        paths.lock().unwrap().push(path.clone());
+        if path.ends_with("images:missing") {
+            return Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+        }
+        Json(serde_json::json!({
+            "results": [{ "hash": "e".repeat(16), "status": "stored" }]
+        }))
+        .into_response()
+    }
+    let app = Router::new()
+        .fallback(any(handle))
+        .with_state(Arc::clone(&paths));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    std::fs::write(tmp.join("images").join(format!("{h}.webp")), b"eeeee").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(
+            &db,
+            &format!("http://localhost:{port}/"),
+        )
+        .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store.enqueue_image_push(&h, 5).unwrap();
+    }
+
+    sched.drain_once().await;
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p == "/api/v1/images:batch"),
+        "batch must post to the canonical path, saw: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|p| !p.starts_with("//")),
+        "no request may carry a double-slash path, saw: {seen:?}"
+    );
+    let db = sched.db.lock().await;
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![h],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "stored outcome leaves the queue");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
