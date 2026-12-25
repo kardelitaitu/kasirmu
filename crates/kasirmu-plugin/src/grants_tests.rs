@@ -265,3 +265,13 @@ fn the_shipped_example_plugin_is_granted_and_loads() {
         "the shipped example must load with its own grants file"
     );
 }
+
+#[test]
+fn grants_file_that_is_a_directory_refuses() {
+    // Present but unreadable must not read as "no grants": the error names
+    // the file so the operator can fix it.
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::create_dir(dir.path().join(GRANTS_FILE_NAME)).unwrap();
+    let err = load(dir.path()).unwrap_err().to_string();
+    assert!(err.contains("cannot read plugin grants file"), "got: {err}");
+}

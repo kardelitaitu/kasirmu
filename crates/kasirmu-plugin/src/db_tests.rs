@@ -819,3 +819,27 @@ fn base64_encode_binary() {
     let result = base64_encode(&[0x00, 0x01, 0x02, 0x03]);
     assert_eq!(result, "AAECAw==");
 }
+
+#[test]
+fn comma_cte_names_are_not_table_references() {
+    // Second and later CTEs are comma-separated; their names must be
+    // recognised as CTEs, while the real prefixed table inside is checked.
+    let sql = "WITH a AS (SELECT * FROM plugin_p_items), \
+               b AS (SELECT * FROM a) \
+               SELECT * FROM b JOIN plugin_p_items ON plugin_p_items.id = b.id";
+    validate_sql(sql, "plugin_p_").expect("comma CTE names are not tables");
+    // A comma CTE must not launder a core table referenced inside it.
+    let evil = "WITH a AS (SELECT * FROM plugin_p_items), \
+                b AS (SELECT * FROM sales) SELECT * FROM b";
+    assert!(validate_sql(evil, "plugin_p_").is_err());
+}
+
+#[test]
+fn insert_into_prefixed_table_validates_once() {
+    validate_sql("INSERT INTO plugin_p_items (id) VALUES (1)", "plugin_p_")
+        .expect("prefixed insert target is allowed");
+    assert!(
+        validate_sql("INSERT INTO sales (id) VALUES (1)", "plugin_p_").is_err(),
+        "core insert target must refuse"
+    );
+}

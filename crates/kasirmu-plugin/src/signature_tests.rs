@@ -455,3 +455,23 @@ fn the_test_key_is_really_2048_bits() {
     let (private, _) = test_keypair();
     assert_eq!(private.size() * 8, 2048);
 }
+
+#[test]
+fn unreadable_signature_file_refuses() {
+    // A directory where the .sig file belongs is present-but-unreadable:
+    // refused with the path named, never treated as unsigned.
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::create_dir(dir.path().join(SIGNATURE_FILE_NAME)).unwrap();
+    let err = verify_plugin(
+        dir.path(),
+        "p",
+        "1.0.0",
+        &[],
+        &[],
+        None,
+        SigningPolicy::AllowUnsignedDevMode,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("cannot read"), "got: {err}");
+}

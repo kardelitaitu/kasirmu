@@ -351,3 +351,48 @@ scripts = ["huge.lua"]
         "oversized script must cause plugin to be rejected"
     );
 }
+
+#[test]
+fn hash_plugin_set_marks_unreadable_script() {
+    // A script that disappears after resolution contributes a stable
+    // unreadable marker: hash differs from the readable set and is stable
+    // across calls, so the change is detectable.
+    let dir = kasirmu_test_support::tempdir();
+    let plugin_dir = dir.path().join("hashy");
+    std::fs::create_dir(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        "[plugin]\nname = \"hashy\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"a.lua\"]\n",
+    )
+    .unwrap();
+    std::fs::write(plugin_dir.join("a.lua"), "-- v1").unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    let readable = hash_plugin_set(&registry);
+
+    std::fs::remove_file(plugin_dir.join("a.lua")).unwrap();
+    let unreadable = hash_plugin_set(&registry);
+    assert_ne!(readable, unreadable);
+    assert_eq!(unreadable, hash_plugin_set(&registry), "marker is stable");
+}
+
+#[test]
+fn unsafe_script_path_skips_only_that_plugin() {
+    // PLG-02 asymmetry: a traversal script path rejects that plugin loudly
+    // but the rest of the registry still loads.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, script) in [("good-one", "a.lua"), ("bad-one", "../escape.lua")] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"{script}\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("a.lua"), "-- ok").unwrap();
+    }
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "good-one");
+}
