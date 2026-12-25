@@ -18,7 +18,9 @@
  * must also carry the security headers public/_headers declares for /* —
  * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy,
  * plus the CSP report-only trial pair (Content-Security-Policy-Report-Only +
- * Reporting-Endpoints) so a stripped/renamed trial header is noticed —
+ * Reporting-Endpoints, with the build-generated sha256 hash sources
+ * scripts/csp-hashes.mjs injects at postbuild) so a stripped/renamed
+ * trial header — or a deploy that skipped postbuild — is noticed —
  * because the 2026-12-25 audit found those lines at path-level indentation in
  * _headers with no gate able to tell whether the live response carried them
  * (it did; this assertion is what keeps that true observably). Cache-Control
@@ -185,8 +187,15 @@ export function headerProblems(status, headers) {
   if (!String(headers['referrer-policy'] ?? '').trim()) {
     problems.push('referrer-policy missing');
   }
-  if (!String(headers['content-security-policy-report-only'] ?? '').trim()) {
+  const reportOnly = String(headers['content-security-policy-report-only'] ?? '');
+  if (!reportOnly.trim()) {
     problems.push('content-security-policy-report-only missing');
+  } else if (!/'sha256-[A-Za-z0-9+/=]+'/.test(reportOnly)) {
+    // Postbuild (scripts/csp-hashes.mjs) injects build-generated hash
+    // sources for the inline survivors; their absence means the deploy
+    // shipped a dist that skipped postbuild, and the trial would report
+    // violations the hashes were meant to silence.
+    problems.push('content-security-policy-report-only has no sha256 hash sources');
   }
   if (!String(headers['reporting-endpoints'] ?? '').trim()) {
     problems.push('reporting-endpoints missing');
@@ -792,7 +801,7 @@ const CASES = [
             'content-security-policy': "default-src 'self'",
             'x-content-type-options': 'nosniff',
             'referrer-policy': 'strict-origin-when-cross-origin',
-            'content-security-policy-report-only': "default-src 'self'; report-to csp-endpoint",
+            'content-security-policy-report-only': "default-src 'self'; script-src 'self' 'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='; report-to csp-endpoint",
             'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
           },
         }),

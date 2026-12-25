@@ -11,6 +11,13 @@ import {
 } from '../../scripts/check-budgets.mjs';
 import { classify, isMeasuredPath, ratchet } from '../../scripts/check-file-sizes.mjs';
 import {
+  classifyInlineBody,
+  evaluateInlineBodies,
+  extractInlineScripts,
+  hashInlineBody,
+  injectReportOnlyHashes,
+} from '../../scripts/csp-hashes.mjs';
+import {
   arrayLengthProblems,
   claimProblems,
   numericParityProblems,
@@ -189,5 +196,52 @@ describe('check-seo-parse pure helpers', () => {
     const page = parse('/tmp/fake.html');
     expect(page.titles).toEqual(['One', 'Two']);
     expect(page.main).toBe('Hi');
+  });
+});
+
+describe('csp-hashes verdicts', () => {
+  const html = [
+    '<script>const applyTheme=()=>localStorage.getItem("kasirmu_theme")</script>',
+    '<script type="application/ld+json">{"@type":"WebSite"}</script>',
+    '<script src="/_astro/x.js"></script>',
+    '<script type="module">(self.Astro||(self.Astro={})).load=()=>{}</script>',
+    '<script>  </script>',
+  ].join('\n');
+
+  it('extracts only executable inline bodies (data blocks and src excluded)', () => {
+    expect(extractInlineScripts(html)).toHaveLength(2);
+  });
+
+  it('hashes the exact body bytes as a CSP sha256 source', () => {
+    // sha256("abc") base64, known vector.
+    expect(hashInlineBody('abc')).toBe("'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='");
+  });
+
+  it('classifies pre-paint and bootstrap bodies, warns on the rest', () => {
+    expect(classifyInlineBody('applyTheme kasirmu_theme')).toBe('theme-prepaint');
+    expect(classifyInlineBody('applyRegion oz_region')).toBe('region-prepaint');
+    expect(classifyInlineBody('oz_signed_in data-auth-nav')).toBe('header-hint');
+    expect(classifyInlineBody('(self.Astro||{}).load=1')).toBe('astro-bootstrap');
+    expect(classifyInlineBody('alert(1)')).toBe('unexpected');
+  });
+
+  it('count pin fails when production bodies drift from the expected set size', () => {
+    const bodies = new Map([["'sha256-a='", 'theme-prepaint']]);
+    expect(evaluateInlineBodies(bodies, 7).ok).toBe(false);
+    expect(evaluateInlineBodies(bodies, 1).ok).toBe(true);
+    const odd = new Map([["'sha256-b='", 'unexpected']]);
+    expect(evaluateInlineBodies(odd, 1).warnings).toHaveLength(1);
+  });
+
+  it('injects hashes into report-only script-src only, idempotently', () => {
+    const headers = [
+      "  Content-Security-Policy: script-src 'self' 'unsafe-inline'",
+      "  Content-Security-Policy-Report-Only: script-src 'self' https://cdn.example; report-uri /__oz/csp-report",
+    ].join('\n');
+    const once = injectReportOnlyHashes(headers, ["'sha256-a='", "'sha256-b='"]);
+    expect(once).toContain("Content-Security-Policy: script-src 'self' 'unsafe-inline'");
+    expect(once).toContain("script-src 'self' 'sha256-a=' 'sha256-b=' https://cdn.example");
+    expect(injectReportOnlyHashes(once, ["'sha256-a='", "'sha256-b='"])).toBe(once);
+    expect(() => injectReportOnlyHashes('/*\n  X: y', ["'sha256-a='"])).toThrow();
   });
 });

@@ -30,6 +30,16 @@
 #   hashes at build time into dist/_headers and assert them in
 #   verify-deploy, staged through report-only first. Until then
 #   'unsafe-inline' stays in the enforcing policy.
+# - HASH INJECTION (2026-12-25): scripts/csp-hashes.mjs now runs at
+#   postbuild — sha256 over the exact inline bodies in dist HTML
+#   (dev/ prototype excluded), injected into the Report-Only
+#   script-src below in dist/_headers only; this source file stays
+#   hash-free. Distinct production body count is pinned in the
+#   script; a new inline script fails the build. verify-deploy
+#   asserts hash sources are present live. PROMOTION STEP (after
+#   report data shows zero violations): move the injected hashes
+#   into the enforcing script-src and drop its 'unsafe-inline',
+#   keeping report-only as the next-stricter trial or removing it.
 # - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
 #   the enforcing policy minus script 'unsafe-inline', reporting to
 #   worker /__oz/csp-report (minimal log: directive/blocked/doc
