@@ -138,6 +138,11 @@ CRATE_PREFIXES = {
     # in scripts/coverage-floors.json); previously unfloored.
     "kasirmu-export": "crates/kasirmu-export/",
     "kasirmu-cli": "crates/kasirmu-cli/",
+    # Local-api/kernel floors added 2026-12-26 (see
+    # _ratchet_local_api_kernel_2026_12_26 in scripts/coverage-floors.json);
+    # previously held unfloored pending headroom.
+    "kasirmu-local-api": "crates/kasirmu-local-api/",
+    "platform-kernel": "platform/kernel/",
 }
 
 
