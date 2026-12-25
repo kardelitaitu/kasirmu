@@ -480,9 +480,14 @@ impl Store<'_> {
         if let Some(lim) = limit {
             let clamped = lim.clamp(1, 1000);
             clause.push_str(&format!(" LIMIT {clamped}"));
-            if let Some(off) = offset {
-                clause.push_str(&format!(" OFFSET {off}"));
+        }
+        if let Some(off) = offset {
+            if limit.is_none() {
+                // SQLite reads a negative LIMIT as "no limit"; OFFSET alone
+                // still skips rows, which matches the other bounded lists.
+                clause.push_str(" LIMIT -1");
             }
+            clause.push_str(&format!(" OFFSET {off}"));
         }
         Ok((self.list_sales_sql(&clause)?, days.is_some()))
     }

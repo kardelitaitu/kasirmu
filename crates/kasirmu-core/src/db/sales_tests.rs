@@ -222,6 +222,14 @@ fn test_sales_history_cap_bounded_respects_limits_and_offsets() {
         .list_sales_with_history_cap_bounded(None, Some(2), Some(4))
         .unwrap();
     assert_eq!(paged3.len(), 1);
+
+    // Offset without a limit: every row after the skip, like the other
+    // bounded list queries (`LIMIT -1 OFFSET n` in SQLite).
+    let (tail, _) = store
+        .list_sales_with_history_cap_bounded(None, None, Some(2))
+        .unwrap();
+    assert_eq!(tail.len(), 3);
+    assert_eq!(tail[0].id, paged2[0].id);
 }
 
 #[test]

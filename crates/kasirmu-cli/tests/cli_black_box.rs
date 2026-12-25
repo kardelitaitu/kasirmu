@@ -1226,6 +1226,12 @@ fn sale_list_pages_and_notes_truncation() {
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["id"], "sale-1");
 
+    let offset_only = store.run(&["sale", "list", "--offset", "2", "--format", "json"]);
+    assert_eq!(code(&offset_only), 0, "stderr: {}", stderr(&offset_only));
+    let rows: serde_json::Value = serde_json::from_slice(&offset_only.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "sale-1");
+
     let all = store.run(&["sale", "list", "--format", "json"]);
     assert_eq!(code(&all), 0, "stderr: {}", stderr(&all));
     let rows: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();

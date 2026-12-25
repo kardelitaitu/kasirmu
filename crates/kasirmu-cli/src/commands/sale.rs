@@ -49,11 +49,12 @@ pub(crate) fn run_sale_list(
     // `limit < 0` keeps the unbounded default. The bounded query always ties
     // equal `created_at` values by id, so a page is a partition of the order
     // the unpaged query renders.
-    let (probe, page_offset) = if limit < 0 {
-        (None, None)
+    let probe = if limit < 0 {
+        None
     } else {
-        (Some((limit + 1) as u64), Some(offset as u64))
+        Some((limit + 1) as u64)
     };
+    let page_offset = (offset > 0).then_some(offset as u64);
     let (mut sales, _) = store
         .list_sales_with_history_cap_bounded(None, probe, page_offset)
         .context("listing sales")?;
