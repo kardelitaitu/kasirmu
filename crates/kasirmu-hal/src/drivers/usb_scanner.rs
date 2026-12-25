@@ -147,26 +147,6 @@ fn decode_key(key_code: u8, shift: bool, caps_lock: bool) -> Option<char> {
     }
 }
 
-/// Interpret a single HID keyboard report (8 bytes) and return the
-/// character if a non-modifier key is pressed.
-fn hid_report_to_char(report: &[u8; 8]) -> Option<char> {
-    let modifiers = report[0];
-    let key_code = report[2]; // First pressed key
-
-    if key_code == 0x00 {
-        return None; // No key pressed (keyboard idle)
-    }
-
-    // Ctrl/Alt/GUI combos are control chords, not barcode data: Ctrl+A
-    // must not leak a plain 'a' (nor Ctrl+Enter a terminator).
-    if modifiers & !SHIFT_MODIFIERS != 0 {
-        return None;
-    }
-
-    let shift = (modifiers & SHIFT_MODIFIERS) != 0;
-    decode_key(key_code, shift, false)
-}
-
 /// Pure HID-report → barcode state machine, extracted from the
 /// `spawn_blocking` poll closure so the decoding rules are testable
 /// without USB hardware. The driver owns one across polls: a held key,

@@ -1,42 +1,33 @@
 use super::*;
 
 #[test]
-fn hid_report_parses_letter() {
-    // Report: no modifiers, key code 0x04 = 'a'
-    let report = [0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('a'));
+fn hid_key_parses_letter() {
+    assert_eq!(decode_key(0x04, false, false), Some('a'));
 }
 
 #[test]
-fn hid_report_with_shift_gives_uppercase() {
-    // Report: LShift (0x02), key code 0x04 = 'A'
-    let report = [0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('A'));
+fn hid_key_with_shift_gives_uppercase() {
+    assert_eq!(decode_key(0x04, true, false), Some('A'));
 }
 
 #[test]
-fn hid_report_no_key_returns_none() {
-    let report = [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), None);
+fn hid_key_no_key_returns_none() {
+    assert_eq!(decode_key(0x00, false, false), None);
 }
 
 #[test]
-fn hid_report_enter_is_newline() {
-    let report = [0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('\n'));
+fn hid_key_enter_is_newline() {
+    assert_eq!(decode_key(0x28, false, false), Some('\n'));
 }
 
 #[test]
-fn hid_report_digit_shifted_gives_symbol() {
-    // RShift (0x20), key code 0x1E = '1' → '!'
-    let report = [0x20, 0x00, 0x1E, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('!'));
+fn hid_key_digit_shifted_gives_symbol() {
+    assert_eq!(decode_key(0x1E, true, false), Some('!'));
 }
 
 #[test]
-fn hid_report_space() {
-    let report = [0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some(' '));
+fn hid_key_space() {
+    assert_eq!(decode_key(0x2C, false, false), Some(' '));
 }
 
 /// `MAX_BARCODE_LEN`'s doc must keep stating BYTES, in every copy that survives.
@@ -95,25 +86,34 @@ fn hid_report_ctrl_or_alt_or_gui_combo_is_not_a_character() {
     // Ctrl+A, Alt+A, GUI+A, Ctrl+Enter: control combos must not leak
     // plain characters (or a terminator) into a barcode.
     for modifiers in [0x01u8, 0x04, 0x08, 0x10, 0x40, 0x80, 0x03] {
-        let report = [modifiers, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let mut acc = HidScanAccumulator::new();
+        tap(&mut acc, modifiers, 0x04);
+        tap(&mut acc, 0, 0x05); // b
         assert_eq!(
-            hid_report_to_char(&report),
-            None,
+            tap(&mut acc, 0, 0x28).expect("code").code,
+            "b",
             "modifiers {modifiers:#04x}"
         );
     }
-    let ctrl_enter = [0x01, 0x00, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&ctrl_enter), None);
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0, 0x04); // a
+    assert!(
+        tap(&mut acc, 0x01, 0x28).is_none(),
+        "Ctrl+Enter must not terminate"
+    );
+    tap(&mut acc, 0, 0x05); // b
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "ab");
 }
 
 #[test]
 fn hid_report_both_shifts_still_shift() {
-    let report = [0x22, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('A'));
+    let mut acc = HidScanAccumulator::new();
+    tap(&mut acc, 0x22, 0x04);
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("code").code, "A");
 }
 
 #[test]
-fn hid_report_keypad_digits_and_enter_decode() {
+fn hid_key_keypad_digits_and_enter_decode() {
     // Scanners in numpad mode send keypad usages, not the number row.
     for (usage, expected) in [
         (0x59u8, '1'),
@@ -133,9 +133,8 @@ fn hid_report_keypad_digits_and_enter_decode() {
         (0x57, '+'),
         (0x58, '\n'),
     ] {
-        let report = [0x00, 0x00, usage, 0x00, 0x00, 0x00, 0x00, 0x00];
         assert_eq!(
-            hid_report_to_char(&report),
+            decode_key(usage, false, false),
             Some(expected),
             "usage {usage:#04x}"
         );
@@ -143,16 +142,14 @@ fn hid_report_keypad_digits_and_enter_decode() {
 }
 
 #[test]
-fn hid_report_tab_decodes() {
-    let report = [0x00, 0x00, 0x2B, 0x00, 0x00, 0x00, 0x00, 0x00];
-    assert_eq!(hid_report_to_char(&report), Some('\t'));
+fn hid_key_tab_decodes() {
+    assert_eq!(decode_key(0x2B, false, false), Some('\t'));
 }
 
 #[test]
-fn hid_report_rollover_and_unknown_usages_are_none() {
+fn hid_key_rollover_and_unknown_usages_are_none() {
     for usage in [0x01u8, 0x02, 0x03, 0x29, 0x3A, 0x39, 0xFF] {
-        let report = [0x00, 0x00, usage, 0x00, 0x00, 0x00, 0x00, 0x00];
-        assert_eq!(hid_report_to_char(&report), None, "usage {usage:#04x}");
+        assert_eq!(decode_key(usage, false, false), None, "usage {usage:#04x}");
     }
 }
 
