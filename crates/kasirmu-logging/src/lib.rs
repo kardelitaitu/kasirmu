@@ -282,8 +282,9 @@ pub fn try_init_with_file_or_stdout(
     retention_days: u32,
 ) -> Result<(), LoggingError> {
     if let Some(dir) = log_dir {
-        let dir_str = dir.to_string_lossy();
-        match try_init_with_file(&dir_str, file_prefix, retention_days) {
+        // The Path goes through verbatim: `to_string_lossy` would mangle
+        // a non-UTF8 directory into a different (replacement-char) one.
+        match try_init_file_path(dir, file_prefix, retention_days, false) {
             Ok(()) => return Ok(()),
             Err(LoggingError::LogDirUnusable(e)) => {
                 eprintln!(
@@ -356,18 +357,55 @@ pub fn init_json() {
 /// used (LOG-2).
 ///
 /// Creates the directory when missing (matching what
-/// `tracing_appender::rolling` would do) and then opens and removes a probe
-/// file, so a directory that exists but is not writable — a read-only mount,
+/// `tracing_appender::rolling` would do) and then creates and removes a
+/// uniquely named probe file, so a directory that exists but is not writable — a read-only mount,
 /// a permissions mistake — is reported to the caller instead of being
 /// discovered as silently missing log lines.
-fn ensure_log_dir_writable(dir: &str) -> Result<(), LoggingError> {
+fn ensure_log_dir_writable(dir: &std::path::Path) -> Result<(), LoggingError> {
+    if dir.as_os_str().is_empty() {
+        // An empty path resolves to the process CWD for both
+        // `create_dir_all` and the rolling appender: logs would land
+        // wherever the process happened to start. Refuse it as unusable
+        // so `try_init_with_file_or_stdout` falls back to stdout.
+        return Err(LoggingError::LogDirUnusable(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "log directory path is empty",
+        )));
+    }
     std::fs::create_dir_all(dir)?;
-    let probe = std::path::Path::new(dir).join(".kasirmu-logging-write-probe");
-    std::fs::write(&probe, b"")?;
-    // Best-effort removal; a failure here does not mean the directory is
-    // unusable, only that we left a zero-byte probe behind.
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    // Unique create-new probe: a fixed name truncated and deleted
+    // whatever already sat there (file or symlink target), and
+    // concurrent inits raced on it. `create_new` fails rather than
+    // touching an existing file; on the vanishingly unlikely name
+    // collision, retry with the next counter value.
+    static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..16 {
+        let seq = PROBE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = dir.join(format!(
+            ".kasirmu-logging-write-probe-{}-{seq}",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                // Best-effort removal of the probe WE created; a failure
+                // here does not mean the directory is unusable, only
+                // that we left a zero-byte probe behind.
+                let _ = std::fs::remove_file(&probe);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(LoggingError::LogDirUnusable(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a unique write-probe file in the log directory",
+    )))
 }
 
 /// Build the retainer a file initialiser installs, or `None` when
@@ -410,7 +448,7 @@ fn retention_retainer_for_test(
 fn install_retention(
     non_blocking: &tracing_appender::non_blocking::NonBlocking,
     retainer: Option<&std::sync::Arc<Retainer>>,
-    log_dir: &str,
+    log_dir: &std::path::Path,
 ) {
     let Some(retainer) = retainer else {
         return;
@@ -434,11 +472,12 @@ fn install_retention(
 /// the report through `tracing` would feed the very writer it is reporting about
 /// -- a re-entrant loop through the log pipeline. Nothing in this crate or in
 /// `retention.rs` emits through the subscriber, by design.
-fn report_sweep_failures(log_dir: &str, report: &SweepReport) {
+fn report_sweep_failures(log_dir: &std::path::Path, report: &SweepReport) {
     for (path, reason) in &report.failed {
         eprintln!(
-            "[kasirmu-logging] retention sweep failed for {} ({reason}); log dir {log_dir}",
-            path.display()
+            "[kasirmu-logging] retention sweep failed for {} ({reason}); log dir {}",
+            path.display(),
+            log_dir.display()
         );
     }
 }
@@ -511,6 +550,28 @@ pub fn try_init_with_file(
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
+    try_init_file_path(
+        std::path::Path::new(log_dir),
+        file_prefix,
+        retention_days,
+        false,
+    )
+}
+
+/// Shared file-initialiser body, taking the directory as a [`Path`]
+/// so a non-UTF8 directory reaches the appender verbatim instead of
+/// being lossy-mangled into a different directory. `json` selects the
+/// subscriber format; everything else -- prefix validation, the
+/// writable-dir pre-flight, retention ordering -- is identical, which
+/// is why it lives once.
+///
+/// [`Path`]: std::path::Path
+fn try_init_file_path(
+    log_dir: &std::path::Path,
+    file_prefix: &str,
+    retention_days: u32,
+    json: bool,
+) -> Result<(), LoggingError> {
     // The prefix names files inside `log_dir` and keys the retention
     // sweep; refuse one that could match or write outside it before
     // anything is created.
@@ -522,11 +583,12 @@ pub fn try_init_with_file(
     }
 
     // LOG-2: prove the directory is writable BEFORE the subscriber is set.
-    // `try_init` below returns Err only when the global subscriber was already
-    // set, so an unwritable path used to yield a non-blocking writer whose
-    // writes are silently dropped and an `Ok(())` to the caller — the process
-    // believed file logging was on. This pre-flight is the only place the
-    // failure is observable, so it is also the only thing that constructs
+    // `set_global_default` below returns Err only when the global
+    // subscriber was already set, so an unwritable path used to yield a
+    // non-blocking writer whose writes are silently dropped and an
+    // `Ok(())` to the caller -- the process believed file logging was
+    // on. This pre-flight is the only place the failure is observable,
+    // so it is also the only thing that constructs
     // `LoggingError::LogDirUnusable`.
     ensure_log_dir_writable(log_dir)?;
 
@@ -537,7 +599,7 @@ pub fn try_init_with_file(
     // did before O-M60.
     let file_appender = tracing_appender::rolling::hourly(log_dir, file_prefix);
     let retainer = retention_retainer_for_test(
-        std::path::Path::new(log_dir),
+        log_dir,
         file_prefix,
         retention_days,
         Box::new(std::time::SystemTime::now),
@@ -560,9 +622,12 @@ pub fn try_init_with_file(
     // leaked writing into a dead channel. On failure the retainer is
     // stopped and the guard drops, shutting the unused writer down.
     let heartbeat_writer = non_blocking.clone();
-    if let Err(e) =
+    let installed = if json {
+        tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
+    } else {
         tracing::subscriber::set_global_default(text_file_subscriber(filter, non_blocking))
-    {
+    };
+    if let Err(e) = installed {
         if let Some(retainer) = &retainer {
             retainer.stop();
         }
@@ -599,57 +664,12 @@ pub fn try_init_json_with_file(
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
-    retention::validate_file_prefix(file_prefix).map_err(LoggingError::InvalidFilePrefix)?;
-
-    let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
-    if let Some(warning) = filter_warning {
-        eprintln!("{warning}");
-    }
-
-    // LOG-2 (O-M59): prove the directory is writable BEFORE the subscriber is set.
-    ensure_log_dir_writable(log_dir)?;
-
-    // Writer chain: NonBlocking -> (optional RetainerWriter) -> rolling appender.
-    // The retainer sits on the worker thread, the only thread that already owns
-    // the file, and it is the single owner of the appender. When retention is
-    // off (`retention_days == 0`) the appender goes in untouched, exactly as it
-    // did before O-M60.
-    let file_appender = tracing_appender::rolling::hourly(log_dir, file_prefix);
-    let retainer = retention_retainer_for_test(
+    try_init_file_path(
         std::path::Path::new(log_dir),
         file_prefix,
         retention_days,
-        Box::new(std::time::SystemTime::now),
-        std::time::Instant::now(),
-    );
-    // L-1 fix: the guard is retained process-wide (see FILE_LOG_GUARDS);
-    // dropping it locally shut the file writer down immediately.
-    let (non_blocking, guard) = match &retainer {
-        Some(retainer) => build_file_writer(retention::RetainerWriter::new(
-            file_appender,
-            std::sync::Arc::clone(retainer),
-        )),
-        None => build_file_writer(file_appender),
-    };
-    let error_counter = non_blocking.error_counter();
-
-    // Retention starts only after the subscriber is installed; see the
-    // text initialiser for why a failed init must sweep nothing and leak
-    // no heartbeat thread.
-    let heartbeat_writer = non_blocking.clone();
-    if let Err(e) =
-        tracing::subscriber::set_global_default(json_file_subscriber(filter, non_blocking))
-    {
-        if let Some(retainer) = &retainer {
-            retainer.stop();
-        }
-        drop(guard);
-        return Err(LoggingError::InitFailed(format!("{e}")));
-    }
-    install_retention(&heartbeat_writer, retainer.as_ref(), log_dir);
-    retain_file_log_guard(guard, error_counter, retainer);
-
-    Ok(())
+        true,
+    )
 }
 
 #[cfg(test)]

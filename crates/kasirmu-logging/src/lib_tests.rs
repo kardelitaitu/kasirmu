@@ -389,8 +389,7 @@ fn log_dir_is_created_when_missing() {
     let nested = base.join("a").join("b");
 
     // The helper is what try_init_with_file calls first.
-    crate::ensure_log_dir_writable(nested.to_str().unwrap())
-        .expect("a missing directory must be created");
+    crate::ensure_log_dir_writable(&nested).expect("a missing directory must be created");
     assert!(nested.is_dir(), "the directory must now exist");
 }
 
@@ -686,4 +685,115 @@ fn duplicate_file_init_does_not_sweep() {
         old_file.exists(),
         "a failed JSON init must not run the retention sweep"
     );
+}
+
+// ── Probe/path: the writability probe must not destroy anything ────
+//
+// `ensure_log_dir_writable` used a fixed probe filename with
+// `fs::write` (truncate) + `remove_file`: a pre-existing file or
+// symlink at that name was truncated/deleted, concurrent inits raced
+// on it, a non-UTF8 log dir was mangled by `to_string_lossy` into a
+// different directory, and an empty log_dir probed (and wrote) in the
+// process CWD.
+
+#[test]
+fn probe_preserves_a_pre_existing_file_at_the_probe_name() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-keep");
+    let probe = dir.join(".kasirmu-logging-write-probe");
+    std::fs::write(&probe, b"not yours").unwrap();
+
+    crate::ensure_log_dir_writable(&dir).expect("a writable dir must pass the probe");
+
+    assert_eq!(
+        std::fs::read(&probe).unwrap(),
+        b"not yours",
+        "the probe must not truncate or delete a pre-existing file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_does_not_follow_a_symlink_at_the_probe_name() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-link");
+    let target = dir.join("target.txt");
+    std::fs::write(&target, b"target contents").unwrap();
+    let probe = dir.join(".kasirmu-logging-write-probe");
+    std::os::unix::fs::symlink(&target, &probe).unwrap();
+
+    crate::ensure_log_dir_writable(&dir).expect("a writable dir must pass the probe");
+
+    assert_eq!(std::fs::read(&target).unwrap(), b"target contents");
+    assert!(
+        probe.symlink_metadata().is_ok(),
+        "the probe must not delete a pre-existing symlink"
+    );
+}
+
+#[test]
+fn empty_log_dir_is_refused_not_the_cwd() {
+    let result = crate::ensure_log_dir_writable(std::path::Path::new(""));
+    assert!(
+        matches!(result, Err(LoggingError::LogDirUnusable(_))),
+        "an empty log dir must be refused, not resolved to the CWD: {result:?}"
+    );
+    let result = crate::try_init_with_file("", "empty-dir", 0);
+    assert!(
+        matches!(result, Err(LoggingError::LogDirUnusable(_))),
+        "try_init_with_file(\"\") must be LogDirUnusable: {result:?}"
+    );
+}
+
+#[test]
+fn concurrent_probes_on_one_dir_all_pass() {
+    let (_scratch, dir) = scratch("kasirmu-logging-probe-race");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let dir = dir.clone();
+            std::thread::spawn(move || crate::ensure_log_dir_writable(&dir))
+        })
+        .collect();
+    for handle in handles {
+        handle
+            .join()
+            .unwrap()
+            .expect("concurrent probes must not race each other into failure");
+    }
+    // No probe litter left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(leftovers.is_empty(), "probe litter left: {leftovers:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_log_dir_is_used_verbatim_not_lossy_mangled() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = crate::try_init();
+    let (_scratch, base) = scratch("kasirmu-logging-nonutf8");
+    let dir = base.join(std::ffi::OsStr::from_bytes(b"logs-\xff"));
+    let mangled = base.join("logs-\u{fffd}");
+
+    let result = crate::try_init_with_file_or_stdout(Some(&dir), "nonutf8", 0);
+
+    // The global subscriber is taken, so every path ends in InitFailed:
+    // via the file init on filesystems that allow non-UTF8 names
+    // (Linux), or via the stdout fallback where they do not (APFS
+    // rejects the name with EILSEQ, reported as LogDirUnusable inside
+    // and degraded to stdout). Either way the lossy-mangled directory
+    // must never be created, and where the exact name is legal it is
+    // the one used.
+    assert!(
+        matches!(result, Err(LoggingError::InitFailed(_))),
+        "expected duplicate-subscriber failure, got {result:?}"
+    );
+    assert!(
+        !mangled.exists(),
+        "to_string_lossy must not create a replacement-char directory"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(dir.is_dir(), "the exact non-UTF8 directory must be used");
 }
