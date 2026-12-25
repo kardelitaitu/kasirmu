@@ -542,3 +542,57 @@ fn a_file_prefix_with_separators_or_dotdot_is_refused() {
         );
     }
 }
+
+// ── Orderly shutdown: queued lines flush, drops are counted ────────
+//
+// Guards used to live in a never-dropped static, so buffered lines
+// were lost on exit, and the lossy non-blocking writer dropped lines
+// at capacity with the count exposed nowhere. `shutdown_file_logging`
+// drains and drops the guards (the worker flushes what is queued),
+// and `dropped_log_lines` exposes the lossy counter.
+
+#[derive(Clone, Default)]
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn shutdown_flushes_queued_lines_and_drops_are_counted() {
+    use std::io::Write as _;
+    let _l1 = L1_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let shared = SharedWriter::default();
+    let (non_blocking, guard) = crate::build_file_writer(shared.clone());
+    crate::retain_file_log_guard(guard, non_blocking.error_counter(), None);
+
+    let mut writer = non_blocking.clone();
+    writer.write_all(b"queued before shutdown\n").unwrap();
+
+    let report = crate::shutdown_file_logging();
+    assert!(report.guards_dropped >= 1, "{report:?}");
+    let written = String::from_utf8(shared.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        written.contains("queued before shutdown"),
+        "a queued line must survive orderly shutdown; file has {written:?}"
+    );
+
+    // After shutdown the worker is gone: a further line is dropped,
+    // and the drop is counted rather than silent.
+    let before = crate::dropped_log_lines();
+    writer.write_all(b"after shutdown\n").unwrap();
+    assert_eq!(
+        crate::dropped_log_lines(),
+        before + 1,
+        "a dropped line must increment the counter"
+    );
+
+    // Idempotent: a second shutdown has nothing left to drain.
+    assert_eq!(crate::shutdown_file_logging().guards_dropped, 0);
+}

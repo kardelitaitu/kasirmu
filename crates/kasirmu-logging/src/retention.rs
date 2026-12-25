@@ -69,7 +69,7 @@ use std::path::PathBuf;
 
 #[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -156,6 +156,10 @@ pub(crate) struct Retainer {
     /// Rate-limit state for continuous-sweep failure reporting:
     /// `(last report instant, reports suppressed since)`.
     continuous_report: Mutex<(Option<Instant>, usize)>,
+    /// Set by `stop()` at shutdown so the heartbeat thread exits
+    /// instead of writing into a dead writer (which would be counted
+    /// as a dropped log line).
+    stopped: AtomicBool,
 }
 
 /// Minimum spacing between continuous-sweep failure reports on stderr.
@@ -227,6 +231,7 @@ impl Retainer {
             arm: Mutex::new(()),
             epoch,
             continuous_report: Mutex::new((None, 0)),
+            stopped: AtomicBool::new(false),
         });
         // The first sweep is due at once: this preserves the init-time sweep
         // the pre-O-M60 code performed, so a process that starts and exits
@@ -427,6 +432,17 @@ impl Retainer {
         report
     }
 
+    /// Stop the heartbeat thread at the next wake. Called by
+    /// `shutdown_file_logging` before the writer guard drops.
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Retainer::stop`] has been called.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
     /// The configured retention in whole days (`>= 1`).
     #[cfg(test)]
     pub(crate) fn retention_days(&self) -> u32 {
@@ -578,18 +594,28 @@ pub(crate) fn spawn_heartbeat(
     writer: tracing_appender::non_blocking::NonBlocking,
     retainer: Arc<Retainer>,
 ) {
-    // The retainer is not used on this thread: the check happens on the
-    // writer's worker thread. It is kept as a parameter so a caller cannot
-    // start a heartbeat for a retainer it is not also wiring in, which keeps
-    // the two obviously paired at every call site.
-    let _ = &retainer;
     std::thread::Builder::new()
         .name("kasirmu-logging-retention".to_owned())
         .spawn(move || {
             loop {
                 std::thread::sleep(RETENTION_HEARTBEAT);
+                if retainer.is_stopped() {
+                    // Orderly shutdown: exit without writing into the
+                    // dead writer, where the heartbeat would be counted
+                    // as a dropped log line.
+                    return;
+                }
                 let mut writer = writer.clone();
-                let _ = std::io::Write::write_all(&mut writer, HEARTBEAT);
+                if let Err(error) = std::io::Write::write_all(&mut writer, HEARTBEAT) {
+                    // The worker is gone without a shutdown; the
+                    // heartbeat can never sweep again. Say so once
+                    // (this thread then exits) instead of discarding
+                    // the error every half hour.
+                    eprintln!(
+                        "[kasirmu-logging] retention heartbeat cannot reach the log writer ({error}); continuous retention stopped"
+                    );
+                    return;
+                }
             }
         })
         // A failed spawn costs the heartbeat, not the process: the writer layer

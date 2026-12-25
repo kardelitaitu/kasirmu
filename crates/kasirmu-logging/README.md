@@ -58,6 +58,17 @@ permissions problem is distinguishable from an empty backlog. The retained write
 kept in a process-global registry (the L-1 fix); `retained_file_log_guards()` exposes the count
 for tests and ops.
 
+### Shutdown and dropped lines
+
+The file writer is non-blocking and **lossy** by design: at queue capacity it drops lines
+rather than blocking a till thread on disk I/O. Drops are counted — `dropped_log_lines()`
+exposes the running total. Buffered lines flush when the writer guard drops, and the
+process-global registry never drops it on its own, so a shell must call
+`shutdown_file_logging()` after its last log line (e.g. from its exit/run-event handler) for
+an orderly exit; it drains the guards, stops the retention heartbeat, and reports the drop
+total. **Neither Tauri shell calls it yet** — that wiring belongs to the shell lanes; until it
+lands, lines buffered in the final moments before exit can still be lost.
+
 ### Platform modules — removed
 
 There are no platform-specific sinks. The `syslog` (Linux) and `eventlog`

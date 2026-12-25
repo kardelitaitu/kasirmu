@@ -41,6 +41,22 @@ next: none | perf: N/A
 //! ordering — logging is initialised once, early, and a directory that cannot be
 //! prepared falls back to stdout (LOG-2) instead of going silent.
 //!
+//! # Shutdown and dropped lines
+//!
+//! The file writer is non-blocking and **lossy** by design: at queue
+//! capacity it drops lines rather than blocking a till thread on disk
+//! I/O. Drops are counted, not silent -- [`dropped_log_lines`] exposes
+//! the running total. Buffered lines are flushed by dropping the
+//! writer guard, which the process-global registry deliberately never
+//! does on its own (that is what keeps file logging alive after init
+//! returns), so a shell that wants an orderly exit must call
+//! [`shutdown_file_logging`] after its last log line, e.g. from its
+//! exit/run-event handler. **Neither Tauri shell calls it yet** -- that
+//! wiring belongs to the shell lanes; until it lands, lines buffered
+//! in the final moments before exit can still be lost, and
+//! `dropped_log_lines` is how a future exit handler reports the lossy
+//! count. Logging after shutdown is dropped and counted.
+//!
 //! # No platform-specific sinks
 //!
 //! The `syslog` (Linux) and `eventlog` (Windows) modules were **deleted
@@ -63,27 +79,125 @@ pub use retention::{RETENTION_HEARTBEAT, RETENTION_SWEEP_INTERVAL, SweepReport};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
+/// One retained file writer: its guard plus the retainer (if any) whose
+/// heartbeat must stop when the writer shuts down.
+struct RetainedFileLog {
+    /// Held only so dropping the registry entry flushes the writer.
+    _guard: WorkerGuard,
+    retainer: Option<std::sync::Arc<Retainer>>,
+}
+
 /// Process-global registry of file-writer guards (L-1 fix).
 ///
 /// The non-blocking file writer shuts down when its guard drops; binding
 /// the guard to a local dropped the writer immediately after init returned,
 /// leaving file logging dead for the rest of the process. Guards are
-/// retained here for the process lifetime — the registry is never dropped,
-/// and the OS reclaims it at exit, which is exactly the desired flush
-/// window.
-static FILE_LOG_GUARDS: std::sync::OnceLock<std::sync::Mutex<Vec<WorkerGuard>>> =
+/// retained here until [`shutdown_file_logging`] drains them; a process
+/// that never calls it keeps the old behaviour (the OS reclaims the
+/// registry at exit, and lines still buffered then are lost).
+static FILE_LOG_GUARDS: std::sync::OnceLock<std::sync::Mutex<Vec<RetainedFileLog>>> =
     std::sync::OnceLock::new();
 
-/// Retain a `WorkerGuard` for the process lifetime (L-1 fix).
+/// Dropped-line counters for every retained file writer, kept apart
+/// from the guards so the count survives [`shutdown_file_logging`] --
+/// reporting the total is the point of shutting down orderly.
+static FILE_LOG_COUNTERS: std::sync::OnceLock<
+    std::sync::Mutex<Vec<tracing_appender::non_blocking::ErrorCounter>>,
+> = std::sync::OnceLock::new();
+
+/// Retain a `WorkerGuard` until [`shutdown_file_logging`] (L-1 fix).
 ///
-/// See [`FILE_LOG_GUARDS`]. If the registry mutex is poisoned (only
+/// See [`FILE_LOG_GUARDS`]. If a registry mutex is poisoned (only
 /// possible if a panic unwinds while the lock is held, which no code path
 /// here does), the guard is dropped rather than blocking startup — the
 /// pre-fix behaviour.
-fn retain_file_log_guard(guard: WorkerGuard) {
+fn retain_file_log_guard(
+    guard: WorkerGuard,
+    counter: tracing_appender::non_blocking::ErrorCounter,
+    retainer: Option<std::sync::Arc<Retainer>>,
+) {
+    let counters = FILE_LOG_COUNTERS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    if let Ok(mut counters) = counters.lock() {
+        counters.push(counter);
+    }
     let registry = FILE_LOG_GUARDS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
     if let Ok(mut guards) = registry.lock() {
-        guards.push(guard);
+        guards.push(RetainedFileLog {
+            _guard: guard,
+            retainer,
+        });
+    }
+}
+
+/// Build the non-blocking file writer both file initialisers install.
+///
+/// Lossy on purpose: at queue capacity lines are dropped (and counted,
+/// see [`dropped_log_lines`]) rather than exerting backpressure on
+/// whichever thread is logging -- on a till that thread is serving a
+/// customer. That was `tracing_appender::non_blocking`'s default; it
+/// is spelled out here so the choice is reviewed, not inherited.
+fn build_file_writer<W>(inner: W) -> (tracing_appender::non_blocking::NonBlocking, WorkerGuard)
+where
+    W: std::io::Write + Send + 'static,
+{
+    tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .lossy(true)
+        .finish(inner)
+}
+
+/// Total log lines the file writer(s) have dropped: queue-full drops
+/// while running, plus anything logged after [`shutdown_file_logging`].
+/// `0` when no file writer was ever installed.
+pub fn dropped_log_lines() -> usize {
+    FILE_LOG_COUNTERS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .map(|counters| counters.iter().map(|c| c.dropped_lines()).sum())
+        .unwrap_or(0)
+}
+
+/// What [`shutdown_file_logging`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileLogShutdown {
+    /// Writer guards drained and dropped (each drop flushes its queue).
+    pub guards_dropped: usize,
+    /// Lines dropped over the process lifetime, as [`dropped_log_lines`].
+    pub dropped_lines: usize,
+}
+
+/// Flush and shut down the file writer(s), reporting dropped lines.
+///
+/// Call once, after the last log line, from the shell's exit path.
+/// Dropping each guard makes its worker write out everything still
+/// queued before it exits, so an orderly shutdown loses nothing that
+/// was accepted. Retention heartbeats are stopped first, so a
+/// heartbeat cannot be counted as a dropped line. A non-zero drop
+/// total is also printed to stderr: by exit time the subscriber may
+/// be the thing that is gone, and stderr is what an operator can see.
+/// Idempotent -- a second call drains nothing. Logging after shutdown
+/// is dropped and counted in [`dropped_log_lines`].
+pub fn shutdown_file_logging() -> FileLogShutdown {
+    let drained: Vec<RetainedFileLog> = FILE_LOG_GUARDS
+        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
+        .lock()
+        .map(|mut guards| std::mem::take(&mut *guards))
+        .unwrap_or_default();
+    let guards_dropped = drained.len();
+    for retained in &drained {
+        if let Some(retainer) = &retained.retainer {
+            retainer.stop();
+        }
+    }
+    // Drop outside the registry lock: each drop waits for its worker
+    // to flush, and no other caller should queue behind that.
+    drop(drained);
+    let dropped_lines = dropped_log_lines();
+    if dropped_lines > 0 {
+        eprintln!("[kasirmu-logging] {dropped_lines} log line(s) were dropped (lossy file writer)");
+    }
+    FileLogShutdown {
+        guards_dropped,
+        dropped_lines,
     }
 }
 
@@ -395,12 +509,13 @@ pub fn try_init_with_file(
     // L-1 fix: the guard is retained process-wide (see FILE_LOG_GUARDS);
     // dropping it locally shut the file writer down immediately.
     let (non_blocking, guard) = match &retainer {
-        Some(retainer) => tracing_appender::non_blocking(retention::RetainerWriter::new(
+        Some(retainer) => build_file_writer(retention::RetainerWriter::new(
             file_appender,
             std::sync::Arc::clone(retainer),
         )),
-        None => tracing_appender::non_blocking(file_appender),
+        None => build_file_writer(file_appender),
     };
+    let error_counter = non_blocking.error_counter();
 
     // Retention starts BEFORE the subscriber takes the writer, so the
     // init-time sweep happens even if `try_init` then fails on a duplicate
@@ -414,7 +529,7 @@ pub fn try_init_with_file(
         .with_writer(non_blocking)
         .try_init()
         .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
-    retain_file_log_guard(guard);
+    retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())
 }
@@ -470,12 +585,13 @@ pub fn try_init_json_with_file(
     // L-1 fix: the guard is retained process-wide (see FILE_LOG_GUARDS);
     // dropping it locally shut the file writer down immediately.
     let (non_blocking, guard) = match &retainer {
-        Some(retainer) => tracing_appender::non_blocking(retention::RetainerWriter::new(
+        Some(retainer) => build_file_writer(retention::RetainerWriter::new(
             file_appender,
             std::sync::Arc::clone(retainer),
         )),
-        None => tracing_appender::non_blocking(file_appender),
+        None => build_file_writer(file_appender),
     };
+    let error_counter = non_blocking.error_counter();
 
     // Retention starts BEFORE the subscriber takes the writer; see the text
     // initialiser for why.
@@ -491,7 +607,7 @@ pub fn try_init_json_with_file(
         .with_writer(non_blocking)
         .try_init()
         .map_err(|e| LoggingError::InitFailed(format!("{e}")))?;
-    retain_file_log_guard(guard);
+    retain_file_log_guard(guard, error_counter, retainer);
 
     Ok(())
 }
