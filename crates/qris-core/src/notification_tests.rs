@@ -558,3 +558,51 @@ fn test_match_engine_zero_history_and_zero_target() {
         MatchResult::Mismatch
     );
 }
+
+#[test]
+fn test_negative_signed_figure_never_parses_as_payment() {
+    // A signed figure is money leaving, not arriving: the amount regex
+    // used to skip the minus and read "-Rp 50.000" as a 50.000 payment.
+    for text in [
+        "QRIS masuk -Rp 50.000",
+        "QRIS masuk \u{2212}Rp 50.000",
+        "QRIS masuk -50.000 Rp",
+        "QRIS masuk Rp -50.000",
+    ] {
+        assert_eq!(extract_amount(text), None, "{text}");
+        assert!(
+            parse_notification("com.bca", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // A labelled negative balance beside a real payment stays set aside,
+    // and a spaced dash is punctuation, not a sign.
+    assert_eq!(
+        extract_amount("QRIS masuk Rp 50.000, saldo -Rp 1.000"),
+        Some(50_000)
+    );
+    assert_eq!(extract_amount("QRIS masuk - Rp 50.000"), Some(50_000));
+}
+
+#[test]
+fn test_sender_name_never_captures_amount_or_keyword_text() {
+    // "dari" followed by an amount or payment phrasing is not a sender:
+    // recording "Rp 50.000" as the payer name pollutes dedupe/receipts.
+    for text in [
+        "Pembayaran diterima dari Rp 50.000 telah masuk",
+        "Dana masuk dari QRIS sebesar Rp 50.000",
+        "Transfer masuk dari pembayaran QRIS Rp 50.000",
+        "Dana masuk dari pelanggan QRIS Rp 50.000",
+    ] {
+        assert_eq!(extract_sender_name(text), None, "{text}");
+    }
+    // Real names and phone numbers still extract.
+    assert_eq!(
+        extract_sender_name("QRIS Masuk: Rp 150.000 dari SITI NURHALIZA 15/09 11:20:05").as_deref(),
+        Some("SITI NURHALIZA")
+    );
+    assert_eq!(
+        extract_sender_name("Terima dana QRIS Rp25.500 dari 081234567890.").as_deref(),
+        Some("081234567890")
+    );
+}

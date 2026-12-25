@@ -241,17 +241,31 @@ const NON_PAYMENT_LABELS: &[&str] = &[
 /// 5050) inflates the amount a hundredfold.
 pub fn extract_amount(text: &str) -> Option<i64> {
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
+    // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
+    // `-50.000 Rp`, unicode minus included) marks money leaving, not
+    // arriving: such a candidate is flagged signed and poisons the
+    // extraction below unless it is a labelled balance/fee figure.
+    // A spaced dash (`- Rp 50.000`) is punctuation, not a sign.
     let prefix_re = Regex::new(r"(?i)\b(?:rp\.?|idr)\s*([0-9](?:[0-9.,]*[0-9])?)").ok()?;
+    let signed_prefix_re =
+        Regex::new(r"(?i)\b(?:rp\.?|idr)\s*[-\u{2212}]\s*([0-9](?:[0-9.,]*[0-9])?)").ok()?;
     let suffix_re = Regex::new(r"(?i)([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b").ok()?;
 
-    let mut candidates: Vec<(usize, usize)> = Vec::new();
-    for caps in prefix_re
+    // (digit span start, digit span end, signed)
+    let mut candidates: Vec<(usize, usize, bool)> = Vec::new();
+    for (caps, force_signed) in prefix_re
         .captures_iter(text)
-        .chain(suffix_re.captures_iter(text))
+        .map(|c| (c, false))
+        .chain(signed_prefix_re.captures_iter(text).map(|c| (c, true)))
+        .chain(suffix_re.captures_iter(text).map(|c| (c, false)))
     {
-        if let Some(m) = caps.get(1) {
-            let span = (m.start(), m.end());
-            if !candidates.contains(&span) {
+        if let (Some(whole), Some(m)) = (caps.get(0), caps.get(1)) {
+            let attached_sign = text[..whole.start()]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c == '-' || c == '\u{2212}');
+            let span = (m.start(), m.end(), force_signed || attached_sign);
+            if !candidates.iter().any(|c| (c.0, c.1) == (span.0, span.1)) {
                 candidates.push(span);
             }
         }
@@ -263,9 +277,13 @@ pub fn extract_amount(text: &str) -> Option<i64> {
 
     let lower = text.to_lowercase();
     let mut amount: Option<i64> = None;
-    for (i, &(start, end)) in candidates.iter().enumerate() {
+    for (i, &(start, end, signed)) in candidates.iter().enumerate() {
         if is_non_payment_figure(&lower, &candidates, i) {
             continue;
+        }
+        if signed {
+            // Money leaving must never read as a payment received.
+            return None;
         }
         // A malformed/fractional payment figure poisons the extraction:
         // falling back to another figure would be guessing.
@@ -289,8 +307,8 @@ pub fn extract_amount(text: &str) -> Option<i64> {
 /// Rp 1.000` labels the fee, not the payment; `Rp 1.000.000 saldo akhir.
 /// QRIS masuk Rp 50.000` labels the balance). The payment phrase
 /// `saldo masuk` is not a balance label.
-fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize)], index: usize) -> bool {
-    let (start, end) = candidates[index];
+fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index: usize) -> bool {
+    let (start, end, _) = candidates[index];
     let seg_start = if index == 0 {
         0
     } else {
@@ -390,10 +408,28 @@ pub fn extract_sender_name(text: &str) -> Option<String> {
         && let Some(m) = caps.get(1)
     {
         let candidate = m.as_str().trim();
-        if !candidate.is_empty()
-            && candidate.len() <= 60
-            && !candidate.eq_ignore_ascii_case("pelanggan")
-        {
+        // "dari" is often followed by an amount or payment phrasing,
+        // not a person ("dari Rp 50.000", "dari pembayaran QRIS"):
+        // recording that as the payer pollutes receipts and dedupe.
+        let first_token = candidate
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase();
+        let not_a_name = matches!(
+            first_token.as_str(),
+            "rp" | "idr"
+                | "qris"
+                | "pembayaran"
+                | "transfer"
+                | "saldo"
+                | "dana"
+                | "uang"
+                | "pelanggan"
+        ) || candidate
+            .split_whitespace()
+            .any(|t| t.eq_ignore_ascii_case("rp") || t.eq_ignore_ascii_case("idr"));
+        if !candidate.is_empty() && candidate.len() <= 60 && !not_a_name {
             return Some(candidate.to_string());
         }
     }
