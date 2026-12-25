@@ -556,9 +556,19 @@ impl SyncTransport {
             Some(stamp) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
+                    // Saturating advance: fetch_add wraps the atomic
+                    // MAX -> 0 even though the stamped payload saturates,
+                    // and last_stamped_counter() would then persist a
+                    // rewound clock. At the ceiling repeated stamps share
+                    // MAX, matching LamportClock::tick.
                     let counter = stamp
                         .counter
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                        .fetch_update(
+                            std::sync::atomic::Ordering::Relaxed,
+                            std::sync::atomic::Ordering::Relaxed,
+                            |c| Some(c.saturating_add(1)),
+                        )
+                        .unwrap_or(u64::MAX)
                         .saturating_add(1);
                     let mut copy = item.clone();
                     copy.payload =

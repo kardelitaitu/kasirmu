@@ -1114,3 +1114,97 @@ fn try_new_refuses_a_server_url_that_is_not_a_base_url() {
     let transport = SyncTransport::try_new("  https://sync.example.com/  ", None).unwrap();
     assert_eq!(transport.base_url, "https://sync.example.com");
 }
+
+/// Spawn a push endpoint that records the request bodies it received,
+/// so stamping tests can assert what actually went on the wire.
+async fn spawn_push_server_capturing_bodies() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) {
+    use axum::{Router, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        axum::extract::State(seen): axum::extract::State<
+            std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        >,
+        request: axum::extract::Request,
+    ) -> (axum::http::StatusCode, axum::Json<PushResponse>) {
+        let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap_or_default();
+        let item_count = items.len();
+        seen.lock().unwrap().extend(items);
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(PushResponse {
+                results: vec![PushOutcome::Accepted; item_count],
+            }),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/push", post(handle_push))
+        .with_state(seen_clone);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://localhost:{port}"), seen)
+}
+
+fn stamped_counters(items: &[serde_json::Value], terminal: &str) -> Vec<u64> {
+    items
+        .iter()
+        .map(|item| {
+            let payload: serde_json::Value =
+                serde_json::from_str(item["payload"].as_str().unwrap()).unwrap();
+            payload["_vector"][terminal].as_u64().unwrap()
+        })
+        .collect()
+}
+
+/// Counter stamping must saturate at u64::MAX, never wrap. The wire
+/// payload already saturated, but the atomic itself wrapped MAX -> 0,
+/// so `last_stamped_counter()` reported 0 and the daemon persisted
+/// that rewind — after restart every push reads stale forever. A
+/// restored/corrupt clock row can seed MAX (`parse_counter` accepts
+/// it), so the ceiling is reachable without 2^64 pushes. Saturation
+/// matches LamportClock::tick and VersionVector::increment.
+#[tokio::test]
+async fn push_stamping_saturates_at_u64_max_without_wrapping() {
+    let (server_url, seen) = spawn_push_server_capturing_bodies().await;
+    let transport =
+        SyncTransport::new(&server_url, None).with_vector_stamping("term-max", u64::MAX - 1);
+    let items = [
+        OfflineQueueItem::new("complete_sale", r#"{"id":1}"#),
+        OfflineQueueItem::new("complete_sale", r#"{"id":2}"#),
+    ];
+    transport.push_items(&items).await.unwrap();
+
+    assert_eq!(
+        stamped_counters(&seen.lock().unwrap(), "term-max"),
+        vec![u64::MAX, u64::MAX],
+        "both items stamp the ceiling, never a wrapped small value"
+    );
+    assert_eq!(
+        transport.last_stamped_counter(),
+        Some(u64::MAX),
+        "the persisted counter must saturate, not rewind to 0"
+    );
+
+    // Normal path guard: an ordinary seed still advances per item.
+    let (server_url, seen) = spawn_push_server_capturing_bodies().await;
+    let transport = SyncTransport::new(&server_url, None).with_vector_stamping("term-1", 40);
+    transport.push_items(&items).await.unwrap();
+    assert_eq!(
+        stamped_counters(&seen.lock().unwrap(), "term-1"),
+        vec![41, 42]
+    );
+    assert_eq!(transport.last_stamped_counter(), Some(42));
+}
