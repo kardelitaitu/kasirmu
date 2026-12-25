@@ -67,7 +67,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
   <h2 id="plan-comparison" class="text-center text-2xl font-bold tracking-tight sm:text-3xl">{comparisonLabel}</h2>
 
   <div
-    class="mt-6 overflow-x-auto rounded-2xl border border-ink/10 bg-surface [contain:paint]"
+    class="mt-6 overflow-x-auto rounded-2xl border border-ink/10 bg-surface [contain:paint] lg:overflow-visible lg:[contain:none]"
     tabindex="0"
     role="group"
     aria-label={comparisonLabel}
@@ -81,7 +81,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
               reference layout puts the word for the row dimension. */}
           <th
             scope="col"
-            class="sticky left-0 z-30 border-b border-ink/10 bg-surface px-5 py-5 align-bottom text-xs font-normal text-muted"
+            class="sticky left-0 z-30 border-b border-ink/10 bg-surface px-5 py-5 align-bottom text-xs font-normal text-muted lg:sticky lg:top-[5.1875rem]"
           >
             {t(locale, 'pricingPage.feature')}
           </th>
@@ -90,7 +90,7 @@ const BILLED_TIERS = new Set(['plus', 'pro', 'premium']);
               <th
                 scope="col"
                 class:list={[
-                  'border-b border-ink/10 px-5 py-5 align-bottom',
+                  'border-b border-ink/10 px-5 py-5 align-bottom lg:sticky lg:top-[5.1875rem] lg:z-20',
                   c.highlight ? 'bg-plan-tint' : 'bg-surface',
                 ]}
               >
