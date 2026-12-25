@@ -8,7 +8,8 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 
 | Command | Description |
 |---------|-------------|
-| `kasir migrate` | Apply pending SQL migrations; the closing line names how many were applied (`applied N migration(s)`) and only a run with nothing pending prints `migrations up to date` (CLI-MIGRATE-UP-TO-DATE-LIE-01) |
+| `kasir migrate [--check]` | Apply pending SQL migrations; the closing line names how many were applied (`applied N migration(s)`) and only a run with nothing pending prints `migrations up to date` (CLI-MIGRATE-UP-TO-DATE-LIE-01). `--check` opens the file read-only, never creates it, reports pending ids and exits 1 when anything is pending |
+| `kasir db status\|check\|vacuum` | Diagnostics: `status` reports path, file/WAL size, journal mode and applied/pending migrations; `check [--quick]` runs `integrity_check`/`quick_check` plus `foreign_key_check` and exits 1 on findings; `vacuum` is a dry-run until `--confirm` |
 | `kasir init-db [--preset <preset>]` | Seed DB with settings, feature presets (simple-retail, restaurant, full-store, cafe, franchise, custom — any other `--preset` value is refused before anything is written; CLI-INITDB-PRESET-DRIFT-01), 39 currencies, the built-in role presets (`Store::seed_default_roles`), and an admin user, applying pending migrations first when the database is empty (CLI-INIT-DB-NEEDS-MIGRATE-01) |
 | `kasir product list\|get\|create\|update\|delete` | Full product CRUD (SKU, name, price in minor units, category, barcode, product type `retail`/`restaurant`/`service`); `create` without `--currency` uses the store's `currency.default` (USD when unset) instead of pinning USD (CLI-PRODUCT-CREATE-CURRENCY-DEFAULT-01) |
 | `kasir category list\|get\|create\|delete` | Category CRUD (id, name, hex colour) |
@@ -17,7 +18,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir inventory adjust <sku> <delta>` | Records the delta ledger under the named reason `cli-inventory-adjust` and the actor `system` (CLI-INVENTORY-ADJUST-UNATTRIBUTED-01), so a hand adjustment is distinguishable from a register movement |
 | `kasir customer list\|get\|create` | Customer CRUD (name, email, phone, notes); a new customer takes the store's `currency.default` as its currency, falling back to USD when unset (CLI-CUSTOMER-CURRENCY-DEFAULT-01) |
 | `kasir user list\|get\|create` | User CRUD (username, pin_hash, display_name, role_id); `create` validates `--pin-hash` as an argon2 PHC hash the verifier can actually accept — `argon2d`/`argon2i`/`argon2id`, salt and hash output present, version 16/19, params accepted by `argon2::Params` (CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01). On a migrated-only store (empty `roles` table, what `kasir migrate` alone leaves) the role refusal names the remedy — run `kasir init-db --db <path>` to seed the built-in presets (CLI-USER-CREATE-UNSEEDED-ROLES-01) |
-| `kasir backup --output <path>` | Online SQLite backup to a file |
+| `kasir backup --output <path> [--verify]` | Online SQLite backup to a file; `--verify` reopens the snapshot read-only, runs the integrity check, keeps the file even on failure, and exits 1 on findings |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
 | `kasir export-csv <kind>` | CSV report for the current store-local day, written to stdout (scaffold — `kind` e.g. `daily-summary`; there are no `--from`/`--to` window flags) |
 | `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01) |
@@ -27,6 +28,25 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
 | `kasir rekey [--confirm]` | Rotate the per-install at-rest key and re-encrypt every row sealed under it. A bare run reports what is in scope; `--confirm` performs the rotation. Refuses a non-durable keychain and a `--db` path it would have to create |
 | `kasir --version` | Print version |
+
+## Exit codes and machine output
+
+Exit codes are stable: `0` success, `1` runtime failure or a check that found
+problems, `2` usage error (clap), `3` target not found, `4` input rejected by
+validation, `5` conflict with existing state.
+
+`--format text|json` is global (`--format` may follow the subcommand). In JSON
+mode stdout carries exactly one document — a list is an array, an entity an
+object, a mutation `{"ok": true, ...}` — and diagnostics stay on stderr. Errors
+are one document on stderr, for example
+`{"error":{"kind":"not_found","code":3,"message":"Product not found: X","entity":"product","id":"X"}}`,
+and stdout stays empty. `--quiet` suppresses progress on stderr only.
+
+Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
+`inventory get`, `stock-variance`, plus `db status|check|vacuum`,
+`migrate --check` and `backup --verify`. `credential-deltas`, `export`,
+`import` and `export-csv` are text-only until their phases land. The JSON key
+sets are frozen by `tests/cli_black_box.rs`; a change is a CLI contract change.
 
 ## Notes
 
