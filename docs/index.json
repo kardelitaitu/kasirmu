@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1022,
+ "count": 1023,
  "docs": [
   {
    "path": "docs/README.md",
@@ -3653,7 +3653,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 395,
+   "lines": 424,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3665,6 +3665,7 @@
     "scripts/check.sh (bash)",
     "scripts/checks/check-ui.mjs (Node, cross-platform)",
     "Adding a new gate",
+    "The gate budget",
     "Retiring a gate",
     "Removing a gate"
    ],
@@ -4716,6 +4717,23 @@
     "4. Verification & Acceptance Sign-off"
    ],
    "keywords": "boundary check contract core crates decimal implement kasirmu minor pajak payment pembayaran phase src tax tenant units verify",
+   "token": "plan"
+  },
+  {
+   "path": "docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md",
+   "class": "in-flight",
+   "title": "Plan: Wave 3 — post-freeze scheduling (loyalty, totals, classification, PIN, tenancy, bundle, reprint)",
+   "lines": 216,
+   "headings": [
+    "Plan: Wave 3 — post-freeze scheduling (loyalty, totals, classification, PIN, tenancy, bundle, reprint)",
+    "Why this order",
+    "Wave entry criteria (all must hold before slice 1 starts, target 2027-01-04)",
+    "Schedule",
+    "Slice detail",
+    "Exit criteria (2027-02-12)",
+    "Out of scope"
+   ],
+   "keywords": "adr cloud command currency drawer harga idx jan karyawan lane loyalitas method migration price rows ruling schema staff tender",
    "token": "plan"
   },
   {
