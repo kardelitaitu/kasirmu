@@ -166,7 +166,10 @@
           "cta": "Jelajahi API"
         }
       ]
-    }
+    },
+    "updateAvailable": "Versi baru dokumentasi ini tersedia.",
+    "updateReload": "Muat ulang",
+    "updateDismiss": "Tutup"
   },
   "guides": {
     "hubTitle": "Panduan untuk warung, toko, dan kafe",

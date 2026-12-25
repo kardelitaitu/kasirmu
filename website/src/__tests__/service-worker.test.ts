@@ -51,6 +51,17 @@ describe('service worker cache scope', () => {
     expect(sw).toContain('caches.delete(key)');
   });
 
+  it('caches are bounded with oldest-first eviction on put', () => {
+    expect(sw).toContain('const ASSET_CACHE_CAP = 60;');
+    expect(sw).toContain('const PAGE_CACHE_CAP = 40;');
+    expect(sw).toContain('putBounded(cache, request, response.clone(), ASSET_CACHE_CAP)');
+    expect(sw).toContain('putBounded(cache, request, response.clone(), PAGE_CACHE_CAP)');
+    // Re-put refreshes recency; eviction walks insertion-ordered keys.
+    expect(sw).toContain('await cache.delete(request);');
+    expect(sw).toContain('keys.slice(0, Math.max(0, keys.length - cap))');
+    expect(sw).not.toContain('cache.put(request, response.clone())');
+  });
+
   it('offline fallback is an inline bilingual message, no extra page', () => {
     expect(sw).toContain('Anda sedang offline / You are offline');
   });
@@ -67,8 +78,25 @@ describe('service worker registration', () => {
   it('registers deferred (idle/load) from docs and guide pages only', () => {
     for (const file of registering) {
       const src = read(file);
-      expect(src, file).toContain("navigator.serviceWorker.register('/sw.js')");
+      expect(src, file).toContain(".register('/sw.js')");
       expect(src, file).toContain('requestIdleCallback');
+    }
+  });
+
+  it('update prompt is localized, dismissible, and never auto-reloads', () => {
+    for (const file of registering) {
+      const src = read(file);
+      expect(src, file).toContain("t(locale, 'docs.updateAvailable')");
+      expect(src, file).toContain("t(locale, 'docs.updateReload')");
+      expect(src, file).toContain("t(locale, 'docs.updateDismiss')");
+      expect(src, file).toContain("'updatefound'");
+      // Only prompts when an existing controller is being replaced,
+      // not on first install.
+      expect(src, file).toContain('navigator.serviceWorker.controller');
+      expect(src, file).toContain('min-height:44px');
+      expect(src, file).toContain("bar.remove()");
+      // Reload happens only from the button click handler.
+      expect(src.match(/location\.reload\(\)/g), file).toHaveLength(1);
     }
   });
 

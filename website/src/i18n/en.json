@@ -162,7 +162,10 @@
           "cta": "Browse API"
         }
       ]
-    }
+    },
+    "updateAvailable": "A new version of these docs is available.",
+    "updateReload": "Reload",
+    "updateDismiss": "Dismiss"
   },
   "guides": {
     "hubTitle": "Guides for warung, shops and cafes",

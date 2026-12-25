@@ -91,7 +91,9 @@ export const pricing: PricingTier[] = [
         priceId: 'pri_placeholder_pro_monthly', productId: 'pro_01m1amdwp700jp6183k9zjsgaz',
         // C4.1: A/B variant — Rp 79.000 vs Rp 99.000 (controlled by ?ab=pro_price).
         // The variant price is NOT created on Paddle yet — placeholder keeps
-        // the variant checkout on the mailto fallback.
+        // the variant checkout on the mailto fallback. Variant display is
+        // global-region-only, so this Rp mirror never renders; it exists for
+        // catalogue-shape parity with en.ts (pricing invariants pin both).
         variantPriceId: 'pri_placeholder_pro_monthly_usd_variant_799',
         variantPrice: 'Rp 79.000',
       },

@@ -17,13 +17,30 @@
  *   cached and never served from cache — offline they fail as they
  *   would without this worker.
  *
+ * Caches are bounded (60 assets / 40 pages, oldest-first eviction).
  * Bump VERSION to invalidate every cache on the next visit; /sw.js is
  * served no-cache (public/_headers) so the new worker is seen promptly.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const PAGE_CACHE = `kasirmu-docs-${VERSION}`;
 const ASSET_CACHE = `kasirmu-assets-${VERSION}`;
 const KEEP = new Set([PAGE_CACHE, ASSET_CACHE]);
+
+// Bounded caches: hashed asset names and visited pages would otherwise
+// accumulate across deploys until a VERSION bump. Caps are entry counts;
+// eviction is oldest-first (Cache.keys() is insertion-ordered, and a
+// re-put deletes first so refreshed entries count as newest).
+const ASSET_CACHE_CAP = 60;
+const PAGE_CACHE_CAP = 40;
+
+async function putBounded(cache, request, response, cap) {
+  await cache.delete(request);
+  await cache.put(request, response);
+  const keys = await cache.keys();
+  for (const key of keys.slice(0, Math.max(0, keys.length - cap))) {
+    await cache.delete(key);
+  }
+}
 
 const DOCS_PATH = /^\/(en|id)\/(docs|guides|panduan)(\/|$)/;
 const NEVER_CACHE =
@@ -66,7 +83,7 @@ async function cacheFirst(request) {
   const hit = await cache.match(request);
   if (hit) return hit;
   const response = await fetch(request);
-  if (response.ok) cache.put(request, response.clone());
+  if (response.ok) await putBounded(cache, request, response.clone(), ASSET_CACHE_CAP);
   return response;
 }
 
@@ -74,8 +91,8 @@ async function staleWhileRevalidate(request, event) {
   const cache = await caches.open(PAGE_CACHE);
   const hit = await cache.match(request);
   const refresh = fetch(request)
-    .then((response) => {
-      if (response.ok) cache.put(request, response.clone());
+    .then(async (response) => {
+      if (response.ok) await putBounded(cache, request, response.clone(), PAGE_CACHE_CAP);
       return response;
     })
     .catch(() => null);
