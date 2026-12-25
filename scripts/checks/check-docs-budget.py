@@ -74,7 +74,6 @@ ALLOWLIST = {
     # after it (the 2026-10-12 entry at line 1375) leaves part 8 at about 1,374 lines
     # and part 9 at about 1,194 with no citation repointed. Revisit when part 9 is
     # quiet; the bytes that move are part 8's lines 1375-2066.
-    "docs/records/journal/JOURNAL-part-8.md": "2026-12-10: live journal part 8; split deferred under the active-writer rule (part 9 appended 09:26-10:31); measured cut at line 1375",
     # 2026-12-11: the live journal's part 9, at 2,199 lines (2,117 at HEAD before
     # round 36's 82-line append at 04:31). Like part 8, it crossed the cap by
     # append growth from many lanes across 2026-12-10 and 2026-12-11, not by a
@@ -92,7 +91,6 @@ ALLOWLIST = {
     # (`docs/records/journal/JOURNAL.md:24`) and `docs/records/README.md:642`
     # name part 9 without a line pin, so both need only a row update, and part
     # 10 gets the next number. Revisit when part 9 is quiet for a full lane day.
-    "docs/records/journal/JOURNAL-part-9.md": "2026-12-25: journal part 9 FROZEN at ~14.8k lines, part 10 is the live append surface; split of the frozen part deferred under the active-writer rule, measured cuts in the 2026-12-25 audit",
     # 2026-12-11: the bug-hunting procedure plan, at 2,193 lines (2,082 when this round
     # opened). It crossed the cap at 6cfffb715 -- the records commit that appended round
     # 43's journal and plan rows -- and has been over ever since: red at HEAD for four

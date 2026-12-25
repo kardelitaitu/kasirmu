@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1012,
+ "count": 1020,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4758,7 +4758,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 849,
+   "lines": 857,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -15808,7 +15808,7 @@
    "path": "docs/records/journal/JOURNAL-part-8.md",
    "class": "records",
    "title": "Engineering Journal - part 8 of 8",
-   "lines": 2067,
+   "lines": 1861,
    "headings": [
     "Engineering Journal - part 8 of 8",
     "2026-09-23 — Staff management: a parallel audit round, and the defects it found (staff / bridge / core / ui)",
@@ -15834,18 +15834,28 @@
     "2026-12-10 — A replicated sale replaced a location's stock with the tenant total",
     "2026-12-10 — A retried webhook delivery was answered “duplicate”, and the paid licence was never minted",
     "2026-12-10 — A revoked machine kept consuming the tenant’s seat",
-    "2026-12-10 — A failed redemption write was “non-fatal”, so one approval code could mint unlimited Enterprise keys",
+    "2026-12-10 — A failed redemption write was “non-fatal”, so one approval code could mint unlimited Enterprise keys"
+   ],
+   "keywords": "both error fix passed product row src test"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-8b.md",
+   "class": "records",
+   "title": "Engineering Journal - part 8b",
+   "lines": 214,
+   "headings": [
+    "Engineering Journal - part 8b",
     "2026-12-10 — The Postgres cutover left six RLS-protected tables unreachable",
     "2026-12-10 — The updater's pre-update safety backup is never reachable, and wiring it naively would destroy post-update data",
     "2026-12-10 — Repair: the tablet updater no longer installs on top of a failed pre-update backup (UPD-01)"
    ],
-   "keywords": "both cargo error fix passed row src test"
+   "keywords": "apps grant kasirmu mobile restore src tauri test"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9.md",
    "class": "records",
    "title": "Engineering Journal - part 9",
-   "lines": 14837,
+   "lines": 1875,
    "headings": [
     "Engineering Journal - part 9",
     "Round 209 — the test that proved a queue item found a bug instead",
@@ -15918,7 +15928,17 @@
     "Round 32 — the repo's own drift guard passed when it asserted nothing, and its own laundered the drift it had caught (area 8, tooling)",
     "2026-12-11 — Round 33: the self-test finally has an off-machine backstop (round 32's named follow-up)",
     "2026-12-11 — The queue that settled a sale by dropping the second instruction",
-    "2026-12-11 — The gate suite was red one step past where anyone had looked",
+    "2026-12-11 — The gate suite was red one step past where anyone had looked"
+   ],
+   "keywords": "cargo check crates exit fix kasirmu scripts src"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9b.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9b",
+   "lines": 1892,
+   "headings": [
+    "Engineering Journal - part 9b",
     "2026-12-11 — One digit of drift in a comment, caught by a test nobody ran",
     "2026-12-11 — Round 34: a ciphertext-shape gate that read a typed password as corruption (area 9, crypto)",
     "2026-12-11 — Round 35: the census's own fourth copy of a predicate round 34 had just narrowed (area 9 follow-up, crypto)",
@@ -15949,7 +15969,17 @@
     "2026-12-11 — The interpreter floor was enforced everywhere except the one runner nobody audits",
     "2026-12-11 — The interpreter floor is now enforced in the fourth runner too",
     "2026-12-11 — A comment that names a path is a fact to every raw-text reader, and the fifth reader caught its own author",
-    "2026-12-11 (later) — The comment-path gate stays on the runner family, and four rows told it why",
+    "2026-12-11 (later) — The comment-path gate stays on the runner family, and four rows told it why"
+   ],
+   "keywords": "check exit files kasirmu line lines scripts verify"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9c.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9c",
+   "lines": 1883,
+   "headings": [
+    "Engineering Journal - part 9c",
     "2026-12-11 (later still) — A CI-required gate was red at HEAD for four rounds",
     "2026-12-11 (later still still) - Running CI locally found six citation drifts at HEAD, and one is behind another lane's file",
     "2026-12-11 (later still still still) — Every CI-required gate ran locally, and CI is green at HEAD except a host toolchain hazard",
@@ -15983,7 +16013,17 @@
     "2026-12-22 — REKEY-01 follow-up: the crypto family tests now pin all ten at-rest families",
     "2026-12-22 — CONFLICT-LIST-STATUS: a refused conflict list now reports the refusal",
     "2026-12-22 — LAN-02: a discovered table snapshot no longer rolls the floor plan back",
-    "2026-12-22 — WEBHOOK-DEDUP-OPEN-01: a database fault no longer makes the dedup gate fail open",
+    "2026-12-22 — WEBHOOK-DEDUP-OPEN-01: a database fault no longer makes the dedup gate fail open"
+   ],
+   "keywords": "call check kasirmu read scripts self sites src"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9d.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9d",
+   "lines": 1899,
+   "headings": [
+    "Engineering Journal - part 9d",
     "2026-12-22 — TAX-CEIL-APPLY-01: both device apply paths now enforce the tax-rate ceiling",
     "2026-12-22 — GI-1/GI-2: gate manifest notes now agree with their ci blocks, and the ipc-parity figures are current",
     "2026-12-22 — GI-3 closed: all three --staged-only gates read the index",
@@ -16106,7 +16146,18 @@
     "2026-12-23 — round 9: sales exported header-only",
     "2026-12-23 — round 78: != \"list\" is not a scope check",
     "2026-12-23 — round 9 (cont.): sale-line taxrate FK on import",
-    "2026-12-23 — round 10: sale update-status done alias",
+    "2026-12-23 — round 10: sale update-status done alias"
+   ],
+   "keywords": "clean core crates kasirmu lib passed run src",
+   "audited": "2026-09-26"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9e.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9e",
+   "lines": 1890,
+   "headings": [
+    "Engineering Journal - part 9e",
     "2026-12-23 — round 80: the list showed a denied row as org-wide",
     "2026-12-23 — round 81: 0 meant \"no ceiling\"",
     "2026-12-23 — round 82: a 0-worth application blocked the real one",
@@ -16266,7 +16317,17 @@
     "2026-12-24 — the customer screen's scoped commands were a silent null in the browser mock",
     "2026-12-24 — the Local API settings panel was a dead screen in the browser mock",
     "2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock",
-    "2026-12-24 — the brand settings screen toasted success without writing anything",
+    "2026-12-24 — the brand settings screen toasted success without writing anything"
+   ],
+   "keywords": "both commit core count red src still test"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9f.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9f",
+   "lines": 1894,
+   "headings": [
+    "Engineering Journal - part 9f",
     "2026-12-24 — the PostgreSQL sync panel and its dead-letter badge were null in the browser mock",
     "2026-12-24 — the stock count screen could not create, edit or complete a count in the browser mock",
     "2026-12-24 — the revenue charts had no data in the browser preview",
@@ -16331,7 +16392,17 @@
     "2026-12-24 — job: the coupon that read \"500 off\" on a five-dollar discount",
     "Round 166 — two committed HEAD breaks, and one of them was a silent feature (2026-12-24)",
     "2026-12-24 — job: the hash that looked like argon2 but could never log in",
-    "2026-12-24 — job: the tablet promised a vendor debt it could not write",
+    "2026-12-24 — job: the tablet promised a vendor debt it could not write"
+   ],
+   "keywords": "check clean passed pin scoped src step still"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9g.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9g",
+   "lines": 1893,
+   "headings": [
+    "Engineering Journal - part 9g",
     "Round 167 — the window was clean, the tree was not (2026-12-24)",
     "Round 168 — the two shell crates compile at HEAD, and a register belief corrected (2026-12-24)",
     "Round 169 — the database/money invariants re-measured at HEAD (2026-12-24)",
@@ -16427,7 +16498,17 @@
     "2026-12-24 — job: the card terminal that charged a double tap twice",
     "2026-12-24 — job: the kiosk and the QRIS auto tender that ran their start twice",
     "2026-12-24 — job: give the kiosk the retry id the backend has always understood",
-    "2026-12-24 — round 56: file: URI mode=memory stores refused; URI parent dir fixed",
+    "2026-12-24 — round 56: file: URI mode=memory stores refused; URI parent dir fixed"
+   ],
+   "keywords": "both check passed sales scoped shifts src tsx"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-9h.md",
+   "class": "records",
+   "title": "Engineering Journal - part 9h",
+   "lines": 1667,
+   "headings": [
+    "Engineering Journal - part 9h",
     "2026-12-24 — job: stop the POS close-shift dialog closing blind",
     "2026-12-24 — job: the dashboard that greeted every morning in dollars",
     "Round 236 — the continuous run, attempted four times, repaired fourteen things and reached the end (2026-12-24)",
@@ -16533,14 +16614,13 @@
     "2026-12-25 — Auth classification through a tick: invalid never refreshes, pull refreshes for next cycle",
     "2026-12-25 — platform-sync versioned delete contract: consumer pinned, producer is cross-lane"
    ],
-   "keywords": "cargo exit lib problem rather solution tsx verify",
-   "audited": "2026-09-26"
+   "keywords": "counts fix follow passed problem risks solution ups"
   },
   {
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 60,
+   "lines": 68,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",
@@ -16548,7 +16628,7 @@
     "Reading a legacy JOURNAL.md:<line> citation",
     "Ordering caveat"
    ],
-   "keywords": "agents append because cap cited count file lines",
+   "keywords": "above agents because chunk count file header lines",
    "audited": "2026-09-29"
   },
   {

@@ -28,11 +28,11 @@
 >
 > **Budgets — enforced by `scripts/checks/check-docs-budget.py` and `scripts/verify/verify-root-policy.py`** (steps
 > `docs budget` and `root policy` in `scripts/check.sh`, and the `static-gates` job in CI). No
-> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — six are
-> allowlisted as of 2026-12-21, each with its reason and its promise: the open-findings
+> tracked `.md` over 2,000 lines without a dated allowlist entry (AGENTS.md E4) — four are
+> allowlisted as of 2026-12-25, each with its reason and its promise: the open-findings
 > register, `operations/agent-gates.md` (line-pinned by five documents), the Manager-2
-> campaign ledger, `records/journal/JOURNAL-part-8.md`, `records/journal/JOURNAL-part-9.md`,
-> and `plans/_active/todo-bug-hunting-procedure.md`. The repo root holds only allowlisted tool contracts, the human entry
+> campaign ledger, and `plans/_active/todo-bug-hunting-procedure.md`. (Journal parts 8/9
+> left the list 2026-12-25 when the frozen parts were split under the cap.) The repo root holds only allowlisted tool contracts, the human entry
 > points and the owner's `todo.md`; every other root-plan name was **removed** from the
 > root-policy allowlist on purpose, so a plan file dropped back at the root fails the gate
 > — which is exactly how `todo-pricing-model.md` was caught on 2026-12-08 and moved to
