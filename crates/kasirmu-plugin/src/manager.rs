@@ -818,6 +818,7 @@ impl PluginManager {
     /// This calls the `LuaEventBridge` to dispatch the event to all
     /// registered Lua function callbacks.
     pub fn fire_bridge_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
+        let _guard = self.runtime.invocation_guard();
         // Snapshot the callbacks and drop the bridge lock BEFORE calling
         // Lua: a callback may itself call oz.on/oz.off, which takes the
         // same lock, so holding it across dispatch deadlocks the till
@@ -839,6 +840,7 @@ impl PluginManager {
     /// no longer loaded, or whose function no longer exists, is skipped with a
     /// warning rather than aborting the event.
     pub fn fire_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
+        let _guard = self.runtime.invocation_guard();
         // Clone the hook list and drop the registry lock BEFORE calling Lua:
         // a hook may itself call oz.register_hook, which takes the same lock,
         // so holding it across the call deadlocks the till. Registrations made

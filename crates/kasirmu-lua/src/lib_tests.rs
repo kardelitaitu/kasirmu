@@ -56,8 +56,54 @@ fn main_thread_still_aborts_past_the_instruction_limit() {
     );
 }
 
+/// The wall-clock deadline aborts a hook even when it stays under the
+/// instruction cap (C-call-heavy work), and the abort is not
+/// swallowable by `pcall` retry loops.
+#[test]
+fn hook_deadline_aborts_past_budget() {
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           while true do pcall(function() \
+             local s = 0 for i = 1, 5000 do s = s + i end return s \
+           end) end \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    let err = result.expect_err("zero-budget hook must abort");
+    assert!(
+        err.to_string().contains("deadline"),
+        "abort must name the deadline, got: {err}"
+    );
+    // The runtime stays usable: the poison hook is cleared with the
+    // guard, so a later load (normal load budget) runs cleanly.
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+}
+
 fn runtime() -> LuaRuntime {
     LuaRuntime::new().expect("Lua VM init")
+}
+
+/// The instruction limit must not be catchable-and-retryable via `pcall`:
+/// a hook that wraps an infinite loop in `pcall` and retries forever used
+/// to hang the till, because each limit error was caught and the next
+/// 100K instructions ran. The invocation must terminate with an error.
+#[test]
+fn pcall_wrapped_infinite_loop_in_hook_terminates() {
+    let lua = runtime();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           while true do pcall(function() while true do end end) end \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "pcall-wrapped infinite loop must abort the hook, got {result:?}"
+    );
 }
 
 #[test]
