@@ -1080,3 +1080,37 @@ fn parse_server_migrated_rejects_a_target_that_is_not_a_base_url() {
         Some("http://localhost:3099".into())
     );
 }
+
+/// The configured server URL gets the same base-URL gate as a
+/// migration target: `try_new` used to accept any string, so a
+/// garbage stored URL constructed happily and every request then
+/// failed to parse — a transport-error loop that reads as the
+/// server being down while Settings calls it configured.
+/// Construction refuses as Config instead, without echoing a
+/// credential-bearing URL into the error.
+#[test]
+fn try_new_refuses_a_server_url_that_is_not_a_base_url() {
+    for url in [
+        "",
+        "   ",
+        "garbage",
+        "localhost:3099",
+        "ftp://sync.example.com",
+        "https://user:pass@sync.example.com",
+        "https://sync.example.com?x=1",
+    ] {
+        let err = SyncTransport::try_new(url, None)
+            .err()
+            .unwrap_or_else(|| panic!("server_url {url:?} must refuse construction"));
+        assert!(
+            matches!(err, crate::SyncError::Config(_)),
+            "url {url:?}: expected Config refusal, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("pass"),
+            "the refusal must never echo URL credentials"
+        );
+    }
+    let transport = SyncTransport::try_new("  https://sync.example.com/  ", None).unwrap();
+    assert_eq!(transport.base_url, "https://sync.example.com");
+}

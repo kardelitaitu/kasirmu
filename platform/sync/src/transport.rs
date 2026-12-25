@@ -419,9 +419,21 @@ impl SyncTransport {
                 ))
             })?;
 
+        // The configured URL gets the same base-URL gate as a migration
+        // target (`validated_base_url`): accepting any string constructed
+        // happily and every request then failed to parse — a
+        // transport-error loop that reads as the server being down while
+        // Settings calls it configured. The URL is not echoed: it may
+        // carry credentials.
+        let base_url = validated_base_url(server_url).ok_or_else(|| {
+            SyncError::Config(
+                "configured sync_server_url is not an absolute http(s) base URL".into(),
+            )
+        })?;
+
         Ok(Self {
             client,
-            base_url: server_url.trim().trim_end_matches('/').to_owned(),
+            base_url,
             stamp: None,
             #[cfg(test)]
             script: None,
@@ -795,6 +807,26 @@ fn classify_auth_401(body: &str) -> SyncError {
     }
 }
 
+/// Canonical form of an absolute http(s) base URL, or `None` when the
+/// string is not one: garbage, a relative path, a non-http scheme, a
+/// hostless or credential-bearing authority, or a query/fragment
+/// suffix. A path prefix stays legitimate (reverse-proxy mounts).
+/// Shared by construction (`try_new`, the configured URL) and the
+/// migration redirect (`parse_server_migrated`, the persisted URL) so
+/// the two doors cannot drift: both end with the bearer key sent to
+/// whatever the string names.
+fn validated_base_url(raw: &str) -> Option<String> {
+    let target = raw.trim();
+    let url = reqwest::Url::parse(target).ok()?;
+    let is_base = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    is_base.then(|| target.trim_end_matches('/').to_owned())
+}
+
 /// Parse a `server_migrated` redirect from a JSON response body (ADR #11).
 ///
 /// Returns `Some(new_url)` if the body contains `{"error":"server_migrated","new_url":"..."}`,
@@ -816,15 +848,7 @@ fn parse_server_migrated(body: &str) -> Option<String> {
         // fails against (or one that smuggles credentials into the base).
         // A path prefix stays legitimate (reverse-proxy mounts); the
         // canonical form matches how `try_new` reads the value back.
-        let target = v.get("new_url")?.as_str()?.trim();
-        let url = reqwest::Url::parse(target).ok()?;
-        let is_base = matches!(url.scheme(), "http" | "https")
-            && url.host_str().is_some_and(|host| !host.is_empty())
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none();
-        is_base.then(|| target.trim_end_matches('/').to_owned())
+        validated_base_url(v.get("new_url")?.as_str()?)
     } else {
         None
     }
