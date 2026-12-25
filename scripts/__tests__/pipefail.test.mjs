@@ -17,10 +17,10 @@
  * cmd.exe ETIMEDOUT.
  *
  * Repointing the paths at the live workflows is not possible, because the practice died
- * with ci.yml. Measured: dev-ci.yml has 85 steps and ZERO pipe into tee; release.yml has 35
- * steps and ZERO. ci.yml.bak had 3, all correctly declared. So there is nothing to assert
- * about today -- the value here is prospective, and it is written as a tripwire over every
- * live workflow and shell script rather than a claim about files that no longer exist.
+ * with ci.yml. It returned on 2026-12-25: dev-ci.yml's advisory cargo-deny step pipes into
+ * tee behind an in-script `set -o pipefail` (the shell: declaration is not the only spelling
+ * that arms it), and report-flaky.sh is the one script site. The value here is a tripwire
+ * over every live workflow and shell script, not a claim about files that no longer exist.
  *
  * A tripwire that scans nothing passes vacuously, which is the failure mode this repo keeps
  * rediscovering ("green from a smaller input"). So the scan case PRINTS the counts it saw and
@@ -246,7 +246,15 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
       for (const step of splitSteps(text)) {
         if (!step.includes('| tee ')) continue;
         teeSites++;
-        if (!step.includes(`shell: ${PIPEFAIL_SHELL}`)) {
+        // Two spellings arm pipefail for a step: the shell: declaration, which
+        // covers the whole step, and an in-script `set -o pipefail` (or the
+        // combined `set -euo pipefail`), which only guards what runs AFTER it --
+        // so that one must sit before the tee pipe, not merely in the step.
+        // dev-ci.yml's cargo-deny advisory step uses the in-script spelling.
+        const beforeTee = step.slice(0, step.indexOf('| tee '));
+        const armed = step.includes(`shell: ${PIPEFAIL_SHELL}`)
+          || /set\s+-[a-z]*o\s+pipefail/.test(beforeTee);
+        if (!armed) {
           const m = step.match(/- name:\s*(.+)/);
           offenders.push(`${name} step "${(m ? m[1] : '?').trim()}"`);
         }
@@ -260,9 +268,9 @@ describe('pipefail shell wrapper (AUDIT-27 CI-04)', () => {
       }
     }
 
-    // The count is printed, not asserted away. Today it is 1 (report-flaky.sh, which is
-    // compliant) and zero in workflows -- so this case is a tripwire, and a reader can see
-    // that rather than being told "passed" with no idea whether anything was examined.
+    // The count is printed, not asserted away. Today it is 2 (report-flaky.sh and
+    // dev-ci.yml's cargo-deny advisory step, both compliant) -- so this case is a tripwire,
+    // and a reader can see that rather than being told "passed" with nothing examined.
     console.log(`    ${teeSites} live tee-pipe site(s); ${offenders.length} without pipefail`);
     assert.deepStrictEqual(offenders, [],
       'these pipe into tee without pipefail, so a failing command would report success');
