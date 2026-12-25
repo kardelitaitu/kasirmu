@@ -344,6 +344,17 @@ pub async fn add_line_scoped(
         .load_active_cart(&args.cart_id)?
         .ok_or_else(|| BridgeError::Invalid(format!("cart not found: {}", args.cart_id)))?;
 
+    // F08 (round 109): `CartLine::new` asserts `qty > 0`; an IPC caller's bad
+    // qty must be an error, not a panic. The tablet fork guarded this and the
+    // bridge door did not — pinned by
+    // `add_line_refuses_a_non_positive_qty_instead_of_panicking`. Checked here,
+    // after the override-privilege gate above, matching the tablet's order.
+    if args.qty <= 0 {
+        return Err(BridgeError::Invalid(format!(
+            "qty must be positive, got {}",
+            args.qty
+        )));
+    }
     let mut line = CartLine::new(args.sku.clone(), args.qty, unit_price);
     line.set_course(args.course.as_deref());
     line.set_modifiers(args.modifiers_json);
