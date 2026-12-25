@@ -624,3 +624,118 @@ async fn drain_once_trailing_slash_server_url_posts_to_canonical_path() {
     assert_eq!(rows, 0, "stored outcome leaves the queue");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Drain failure matrix: every degraded server/file answer must
+/// resolve to the retry branch (attempt recorded, row retained) —
+/// never to a silent success that drops the queue row — except a
+/// garbled missing-set nudge, which is advisory only and must fall
+/// back to queue order and still push. One mock, four modes.
+#[tokio::test]
+async fn drain_once_failure_matrix_retries_except_advisory_missing_set() {
+    use axum::{Router, extract::State, routing::any};
+
+    // (mode, write_file, expect_row_retained_with_one_attempt)
+    let cases: [(&str, bool, bool); 4] = [
+        // Cache file vanished: no batch is posted at all.
+        ("missing-file", false, true),
+        // 200 with a non-JSON body: outcomes unknowable, retry.
+        ("batch-garbled", true, true),
+        // 500: server refused the batch, retry.
+        ("batch-500", true, true),
+        // Garbled advisory missing-set: fall back and push anyway.
+        ("missing-garbled", true, false),
+    ];
+
+    for (mode, write_file, retained) in cases {
+        let paths: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hash = "f".repeat(16);
+        async fn handle(
+            State((paths, mode)): State<(Arc<std::sync::Mutex<Vec<String>>>, &'static str)>,
+            req: axum::extract::Request,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let path = req.uri().path().to_owned();
+            paths.lock().unwrap().push(path.clone());
+            if path.ends_with("images:missing") {
+                if mode == "missing-garbled" {
+                    return (axum::http::StatusCode::OK, "not json").into_response();
+                }
+                return axum::Json(serde_json::json!({ "missing_hashes": [] })).into_response();
+            }
+            match mode {
+                "batch-garbled" => (axum::http::StatusCode::OK, "not json").into_response(),
+                "batch-500" => {
+                    (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response()
+                }
+                _ => axum::Json(serde_json::json!({
+                    "results": [{ "hash": "f".repeat(16), "status": "stored" }]
+                }))
+                .into_response(),
+            }
+        }
+        let app = Router::new()
+            .fallback(any(handle))
+            .with_state((Arc::clone(&paths), mode));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let tmp = crate::test_helpers::scratch_dir("oz-ip");
+        std::fs::create_dir_all(tmp.join("images")).unwrap();
+        let sched = test_scheduler(&tmp);
+        if write_file {
+            std::fs::write(tmp.join("images").join(format!("{hash}.webp")), b"fffff").unwrap();
+        }
+        {
+            let db = sched.db.lock().await;
+            let store = Store::new(&db);
+            kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+            kasirmu_core::settings::Settings::set_sync_server_url(
+                &db,
+                &format!("http://localhost:{port}"),
+            )
+            .unwrap();
+            kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+            store.enqueue_image_push(&hash, 5).unwrap();
+        }
+
+        sched.drain_once().await;
+
+        let seen = paths.lock().unwrap().clone();
+        if mode == "missing-file" {
+            assert!(
+                seen.iter().all(|p| !p.ends_with("images:batch")),
+                "no file, no batch POST, saw: {seen:?}"
+            );
+        } else {
+            assert!(
+                seen.iter().any(|p| p.ends_with("images:batch")),
+                "{mode}: batch must be attempted, saw: {seen:?}"
+            );
+        }
+        let db = sched.db.lock().await;
+        let row: Option<i32> = {
+            use rusqlite::OptionalExtension;
+            db.query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        if retained {
+            assert_eq!(
+                row,
+                Some(1),
+                "{mode}: row retained with exactly one failed attempt"
+            );
+        } else {
+            assert_eq!(row, None, "{mode}: stored outcome leaves the queue");
+        }
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
