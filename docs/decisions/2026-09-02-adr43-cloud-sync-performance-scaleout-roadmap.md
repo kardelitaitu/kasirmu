@@ -2,14 +2,14 @@
 num: 43
 area: cloud
 title: ADR #43: Cloud Sync Performance & Scale-Out Roadmap
-status: Implemented (D1–D4, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)
+status: Implemented (D1–D5, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)
 ---
 
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap-audit-stamps.md -->
 
 # ADR #43: Cloud Sync Performance & Scale-Out Roadmap
 
-**Status:** Implemented (D1–D4, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)  
+**Status:** Implemented (D1–D5, D7, D9-ready) — remaining items deferred or infra-only (2026-09-02)  
 **Date:** 2026-09-02  
 **Author:** Architecture Team & kasir.mu Contributors  
 **Tags:** cloud, sync, performance, scalability, caching, rate-limiting, observability, rls, cost-optimization, redis, postgres

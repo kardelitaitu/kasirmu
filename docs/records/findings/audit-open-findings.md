@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 11 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=11 h2-closed=507 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 13 partial H2, 2 open + 8 partial H3; 5 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=13 h2-closed=513 h2-other=36 h2-unmarked=5 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -241,7 +241,7 @@
 - Fix: the baseline is grouped by currency too and the delta requires exactly one baseline currency equal to the current one; the baseline total is summed from that group (`groupRowsByCurrency` yields `{currency, rows}`, not the card's `{currency, total}` — the first attempt compared against `undefined` and the positive control caught it).
 - Tests: `ui/src/__tests__/paymentsCardPrevCurrency.test.tsx` — no chip for a mixed baseline, chip present when both periods are USD (the control that proved the fix actually computes).
 
-## Round 222 — two latent hazards measured, neither live (2026-12-24)
+## Round 222 — two latent hazards measured, neither live (2026-12-24) — NO FINDING
 Swept eight money modules this round (`purchase_orders`, `payables`, `receivables`,
 `cash_payouts`, `stock_transfers`, `promotions`, `refunds`, `loyalty`) and found no
 reachable defect — the guards already present read as the prior rounds' work (COR-25/26,
@@ -716,7 +716,7 @@ stays open as `API-SALE-VOID-NO-PERMISSION-01`.
 
 ### `API-SALE-VOID-NO-PERMISSION-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain)
 
-**Decision memo:** See ADR-75 (PROPOSED): the mount-declared-tenancy rule covers this entry with its three siblings.
+**Decision memo:** See ADR-75 (ACCEPTED 2026-12-25, D2 landed; mint-scope endgame open): the mount-declared-tenancy rule covers this entry with its three siblings.
 
 `update_sale_status` (`crates/kasirmu-api/src/routes/sales.rs:449`) calls no gate and
 writes `UPDATE sales SET status = ?, updated_at = ?, version = version + 1`
@@ -725,7 +725,7 @@ requires `SALES_VOID` and records both (`crates/kasirmu-bridge/src/void.rs:56`).
 
 ### `API-TOPOLOGY-PUBLISH-NO-PERMISSION-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain)
 
-**Decision memo:** See ADR-75 (PROPOSED), and TOP-PIN-01 in the freeze plan §3.6: the recommendation is to drop the inert step-up PIN and gate the route on `TOPOLOGY_WRITE`.
+**Decision memo:** See ADR-75 (ACCEPTED 2026-12-25, D2 landed; mint-scope endgame open), and TOP-PIN-01 in the freeze plan §3.6: the recommendation is to drop the inert step-up PIN and gate the route on `TOPOLOGY_WRITE`.
 
 `topology/publish` (`crates/kasirmu-api/src/routes/topology.rs:598`) requires no
 `TOPOLOGY_WRITE`; `body.step_up_pin` is rejected only when blank (`:696-699`) and never
@@ -734,7 +734,7 @@ verified, so the control is inert. The twin needs `TOPOLOGY_WRITE` with location
 
 ### `LOCALAPI-TOKEN-NO-SCOPE-01` — PARTIAL 2026-12-25 (`af73d25e2` ADR-75 refuses non-GET legacy tokens on multi-tenant mounts; loopback legacy write/read + mint scope remain) (design)
 
-**Decision memo:** See ADR-75 (PROPOSED): a token minted with no claim keeps full write on loopback and is refused every non-GET on the multi-tenant mount; the mint-door change is the endgame it defers.
+**Decision memo:** See ADR-75 (ACCEPTED 2026-12-25, D2 landed; mint-scope endgame open): a token minted with no claim keeps full write on loopback and is refused every non-GET on the multi-tenant mount; the mint-door change is the endgame it defers.
 
 Tokens minted for the local API carry no `permissions`, no user and no tenant
 (`crates/kasirmu-local-api/src/lib.rs:418`), and the mint door requires only
@@ -1987,7 +1987,7 @@ Settled this round (register notes now stale against the code, recorded so the n
   under `GH-CLEAN-01`) — both other subjects. So the scope half is measured and the numeric half
   stays unconfirmed, and that is how it is filed above.
 
-## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`,
+## A gate that read nothing reports clean: the empty-corpus green, plus four siblings (`GI-7`, — OPEN
   OPEN, added 2026-09-13 13:14 +07, tip `c5a42a33a`)
 
 **Status:** ONE OPEN finding — handed over as "F TWO" with "F ONE" attached, reproduced here
@@ -2061,7 +2061,7 @@ before being written, nothing outside this file touched. Owner named by file:
   that evidence. The load-bearing half of the closure is the refusal on an empty walk and on an
   absent input, not the anchor.
 
-## The records index has no caller, and its drift report counts positions (`RI-1` parked, `RI-2`
+## The records index has no caller, and its drift report counts positions (`RI-1` parked, `RI-2` — PARTIAL
   mechanism, added 2026-09-13 13:4x +07, tip `ae7f19c03`)
 
 **Status:** **`RI-1` is CLOSED — the recommendation below was carried out.** Measured
@@ -5567,7 +5567,7 @@ call site (`data.rs:100`) is outside one, so the one-hop recursion in the pin is
   Verify: `cargo test -p kasirmu-hal --lib` → 439 passed / 0 failed (438 before, +1 this test); `cargo clippy -p kasirmu-hal --all-targets -- -D warnings` → exit 0; `rustfmt --edition 2024 --check` on both paths → 0 diffs.
   OPEN observation (design, no code change today): the decorator synthesizes `HalError::Timeout(0)` for both fail-fast cases (breaker Open, and a second probe admitted in HalfOpen) and `HalErrorKind` has no circuit-open variant, so a caller cannot distinguish "the device never answered, so run `inquiry()` to reconcile a charge that may have landed" from "the breaker refused before the device was called, so no money moved". `HalError` (`crates/kasirmu-hal/src/error.rs`) is `#[non_exhaustive]`, so adding a variant is semver-safe; the discriminator belongs with the first production EDC caller.
 
-## 2026-12-10 — SPLIT-LIBRS-02: four `.rs` doc comments cite `lib.rs` line ranges the split deleted
+## 2026-12-10 — SPLIT-LIBRS-02: four `.rs` doc comments cite `lib.rs` line ranges the split deleted — CLOSED
 
 **CLOSED 2026-12-10.** Not a style finding: `scripts/check-rust-doc-paths.py` was **RED at HEAD**
 for the split lane's working tree (exit 1, 5 findings), and `verify-architecture-boundaries.py` was
@@ -5701,7 +5701,7 @@ resolves `tenant_id` for the idempotency slot and then calls a tenant-agnostic `
 `insert_sale_with_lines` hard-codes `'default'`) and CC2-4 (`crates/kasirmu-api/src/routes/sales.rs:434-437`
 updates a sale by id with no tenant predicate) are the higher-severity members of the same area-2 pass.
 
-## 2026-12-10 — CITE-LINES-01: the gate was red at HEAD for four citations, and the other 29 rows are another lane's split
+## 2026-12-10 — CITE-LINES-01: the gate was red at HEAD for four citations, and the other 29 rows are another lane's split — CLOSED
 
 **CLOSED at HEAD, not closed in the shared working tree.** `check-cite-lines.py` reports 29 findings in
 this checkout and **zero of them are real at HEAD**. A detached `git worktree` at HEAD grades
@@ -5743,7 +5743,7 @@ full-run output) and the three `kasirmu-cli/README.md` rows that only the dirty 
 invents. Re-derive the first set after the split lands with
 `python3 .agents/skills/docs-auditor/scripts/check-cite-lines.py`; it prints the real line for each.
 
-## 2026-12-10 — SABOTAGE-FIRSTFUNC-01: the sabotage survey gutted the first function in every checker, so 48 of its 50 SURVIVED rows were false
+## 2026-12-10 — SABOTAGE-FIRSTFUNC-01: the sabotage survey gutted the first function in every checker, so 48 of its 50 SURVIVED rows were false — PARTIAL
 
 **What the tool is.** `scripts/sabotage-selftests.py` answers one question per checker — "if a
 detector's body were removed, would this checker's own `--self-test` notice?" — and it is a phase-7
@@ -5838,7 +5838,7 @@ backticked citations. The first version of this fix explained the bug by quoting
 inline, and the gate re-flagged both: a corrected document cannot mention what it corrected. The
 explanation now says "one of the two named a file … never committed" and names neither.
 
-## 2026-12-10 — CORE-SIZE-01: the ratchet was red by 398 lines, and the raise is attributable rather than slack
+## 2026-12-10 — CORE-SIZE-01: the ratchet was red by 398 lines, and the raise is attributable rather than slack — CLOSED
 
 **CLOSED 2026-12-10.** `scripts/verify-core-size.py` was **RED at a pristine HEAD** — 41,298
 against a 40,900 ceiling — and it is the last gate in the docs/tooling sweep that was red for a
@@ -6569,7 +6569,7 @@ Every reject is worth one line because each is a check that LOOKS vacuous and is
 
 ## SET-WRITE-PGTX-01 — the settings save paid its Postgres half two months after the ledger said it had (`CLOSED 2026-12-11`, landed in `d07acf533`, filed 2026-12-11 round 36, area 2)
 
-The O-M27 ledger entry in `docs/plans/_active/todo-optimize-crates-part-1.md:731` claimed
+The O-M27 ledger entry in `docs/plans/_done/done-todo-optimize-crates-part-1.md:731` claimed
 **"PAID 2026-10-22, both halves"**. The commit it names (`d635cb6cc`, two files —
 `crates/kasirmu-api/src/routes/settings.rs` and `routes/settings_tests.rs`) changed only the
 SQLite arm. The Postgres arm was never converted: `apply_ops_pg(pool, …)` awaited three
@@ -9916,7 +9916,7 @@ Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLog
 
 ## `REPRINT-FABRICATES-TENDER-01` — a reprinted receipt invents one tender for the whole total (PARTIAL 2026-12-25 — ADR-74 D2 stamps reprints, omits unprovable tenders `c0c14c6f8`; D3 read path not built; added 2026-12-22 round 64)
 
-**Decision memo:** ADR-74 (`docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md`) is the PROPOSED ruling for this entry; status stays OPEN until D2 ships and D3+ closes it.
+**Decision memo:** ADR-74 (`docs/decisions/2026-12-24-adr74-reprint-prints-the-tenders-it-recorded.md`) is ACCEPTED 2026-12-25; D2 landed, D3 read path Wave 3 — PARTIAL.
 
 **What happens.** The checkout paper and the reprint show different tenders for the same sale. `PaymentModal.tsx:1730-1760` prints one row per tender (`paymentSplits.map(...)`, each with its own method and amount) and, for `pay_later`, the credit block anchored on `outstandingBalance`. `SalesHistoryScreen.tsx:668-700` (`handleReprint`) instead builds `payments: [{ method: detail.paymentMethod ?? <localized label>, amount: { minorUnits: detail.total.minor_units } }]` — ONE row for the FULL total, whatever the tenders actually were.
 
@@ -14428,7 +14428,7 @@ row carries `restock`, `term-mobile`, `user-stock` and the resulting quantity.
 
 ### MOBILE-SPLIT-TENDER-MARKER-01 — the tablet stores the raw method where the bridge stores `split` (CLOSED 2026-12-25 `83ca46db1` ADR-73 1A stamped_method all four doors + legacy breakdown)
 
-**Decision memo:** ADR-73 (`docs/decisions/2026-12-24-adr73-split-sale-payment-method.md`) is the PROPOSED ruling for this entry; status stays OPEN until it is decided and implemented with its parity pin.
+**Decision memo:** ADR-73 (`docs/decisions/2026-12-24-adr73-split-sale-payment-method.md`) is ACCEPTED 2026-12-25 and implemented; see entry status.
 
 `apps/mobile-tauri/src/commands/pos/checkout.rs:512` stamps
 `sales.payment_method = args.payment_method.to_ascii_lowercase()` even when
@@ -16860,10 +16860,10 @@ Red measured: a tablet render of DebtRemindersCard failed with 'expected <span><
 
 **Follow-ups.** (1) The bar chart's per-currency names only appear when more than one currency is present, so single-currency stores see the same legend as before. (2) A product that sold in both currencies appears once on the category axis and carries one bar per currency — intentional. (3) The KPI join uses ' · ' between winners; a very mixed period could wrap on narrow cards (CSS ellipsis on the existing class handles it). (4) The round-102 entry's follow-up claiming this widget was single-currency has been corrected by an addendum.
 
-## Addendum — DASHBOARD-CHARTS-MIXED-CURRENCY-01
+## Addendum — DASHBOARD-CHARTS-MIXED-CURRENCY-01 — FIXED
 
 Correction to that entry's follow-up (2): it stated 'the heatmap and top-products widgets are single-currency by construction'. The heatmap is (counts only), the top-products widget is NOT — TopProductRow carries its own currency and the rows are per product AND currency. The claim was written from the widget's appearance rather than from its row type. Fixed in the same round as TOP-PRODUCTS-MIXED-CURRENCY-01 (commit 53109e50b), which is why the earlier entry remains accurate about the two charts it names.
-## Addendum — TOP-PRODUCTS-MIXED-CURRENCY-01
+## Addendum — TOP-PRODUCTS-MIXED-CURRENCY-01 — FIXED
 
 The same list is consumed by ui/src/features/reports/SalesReportScreen.tsx, which is NOT affected the same way: every row is formatted in its own currency (`fmtCurrency(p.total_minor, p.currency ?? currency, numLocale)` at :719 and :721), so no value is mislabelled. What is still shared is the RANKING: the backend orders rows by `total_minor` across all currencies, so rank #1 can be a lower-value product than #2 (Rp 1.000.000 above $5,000.00). Recorded, not fixed — a client-side re-rank would have to choose between per-currency rank sections (a layout change on both the screen and its print sheets, buildSalesReportPrintSheets at :325) and a single list with a caveat. The dashboard no longer has this shape because it ranks per currency.
 ## ANALYTICS-TOP-ITEMS-RANK-MIXED-CURRENCY-01 — the Top Items card ranked rupiah lines against dollar lines (FIXED 2026-12-24 round 104, UI lane)
@@ -16909,7 +16909,7 @@ The card's own CSV, `exportLowStockCsv` (`ui/src/features/analytics/utils/analyt
 **Tests.** The two cases in `ui/src/__tests__/analyticsCsvCurrencyColumns.test.ts` above (red: `expected [ 'name', 'sku', 'units', 'revenue' ] to include 'currency'`).
 
 **Follow-ups.** Honest limit: nothing walks the CSV exporters yet — the guard that would catch the next unlabelled export is a walker asserting that an exporter whose rows carry a `currency` field also emits a `currency` column. Both exports are small and their row types are per-currency by construction, so the walker is worth building only when a third such exporter appears.
-## Addendum (round 106) — LOW-STOCK-RESTOCK-MIXED-CURRENCY-01
+## Addendum (round 106) — LOW-STOCK-RESTOCK-MIXED-CURRENCY-01 — FIXED
 
 Recorded after the fix and its records were committed: the per-suite runs were green, the FULL suite was not. Two things it caught, both worth remembering.
 

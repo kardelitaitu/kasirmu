@@ -26,7 +26,7 @@ fn setup_db() -> DbConnection {
 /// Wait for a daemon condition by polling `status()`, not by sleeping a
 /// multiple of the tick.
 ///
-/// O-T05 (`docs/plans/_active/todo-optimize-crates-part-2.md:984`). Every daemon
+/// O-T05 (`docs/plans/_done/done-todo-optimize-crates-part-2.md:984`). Every daemon
 /// test slept a fixed 500 ms after `start()` and 200 ms after `stop()` against a
 /// daemon whose
 /// tick is 100 ms — a 5x floor paid on each of the seven start/stop pairs,

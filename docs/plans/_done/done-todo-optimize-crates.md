@@ -1,6 +1,6 @@
 # Optimize our own crates — census (round 1)
 
-**Status:** LEDGER CLOSED (167/167), ARCHIVE PENDING — census round complete (§1–§6); scale-review journal appended 2026-09-25
+**Status:** LEDGER CLOSED (167/167), ARCHIVED 2026-12-25 — acceptance: `python3.12 scripts/checks/check-debt-ledger.py` PASS (167 defined, 124 sections); archive closes this as a debt ledger, not as proof every axis completed — census round complete (§1–§6); scale-review journal appended 2026-09-25
 (§7, §8, §9); §9 also closes the verification backlog and records the first pass over the test
 mass; §10 is the instrument round — first measurements in the todo (crate graph, cycle check,
 test-sleep floor). No code touched, no axis chosen.
@@ -226,11 +226,11 @@ into the part = original line − part's first original line + 1).
 
 | Part | Original lines | Sections |
 |---|---|---|
-| [part-1](./todo-optimize-crates-part-1.md) | 205–1402 | 16 |
-| [part-2](./todo-optimize-crates-part-2.md) | 1403–3399 | 34 |
-| [part-3](./todo-optimize-crates-part-3.md) | 3400–5348 | 92 |
-| [part-4](./todo-optimize-crates-part-4.md) | 5349–7276 | 164 |
-| [part-5](./todo-optimize-crates-part-5.md) | 7277–9225 | 163 |
-| [part-6](./todo-optimize-crates-part-6.md) | 9226–9289 | 7 |
+| [part-1](./done-todo-optimize-crates-part-1.md) | 205–1402 | 16 |
+| [part-2](./done-todo-optimize-crates-part-2.md) | 1403–3399 | 34 |
+| [part-3](./done-todo-optimize-crates-part-3.md) | 3400–5348 | 92 |
+| [part-4](./done-todo-optimize-crates-part-4.md) | 5349–7276 | 164 |
+| [part-5](./done-todo-optimize-crates-part-5.md) | 7277–9225 | 163 |
+| [part-6](./done-todo-optimize-crates-part-6.md) | 9226–9289 | 7 |
 
 Preamble (original lines 1–204) is kept in this index above.

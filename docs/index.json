@@ -43,7 +43,7 @@
     "4. Sync convergence is order-independent",
     "What this document is not"
    ],
-   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines longer money named negative pair penjualan platform products qty rejects retur src stale still stok summary tests",
+   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi longer money named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
    "audited": "2026-10-19"
   },
   {
@@ -110,7 +110,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "keywords": "above baseline bridge check crates declared dependency fails file files foreign gates grant inventory json kasirmu kernel manifest map modules ownership path phase platform ratchet runs scripts shell size src stock stok verify write",
+   "keywords": "above baseline bridge check crates declared dependency fails file files foreign gates grant inventory json kasirmu kernel manifest map modules opname ownership path phase platform ratchet runs scripts shell size src stock stok verify write",
    "audited": "2026-10-19"
   },
   {
@@ -131,7 +131,7 @@
     "5. What Phase 4 changes",
     "References"
    ],
-   "keywords": "adr against baseline baselined carries census check core edge every facade fails file gate grant json kasirmu kernel loyalitas loyalty manifest marker modules plan platform read records reporting scripts src stock stok tables test verify",
+   "keywords": "adr against baseline baselined carries census check core edge every facade fails file gate grant json kasirmu kernel loyalitas loyalty manifest marker modules opname plan platform read records reporting scripts src stock stok tables test verify",
    "audited": "2026-10-11"
   },
   {
@@ -201,7 +201,7 @@
     "Mitigations",
     "Related"
    ],
-   "keywords": "arc architectural architecture audit auditor background blocks causal committed con dead direct dispatched engine inventory langganan logs module modules network penjualan plain pro publisher register returns rust rwlock sale serialization src stock stok subscribers sync type",
+   "keywords": "arc architectural architecture audit auditor background blocks causal committed con dead direct dispatched engine inventory langganan logs module modules network opname penjualan plain pro publisher register returns rust rwlock sale serialization sinkronisasi src stock stok subscribers sync type",
    "audited": "2026-10-11"
   },
   {
@@ -231,7 +231,7 @@
     "Migration Plan",
     "Related"
    ],
-   "keywords": "app applayout architecture calls con css directories driven extract feature features hardcoded live locales modules name page pro register registernavitem registerpage render reset section src structure tablet tabletappshell toggles tokens tsx widgets",
+   "keywords": "app applayout architecture calls con css dinamis directories driven extract feature features hardcoded live locales modules name page pro register registernavitem registerpage render reset section src structure tablet tabletappshell toggles tokens tsx widgets",
    "audited": "2026-10-11"
   },
   {
@@ -266,7 +266,7 @@
     "Adoption status of the CRDT primitives (appended 2026-10-04)",
     "The length validators count characters, not bytes (COR-36, fixed 2026-10-04)"
    ],
-   "keywords": "across adjust archive cloud core crates daemon data every insert item live migration pengguna platform product reason rebuild registers rollup rows server session side source sqlite src stok sum summary table tests toko user workspace",
+   "keywords": "across adjust archive cloud core crates daemon data every insert item live migration opname pengguna platform product produk reason rebuild registers rollup rows server session side sinkronisasi source sqlite src stok sum summary table tests toko user workspace",
    "audited": "2026-10-11"
   },
   {
@@ -291,7 +291,7 @@
     "Negative",
     "Related"
    ],
-   "keywords": "api args barcode cart create delete desktop export kds line list lookup migrate migrated order pengguna penjualan product promotion refund remove report resolve retur sale sales scoped session status store string token toko update user wrapper",
+   "keywords": "api args barcode cart create delete desktop export kds line list lookup migrate migrated order pengguna penjualan product produk promotion refund remove report resolve retur sale sales scoped session status store string token toko update user wrapper",
    "audited": "2026-10-11"
   },
   {
@@ -424,7 +424,7 @@
     "Key Scaling Properties",
     "Related"
    ],
-   "keywords": "active any api apps assigned auto backend backup cadangan cargo cashier chain client cloud columns commands con connection core crates create desktop every existing exists fail field files hmac kasir keyring layer log manager must needs never old open owner passes pengguna platform pos primary profiles query restaurant role row set since sql sqlcipher src stores switch sync table tauri terminal test time token toko tsx verify workspacecontext workspaces",
+   "keywords": "active any api apps assigned auto backend backup cadangan cargo cashier chain client cloud columns commands con connection core crates create desktop every existing exists fail field files hmac kasir keyring layer log manager must needs never old open owner passes pengguna platform pos primary profiles query restaurant role row set since sinkronisasi sql sqlcipher src stores switch sync table tauri terminal test time token toko tsx verify workspacecontext workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -442,7 +442,7 @@
     "Related",
     "Addendum: Event-Triggered Wakeup (SYNC-EW, 2026-09-17)"
    ],
-   "keywords": "active apps arm batch cashier client cloud commands commits core crates daemon debounce desktop kasir kasirmu lib low migration mobile nudge offline path phase platform pos priority retention server snapshot specs src tablet tauri",
+   "keywords": "active apps arm batch cashier client cloud commands commits core crates daemon debounce desktop kasir kasirmu lib low migration mobile nudge offline path phase platform pos priority retention server sinkronisasi snapshot specs src tablet tauri",
    "audited": "2026-10-11"
   },
   {
@@ -467,7 +467,7 @@
     "Files Modified",
     "Related"
    ],
-   "keywords": "active apps client cloud core crates domain error helpers lib manually middleware migrated mode module must name offline old platform pull push redirect registers run servermigrated settings spawn src sync transport url",
+   "keywords": "active apps client cloud core crates domain error helpers lib manually middleware migrated mode module must name offline old platform pull push redirect registers run servermigrated settings sinkronisasi spawn src sync transport url",
    "audited": "2026-10-11"
   },
   {
@@ -514,7 +514,7 @@
     "Mitigations",
     "Related"
    ],
-   "keywords": "acme android apple appname beta binary cashier changes con conf copies default exist favicon field file files html ico kasir mobile name patterns png pos powershell pro reads regex retail runtime source tablet windows",
+   "keywords": "acme android apple appname beta binary cashier changes con conf copies default exist favicon field file files html ico kasir mobile name patterns png pos powershell pro reads regex retail runtime sinkronisasi source tablet windows",
    "audited": "2026-10-11"
   },
   {
@@ -683,7 +683,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every existing features fields filter finding foreign function future global group gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir ledger line list lookup low medium modules movements multiple name needs null old opens partial payment pembayaran pengguna penjualan pragma prevents primary pro qty reason rebuild receive received records references refund rename resolution resolved restrict retur returns row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
+   "keywords": "across active added adjust admin aggregate allow any archive auto back batch begin below bom both caller capture cascade cash cashier change check code column complete composite con constraint core count crates create created critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every existing features fields filter finding foreign function future global group gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir ledger line list lokasi lookup low medium modules movements multiple name needs null old opens opname partial payment pelanggan pembayaran pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolved restrict retur returns row screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -742,7 +742,7 @@
     "10. Cross-Links",
     "11. Open Questions"
    ],
-   "keywords": "add begin both call cancel cashier check complete completed create credit deduct deduction finalize finding gateway held immediate inventory items kasir line min pembayaran pendingsale penjualan pos qty record returns sales scoped sku start stok terminal transaction void without",
+   "keywords": "add begin both call cancel cashier check complete completed create credit deduct deduction finalize finding gateway held immediate inventory items kasir line lokasi min opname pembayaran pendingsale penjualan pos qty record returns sales scoped sku start stok terminal transaction void without",
    "audited": "2026-10-11"
   },
   {
@@ -795,7 +795,7 @@
     "§15 Acceptance Criteria",
     "COR-19 closed: stock transfers and stock counts write the canonical ledger (2026-10-04)"
    ],
-   "keywords": "active add adjust apps audit back begin caller calls cancel capture cashier check client column commands commit core crates credits deducts default delta every existing explicit gudang immediate implemented json kasir kasirmu legacy level locked movements must offline order override panel partial penjualan pos pre primary products qty reads reason rebuild refund resolve resolved resolver retur returns row sales schema single sku source sqlite src stok store toko transaction void warehouse",
+   "keywords": "active add adjust apps audit back begin caller calls cancel capture cashier check client column commands commit core crates credits deducts default delta every existing explicit gudang immediate implemented json kasir kasirmu legacy level locked lokasi movements must offline opname order override panel partial penjualan pos pre primary products produk qty reads reason rebuild refund resolve resolved resolver retur returns row sales schema single sku source sqlite src stok store toko transaction void warehouse",
    "audited": "2026-10-11"
   },
   {
@@ -822,7 +822,7 @@
     "Session 2026-07-19 — RetailPosScreen Scoped Commands",
     "Open (Deferred to Future ADRs)"
    ],
-   "keywords": "added adjust apps backend badge both cancel cargo cart cashier complete conditional core crates credit desktop errors flow inventory kasir kasirmu lock original override penjualan pos process refund resolve resolved retur run sessiontoken shortfalls stock stok tauri tests void",
+   "keywords": "added adjust apps backend badge both cancel cargo cart cashier complete conditional core crates credit desktop errors flow inventory kasir kasirmu lock lokasi opname original override penjualan pos process refund resolve resolved retur run sessiontoken shortfalls stock stok tauri tests void",
    "audited": "2026-10-11"
   },
   {
@@ -846,7 +846,7 @@
     "Recommendation",
     "Related"
    ],
-   "keywords": "analytics bindings cashier category cons core corrected crate crates daily day delta effort export format hardware hourly inference kasir kasirmu offline path plugin pos pre product production revenue run sales simple src trained week",
+   "keywords": "analytics bindings cashier category cons core corrected crate crates daily day delta effort export format hardware hourly inference kasir kasirmu kategori offline path plugin pos pre product production produk revenue run sales simple src trained week",
    "audited": "2026-10-11"
   },
   {
@@ -866,7 +866,7 @@
     "Cost Comparison",
     "References"
    ],
-   "keywords": "add analyticsbundle batch cold compose core crate crates data days docker effort feature free gudang infrastructure integration json live merchants month ops path query requires setup storage strengths sync term tier weaknesses zero",
+   "keywords": "add analyticsbundle batch cold compose core crate crates data days docker effort feature free gudang infrastructure integration json live merchants month ops path query requires setup sinkronisasi storage strengths sync term tier weaknesses zero",
    "audited": "2026-10-11"
   },
   {
@@ -890,7 +890,7 @@
     "Incremental Improvements (Instead of Full CRDT Migration)",
     "Related"
    ],
-   "keywords": "active adr api built concurrent core counter crate data delta dispatch document edits entity fast ledger manual model none platform product protocol queries reference resolution rows set sql strategy tests type version",
+   "keywords": "active adr api built concurrent core counter crate data delta dispatch document edits entity fast ledger manual model none platform product produk protocol queries reference resolution rows set sinkronisasi sql strategy tests type version",
    "audited": "2026-10-11"
   },
   {
@@ -925,7 +925,7 @@
     "F. Keyboard input guard",
     "G. Design constraint: typekey immutability"
    ],
-   "keywords": "apps audit backend canvas cashier command ctrl desktop diagram diff disabled displays editor enabled fallback gudang instance inventory kasir key licence lisensi locations multi nodes path pos pro save src stock stok stores toko transfer unlimited warehouse wires workspaces",
+   "keywords": "apps audit backend canvas cashier command ctrl desktop diagram diff disabled displays editor enabled fallback gudang instance inventory kasir key licence lisensi locations lokasi multi nodes opname path pos pro save src stock stok stores toko transfer unlimited warehouse wires workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -983,7 +983,7 @@
     "An unreadable pull anchor is not a rewind (2026-10-04)",
     "A negative refund total CREDITED lifetime spend instead of reversing it (2026-10-04)"
    ],
-   "keywords": "above appliers apps asserts because call changed consumer core correct count counter crates cycle different duplicate error every extra fails field fix four guard identical item karyawan kasirmu key lib line local merged never none nothing offline path payload pending penjualan pinned pins platform products rather recorded records remote repair replay resolve retur run section server src stays stock stok store tauri terminal tests tick timeout toko update winner",
+   "keywords": "above appliers apps asserts because call changed consumer core correct count counter crates cycle different duplicate error every extra fails field fix four guard identical item karyawan kasirmu key lib line local lokasi merged never none nothing offline opname path payload pending penjualan pinned pins platform products produk rather recorded records remote repair replay resolve retur run section server sinkronisasi src stays stock stok store tauri terminal tests tick timeout toko update winner",
    "audited": "2026-10-11"
   },
   {
@@ -1043,7 +1043,7 @@
     "Negative / Trade-offs",
     "Related Documents"
    ],
-   "keywords": "api architecture client complete crates currency customer database directories entities extract feature files inventory karyawan lib live logic loyalitas loyalty models modules operations penjualan persistence phase product queries rusqlite sale sales service src staff stock stok toko",
+   "keywords": "api architecture client complete crates currency customer database directories entities extract feature files inventory karyawan lib live logic loyalitas loyalty models modules operations opname pelanggan penjualan persistence phase product produk queries rusqlite sale sales service src staff stock stok toko",
    "audited": "2026-10-11"
   },
   {
@@ -1086,7 +1086,7 @@
     "Negative / Trade-offs",
     "Related Documents"
    ],
-   "keywords": "any architecture cache call command crates crm directory domain existing export inventory karyawan loyalitas loyalty methods migrated mod module modules original pajak product profiles pub repository sales sites staff stock stok store struct tax terminal test toko",
+   "keywords": "any architecture cache call command crates crm directory domain existing export inventory karyawan loyalitas loyalty methods migrated mod module modules opname original pajak product produk profiles pub repository sales sites staff stock stok store struct tax terminal test toko",
    "audited": "2026-12-08"
   },
   {
@@ -1103,7 +1103,7 @@
     "How scripts/dev/scan-unwrap-panic.py enforces it",
     "Status"
    ],
-   "keywords": "annotated calls cannot check closed command comment crates documented exits fail failure findings gate gates invariant inventory json line lock mock records recoverable run rust safety set static stock stok test total yml zero",
+   "keywords": "annotated calls cannot check closed command comment crates documented exits fail failure findings gate gates invariant inventory json line lock mock opname records recoverable run rust safety set static stock stok test total yml zero",
    "audited": "2026-10-11"
   },
   {
@@ -1148,7 +1148,7 @@
     "Slice 2 — live validation badges",
     "Related decisions"
    ],
-   "keywords": "backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge error every exact existing explicit fails fan feed gate generic gudang hardware identity inbound invalid inventory kasir kds label load may missing multiple must needs never non operation pengguna persisted pos primary remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
+   "keywords": "backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge error every exact existing explicit fails fan feed gate generic gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname pengguna persisted pos primary remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1183,7 +1183,7 @@
     "Verification",
     "Related decisions"
    ],
-   "keywords": "apply canvas cashier drop duplicate editor error generic gudang input inventory kasir kds label left location must never node operation output port pos preset printer printing right socket source stock stok store target toko topology transfer warehouse wire workspace",
+   "keywords": "apply canvas cashier drop duplicate editor error generic gudang input inventory kasir kds label left location lokasi must never node operation opname output port pos preset printer printing right socket source stock stok store target toko topology transfer warehouse wire workspace",
    "audited": "2026-09-29"
   },
   {
@@ -1196,7 +1196,7 @@
     "Coverage",
     "Verification"
    ],
-   "keywords": "accepted api command desktop http item loopback passed pins port push queue run scoped server src tauri temporary test verifies",
+   "keywords": "accepted api command desktop http item loopback passed pins port push queue run scoped server sinkronisasi src tauri temporary test verifies",
    "audited": "2026-10-11"
   },
   {
@@ -1210,7 +1210,7 @@
     "Conclusion",
     "Next phase"
    ],
-   "keywords": "api cashier client cloud debug empty failing failure healthy http issued kasir last pending port pos post process request result returned run running scoped seam server settings side startup status token whether",
+   "keywords": "api cashier client cloud debug empty failing failure healthy http issued kasir last pending port pos post process request result returned run running scoped seam server settings side sinkronisasi startup status token whether",
    "audited": "2026-10-11"
   },
   {
@@ -1225,7 +1225,7 @@
     "Verification",
     "Follow-up"
    ],
-   "keywords": "api bootstrap compose configuration docker existing explicit health launcher mode ops override passed port postgresql readiness server stack status success tauri token yml",
+   "keywords": "api bootstrap compose configuration docker existing explicit health launcher mode ops override passed port postgresql readiness server sinkronisasi stack status success tauri token yml",
    "audited": "2026-10-11"
   },
   {
@@ -1239,7 +1239,7 @@
     "Decision",
     "Regression coverage"
    ],
-   "keywords": "api backend call command database debug empty hook hydration localstorage persisted records remains removed result run scoped settings status still syncrun syncsection tsx url usecloudsync",
+   "keywords": "api backend call command database debug empty hook hydration localstorage persisted records remains removed result run scoped settings sinkronisasi status still syncrun syncsection tsx url usecloudsync",
    "audited": "2026-10-11"
   },
   {
@@ -1253,7 +1253,7 @@
     "Regression contract",
     "Remaining boundary"
    ],
-   "keywords": "api authenticated client command debug empty existing health http item live persisted post process queue result returned run running scoped server settings shared status tauri test token verified without",
+   "keywords": "api authenticated client command debug empty existing health http item live persisted post process queue result returned run running scoped server settings shared sinkronisasi status tauri test token verified without",
    "audited": "2026-10-11"
   },
   {
@@ -1267,7 +1267,7 @@
     "Decision",
     "Regression coverage"
    ],
-   "keywords": "bar check connected docker health hook indicator poll seconds server test",
+   "keywords": "bar check connected docker health hook indicator poll seconds server sinkronisasi test",
    "audited": "2026-10-11"
   },
   {
@@ -1286,7 +1286,7 @@
     "Follow-ups",
     "Completed follow-up: Stripe subscription webhook wiring"
    ],
-   "keywords": "admin api checkout core crates customer daemon deleted endpoint error events free invoice items kasirmu keep langganan local metadata middleware migrations pending planrequired pro queued required server session set src store tenant terminal toko",
+   "keywords": "admin api checkout core crates customer daemon deleted endpoint error events free invoice items kasirmu keep langganan local metadata middleware migrations pelanggan pending planrequired pro queued required server session set sinkronisasi src store tenant terminal toko",
    "audited": "2026-10-11"
   },
   {
@@ -1300,7 +1300,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "active apply auditor bridge cabang cargo cashier command contract cover crates diagram editor ipc journals kasir kasirmu key legacy lib location model npm passes pos profile read recovery run settings src store tauri test toko topologyscreen",
+   "keywords": "active apply auditor bridge cabang cargo cashier command contract cover crates diagram editor ipc journals kasir kasirmu key legacy lib location lokasi model npm passes pos profile read recovery run settings src store tauri test toko topologyscreen",
    "audited": "2026-10-11"
   },
   {
@@ -1315,7 +1315,7 @@
     "Deliberate limitation",
     "Verification"
    ],
-   "keywords": "available cart cashier completion configured deduction every fulfill gudang inventory kasir legacy line location order passes penjualan plan pos quantity resolutions route routes routing runtime sale sales split stok target tests transaction unit without",
+   "keywords": "available cart cashier completion configured deduction every fulfill gudang inventory kasir legacy line location lokasi opname order passes penjualan plan pos quantity resolutions route routes routing runtime sale sales split stok target tests transaction unit without",
    "audited": "2026-10-11"
   },
   {
@@ -1329,7 +1329,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "adapter allowed apply auditor both boundary branch bridge cabang cargo cashier contract core cover engine error feed frontend generic invalid kasir kasirmu lib location npm pairing pos restaurant run rust save semantic src test wire",
+   "keywords": "adapter allowed apply auditor both boundary branch bridge cabang cargo cashier contract core cover engine error feed frontend generic invalid kasir kasirmu lib location lokasi npm pairing pos restaurant run rust save semantic src test wire",
    "audited": "2026-10-11"
   },
   {
@@ -1343,7 +1343,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "adapter boundary bridge cargo cashier feeds frontend hardware invalid inventory kasir kasirmu kds lib location matrix node non npm operation ownership pair port pos remain restaurant run rust save src stock stok test ticket valid wires",
+   "keywords": "adapter boundary bridge cargo cashier feeds frontend hardware invalid inventory kasir kasirmu kds lib location lokasi matrix node non npm operation opname ownership pair port pos remain restaurant run rust save src stock stok test ticket valid wires",
    "audited": "2026-10-11"
   },
   {
@@ -1372,7 +1372,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "apply boundary check code contract detected endpoint error existing frontend ftl graph key location multi node operational rejects remain runs rust semantic test uses",
+   "keywords": "apply boundary check code contract detected endpoint error existing frontend ftl graph key location lokasi multi node operational rejects remain runs rust semantic test uses",
    "audited": "2026-10-11"
   },
   {
@@ -1386,7 +1386,7 @@
     "Decision",
     "Verification"
    ],
-   "keywords": "ambiguous auditor branch cabang code compatibility contract coverage endpoints existing frontend identities kds known location remain routing rows rule rust semantic split src still suite test tsx workspace",
+   "keywords": "ambiguous auditor branch cabang code compatibility contract coverage endpoints existing frontend identities kds known location lokasi remain routing rows rule rust semantic split src still suite test tsx workspace",
    "audited": "2026-10-11"
   },
   {
@@ -1431,7 +1431,7 @@
     "Deliberate limitation",
     "Verification"
    ],
-   "keywords": "active branch cabang cart cashier completion connected deduction default existing gudang instance inventory kasir location penjualan plan pos primary remains resolution resolved route routes runtime sale scoped selected shortfall source stok target test warehouse workspace",
+   "keywords": "active branch cabang cart cashier completion connected deduction default existing gudang instance inventory kasir location lokasi opname penjualan plan pos primary remains resolution resolved route routes runtime sale scoped selected shortfall source stok target test warehouse workspace",
    "audited": "2026-10-11"
   },
   {
@@ -1484,7 +1484,7 @@
     "An attribute that cannot be READ is not an attribute that was never set (appended 2026-10-04)",
     "The sweep that closed the family, and the one that mattered most (2026-10-04, 9c2c8dddf)"
    ],
-   "keywords": "across active add already cashier commands core default edit every existing exists fields harga inventory kasir location mapper migration minor modal null option pengguna price row scoped src stok supplier sync tests total tsx unit unwrap user version",
+   "keywords": "across active add already cashier commands core default edit every existing exists fields harga inventory kasir location lokasi mapper migration minor modal null opname option pengguna price produk row scoped sinkronisasi src stok supplier sync tests total tsx unit unwrap user version",
    "audited": "2026-10-11"
   },
   {
@@ -1507,7 +1507,7 @@
     "Verification",
     "Implementation Status"
    ],
-   "keywords": "backfill catalog category crates day edit event forecast full history implemented kasirmu ledger lines mean migration penjualan raw recompute report row sale sales scoped scores search single sku store toko top units update window",
+   "keywords": "backfill catalog category crates day edit event forecast full history implemented kasirmu kategori ledger lines mean migration penjualan produk raw recompute report row sale sales scoped scores search single sku store toko top units update window",
    "audited": "2026-10-11"
   },
   {
@@ -1528,7 +1528,7 @@
     "Verification",
     "Implementation Status"
    ],
-   "keywords": "add apps barcode both brand capabilities cashier click clients command default dev focus google https image item json kasir key keyboard lib mobile name open percent query return right seam src stored url window",
+   "keywords": "add apps barcode both brand capabilities cashier click clients command default dev focus google https image item json kasir key keyboard lib mobile name open percent produk query return right seam src stored url window",
    "audited": "2026-10-11"
   },
   {
@@ -1550,7 +1550,7 @@
     "Implementation Status",
     "Implementation Deviations (shipped 2026-08-18, verified against the code)"
    ],
-   "keywords": "amount bundle buyer card charges custom dedup email fields harga key langganan licence lisensi locale map market mint notification order paddle path payload pembayaran period post price provider record signature snap sub test tier token transaction website",
+   "keywords": "amount bundle buyer card charges custom dedup email fields harga key langganan licence lisensi locale map market mint notification order paddle path payload pelanggan pembayaran period post price provider record signature snap sub test tier token transaction website",
    "audited": "2026-10-11"
   },
   {
@@ -1576,7 +1576,7 @@
     "Frontend Files",
     "Test Coverage"
    ],
-   "keywords": "apps cart cash cashier core crates desktop devices existing held instance integration inventory isolated isolation kasir kasirmu multiple payouts penjualan pos product qty record sale sales shared shift since src station stok store tauri toko verified workspace",
+   "keywords": "apps cart cash cashier core crates desktop devices existing held instance integration inventory isolated isolation kasir kasirmu multiple opname payouts penjualan pos product produk qty record sale sales shared shift since src station stok store tauri toko verified workspace",
    "audited": "2026-10-11"
   },
   {
@@ -1603,7 +1603,7 @@
     "Positive",
     "Trade-offs & Mitigations"
    ],
-   "keywords": "active admin allows analytics audit capabilities cloud compiled database display editor enterprise feature features free greyed karyawan kasirmu kds langganan local log lua management manager offline owner plus pro reports staff store supports toko workspace",
+   "keywords": "active admin allows analytics audit capabilities cloud compiled database dinamis display editor enterprise feature features free greyed karyawan kasirmu kds langganan local log lua management manager offline owner plus pro reports staff store supports toko workspace",
    "audited": "2026-10-11"
   },
   {
@@ -1659,7 +1659,7 @@
     "6. Related Documents",
     "Where D4/D5/D7 stand now (appended 2026-10-04)"
    ],
-   "keywords": "add anchor api apps backend cache conflict count cpu cutover fallback full image instance outbox path process pull query rate read redis replica rls server snapshot sqlite src status table tenant version",
+   "keywords": "add anchor api apps backend cache conflict count cpu cutover fallback full image instance outbox path process pull query rate read redis replica rls server sinkronisasi snapshot sqlite src status table tenant version",
    "audited": "2026-09-29"
   },
   {
@@ -1702,7 +1702,7 @@
     "Third whole-suite sweep (2026-09-02, closing rounds 38–43)",
     "Related decisions"
    ],
-   "keywords": "admin any apply backend because both branch cabang canvas card cashier change check color component editor error evaluator every exactly exist fails fallback field four full golden graph gudang icon invalid inventory kasir kasirmu keeps key label list location merchant must needs never nodetopologyeditor nothing operation pos pre rather read real root row socket source stock stok store three token toko transfer tsx type typescript verify warehouse wire workspace written wrong",
+   "keywords": "admin any apply backend because both branch cabang canvas card cashier change check color component editor error evaluator every exactly exist fails fallback field four full golden graph gudang icon invalid inventory kasir kasirmu keeps key label list location lokasi merchant must needs never nodetopologyeditor nothing operation opname pos pre rather read real root row socket source stock stok store three token toko transfer tsx type typescript verify warehouse wire workspace written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -1762,7 +1762,7 @@
     "Consequences",
     "Related decisions"
    ],
-   "keywords": "agents already archived assigned beyond command covers created deny entity every gate global hierarchy ipc item karyawan key layer legal level location maintainer manager organization pengguna permission preset require resource staff terminals user workspaces",
+   "keywords": "agents already archived assigned beyond command covers created deny entity every gate global hierarchy ipc item karyawan key layer legal level location lokasi maintainer manager organization pengguna permission preset require resource staff terminals user workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1778,7 +1778,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "keywords": "already any apps asia boundary client column commands convert core crates data decided desktop dst effective exchange future indonesia instant jakarta migration must name pajak placeholder regional resolver sites src tax three write",
+   "keywords": "already any apps asia boundary client column commands convert core crates data decided desktop dst effective exchange future indonesia instant jakarta lokasi migration must name pajak placeholder regional resolver sites src tax three write",
    "audited": "2026-09-29"
   },
   {
@@ -1800,7 +1800,7 @@
     "Amendment 2026-10-04 (e) — the last four swallows, and what made them findable",
     "Amendment 2026-10-04 (f) — the divergence this decision exists to stop, found once more"
    ],
-   "keywords": "apps appstate because code copy crate ctx default desktop error every file fix index karyawan kasirmu module none path pin registry scale scoped settings src staff still sync tauri terminal test three topology",
+   "keywords": "apps appstate because code copy crate ctx default desktop error every file fix index karyawan kasirmu module none path pin registry scale scoped settings sinkronisasi src staff still sync tauri terminal test three topology",
    "audited": "2026-10-11"
   },
   {
@@ -1820,7 +1820,7 @@
     "Tradeoffs / risks",
     "Verification"
    ],
-   "keywords": "admin api authenticates authrejected automatic becomes bootstrap command core dev device endpoint error expired invalid kasirmu key list local phase post production pull push records registers remains retry secret settings tick variable",
+   "keywords": "admin api authenticates authrejected automatic becomes bootstrap command core dev device endpoint error expired invalid kasirmu key list local phase post production pull push records registers remains retry secret settings sinkronisasi tick variable",
    "audited": "2026-10-11"
   },
   {
@@ -1836,7 +1836,7 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "keywords": "accessor admits api bridge cli core crates credential device egress every kasirmu key lane lanes list load local manager name never package platform raw read rows server set smtp src sync tests",
+   "keywords": "accessor admits api bridge cli core crates credential device egress every kasirmu key lane lanes list load local manager name never package platform raw read rows server set sinkronisasi smtp src sync tests",
    "audited": "2026-10-11"
   },
   {
@@ -1912,7 +1912,7 @@
     "9. Open questions",
     "10. References"
    ],
-   "keywords": "address admin api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry flow form half host kasirmu key license link linked lisensi login machine must next nothing oauth otp page password pengguna rather read record refusal refused registered request returns row shell shipped src state step still sync tauri tenant terminal test token uri url user verified",
+   "keywords": "address admin api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry flow form half host kasirmu key license link linked lisensi login machine must next nothing oauth otp page password pengguna rather read record refusal refused registered request returns row shell shipped sinkronisasi src state step still sync tauri tenant terminal test token uri url user verified",
    "audited": "2026-10-11"
   },
   {
@@ -1936,7 +1936,7 @@
     "6. Open questions",
     "7. References"
    ],
-   "keywords": "answers api apps attest auth bootstrap build cannot cashier check client csp debug default deployment endpoint host http kasir key licence license lisensi must name never nonce ozpos payload pos rather settings sign sync tauri tests",
+   "keywords": "answers api apps attest auth bootstrap build cannot cashier check client csp debug default deployment endpoint host http kasir key licence license lisensi must name never nonce ozpos payload pos rather settings sign sinkronisasi sync tauri tests",
    "audited": "2026-10-11"
   },
   {
@@ -1984,7 +1984,7 @@
     "Q4 — Is provisioning one row or keyed per terminal? [was deferrable] — DECIDED",
     "Amendment 2026-10-04 — an id whose uniqueness cannot be computed is not unique"
    ],
-   "keywords": "against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key langganan licence license link linked lisensi login makes merchant name needs never nothing owner pengguna primary product provision provisioned record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user workspace workspaces",
+   "keywords": "against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key langganan licence license link linked lisensi login lokasi makes merchant name needs never nothing owner pengguna primary product produk provision provisioned record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user workspace workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -2030,7 +2030,7 @@
     "Q-D — Must the renewal-refusal response body be opaque? [deferrable] — DECIDED",
     "6. Non-Goals"
    ],
-   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence fail failure gate hold human kasirmu key langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products quota rather read reason recorded reporting returns row run section security ships signal signature signed src status still subscription tauri terminal test why work",
+   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence fail failure gate hold human kasirmu key kuota langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products produk quota rather read reason recorded reporting returns row run section security ships signal signature signed sinkronisasi src status still subscription tauri terminal test why work",
    "audited": "2026-10-11"
   },
   {
@@ -2084,7 +2084,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin any arm auth authenticated because behaviour below call canceled change client code command core crates create data earlier every expires false features field free gate grace inside kasirmu keeps langganan license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan rather reason recorded revision ride row run section set ships side src still subscription sync terminal test tsx until verification window without written wrong",
+   "keywords": "admin any arm auth authenticated because behaviour below call canceled change client code command core crates create data earlier every expires false features field free gate grace inside kasirmu keeps langganan license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan rather reason recorded revision ride row run section set ships side sinkronisasi src still subscription sync terminal test tsx until verification window without written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2129,7 +2129,7 @@
     "Q3 EU market — Which EU market is the second fiscalization target? [deferrable] — DECIDED",
     "A receipt's footer that cannot be read is not a receipt without a footer (appended 2026-10-04)"
    ],
-   "keywords": "admin anchor answer audit because certified chain check claim closed column core country crates currency default dependency different document every exactly existing formats global kasirmu key level licence lifecycle lisensi local manifest means merchant migration must needs number numbering option pajak platform promotions record registered row rule scoped self service set settings shape signing single slice sql src stored struk tax ten test today token value why wrong",
+   "keywords": "admin anchor answer audit because certified chain check claim closed column core country crates currency default dependency different document every exactly existing formats global kasirmu key level licence lifecycle lisensi local manifest means merchant migration must needs number numbering option pajak pelanggan platform promotions record registered row rule scoped self service set settings shape signing single slice sql src stored struk tax ten test today token value why wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2269,7 +2269,7 @@
     "4. Implementation Phasing",
     "5. Implementation reality at 2026-12-08 — and the one place the code does not do what D4 says"
    ],
-   "keywords": "against api audit base bridge cabang cloud crates current dashboard document every hmac holds how kasirmu local names payload phase physical plan private profile public revision secret server signature src tenant toko verify web",
+   "keywords": "against api audit base bridge cabang cloud crates current dashboard document every hmac holds how kasirmu local lokasi names payload phase physical plan private profile public revision secret server signature src tenant toko verify web",
    "audited": "2026-12-08"
   },
   {
@@ -2291,7 +2291,7 @@
     "How to close it",
     "Closure — 2026-11-10"
    ],
-   "keywords": "authorization balance call carry change ctx customer disclosure every gated landed marker print product rather read receipt receivables records resolve role sales scope scoped session src status stays struk ten tests ungated view",
+   "keywords": "authorization balance call carry change ctx customer disclosure every gated landed marker pelanggan print product produk rather read receipt receivables records resolve role sales scope scoped session src status stays struk ten tests ungated view",
    "audited": "2026-12-08"
   },
   {
@@ -2354,7 +2354,7 @@
     "6. Implementation sketch (post-freeze, owner: cloud/sync lane)",
     "7. Status of the underlying finding"
    ],
-   "keywords": "acknowledged action against api apps arch batch cannot cutover existing idempotency insert item materialization offline open path payload penjualan records refund rest retur revenue row sale schema server src tables tenant tests window write",
+   "keywords": "acknowledged action against api apps arch batch cannot cutover existing idempotency insert item materialization offline open path payload penjualan records refund rest retur revenue row sale schema server sinkronisasi src tables tenant tests window write",
    "audited": "2026-12-08"
   },
   {
@@ -2389,7 +2389,7 @@
     "3. Consequences",
     "4. Alternatives considered"
    ],
-   "keywords": "already assert baseline boot core crates data default defect demote desktop device empty every existing exists kasirmu migration name null provision provisioned provisioning repair row screen seed still store token toko workspace workspaces"
+   "keywords": "already assert baseline boot core crates data default defect demote desktop device empty every existing exists kasirmu lokasi migration name null provision provisioned provisioning repair row screen seed still store token toko workspace workspaces"
   },
   {
    "path": "docs/decisions/2026-12-15-adr72-licence-verdict-opens-the-dashboard.md",
@@ -2500,7 +2500,7 @@
     "3. Recommendation",
     "4. Consequences"
    ],
-   "keywords": "again any applied applier applies both change conflict contract correct crdt deduping deterministic different field findings freeze fresh inventory ledger merge mutation origin owner platform receipt redelivery schema sequence sides src stok struk sync wire"
+   "keywords": "again any applied applier applies both change conflict contract correct crdt deduping deterministic different field findings freeze fresh inventory ledger merge mutation opname origin owner platform receipt redelivery schema sequence sides sinkronisasi src stok struk sync wire"
   },
   {
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
@@ -2536,7 +2536,7 @@
     "3. Consequences",
     "4. What this ADR does NOT decide"
    ],
-   "keywords": "any architecture behaviour belongs beta bounded callers change client code codebase compatibility conflict crates current deleted engine event extraction fixes freezes kasirmu keeps mobile month owner replication review six slice surface transport"
+   "keywords": "any architecture behaviour belongs beta bounded callers change client code codebase compatibility conflict crates current deleted engine event extraction fixes freezes kasirmu keeps mobile month owner replication review sinkronisasi six slice surface transport"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2551,7 +2551,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended architecture cloud command currency custom dev every file files frontmatter gate implemented index key langganan line payment pembayaran phase plan proposed read row scoped shipped status subscription sync table tier todo topology",
+   "keywords": "accepted amended architecture cloud command currency custom dev every file files frontmatter gate implemented index key langganan line payment pembayaran phase plan proposed read row scoped shipped sinkronisasi status subscription sync table tier todo topology",
    "audited": "2026-12-08"
   },
   {
@@ -2578,7 +2578,7 @@
     "Open Questions",
     "Related"
    ],
-   "keywords": "across active add apps backend cashier clock cloud core count create enterprise free grace implement instance instances kasir key langganan licence license limits lisensi max pengguna plus pos premium pro registers server stores toko type types unlimited user workspaces",
+   "keywords": "across active add apps backend cashier clock cloud core count create enterprise free grace implement instance instances kasir key kuota langganan licence license limits lisensi max pengguna plus pos premium pro registers server stores toko type types unlimited user workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -2635,7 +2635,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev events every exchange full images install internal inventory json kasirmu lib limit list live memos never openapi panel penjualan permission plan pos post preset primary products pull push rates reference register reports returns revision router row sales scope scripts secret served settings src status stok store sync table tablet tauri tenant toko topology valid",
+   "keywords": "against any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev events every exchange full images install internal inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk pull push rates reference register reports returns revision router row sales scope scripts secret served settings sinkronisasi src status stok store sync table tablet tauri tenant toko topology valid",
    "audited": "2026-12-09"
   },
   {
@@ -2686,7 +2686,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "api audit auditor auth automatically cadangan cafe cash cashier check core day end error feature features inventory karyawan latency owner pengguna pin pos preset report sales server settings src staff stock stok store tenant toko tsx types wizard",
+   "keywords": "api audit auditor auth automatically cadangan cafe cash cashier check core day end error feature features inventory karyawan latency opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types wizard",
    "audited": "2026-10-19"
   },
   {
@@ -2765,7 +2765,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps both cancel card cart cashier check count create delete desktop device entity every export generate gift items karyawan key langganan legal licence line lines lisensi listed local loyalitas marker module name number open order pajak payment pembayaran pengguna penjualan primary print profile rate read receipt record registered resolved retur return row sale sales scoped sections session set src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace",
+   "keywords": "active adr apps both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items karyawan kategori key langganan legal licence line lines lisensi listed local lokasi loyalitas marker module name number open opname order pajak payment pelanggan pembayaran pengguna penjualan primary print produk profile rate read receipt record registered resolved retur return row sale sales scoped sections session set sinkronisasi src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace",
    "audited": "2026-10-11"
   },
   {
@@ -2799,7 +2799,7 @@
     "- Rate limiter locks after 3 failed attempts",
     "- Session creates and workspace selection works"
    ],
-   "keywords": "active api appshell calls capabilities caps cashier check debug exists field file free gate gudang handlers hasusers instead karyawan langganan loyalitas max maxlocations null overridden pengguna pos quota read returns row staff startup supports supportsqris toko true tsx users warehouse",
+   "keywords": "active api appshell calls capabilities caps cashier check debug exists field file free gate gudang handlers hasusers instead karyawan kuota langganan loyalitas max maxlocations null overridden pengguna pos quota read returns row staff startup supports supportsqris toko true tsx users warehouse",
    "audited": "2026-10-11"
   },
   {
@@ -2894,7 +2894,7 @@
     "14.3 Horizontal Scaling",
     "Appendix: Source Code References"
    ],
-   "keywords": "active apps async based batch caching caddy component concurrent config container contention core count counter cursor cycle data day default duplicate endpoint env full gzip handler handles hmac impact insert items json jwt langganan larger latency licence limiter lisensi lock main may minimize mitigation month mutex offline payload poll processes queue read returns row rust single size skip src startup state status store toko total transaction ttl verification",
+   "keywords": "active apps async based batch caching caddy component concurrent config container contention core count counter cursor cycle data day default duplicate endpoint env full gzip handler handles hmac impact insert items json jwt langganan larger latency licence limiter lisensi lock main may minimize mitigation month mutex offline payload poll processes produk queue read returns row rust single sinkronisasi size skip src startup state status store toko total transaction ttl verification",
    "audited": "2026-10-11"
   },
   {
@@ -2939,7 +2939,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action appears attempts back button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan keystore kts landscape line list load locales locked lookup mobile mode ndk opens orientation outputs pass path pembayaran pin play product returns scanner shows split src staff studio swipe tap tauri ticket tsx version visual webview works",
+   "keywords": "action appears attempts back button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan keystore kts landscape line list load locales locked lookup mobile mode ndk opens orientation outputs pass path pembayaran pin play product produk returns scanner shows split src staff studio swipe tap tauri ticket tsx version visual webview works",
    "audited": "2026-12-08"
   },
   {
@@ -3042,7 +3042,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "airprint android any appears attempts back bak beta button card cashier certificate check cli column com criteria exists expected finger full gen guide input ipados item karyawan keyboard left load may memory mobile mode open orientation pass path pay pembayaran pin printer printing product receipt returns right run scan scroll search select shows sideload split staff status struk submit tab tablet tap targets tauri testers ticket toko version workflow works yml",
+   "keywords": "airprint android any appears attempts back bak beta button card cashier certificate check cli column com criteria exists expected finger full gen guide input ipados item karyawan keyboard left load may memory mobile mode open orientation pass path pay pembayaran pin printer printing product produk receipt returns right run scan scroll search select shows sideload split staff status struk submit tab tablet tap targets tauri testers ticket toko version workflow works yml",
    "audited": "2026-12-08"
   },
   {
@@ -3081,7 +3081,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action app appears attempts bundle card cargo cashier category check cli click command config correct correctly crates criteria database display empty enter error expected external file filter ftl gnome gtk guide init install karyawan kasirmu libssl line load loading local missing module name note nothing open pass pembayaran penjualan pin product quantity release root run sale search seed shared src staff struk target total try version wayland window without",
+   "keywords": "action app appears attempts bundle card cargo cashier category check cli click command config correct correctly crates criteria database display empty enter error expected external file filter ftl gnome gtk guide init install karyawan kasirmu kategori libssl line load loading local missing module name note nothing open pass pembayaran penjualan pin product produk quantity release root run sale search seed shared src staff struk target total try version wayland window without",
    "audited": "2026-12-09"
   },
   {
@@ -3118,7 +3118,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action app appears attempts card cashier category check click correct criteria directory dpi empty enter error expected karyawan kasirmu microsoft name open pass pembayaran penjualan pin product quantity renders rust sale search staff struk target tauri total",
+   "keywords": "action app appears attempts card cashier category check click correct criteria directory dpi empty enter error expected karyawan kasirmu kategori microsoft name open pass pembayaran penjualan pin product produk quantity renders rust sale search staff struk target tauri total",
    "audited": "2026-12-09"
   },
   {
@@ -3138,7 +3138,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output policy pos push retired runs tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output policy pos produk push retired runs tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3170,7 +3170,7 @@
     "6.3 Margin Metrics (Conservative Estimates)",
     "7. Regulatory and Security Compliance (Indonesian Market)"
    ],
-   "keywords": "active android basic bundles cashier cloud core day engine gudang high idr local loyalitas max merchants months multi offline payments pembayaran pos registers restaurant retail saas sqlite standard store stores sync target toko trial unlimited warehouse windows",
+   "keywords": "active android basic bundles cashier cloud core day engine gudang high idr local loyalitas max merchants months multi offline payments pembayaran pos produk registers restaurant retail saas sinkronisasi sqlite standard store stores sync target toko trial unlimited warehouse windows",
    "audited": "2026-12-08"
   },
   {
@@ -3197,7 +3197,7 @@
     "Cloud & Integrations",
     "5. Strategic Implications for kasir.mu"
    ],
-   "keywords": "acquisition active adoption among android api architectures asia bank businesses capital cashier checkout cross customer cut end gross hardware high infrastructure java kitchen local merchants moka native payment pembayaran penjualan qris saas sunmi sync systems",
+   "keywords": "acquisition active adoption among android api architectures asia bank businesses capital cashier checkout cross customer cut dinamis end gross hardware high infrastructure java kitchen local merchants moka native payment pelanggan pembayaran penjualan produk qris saas sinkronisasi sunmi sync systems",
    "audited": "2026-10-11"
   },
   {
@@ -3291,7 +3291,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan key list local log month name never order pajak pembayaran penjualan pin platform pos rate receipt records role sale sales scripts server shift src status step stock stok struk support tablet targets tauri tests time toko tsx type void windows yml",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records role sale sales scripts server shift sinkronisasi src status step stock stok struk support tablet targets tauri tests time toko tsx type void windows yml",
    "audited": "2026-10-11"
   },
   {
@@ -3316,7 +3316,7 @@
     "5. Architectural Scaling Roadmap",
     "6. Conclusion"
    ],
-   "keywords": "accounting api aws business caddy cannot cashier code database developer edge engineering engineers hardware high kasir latency legacy licence lisensi local memory multi offline operational pembayaran platform pos postgres requires sqlite squad stack webhook without zero",
+   "keywords": "accounting api aws business caddy cannot cashier code database developer dinamis edge engineering engineers hardware high kasir latency legacy licence lisensi local memory multi offline operational pembayaran platform pos postgres produk requires sinkronisasi sqlite squad stack webhook without zero",
    "audited": "2026-10-11"
   },
   {
@@ -3340,7 +3340,7 @@
     "Benefits",
     "Conclusion"
    ],
-   "keywords": "across android apps async behind built cashier crates curtain data drivers every feature integration kasirmu layer lua merchant multi performance platform pos postgresql redis rust safety small sqlite store sync system tauri today toko transaction",
+   "keywords": "across android apps async behind built cashier crates curtain data drivers every feature integration kasirmu layer lua merchant multi performance platform pos postgresql produk redis rust safety sinkronisasi small sqlite store sync system tauri today toko transaction",
    "audited": "2026-12-09"
   },
   {
@@ -3449,7 +3449,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr ids karyawan kasir kds langganan licence license lisensi list location loyalitas loyalty max midtrans multi paddle page path paying pembayaran pengguna plan pos price products qris row sales screen server src staff tenant terminal test unlimited until untuk usd warehouse webhook",
+   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr ids karyawan kasir kds kuota langganan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path paying pelanggan pembayaran pengguna plan pos price products produk qris row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -3470,7 +3470,7 @@
     "Tablet Usage",
     "Session Lock"
    ],
-   "keywords": "backoff barcode buttons card cart cashier confirm discount diskon enter item left min name number order pay pembayaran pengguna penjualan pin print printer printing receipt red scan screen search select shows skip struk swipe tap threshold ticket urgent workspace",
+   "keywords": "backoff barcode buttons card cart cashier confirm discount diskon enter item left min name number order pay pembayaran pengguna penjualan pin print printer printing produk receipt red scan screen search select shows skip struk swipe tap threshold ticket urgent workspace",
    "audited": "2026-10-11"
   },
   {
@@ -3537,7 +3537,7 @@
     "3. Regulasi Sistem Pembayaran (Bank Indonesia - PBI 23/6/PBI/2021)",
     "3.1 Posisi Hukum Kasir.mu: Non-PJP (Merchant Enabler / Technical Integrator)"
    ],
-   "keywords": "ada adalah akhir akun api atau audit bukan cashier cloud dan dapat dari elektronik hari itu kode kominfo memproses menyediakan nama nomor oleh payment pelanggan platform pos retensi role sebagai tahun text tidak tls untuk",
+   "keywords": "ada adalah akhir akun api atau audit bukan cashier cloud customer dan dapat dari elektronik hari itu kode kominfo memproses menyediakan nama nomor oleh payment pelanggan platform pos retensi role sebagai tahun text tidak tls untuk",
    "audited": "2026-10-11"
   },
   {
@@ -3686,7 +3686,7 @@
     "6. PEMBERITAHUAN KEGAGALAN PERLINDUNGAN DATA (DATA BREACH)",
     "7. NARAHUBUNG DAN PEJABAT PERLINDUNGAN DATA"
    ],
-   "keywords": "akses aktif akun alamat anda aplikasi atau cashier catatan cloud dari dengan identitas indonesia ini kepatuhan ketentuan kewajiban merchant nama nomor pada pelanggan pemilik perangkat persetujuan pos sistem store tahun tls toko transaksi untuk versi",
+   "keywords": "akses aktif akun alamat anda aplikasi atau cashier catatan cloud customer dari dengan identitas indonesia ini kepatuhan ketentuan kewajiban merchant nama nomor pada pelanggan pemilik perangkat persetujuan pos sistem store tahun tls toko transaksi untuk versi",
    "audited": "2026-10-11"
   },
   {
@@ -3887,7 +3887,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm opname parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -3932,7 +3932,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth both cadangan cashier closed cloud compose config connect container data database default depends directory embedded endpoint env fails fast file flag generate health healthy host kasirmu licence lisensi migrate missing msys name network never open ops ozpos parse password pengguna plan pocketbase pos private project read schema secret server services set signing src string sync test time tmp unset user var variable waits yml",
+   "keywords": "adr any api apply auth both cadangan cashier closed cloud compose config connect container data database default depends directory embedded endpoint env fails fast file flag generate health healthy host kasirmu licence lisensi migrate missing msys name network never open ops ozpos parse password pengguna plan pocketbase pos private project read schema secret server services set signing sinkronisasi src string sync test time tmp unset user var variable waits yml",
    "audited": "2026-10-11"
   },
   {
@@ -4061,7 +4061,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn build cannot cart code confirm core crates desktop destination features free kasirmu merge offline open pajak pembayaran penjualan ppn printing provisionable rate receipt retail row select src stock stok struk tables tablet text toko",
+   "keywords": "account android apps asia automatically btn build cannot cart code confirm core crates desktop destination features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row select src stock stok struk tables tablet text toko",
    "audited": "2026-12-08"
   },
   {
@@ -4156,7 +4156,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verify volume web window without workflow yml",
+   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4251,7 +4251,7 @@
     "Verification Checklist",
     "Related"
    ],
-   "keywords": "address any api apps backup below cadangan cashier cause checkpoint client cloud compose config connection connects container copy docker down error every firewall fix follow http instance kasir kasirmu likely logs match method migrated mode name need next normal ops ozpos path pengguna port postgres propagation record require returns run running scp secret section service src subdomain sync tls toko traffic true ttl url users wal without works",
+   "keywords": "address any api apps backup below cadangan cashier cause checkpoint client cloud compose config connection connects container copy dinamis docker down error every firewall fix follow http instance kasir kasirmu likely logs match method migrated mode name need next normal ops ozpos path pengguna port postgres propagation record require returns run running scp secret section service sinkronisasi src subdomain sync tls toko traffic true ttl url users wal without works",
    "audited": "2026-10-11"
   },
   {
@@ -4360,7 +4360,7 @@
     "Exit criteria (written before implementation)",
     "Status addendum 2026-12-25 (Doc Auditor)"
    ],
-   "keywords": "api bindings commands desktop domains drift existing gates generated invoke shell src tablet tauri test verify",
+   "keywords": "api bindings commands desktop domains drift existing gates generated invoke kategori shell src tablet tauri test verify",
    "token": "plan"
   },
   {
@@ -4521,7 +4521,7 @@
     "46. R7 superseded for the Specta pilot scope only (filed as §43 on 2026-12-25; renumbered 2026-12-25 doc audit — §43 is reduced-motion) (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record",
     "47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record"
    ],
-   "keywords": "both bridge cabang cadangan call core crates every files grep karyawan kasirmu lane licence lisensi loyalitas never pajak question rather rule stok toko tsx verify",
+   "keywords": "both bridge cabang cadangan call core crates every files grep karyawan kasirmu kategori lane licence lisensi loyalitas never opname pajak pelanggan produk question rather rule stok toko tsx verify",
    "audited": "2026-10-11",
    "token": "todo"
   },
@@ -4539,7 +4539,7 @@
     "5. Success Criteria for Beta Graduation",
     "6. UI Gate Status (as of 2026-10-08)"
    ],
-   "keywords": "android app check errors hardware kasirmu mobile npm offline pass run sync test verified verify windows",
+   "keywords": "android app check errors hardware kasirmu mobile npm offline pass run sinkronisasi sync test verified verify windows",
    "audited": "2026-10-10",
    "token": "todo"
   },
@@ -4581,7 +4581,7 @@
     "Round 135 — unforgeable rate-limit key (9ccea4c98)",
     "Round 136 — read-gate completeness detector (1177bb82c)"
    ],
-   "keywords": "both census check citation crates door exit kasirmu open pajak path pembayaran penjualan printing scripts self src stock stok struk transaction verify write",
+   "keywords": "both census check citation crates door exit kasirmu open opname pajak path pembayaran penjualan printing scripts self src stock stok struk transaction verify write",
    "audited": "2026-12-09",
    "token": "todo"
   },
@@ -4596,213 +4596,6 @@
     "Counting"
    ],
    "keywords": "already bundle cli closed cloud day money payments pembayaran penjualan pin report reprint round sale tenant tender unique",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-1.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 1",
-   "lines": 1222,
-   "headings": [
-    "0. Scope — \"our crates\", stated so the fence cannot drift later",
-    "1. The census — 39 crates, measured",
-    "2. Cross-check against the repo's own counter — and the 3-file gap",
-    "3. What the list says — four readings, all from the census alone",
-    "4. What this census does NOT tell us — no instrument was run (partially closed by §10)",
-    "5. Candidate axes — unfunded, pick one",
-    "6. Rules for whichever phase gets funded",
-    "Appendix — reproduce the census",
-    "7. Scale-review journal — round 2 (2026-09-25)"
-   ],
-   "keywords": "api batch bridge core item kasirmu paid platform products read row src store sync tests toko verified",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-2.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 2",
-   "lines": 1998,
-   "headings": [
-    "8. Scale-review journal — round 3 (2026-09-25)",
-    "9. Round 4 (2026-09-25) — verification closure, and the first pass over the test mass",
-    "10. Round 5 (2026-09-25) — the instrument round",
-    "11. Round 6 (2026-09-28) — O-T05 executed, and the acceptance that could not be run",
-    "§11K — O-T03 finished: every Box::leaked database is gone (2026-09-28)"
-   ],
-   "keywords": "both call cargo check core entry fix fresh kasirmu lock migrations paid path read row src",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-3.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 3",
-   "lines": 1950,
-   "headings": [
-    "§11L — O-M59 and O-M62 resolved: logging preflight parity and exchange rates bounded (2026-10-08)",
-    "§11M — O-L13, O-L15, and O-M66 resolved: QRIS decimal validation, crypto OnceLock, and RBAC zero-alloc grants (2026-10-08)",
-    "§11N — O-L14 and O-L17 resolved: QRIS table CRC and plugin event O(1) dispatch (2026-10-08)",
-    "§11O — O-T10 resolved: memoize runsweep() in desktop registration gate tests (2026-10-15)",
-    "§11P — O-H06 resolved: batched pre-fetch and zero-clone catalog import (2026-10-15)",
-    "§11Q — O-H05 resolved: batched staff roster accessors (2026-10-15)",
-    "§11R — O-M01, O-M02, O-M05, and O-M06 resolved: popularity statement hoisting, means cache pre-parse, window ranking, and batched tax validation (2026-10-15)",
-    "§11S — O-M08, O-M10, and O-M15 resolved: promotion category batching, rate-limiter spray ceiling, and subscription zero-alloc payload parsing (2026-10-21)",
-    "§11T — O-M17, O-M18, and O-M19 resolved: category tax batching, KDS indexing, and targeted analytics user queries (2026-10-21)",
-    "§11U — O-M14 resolved: pre-indexed CRL sets and in-memory revocation cache (2026-10-21)",
-    "§11V — O-M07 resolved: batched transactions for stock movement archiving (2026-10-21)",
-    "§11W — O-M16 resolved: batched role counts, active owner query, and roster role indexing (2026-10-21)",
-    "§11X — O-M03 resolved: bounded offline queue queries and push ordering (2026-10-21)",
-    "§11Y — O-M12 and O-M13 resolved: concurrent location resolution cache and batched shortfall queries (2026-10-21)",
-    "§11Z — O-H16 resolved: delta refresh of KDS queue snapshot with cached line item and station reuse (2026-10-21)",
-    "§11AA — O-H22 resolved: per-store initialization locks during store DB migrations (2026-10-21)",
-    "§11AB — O-H07 resolved: bounded batch draining for offline queue sync (2026-10-21)",
-    "§11AC — O-H01 resolved: batched popularity recompute on the checkout path (2026-10-21)",
-    "§11AD — O-H01 verification, part 2: the temp-dir \"test failure\" was a machine setting (2026-10-21)",
-    "§11AE — O-H13 resolved: image routes off the blocking filesystem (2026-10-21)",
-    "§11AF — O-H11 resolved: one product query per sale, not one per line (2026-10-21)",
-    "§11AG — O-H13 follow-up: the temp-dir class reaches a third crate, and two bugs in a subagent test (2026-10-21)",
-    "§11AH — O-H09 resolved: a short-TTL tenant-plan cache in front of the gate (2026-10-21)",
-    "§11AI — O-H10 resolved: one conflict-detection pass per page (2026-10-21)",
-    "§11AJ — O-M57/O-M58 moot, and the ledger gate had a false-positive that hid live entries (2026-10-21)",
-    "§11AK — O-H19 resolved: the daemon pushes in batches, not one unbounded request (2026-10-21)",
-    "§11AL — O-H18 resolved: one stock-summary rebuild per tick, not per page (2026-10-21)",
-    "§11AM — O-H20 resolved, and along the way a pre-existing INSERT defect at HEAD (2026-10-21)",
-    "§11AN — O-H12 resolved: keyset product paging, and a lateral aggregate that beats my own suggestion (2026-10-21)",
-    "§11AO — O-H17 attempted and REVERTED: the cache admitted a paid tier through the free sentinel (2026-10-21)",
-    "§11AP — O-H17: the \"licence bypass\" was MY error, and the real cost is 197 us not 21 (2026-10-21)",
-    "§11AQ — O-H17 resolved by releasing the lock, not by caching it (2026-10-21)",
-    "§11AR — O-H17 verification: the temp-dir class in the mobile crate was 144 failures from two lines (2026-10-21)",
-    "§11AS — O-M34 partial: kasirmu-test-support, one home for the scratch-dir fix (2026-10-21)",
-    "§11AT — O-M34 resolved: the JSON estimate needs 6x, not 2x (2026-10-21)",
-    "§11AU — O-M45 resolved: the test that named the property passed under the bug (2026-10-22)",
-    "§11AV — O-M60, O-L20, O-L22: five defects in lanes' own work, and the review that found them (2026-10-22)",
-    "§11AW — O-T06, O-T07, O-T08 paid; O-T01, O-T03 already paid; O-T04's fix was measured WORSE (2026-10-22)",
-    "§11AX — O-M22, O-M23, O-M47: the hottest write path, and a metric that measured the wrong thing (2026-10-22)",
-    "§11AY — O-M40, O-M41, O-M42, O-M48: the device layer, and three fixes that refused their own prescription (2026-10-22)",
-    "§11AZ — O-M46: a commit that says \"resolve\" while the suite hangs (2026-10-22)",
-    "§11BA — the Low tier's first pass: O-L01, O-L02, O-L06, O-L07, O-L08, O-L09, O-L10, O-L11, O-L18 and O-M26 (2026-10-22)",
-    "§11BB — O-M46 resolved: two hangs, one root cause, and a test that asserted a property that cannot exist (2026-10-22)",
-    "§11BC — O-L04 and O-L05 resolved: streaming analytics CSV bundle and zero-alloc topology pairing (2026-10-22)",
-    "§11BD — O-L03 and O-L19 resolved: Store fields privatised behind accessors and zero-alloc LAN framing (2026-10-22)",
-    "§11BE — O-M44 resolved: single-pass USB printer discovery during HAL bootstrap (2026-10-22)",
-    "§11BF — O-M32 resolved: shared OnceLock HTTP client for conflict commands (2026-10-22)",
-    "§11BG — O-M55 resolved: linear-time medians and redundant sort elimination (2026-10-22)",
-    "§11BH — O-M28 resolved: zero-alloc alert cooldown lookups and pruning on insert (2026-10-22)",
-    "§11BI — O-M33 resolved: single-pass directory scan for image cache missing-set (2026-10-22)",
-    "§11BJ — O-M56 resolved: raw buffer scanning and early bailouts in border trimming (2026-10-22)",
-    "§11BK — O-M53 resolved: hoisted multipart body and from address across recipients (2026-10-22)",
-    "§11BL — O-M61 resolved: bounded notification semaphore and rate-limit backoff (2026-10-22)",
-    "§11BM — O-M65 resolved: folded product lookup and joined ingredient SKU in inventory handler (2026-10-22)",
-    "§11BN — O-M31 resolved: collapsed database mutex acquisitions in mobile auth commands (2026-10-22)",
-    "§11BO — O-L18 resolved: transaction wrapping reference data copy in CLI seeder (2026-10-22)",
-    "§11BP — O-L21 resolved: saturating clamped thumbnail dimension math (2026-10-22)",
-    "§11BQ — O-L23 resolved: fallible lossless integer conversions on sale line path (2026-10-22)",
-    "§11BR — O-H15 resolved: bounded queries and pushdown sales history pagination (2026-10-22)",
-    "§11BS — O-H02 resolved: batching product image attachment lookups in chunks of 250 (2026-10-22)",
-    "§11BT — O-H21 resolved: batching push sync outcomes into single transaction (2026-10-22)",
-    "§11BU — O-T13, O-T15 and O-T16 resolved: three named contracts instead of three coin flips (2026-10-22)",
-    "§11BV — O-M67 resolved: the cash payout guard is atomic with its insert, and the test says which arm it exercises (2026-10-22)"
-   ],
-   "keywords": "because call cargo check core every failed fails karyawan langganan license lisensi never pajak pencabutan pengguna penjualan printing rather read row run src still stok toko verified",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-4.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 4",
-   "lines": 1929,
-   "headings": [
-    "§11BW — O-T12 and O-T14 resolved: injectable config, and three tests that were ignoring nothing (2026-10-22)",
-    "§11BX — O-M54 corrected and resolved: the scan it described was already fixed by an expression index (2026-10-22)",
-    "§11BY — O-T09 resolved, and a full-suite abort that turned out to be mine (2026-10-22)",
-    "§11BZ — O-M11, O-M63 and O-M04 closed as NOT APPLICABLE / NOT WORTH DOING: the ledger is empty (2026-10-22)",
-    "§11CA — O-H03, O-T05 and O-L16 prose corrected: false-closure audit of 22 entries, zero false (2026-10-22)",
-    "§11CB — O-M54 (refunds half): a measured table scan the index could not fix alone (2026-10-22)",
-    "§11CC — O-M68 opened: productactivity traverses its whole index on every popularity pass (2026-10-22)",
-    "§11CD — O-M44-style harness abort diagnosed: over-subscription plus a capture bug that was hiding the evidence (2026-10-22)",
-    "§11CE — O-M68 resolved: covering range index on productactivity(createdat, sku, eventtype) eliminates index scan (2026-10-22)",
-    "§11CE — O-M68 resolved, and the query-plan probe that makes this repeatable (2026-10-22)",
-    "§11CF — O-M69 opened; eleven probe queries hoisted to constants; the plan gate wired into CI (2026-10-22)",
-    "§11CG — O-M69 resolved: the audit outcome filter, and a falsification that caught my own wrong measurement (2026-10-22)",
-    "§11CH — O-M69's class closed: the run-time WHERE builders are now graded, and the gate had to be fixed before it could see (2026-10-22)",
-    "§11CI — the CI gate now runs both tiers, and O-M70 measured three times before being right (2026-10-22)",
-    "§11CJ — O-M71 closed and the probe's last twelve copies hoisted to constants (2026-10-22)",
-    "§11CK — O-M72 opened: the UI's 111 lint warnings are two known rules, and one autofix is destructive (2026-10-22)",
-    "§11CL — O-M72 partially closed: 67 of 111 UI warnings removed by configuration, 44 left (2026-10-22)",
-    "§11CM — O-M72 closed: UI lint reaches zero, and the rule was flagging a shape nobody expected (2026-10-22)",
-    "§11CN — O-M73 resolved: the saleid backfill, and why the naive UPDATE would have been worse than none (2026-10-23)",
-    "§11CO — O-M74 resolved: a swallowed error hid a schema rename, and the fix took four wrong attempts (2026-10-23)",
-    "§11CP — O-M75 resolved: an ignore reason that was simply false, and the fixture trap behind it (2026-10-23)",
-    "§11CQ — O-M76 resolved: the read gate was passing a topology route through unchecked (2026-10-23)",
-    "§11CR — O-M77 opened: the sibling workspace picker still has no read-repair (2026-10-23)",
-    "§11CT — O-M77 CLOSED by someone else: the ledger lagged the code (2026-10-23)",
-    "§11CS — O-M78 resolved: 706 leaked scratch directories, from a guard six modules dropped (2026-10-23)",
-    "§11CT — O-M79 resolved: the unguarded scratch helper, 1,455 leaked directories, and a gate that graded nothing (2026-10-23)",
-    "§11CU — O-M80 resolved: the 12 'environmental' recovery failures were a guard dropped one scope too early (2026-10-23)",
-    "§11CV — O-M77 closed: the scoped workspace picker got the read-repair its sibling had (2026-10-23)",
-    "§11CW — O-M78: the 31 leftover store dirs were killed processes, not a leak (2026-10-23)",
-    "§11CX — O-M81 closed: the bridge suite was 3.9x slower than it needed to be, and more threads caused it (2026-10-23)",
-    "§11CY — O-M82 OPENED: nextest runs kasirmu-core 4.6x slower than cargo test, and the snapshot explains it (2026-10-23)"
-   ],
-   "keywords": "activity because created defect exactly idx langganan list migration open path product real retur round row sql status toko",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-5.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 5",
-   "lines": 1950,
-   "headings": [
-    "§11CZ — O-M82 CLOSED: the disk snapshot took nextest on kasirmu-core from 294.89 s to 48.52 s (2026-10-23)",
-    "§11DA — O-M83 OPENED: the audit tests share process-global rate-limit counters (2026-10-23)",
-    "§11DB — O-M83 CLOSED: the audit limiter is per-database, and the module stopped being 20% flaky (2026-10-23)",
-    "§11EA — O-M83: the audit limiter verified in all three directions; bridge checked for the same defect (2026-10-23)",
-    "§11EB — O-M79: the Windows TEMP trap cleared from 51 sites to 5, all of them benches (2026-10-23)",
-    "§11FA — O-M80: the desktop shell compiles again, and both registration floors are current (2026-10-23)",
-    "§11GA — O-M82: the platform-startup access violation could not be reproduced, and what was ruled out (2026-10-23)",
-    "§11HA — O-M79: the last oz scratch prefixes are gone, and the startup crash is recorded as unreproducible (2026-10-23)",
-    "§11IA — O-M83: the platform-startup suspicion is closed as unfounded, and api/bridge verified (2026-10-23)",
-    "§11JA — O-M82: UI verified green, and the snapshot cache survives a cold start (2026-10-23)",
-    "§11KA O-M84: — measured every gate's cost, and it found two reds I had caused (2026-10-23)",
-    "§11LA — O-M85: — the sweep is 36% faster, and a memoisation that broke three cases was reverted (2026-10-23)",
-    "§11MA — O-M86: — the ipc-parity self-test is 2.6x faster, and the fix was a loop inversion, not a cache (2026-10-23)",
-    "§11NA — O-M87: — ipc parity halved again, then a toolchain bump turned the whole matrix red and cleared (2026-10-23)",
-    "§11OA — O-M88: — ipc parity down to 54 s in a third pass, and three environment questions answered with evidence (2026-10-23)",
-    "§11PA — O-M89: — a gate that printed its own census instead of checking it, and the diagnostic that found its own successor (2026-10-23)",
-    "§11QA — O-M90: — a correction: check-query-plans.py was already falsified, and I had said it was not (2026-10-23)",
-    "§11RA — O-M91: — two of my own verdicts were wrong, and a gate that rewrote the tree while claiming to verify it (2026-10-23)",
-    "§11SA — O-M92: — the audit was wrong three times, and the real gap was that live detectors were unpinned (2026-10-23)",
-    "§11TA — O-M93: — two census floors, and the red gate that was hiding behind another one (2026-10-23)",
-    "§11UA — O-M94: — a gate that enforced a convention over one directory, and the proof nobody ran in the other two (2026-10-23)",
-    "§11VA — O-M95: — of four unproven checkers, three were already guarded and one was not (2026-10-23)",
-    "§11WA — O-M96: — four more candidates, zero gaps, and the method written down so the next reader stops re-deriving it (2026-10-23)",
-    "§11XA — O-M97: — the matrix is not too big, it is badly shaped: 4 steps are 79% of it and half cost nothing (2026-10-23)",
-    "§11YA — O-M98: — the cache was fine, the concurrency is capped at 1.9x, and a probe was writing broken shell into the tree it scans (2026-10-23)"
-   ],
-   "keywords": "because call command fail file files gates landed ledger never open rather round run still verification",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates-part-6.md",
-   "class": "in-flight",
-   "title": "todo optimize crates part 6",
-   "lines": 221,
-   "headings": [
-    "§11ZA — O-M99: — the money doc named two files that no longer held the risk, and the real answer was three (2026-10-23)",
-    "§11ZB — O-M100: a wired RBAC-citation gate read the permission inventory as a preset, and the corpus move fed it (2026-12-08)",
-    "§11ZC — O-M101: the full local matrix ran for the first time in months (2026-12-08)"
-   ],
-   "keywords": "census check checker defect every fallback fields grep host line run scripts self spec stock stok test verify",
-   "token": "todo"
-  },
-  {
-   "path": "docs/plans/_active/todo-optimize-crates.md",
-   "class": "in-flight",
-   "title": "Optimize our own crates — census (round 1)",
-   "lines": 237,
-   "headings": [
-    "Optimize our own crates — census (round 1)"
-   ],
-   "keywords": "already check closed defined entry file index ledger measured never open part table test three updated",
    "token": "todo"
   },
   {
@@ -4821,7 +4614,7 @@
     "Experiments and decisions to make later",
     "Success metrics"
    ],
-   "keywords": "annual basic billing book custom customers free growth harga location month paid payment pembayaran price register scale support",
+   "keywords": "annual basic billing book custom customers free growth harga location lokasi month paid payment pelanggan pembayaran price register scale support",
    "token": "todo"
   },
   {
@@ -4903,7 +4696,7 @@
     "Open documentation-audit work (09-09-26)",
     "R36-21 🔴 — A cleartext sync credential at rest, in two overlapping windows — the primary syncapikey and the duplicate sync.authtoken; doors closed, residue survives, distribution measured to dev-only"
    ],
-   "keywords": "above any api client day decision fix key option recorded release row runs settings tag verified",
+   "keywords": "above any api client day decision fix key option recorded release row runs settings sinkronisasi tag verified",
    "audited": "2026-10-11"
   },
   {
@@ -4926,7 +4719,7 @@
     "Work (ADR-69 §6)",
     "Out of scope"
    ],
-   "keywords": "aggregate api freeze idempotency item land materialize offline open path penjualan post push refund retur sale sync tenant",
+   "keywords": "aggregate api freeze idempotency item land materialize offline open path penjualan post push refund retur sale sinkronisasi sync tenant",
    "token": "plan"
   },
   {
@@ -4991,7 +4784,7 @@
     "7. Security & Privacy Guarantees",
     "8. Implementation Roadmap"
    ],
-   "keywords": "amount apps bank bca cashier core customer kasir merchant mobile pembayaran phase shipped src status tauri test tsx",
+   "keywords": "amount apps bank bca cashier core customer kasir merchant mobile pelanggan pembayaran phase shipped src status tauri test tsx",
    "audited": "2026-10-23",
    "token": "done"
   },
@@ -5012,7 +4805,7 @@
     "8. Decisions & trade-offs",
     "9. Out of scope (follow-ups)"
    ],
-   "keywords": "api archived category chapters content copy generated guides html links note output run scripts src typedoc",
+   "keywords": "api archived category chapters content copy generated guides html kategori links note output run scripts src typedoc",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -5036,7 +4829,7 @@
     "Verification log",
     "ARCHIVED — campaign closed by owner ruling, 2026-12-25"
    ],
-   "keywords": "both cargo cashier check core file item kasirmu key passed path pos rather read row src stock stok sync test",
+   "keywords": "both cargo cashier check core file item kasirmu key opname passed path pos rather read row sinkronisasi src stock stok sync test",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -5066,7 +4859,7 @@
     "Verification addendum to the open asks (2026-09-29)",
     "CLOSED RECORDS — D1–D14 closed by owner ruling, 2026-12-25"
    ],
-   "keywords": "already boot cannot cloud exists kasirmu nothing operator option path recommendation row server src sync test toko",
+   "keywords": "already boot cannot cloud exists kasirmu kuota lokasi nothing operator option path produk recommendation row server sinkronisasi src sync test toko",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -5096,7 +4889,7 @@
     "17. Method and limits",
     "Appendix - Worker roster and verification status"
    ],
-   "keywords": "api backup cadangan cashier check core every inventory kasirmu key migration never pajak path penjualan pos sale sales src stok sync test total",
+   "keywords": "api backup cadangan cashier check core every inventory kasirmu key migration never opname pajak path penjualan pos sale sales sinkronisasi src stok sync test total",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -5144,7 +4937,7 @@
     "Q3 — Does a built-in preset grant giftcards:redeem?",
     "What happens once these are answered"
    ],
-   "keywords": "already balance both check checkout doors file loyalitas loyalty method migration money payment pembayaran penjualan rbac sales test tsx",
+   "keywords": "already balance both check checkout doors file loyalitas loyalty method migration money payment pelanggan pembayaran penjualan rbac sales test tsx",
    "audited": "2026-10-26",
    "token": "done"
   },
@@ -5238,7 +5031,7 @@
     "9. Week logs (fill in as the work lands)",
     "10. Close-out — measured 2026-12-08"
    ],
-   "keywords": "acceptance check closed docker exit open pass port recorded root scripts sync tablet test units verify",
+   "keywords": "acceptance check closed docker exit open pass port recorded root scripts sinkronisasi sync tablet test units verify",
    "token": "done-plan"
   },
   {
@@ -5317,7 +5110,7 @@
     "5. Decisions",
     "6. Status — implemented 2026-10-07"
    ],
-   "keywords": "card command load parity pin read registered run scoped session sync toast token topology walk workspace",
+   "keywords": "card command load parity pin read registered run scoped session sinkronisasi sync toast token topology walk workspace",
    "audited": "2026-10-07",
    "token": "done-plan"
   },
@@ -5357,7 +5150,7 @@
     "9. Owner decisions — recommended defaults (2026-10-03)",
     "10. Measured basis"
    ],
-   "keywords": "adr apply apps branch cabang cloud kasirmu key location publish read revision server src store tenant terminal toko",
+   "keywords": "adr apply apps branch cabang cloud kasirmu key location lokasi publish read revision server src store tenant terminal toko",
    "audited": "2026-10-11",
    "token": "done-plan"
   },
@@ -5399,7 +5192,7 @@
     "6. Implementation phases & state-of-the-art roadmap",
     "7. Accepted invariants & decisions"
    ],
-   "keywords": "characters digit display entity faktur index karyawan kasirmu location number pajak sales staff store struk tax tenant terminal toko year",
+   "keywords": "characters digit display entity faktur index karyawan kasirmu location lokasi number pajak sales staff store struk tax tenant terminal toko year",
    "audited": "2026-10-11",
    "token": "done"
   },
@@ -5460,7 +5253,7 @@
     "30. Immediate Next Actions",
     "31. Final Status"
    ],
-   "keywords": "bounded buffers cache cadangan cart heap limit measure peak penjualan printer pss report run size state verified verify zero",
+   "keywords": "bounded buffers cache cadangan cart heap limit measure peak penjualan printer pss report run sinkronisasi size state verified verify zero",
    "token": "done-todo"
   },
   {
@@ -5545,7 +5338,7 @@
     "Phase 2 — ENHANCEMENT (🟡) [DEFERRED WITH RATIONALE]",
     "Acceptance Criteria & Verification Record"
    ],
-   "keywords": "action added adjust bridge core entries hash inventory kasirmu log passed product read set settings stock stok tests",
+   "keywords": "action added adjust bridge core entries hash inventory kasirmu log opname passed product produk read set settings stock stok tests",
    "token": "done-todo"
   },
   {
@@ -5645,7 +5438,7 @@
     "6. Scope — Unified fix across Restaurant and Retail",
     "7. Architectural Invariant — Local-First Single Source of Truth"
    ],
-   "keywords": "cart cashier catalogue checkout database dev empty fixture inventory kasir must products real rows skus src stok test tsx useproducts",
+   "keywords": "cart cashier catalogue checkout database dev empty fixture inventory kasir must opname products produk real rows skus src stok test tsx useproducts",
    "token": "done-todo"
   },
   {
@@ -5733,7 +5526,7 @@
     "14. Immediate Next Actions",
     "15. Final Status"
    ],
-   "keywords": "capability census checkout core cross facade handler inventory kasirmu module modules namespace plugin reporting stock stok tests vertical",
+   "keywords": "capability census checkout core cross facade handler inventory kasirmu module modules namespace opname plugin reporting stock stok tests vertical",
    "token": "done-todo"
   },
   {
@@ -5749,7 +5542,7 @@
     "Acceptance Criteria & Automated Verification Commands",
     "Invariants & Rules Enforced"
    ],
-   "keywords": "broadcast client crdt events kasirmu lan lease mobile order receives status table tables tablet tests update",
+   "keywords": "broadcast client crdt events kasirmu lan lease mobile order receives sinkronisasi status table tables tablet tests update",
    "audited": "2026-10-06",
    "token": "done-todo"
   },
@@ -5812,7 +5605,7 @@
    "headings": [
     "Phase 5 — cloud-server, kasirmu-api and platform-sync print a local green for PG cases that never ran, and the obvious fix would delete 64 real CI tests"
    ],
-   "keywords": "arms because both box count crate crates events failed file pass rather run scripts skip three",
+   "keywords": "arms because both box count crate crates events failed file pass rather run scripts sinkronisasi skip three",
    "token": "done-todo"
   },
   {
@@ -5876,6 +5669,213 @@
    "token": "done-todo"
   },
   {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-1.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 1",
+   "lines": 1222,
+   "headings": [
+    "0. Scope — \"our crates\", stated so the fence cannot drift later",
+    "1. The census — 39 crates, measured",
+    "2. Cross-check against the repo's own counter — and the 3-file gap",
+    "3. What the list says — four readings, all from the census alone",
+    "4. What this census does NOT tell us — no instrument was run (partially closed by §10)",
+    "5. Candidate axes — unfunded, pick one",
+    "6. Rules for whichever phase gets funded",
+    "Appendix — reproduce the census",
+    "7. Scale-review journal — round 2 (2026-09-25)"
+   ],
+   "keywords": "api batch bridge core item kasirmu paid platform products produk read row sinkronisasi src store sync tests toko verified",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-2.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 2",
+   "lines": 1998,
+   "headings": [
+    "8. Scale-review journal — round 3 (2026-09-25)",
+    "9. Round 4 (2026-09-25) — verification closure, and the first pass over the test mass",
+    "10. Round 5 (2026-09-25) — the instrument round",
+    "11. Round 6 (2026-09-28) — O-T05 executed, and the acceptance that could not be run",
+    "§11K — O-T03 finished: every Box::leaked database is gone (2026-09-28)"
+   ],
+   "keywords": "both call cargo check core entry fix fresh kasirmu lock migrations paid path read row src",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-3.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 3",
+   "lines": 1950,
+   "headings": [
+    "§11L — O-M59 and O-M62 resolved: logging preflight parity and exchange rates bounded (2026-10-08)",
+    "§11M — O-L13, O-L15, and O-M66 resolved: QRIS decimal validation, crypto OnceLock, and RBAC zero-alloc grants (2026-10-08)",
+    "§11N — O-L14 and O-L17 resolved: QRIS table CRC and plugin event O(1) dispatch (2026-10-08)",
+    "§11O — O-T10 resolved: memoize runsweep() in desktop registration gate tests (2026-10-15)",
+    "§11P — O-H06 resolved: batched pre-fetch and zero-clone catalog import (2026-10-15)",
+    "§11Q — O-H05 resolved: batched staff roster accessors (2026-10-15)",
+    "§11R — O-M01, O-M02, O-M05, and O-M06 resolved: popularity statement hoisting, means cache pre-parse, window ranking, and batched tax validation (2026-10-15)",
+    "§11S — O-M08, O-M10, and O-M15 resolved: promotion category batching, rate-limiter spray ceiling, and subscription zero-alloc payload parsing (2026-10-21)",
+    "§11T — O-M17, O-M18, and O-M19 resolved: category tax batching, KDS indexing, and targeted analytics user queries (2026-10-21)",
+    "§11U — O-M14 resolved: pre-indexed CRL sets and in-memory revocation cache (2026-10-21)",
+    "§11V — O-M07 resolved: batched transactions for stock movement archiving (2026-10-21)",
+    "§11W — O-M16 resolved: batched role counts, active owner query, and roster role indexing (2026-10-21)",
+    "§11X — O-M03 resolved: bounded offline queue queries and push ordering (2026-10-21)",
+    "§11Y — O-M12 and O-M13 resolved: concurrent location resolution cache and batched shortfall queries (2026-10-21)",
+    "§11Z — O-H16 resolved: delta refresh of KDS queue snapshot with cached line item and station reuse (2026-10-21)",
+    "§11AA — O-H22 resolved: per-store initialization locks during store DB migrations (2026-10-21)",
+    "§11AB — O-H07 resolved: bounded batch draining for offline queue sync (2026-10-21)",
+    "§11AC — O-H01 resolved: batched popularity recompute on the checkout path (2026-10-21)",
+    "§11AD — O-H01 verification, part 2: the temp-dir \"test failure\" was a machine setting (2026-10-21)",
+    "§11AE — O-H13 resolved: image routes off the blocking filesystem (2026-10-21)",
+    "§11AF — O-H11 resolved: one product query per sale, not one per line (2026-10-21)",
+    "§11AG — O-H13 follow-up: the temp-dir class reaches a third crate, and two bugs in a subagent test (2026-10-21)",
+    "§11AH — O-H09 resolved: a short-TTL tenant-plan cache in front of the gate (2026-10-21)",
+    "§11AI — O-H10 resolved: one conflict-detection pass per page (2026-10-21)",
+    "§11AJ — O-M57/O-M58 moot, and the ledger gate had a false-positive that hid live entries (2026-10-21)",
+    "§11AK — O-H19 resolved: the daemon pushes in batches, not one unbounded request (2026-10-21)",
+    "§11AL — O-H18 resolved: one stock-summary rebuild per tick, not per page (2026-10-21)",
+    "§11AM — O-H20 resolved, and along the way a pre-existing INSERT defect at HEAD (2026-10-21)",
+    "§11AN — O-H12 resolved: keyset product paging, and a lateral aggregate that beats my own suggestion (2026-10-21)",
+    "§11AO — O-H17 attempted and REVERTED: the cache admitted a paid tier through the free sentinel (2026-10-21)",
+    "§11AP — O-H17: the \"licence bypass\" was MY error, and the real cost is 197 us not 21 (2026-10-21)",
+    "§11AQ — O-H17 resolved by releasing the lock, not by caching it (2026-10-21)",
+    "§11AR — O-H17 verification: the temp-dir class in the mobile crate was 144 failures from two lines (2026-10-21)",
+    "§11AS — O-M34 partial: kasirmu-test-support, one home for the scratch-dir fix (2026-10-21)",
+    "§11AT — O-M34 resolved: the JSON estimate needs 6x, not 2x (2026-10-21)",
+    "§11AU — O-M45 resolved: the test that named the property passed under the bug (2026-10-22)",
+    "§11AV — O-M60, O-L20, O-L22: five defects in lanes' own work, and the review that found them (2026-10-22)",
+    "§11AW — O-T06, O-T07, O-T08 paid; O-T01, O-T03 already paid; O-T04's fix was measured WORSE (2026-10-22)",
+    "§11AX — O-M22, O-M23, O-M47: the hottest write path, and a metric that measured the wrong thing (2026-10-22)",
+    "§11AY — O-M40, O-M41, O-M42, O-M48: the device layer, and three fixes that refused their own prescription (2026-10-22)",
+    "§11AZ — O-M46: a commit that says \"resolve\" while the suite hangs (2026-10-22)",
+    "§11BA — the Low tier's first pass: O-L01, O-L02, O-L06, O-L07, O-L08, O-L09, O-L10, O-L11, O-L18 and O-M26 (2026-10-22)",
+    "§11BB — O-M46 resolved: two hangs, one root cause, and a test that asserted a property that cannot exist (2026-10-22)",
+    "§11BC — O-L04 and O-L05 resolved: streaming analytics CSV bundle and zero-alloc topology pairing (2026-10-22)",
+    "§11BD — O-L03 and O-L19 resolved: Store fields privatised behind accessors and zero-alloc LAN framing (2026-10-22)",
+    "§11BE — O-M44 resolved: single-pass USB printer discovery during HAL bootstrap (2026-10-22)",
+    "§11BF — O-M32 resolved: shared OnceLock HTTP client for conflict commands (2026-10-22)",
+    "§11BG — O-M55 resolved: linear-time medians and redundant sort elimination (2026-10-22)",
+    "§11BH — O-M28 resolved: zero-alloc alert cooldown lookups and pruning on insert (2026-10-22)",
+    "§11BI — O-M33 resolved: single-pass directory scan for image cache missing-set (2026-10-22)",
+    "§11BJ — O-M56 resolved: raw buffer scanning and early bailouts in border trimming (2026-10-22)",
+    "§11BK — O-M53 resolved: hoisted multipart body and from address across recipients (2026-10-22)",
+    "§11BL — O-M61 resolved: bounded notification semaphore and rate-limit backoff (2026-10-22)",
+    "§11BM — O-M65 resolved: folded product lookup and joined ingredient SKU in inventory handler (2026-10-22)",
+    "§11BN — O-M31 resolved: collapsed database mutex acquisitions in mobile auth commands (2026-10-22)",
+    "§11BO — O-L18 resolved: transaction wrapping reference data copy in CLI seeder (2026-10-22)",
+    "§11BP — O-L21 resolved: saturating clamped thumbnail dimension math (2026-10-22)",
+    "§11BQ — O-L23 resolved: fallible lossless integer conversions on sale line path (2026-10-22)",
+    "§11BR — O-H15 resolved: bounded queries and pushdown sales history pagination (2026-10-22)",
+    "§11BS — O-H02 resolved: batching product image attachment lookups in chunks of 250 (2026-10-22)",
+    "§11BT — O-H21 resolved: batching push sync outcomes into single transaction (2026-10-22)",
+    "§11BU — O-T13, O-T15 and O-T16 resolved: three named contracts instead of three coin flips (2026-10-22)",
+    "§11BV — O-M67 resolved: the cash payout guard is atomic with its insert, and the test says which arm it exercises (2026-10-22)"
+   ],
+   "keywords": "because call cargo check core every failed fails karyawan kategori langganan license lisensi lokasi never opname pajak pencabutan pengguna penjualan printing produk rather read row run sinkronisasi src still stok toko verified",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-4.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 4",
+   "lines": 1929,
+   "headings": [
+    "§11BW — O-T12 and O-T14 resolved: injectable config, and three tests that were ignoring nothing (2026-10-22)",
+    "§11BX — O-M54 corrected and resolved: the scan it described was already fixed by an expression index (2026-10-22)",
+    "§11BY — O-T09 resolved, and a full-suite abort that turned out to be mine (2026-10-22)",
+    "§11BZ — O-M11, O-M63 and O-M04 closed as NOT APPLICABLE / NOT WORTH DOING: the ledger is empty (2026-10-22)",
+    "§11CA — O-H03, O-T05 and O-L16 prose corrected: false-closure audit of 22 entries, zero false (2026-10-22)",
+    "§11CB — O-M54 (refunds half): a measured table scan the index could not fix alone (2026-10-22)",
+    "§11CC — O-M68 opened: productactivity traverses its whole index on every popularity pass (2026-10-22)",
+    "§11CD — O-M44-style harness abort diagnosed: over-subscription plus a capture bug that was hiding the evidence (2026-10-22)",
+    "§11CE — O-M68 resolved: covering range index on productactivity(createdat, sku, eventtype) eliminates index scan (2026-10-22)",
+    "§11CE — O-M68 resolved, and the query-plan probe that makes this repeatable (2026-10-22)",
+    "§11CF — O-M69 opened; eleven probe queries hoisted to constants; the plan gate wired into CI (2026-10-22)",
+    "§11CG — O-M69 resolved: the audit outcome filter, and a falsification that caught my own wrong measurement (2026-10-22)",
+    "§11CH — O-M69's class closed: the run-time WHERE builders are now graded, and the gate had to be fixed before it could see (2026-10-22)",
+    "§11CI — the CI gate now runs both tiers, and O-M70 measured three times before being right (2026-10-22)",
+    "§11CJ — O-M71 closed and the probe's last twelve copies hoisted to constants (2026-10-22)",
+    "§11CK — O-M72 opened: the UI's 111 lint warnings are two known rules, and one autofix is destructive (2026-10-22)",
+    "§11CL — O-M72 partially closed: 67 of 111 UI warnings removed by configuration, 44 left (2026-10-22)",
+    "§11CM — O-M72 closed: UI lint reaches zero, and the rule was flagging a shape nobody expected (2026-10-22)",
+    "§11CN — O-M73 resolved: the saleid backfill, and why the naive UPDATE would have been worse than none (2026-10-23)",
+    "§11CO — O-M74 resolved: a swallowed error hid a schema rename, and the fix took four wrong attempts (2026-10-23)",
+    "§11CP — O-M75 resolved: an ignore reason that was simply false, and the fixture trap behind it (2026-10-23)",
+    "§11CQ — O-M76 resolved: the read gate was passing a topology route through unchecked (2026-10-23)",
+    "§11CR — O-M77 opened: the sibling workspace picker still has no read-repair (2026-10-23)",
+    "§11CT — O-M77 CLOSED by someone else: the ledger lagged the code (2026-10-23)",
+    "§11CS — O-M78 resolved: 706 leaked scratch directories, from a guard six modules dropped (2026-10-23)",
+    "§11CT — O-M79 resolved: the unguarded scratch helper, 1,455 leaked directories, and a gate that graded nothing (2026-10-23)",
+    "§11CU — O-M80 resolved: the 12 'environmental' recovery failures were a guard dropped one scope too early (2026-10-23)",
+    "§11CV — O-M77 closed: the scoped workspace picker got the read-repair its sibling had (2026-10-23)",
+    "§11CW — O-M78: the 31 leftover store dirs were killed processes, not a leak (2026-10-23)",
+    "§11CX — O-M81 closed: the bridge suite was 3.9x slower than it needed to be, and more threads caused it (2026-10-23)",
+    "§11CY — O-M82 OPENED: nextest runs kasirmu-core 4.6x slower than cargo test, and the snapshot explains it (2026-10-23)"
+   ],
+   "keywords": "activity because created defect exactly idx langganan list migration open path product produk real retur round row sql status toko",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-5.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 5",
+   "lines": 1950,
+   "headings": [
+    "§11CZ — O-M82 CLOSED: the disk snapshot took nextest on kasirmu-core from 294.89 s to 48.52 s (2026-10-23)",
+    "§11DA — O-M83 OPENED: the audit tests share process-global rate-limit counters (2026-10-23)",
+    "§11DB — O-M83 CLOSED: the audit limiter is per-database, and the module stopped being 20% flaky (2026-10-23)",
+    "§11EA — O-M83: the audit limiter verified in all three directions; bridge checked for the same defect (2026-10-23)",
+    "§11EB — O-M79: the Windows TEMP trap cleared from 51 sites to 5, all of them benches (2026-10-23)",
+    "§11FA — O-M80: the desktop shell compiles again, and both registration floors are current (2026-10-23)",
+    "§11GA — O-M82: the platform-startup access violation could not be reproduced, and what was ruled out (2026-10-23)",
+    "§11HA — O-M79: the last oz scratch prefixes are gone, and the startup crash is recorded as unreproducible (2026-10-23)",
+    "§11IA — O-M83: the platform-startup suspicion is closed as unfounded, and api/bridge verified (2026-10-23)",
+    "§11JA — O-M82: UI verified green, and the snapshot cache survives a cold start (2026-10-23)",
+    "§11KA O-M84: — measured every gate's cost, and it found two reds I had caused (2026-10-23)",
+    "§11LA — O-M85: — the sweep is 36% faster, and a memoisation that broke three cases was reverted (2026-10-23)",
+    "§11MA — O-M86: — the ipc-parity self-test is 2.6x faster, and the fix was a loop inversion, not a cache (2026-10-23)",
+    "§11NA — O-M87: — ipc parity halved again, then a toolchain bump turned the whole matrix red and cleared (2026-10-23)",
+    "§11OA — O-M88: — ipc parity down to 54 s in a third pass, and three environment questions answered with evidence (2026-10-23)",
+    "§11PA — O-M89: — a gate that printed its own census instead of checking it, and the diagnostic that found its own successor (2026-10-23)",
+    "§11QA — O-M90: — a correction: check-query-plans.py was already falsified, and I had said it was not (2026-10-23)",
+    "§11RA — O-M91: — two of my own verdicts were wrong, and a gate that rewrote the tree while claiming to verify it (2026-10-23)",
+    "§11SA — O-M92: — the audit was wrong three times, and the real gap was that live detectors were unpinned (2026-10-23)",
+    "§11TA — O-M93: — two census floors, and the red gate that was hiding behind another one (2026-10-23)",
+    "§11UA — O-M94: — a gate that enforced a convention over one directory, and the proof nobody ran in the other two (2026-10-23)",
+    "§11VA — O-M95: — of four unproven checkers, three were already guarded and one was not (2026-10-23)",
+    "§11WA — O-M96: — four more candidates, zero gaps, and the method written down so the next reader stops re-deriving it (2026-10-23)",
+    "§11XA — O-M97: — the matrix is not too big, it is badly shaped: 4 steps are 79% of it and half cost nothing (2026-10-23)",
+    "§11YA — O-M98: — the cache was fine, the concurrency is capped at 1.9x, and a probe was writing broken shell into the tree it scans (2026-10-23)"
+   ],
+   "keywords": "because call command fail file files gates landed ledger never open rather round run still verification",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates-part-6.md",
+   "class": "in-flight",
+   "title": "done todo optimize crates part 6",
+   "lines": 221,
+   "headings": [
+    "§11ZA — O-M99: — the money doc named two files that no longer held the risk, and the real answer was three (2026-10-23)",
+    "§11ZB — O-M100: a wired RBAC-citation gate read the permission inventory as a preset, and the corpus move fed it (2026-12-08)",
+    "§11ZC — O-M101: the full local matrix ran for the first time in months (2026-12-08)"
+   ],
+   "keywords": "census check checker defect every fallback fields grep host line opname run scripts self spec stock stok test verify",
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-optimize-crates.md",
+   "class": "in-flight",
+   "title": "Optimize our own crates — census (round 1)",
+   "lines": 237,
+   "headings": [
+    "Optimize our own crates — census (round 1)"
+   ],
+   "keywords": "already check closed defined entry file index ledger measured never open part table test three updated",
+   "token": "done-todo"
+  },
+  {
    "path": "docs/plans/_done/done-todo-orphan-module-dispositions.md",
    "class": "in-flight",
    "title": "Six unreachable modules: what each costs, and what each needs",
@@ -5892,7 +5892,7 @@
     "Two things the deletion exposed, both of which the census could not see before",
     "Filed by"
    ],
-   "keywords": "addons api catalog file gift inventory key lines nothing owner preset product read screen stock stok tests tsx",
+   "keywords": "addons api catalog file gift inventory key lines nothing opname owner preset product produk read screen stock stok tests tsx",
    "token": "done-todo"
   },
   {
@@ -6071,7 +6071,7 @@
     "6. Out of scope",
     "7. Acceptance (VERIFIED & PASSED)"
    ],
-   "keywords": "checkout core cost crates deduction dish ingredient inventory kasirmu penjualan product refund retur sale sales src stock stok tests",
+   "keywords": "checkout core cost crates deduction dish ingredient inventory kasirmu opname penjualan product produk refund retur sale sales src stock stok tests",
    "token": "done-todo"
   },
   {
@@ -6093,7 +6093,7 @@
     "9. Claims that have rotted — do not quote these",
     "10. RECOMMENDATION (2026-10-10, revised after the recipe finding)"
    ],
-   "keywords": "adr both checkout different fix inventory item listing pengguna read row sku src stock stok summary true type",
+   "keywords": "adr both checkout different fix inventory item listing opname pengguna produk read row sku src stock stok summary true type",
    "token": "done-todo"
   },
   {
@@ -6115,7 +6115,7 @@
     "9. The enrollment pattern, corrected — and the reuse verdict",
     "10. Automated Sync Activation upon Linked Enrollment — Implemented (2026-09-25)"
    ],
-   "keywords": "admin client code configured gate key mint pairing registration run server src terminal tests token url",
+   "keywords": "admin client code configured gate key mint pairing registration run server sinkronisasi src terminal tests token url",
    "audited": "2026-10-11",
    "token": "done-todo"
   },
@@ -6153,7 +6153,7 @@
     "8. What this document does not claim",
     "9. Backup closeout — the tablet-only createbackupto variant (2026-09-20)"
    ],
-   "keywords": "android apps cadangan commands create data entry mobile open path products read scoped src status tauri write",
+   "keywords": "android apps cadangan commands create data entry mobile open path products produk read scoped src status tauri write",
    "audited": "2026-09-22",
    "token": "done-todo"
   },
@@ -6225,7 +6225,7 @@
     "ROUND 33: Subscription refresh wired on provisioning & license activation (committed in bc8f06fd4)",
     "ROUND 34: Local provisioning subscription guard landed & linked tripwire unignored"
    ],
-   "keywords": "both card defect empty file fix gudang langganan licence lisensi locations notice rather src state store target test toko tsx workspace",
+   "keywords": "both card defect empty file fix gudang langganan licence lisensi locations lokasi notice rather src state store target test toko tsx workspace",
    "audited": "2026-10-03",
    "token": "done-todo"
   },
@@ -6256,7 +6256,7 @@
     "What this round actually changed",
     "Filed by"
    ],
-   "keywords": "bridge calls count desktop file ipc offline orphans parity pending read reason report scoped shell sync",
+   "keywords": "bridge calls count desktop file ipc offline orphans parity pending read reason report scoped shell sinkronisasi sync",
    "token": "done-todo"
   },
   {
@@ -6290,7 +6290,7 @@
     "What a reader should not conclude",
     "Filed by"
    ],
-   "keywords": "both gudang list load location mode mount notice products read register scoped shell src topology tsx warehouseconsole",
+   "keywords": "both gudang list load location lokasi mode mount notice products produk read register scoped shell src topology tsx warehouseconsole",
    "token": "done-todo"
   },
   {
@@ -6353,7 +6353,7 @@
     "8. What a fix must satisfy",
     "ERRATA — 2026-09-15 · every row above re-read against the tree"
    ],
-   "keywords": "backup cabang cadangan command features file shell src stock stok test tsx",
+   "keywords": "backup cabang cadangan command features file opname shell src stock stok test tsx",
    "audited": "2026-10-11"
   },
   {
@@ -6432,7 +6432,7 @@
     "13. Timeline",
     "14. Success Criteria"
    ],
-   "keywords": "key postgres report row sqlite tenant test webhook",
+   "keywords": "key postgres report row sinkronisasi sqlite tenant test webhook",
    "audited": "2026-09-29"
   },
   {
@@ -6459,7 +6459,7 @@
     "Findings log",
     "Session log"
    ],
-   "keywords": "command desktop files info key pembayaran src tablet tests",
+   "keywords": "command desktop files info key pembayaran sinkronisasi src tablet tests",
    "audited": "2026-09-29"
   },
   {
@@ -6511,7 +6511,7 @@
     "37. Fix-order phase (user green-light received 25-07-26)",
     "44. Continuation phase — website/ vertical (Astro + Cloudflare Worker) opened 30-08-26"
    ],
-   "keywords": "cadangan cashier diskon error files finding karyawan lines loyalitas pajak pembayaran pengguna penjualan pos production read retur slice stok test",
+   "keywords": "cadangan cashier diskon error files finding karyawan lines lokasi loyalitas opname pajak pelanggan pembayaran pengguna penjualan pos production produk read retur sinkronisasi slice stok test",
    "audited": "2026-12-07"
   },
   {
@@ -6673,7 +6673,7 @@
     "Empirical close",
     "Lesson"
    ],
-   "keywords": "correct fixme fullscreen kiosk route skip spec stock stok test",
+   "keywords": "correct fixme fullscreen kiosk opname route skip spec stock stok test",
    "audited": "2026-10-16"
   },
   {
@@ -6704,7 +6704,7 @@
     "The distinction the disabled block did not draw",
     "Verification"
    ],
-   "keywords": "cards controls customers enabled fullscreen karyawan staff test workflows",
+   "keywords": "cards controls customers enabled fullscreen karyawan pelanggan staff test workflows",
    "audited": "2026-10-16"
   },
   {
@@ -6738,7 +6738,7 @@
     "Verified surface",
     "Gates"
    ],
-   "keywords": "answers category defect dev object payload promise reader",
+   "keywords": "answers category defect dev kategori object payload promise reader",
    "audited": "2026-10-16"
   },
   {
@@ -6849,7 +6849,7 @@
     "Two leads, both resolved to documented behaviour",
     "Honest position"
    ],
-   "keywords": "cashier defect inquiry inventory kasir retail screen shell stock stok sub tablet",
+   "keywords": "cashier defect inquiry inventory kasir opname retail screen shell stock stok sub tablet",
    "audited": "2026-10-16"
   },
   {
@@ -7116,7 +7116,7 @@
     "Verified",
     "Carried forward"
    ],
-   "keywords": "cashier defect flow grid kasir next penjualan pos receipt refund retur struk timing",
+   "keywords": "cashier defect flow grid kasir next penjualan pos produk receipt refund retur struk timing",
    "audited": "2026-10-18"
   },
   {
@@ -7250,7 +7250,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "commit create inventory locales memos original pass path restored stok",
+   "keywords": "commit create inventory locales memos opname original pass path restored stok",
    "audited": "2026-10-18"
   },
   {
@@ -7579,7 +7579,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "both constraint create guard inventory list name number pass stok",
+   "keywords": "both constraint create guard inventory kategori list name number opname pass stok",
    "audited": "2026-10-18"
   },
   {
@@ -7627,7 +7627,7 @@
     "Verification",
     "Standing rule"
    ],
-   "keywords": "attract cart checkout pay screen session tap timer",
+   "keywords": "attract cart checkout pay pelanggan screen session tap timer",
    "audited": "2026-10-18"
   },
   {
@@ -7675,7 +7675,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "already backend checked checker guard retur round set stock stok total",
+   "keywords": "already backend checked checker guard opname pelanggan retur round set stock stok total",
    "audited": "2026-10-18"
   },
   {
@@ -7692,7 +7692,7 @@
     "Verification",
     "Standing rule"
    ],
-   "keywords": "both copy counter customer fails handler order rather",
+   "keywords": "both copy counter customer fails handler order pelanggan rather",
    "audited": "2026-10-18"
   },
   {
@@ -7761,7 +7761,7 @@
     "The one remaining failure, and it is not this",
     "What the three rounds actually cost, recorded honestly"
    ],
-   "keywords": "card failed fullscreen picker renders shift spec workspace",
+   "keywords": "card failed fullscreen picker produk renders shift spec workspace",
    "audited": "2026-10-18"
   },
   {
@@ -7940,7 +7940,7 @@
     "What the test does NOT claim, and why",
     "Method note"
    ],
-   "keywords": "array failed fix hold modal passed popup round",
+   "keywords": "array failed fix hold lanjutkan modal passed popup round",
    "audited": "2026-10-18"
   },
   {
@@ -7955,7 +7955,7 @@
     "Verification",
     "Standing rule"
    ],
-   "keywords": "already called case empty lint open test toast",
+   "keywords": "already called case empty lanjutkan lint open test toast",
    "audited": "2026-10-18"
   },
   {
@@ -8051,7 +8051,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "both constraint correct customer guards pass shape unique",
+   "keywords": "both constraint correct customer guards pass pelanggan shape unique",
    "audited": "2026-10-18"
   },
   {
@@ -8215,7 +8215,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "backend card check count exits inventory pass qty round stok",
+   "keywords": "backend card check count exits inventory opname pass qty round stok",
    "audited": "2026-10-18"
   },
   {
@@ -8331,7 +8331,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "already hash locations picker playwright route spec workspace",
+   "keywords": "already hash locations lokasi picker playwright route spec workspace",
    "audited": "2026-10-18"
   },
   {
@@ -8419,7 +8419,7 @@
     "Evidence",
     "Carried forward"
    ],
-   "keywords": "both card fullscreen locations null round settings workspace",
+   "keywords": "both card fullscreen locations lokasi null produk round settings workspace",
    "audited": "2026-10-18"
   },
   {
@@ -8686,7 +8686,7 @@
     "Why this round reads as two corrections",
     "Carried forward"
    ],
-   "keywords": "constraint customers duplicate every expected fixed suppliers unique",
+   "keywords": "constraint customers duplicate every expected fixed pelanggan suppliers unique",
    "audited": "2026-10-18"
   },
   {
@@ -8788,7 +8788,7 @@
     "Verification",
     "Standing rule"
    ],
-   "keywords": "already caller calls conditional fix number restore tab",
+   "keywords": "already caller calls conditional fix lanjutkan number restore tab",
    "audited": "2026-10-18"
   },
   {
@@ -8804,7 +8804,7 @@
     "The detector discipline, applied again",
     "Verification"
    ],
-   "keywords": "case commit fails inventory panel round run stock stok tsx",
+   "keywords": "case commit fails inventory opname panel round run stock stok tsx",
    "audited": "2026-10-18"
   },
   {
@@ -8961,7 +8961,7 @@
     "Why it was not fixed here",
     "Also this pass: root-policy debris"
    ],
-   "keywords": "ambient command gate location shell src tablet verify",
+   "keywords": "ambient command gate location lokasi shell src tablet verify",
    "audited": "2026-10-19"
   },
   {
@@ -9081,7 +9081,7 @@
     "Verification",
     "Round 58: the debt ledger was ranking six already-paid entries, and the theme gate had gone red unnoticed"
    ],
-   "keywords": "both catch every failed failure inventory never read screen stok",
+   "keywords": "both catch every failed failure inventory never opname read screen stok",
    "audited": "2026-10-19"
   },
   {
@@ -9174,7 +9174,7 @@
     "Verification",
     "Lessons (each cost a round trip; all three are cheap to avoid next time)"
    ],
-   "keywords": "apps both check crates kasirmu license line lisensi src wrong",
+   "keywords": "apps both check crates kasirmu license line lisensi pelanggan src wrong",
    "audited": "2026-12-08"
   },
   {
@@ -9385,7 +9385,7 @@
     "Why it was not fixed here",
     "Verified"
    ],
-   "keywords": "cases features mgmt page productmanagementscreen route spec tsx",
+   "keywords": "cases features mgmt page productmanagementscreen produk route spec tsx",
    "audited": "2026-10-14"
   },
   {
@@ -9542,7 +9542,7 @@
     "The error, and it was mine about the PRODUCT",
     "Verified"
    ],
-   "keywords": "badge never passed sent status test tsx written",
+   "keywords": "badge never passed produk sent status test tsx written",
    "audited": "2026-10-14"
   },
   {
@@ -9658,7 +9658,7 @@
     "The persistence chain, confirmed",
     "Verified"
    ],
-   "keywords": "failed location parameter passed rail role save store toko",
+   "keywords": "failed location lokasi parameter passed rail role save store toko",
    "audited": "2026-10-14"
   },
   {
@@ -9691,7 +9691,7 @@
     "Verified",
     "What remains of the round-121 inventory"
    ],
-   "keywords": "exact key null parameters payment pembayaran rail reader stock stok writes",
+   "keywords": "exact key null opname parameters payment pembayaran rail reader stock stok writes",
    "audited": "2026-10-14"
   },
   {
@@ -10014,7 +10014,7 @@
     "P42-3: Vacuum & Integrity",
     "P42-4: Connection Pool Audit"
    ],
-   "keywords": "idx inventory location penjualan products sale sales status stock stok unique",
+   "keywords": "idx inventory location lokasi opname penjualan products produk sale sales status stock stok unique",
    "audited": "2026-09-29"
   },
   {
@@ -10122,7 +10122,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md"
    ],
-   "keywords": "adjust adr core crates inventory phase products src stock stok",
+   "keywords": "adjust adr core crates inventory opname phase products produk sinkronisasi src stock stok",
    "audited": "2026-10-11"
   },
   {
@@ -10177,6 +10177,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10239,7 +10240,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md"
    ],
-   "keywords": "adjust adr audited line products schema stock stok workspace",
+   "keywords": "adjust adr audited line lokasi opname products produk schema stock stok workspace",
    "audited": "2026-10-11"
   },
   {
@@ -10272,7 +10273,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-19-sale-deduction-multi-location.md"
    ],
-   "keywords": "adjust adr branch cabang core crates document kasirmu penjualan resolve",
+   "keywords": "adjust adr branch cabang core crates document kasirmu lokasi penjualan resolve",
    "audited": "2026-10-11"
   },
   {
@@ -10304,6 +10305,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-crdt-sync-research.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10325,7 +10327,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md"
    ],
-   "keywords": "phase",
+   "keywords": "phase sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10377,7 +10379,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md"
    ],
-   "keywords": "alongside both core file kernel products sales src",
+   "keywords": "alongside both core file kernel products produk sales src",
    "audited": "2026-12-08"
   },
   {
@@ -10418,6 +10420,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10428,6 +10431,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10438,6 +10442,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase2-startup.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10448,6 +10453,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10458,6 +10464,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase4-verification.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10468,6 +10475,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-status-retry.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10478,6 +10486,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10580,7 +10589,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase9-stock-routing.md"
    ],
-   "keywords": "inventory stok",
+   "keywords": "inventory opname stok",
    "audited": "2026-10-11"
   },
   {
@@ -10602,7 +10611,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md"
    ],
-   "keywords": "attribute audited because column configurable cost different status",
+   "keywords": "attribute audited because column configurable cost different produk status",
    "audited": "2026-10-11"
   },
   {
@@ -10613,6 +10622,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr37-product-popularity-index.md"
    ],
+   "keywords": "produk",
    "audited": "2026-10-11"
   },
   {
@@ -10623,7 +10633,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md"
    ],
-   "keywords": "product",
+   "keywords": "product produk",
    "audited": "2026-10-11"
   },
   {
@@ -10676,6 +10686,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-09-29"
   },
   {
@@ -10739,6 +10750,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md"
    ],
+   "keywords": "sinkronisasi",
    "audited": "2026-10-11"
   },
   {
@@ -10812,7 +10824,7 @@
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr57-client-tamper-resistance.md"
    ],
-   "keywords": "ceiling device grace implemented quota server signals",
+   "keywords": "ceiling device grace implemented kuota quota server signals",
    "audited": "2026-10-11"
   },
   {
@@ -10945,7 +10957,7 @@
     "The next round's first step, precisely",
     "CartPanel coverage, unchanged"
    ],
-   "keywords": "appear cart harga line location modal opens sidebar tsx",
+   "keywords": "appear cart harga line location lokasi modal opens sidebar tsx",
    "audited": "2026-10-15"
   },
   {
@@ -11000,7 +11012,7 @@
     "P43-2: Dev Setup Scripts",
     "P43-3: Scripts Audit"
    ],
-   "keywords": "branding cache check coverage generate keys sync test",
+   "keywords": "branding cache check coverage generate keys sinkronisasi sync test",
    "audited": "2026-09-29"
   },
   {
@@ -11069,7 +11081,7 @@
     "What did NOT land, and why",
     "Verified"
    ],
-   "keywords": "back core editor item need seeded spec test",
+   "keywords": "back core editor item need produk seeded spec test",
    "audited": "2026-10-14"
   },
   {
@@ -11759,7 +11771,7 @@
    "headings": [
     "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md"
    ],
-   "keywords": "audited campaign cloud document exists measurement numbers sync",
+   "keywords": "audited campaign cloud document exists measurement numbers sinkronisasi sync",
    "audited": "2026-10-11"
   },
   {
@@ -11830,7 +11842,7 @@
    "headings": [
     "Audit stamps relocated from docs/guides/product/APPSTOREREGISTRATIONGUIDE.md"
    ],
-   "keywords": "toko",
+   "keywords": "produk toko",
    "audited": "2026-12-08"
   },
   {
@@ -11841,6 +11853,7 @@
    "headings": [
     "Audit stamps relocated from docs/guides/product/BUSINESSPLAN.md"
    ],
+   "keywords": "produk",
    "audited": "2026-12-08"
   },
   {
@@ -11851,6 +11864,7 @@
    "headings": [
     "Audit stamps relocated from docs/guides/product/ROADMAP.md"
    ],
+   "keywords": "produk",
    "audited": "2026-10-11"
   },
   {
@@ -11861,6 +11875,7 @@
    "headings": [
     "Audit stamps relocated from docs/guides/product/WHITEPAPER.md"
    ],
+   "keywords": "produk",
    "audited": "2026-12-09"
   },
   {
@@ -12062,7 +12077,7 @@
     "What this changes",
     "Verified"
    ],
-   "keywords": "create empty kitchen lines order penjualan product restaurant tests",
+   "keywords": "create empty kitchen lines order penjualan product produk restaurant tests",
    "audited": "2026-10-14"
   },
   {
@@ -12503,7 +12518,7 @@
     "The corrected finding",
     "Verified"
    ],
-   "keywords": "items joins mock mockseeddata name products restaurant retail",
+   "keywords": "items joins kategori mock mockseeddata name products produk restaurant retail",
    "audited": "2026-10-14"
   },
   {
@@ -12520,7 +12535,7 @@
     "Remaining, recorded",
     "Method notes"
    ],
-   "keywords": "both cases inventory key rather restaurant round stock stok trap",
+   "keywords": "both cases inventory kategori key opname rather restaurant round stock stok trap",
    "audited": "2026-10-16"
   },
   {
@@ -12535,7 +12550,7 @@
     "Three selector errors, all from writing rather than reading",
     "Verified"
    ],
-   "keywords": "both chip data item modal projects renders save",
+   "keywords": "both chip data item kategori modal projects renders save",
    "audited": "2026-10-14"
   },
   {
@@ -12567,7 +12582,7 @@
     "Verified",
     "CORRECTED (round 127): this is a recorded deferral, not a discovered defect"
    ],
-   "keywords": "carry count cpu filter list restaurant retail seven",
+   "keywords": "carry count cpu filter kategori list produk restaurant retail seven",
    "audited": "2026-10-14"
   },
   {
@@ -12583,7 +12598,7 @@
     "Verified",
     "Editor coverage now"
    ],
-   "keywords": "builder cards case cases category hidden item save",
+   "keywords": "builder cards case cases category hidden item kategori save",
    "audited": "2026-10-14"
   },
   {
@@ -12701,7 +12716,7 @@
     "The lesson, and it is the round's whole output",
     "The memo-stack class, corrected"
    ],
-   "keywords": "against category css head measured measurement rule state",
+   "keywords": "against category css head kategori measured measurement rule state",
    "audited": "2026-10-15"
   },
   {
@@ -12748,7 +12763,7 @@
     "Kill-tested, so the coverage is not asserted on trust",
     "Verified"
    ],
-   "keywords": "adding card inventory marks names product stok test tsx unavailable",
+   "keywords": "adding card inventory marks names opname product produk stok test tsx unavailable",
    "audited": "2026-10-14"
   },
   {
@@ -12939,7 +12954,7 @@
     "Verified",
     "The lesson, stated plainly"
    ],
-   "keywords": "conflict failed guard passed refusal removes resume tab",
+   "keywords": "conflict failed guard lanjutkan passed refusal removes resume tab",
    "audited": "2026-10-15"
   },
   {
@@ -12954,7 +12969,7 @@
     "P32-3: Retry with Backoff",
     "P32-4: Graceful Degradation"
    ],
-   "keywords": "apperror calls code offline payment pembayaran pengguna src sync toast",
+   "keywords": "apperror calls code offline payment pembayaran pengguna sinkronisasi src sync toast",
    "audited": "2026-09-29"
   },
   {
@@ -12968,7 +12983,7 @@
     "P33-3: Prometheus Metrics",
     "P33-4: Alert Thresholds"
    ],
-   "keywords": "check counter health pull request sync total tracing",
+   "keywords": "check counter health pull request sinkronisasi sync total tracing",
    "audited": "2026-09-29"
   },
   {
@@ -13160,7 +13175,7 @@
     "The pattern this is the third instance of",
     "Verified"
    ],
-   "keywords": "file header loading locationid pembayaran resolves screen true tsx",
+   "keywords": "file header loading locationid lokasi pembayaran resolves screen true tsx",
    "audited": "2026-10-14"
   },
   {
@@ -13267,7 +13282,7 @@
     "Recommendation",
     "Next Steps"
    ],
-   "keywords": "add api core delete free server src tier",
+   "keywords": "add api core delete free produk server src tier",
    "audited": "2026-09-29",
    "token": "plan"
   },
@@ -13578,7 +13593,7 @@
     "What is NOT in doubt",
     "Verified"
    ],
-   "keywords": "auto both cashier commands kasir nothing payload pos sales till",
+   "keywords": "auto both cashier commands dinamis kasir nothing payload pos sales till",
    "audited": "2026-10-14"
   },
   {
@@ -13594,7 +13609,7 @@
     "A second round-179 instance, and the pattern",
     "Verified"
    ],
-   "keywords": "active allow byte carry dynamic rail scope static",
+   "keywords": "active allow byte carry dinamis dynamic rail scope static",
    "audited": "2026-10-14"
   },
   {
@@ -13930,7 +13945,7 @@
     "Verified",
     "The shape"
    ],
-   "keywords": "banner cart control kds pointer resume tab target",
+   "keywords": "banner cart control kds lanjutkan pointer resume tab target",
    "audited": "2026-10-14"
   },
   {
@@ -14162,7 +14177,7 @@
     "A consequence of the round-44 fix, found by following it (4806dc854)",
     "Not verified live"
    ],
-   "keywords": "bill cashier customer kasir number payload sweep tab table takeaway",
+   "keywords": "bill cashier customer kasir number payload pelanggan sweep tab table takeaway",
    "audited": "2026-10-14"
   },
   {
@@ -14264,7 +14279,7 @@
     "Verification",
     "Method notes"
    ],
-   "keywords": "both direction file list map round sites stock stok test",
+   "keywords": "both direction file list map opname round sites stock stok test",
    "audited": "2026-10-16"
   },
   {
@@ -14415,7 +14430,7 @@
     "Round 10 was interrupted, and this round finished it",
     "What this says about the lease subsystem"
    ],
-   "keywords": "caller case conflict every getconflict guard tab terminal",
+   "keywords": "caller case conflict every getconflict guard lanjutkan tab terminal",
    "audited": "2026-10-15"
   },
   {
@@ -14467,7 +14482,7 @@
     "The other 8 candidates, checked and clean",
     "Related"
    ],
-   "keywords": "catch fixed handler product rollback round setter tsx",
+   "keywords": "catch fixed handler product produk rollback round setter tsx",
    "audited": "2026-10-11"
   },
   {
@@ -14483,7 +14498,7 @@
     "Evidence",
     "How this was found"
    ],
-   "keywords": "called createcategoryscoped fix gap local mock server state",
+   "keywords": "called createcategoryscoped fix gap kategori local mock produk server state",
    "audited": "2026-10-11"
   },
   {
@@ -14772,7 +14787,7 @@
     "Input Validation",
     "Rate Limiting"
    ],
-   "keywords": "api check commands login min penjualan products sale sync",
+   "keywords": "api check commands login min penjualan products produk sale sinkronisasi sync",
    "audited": "2026-09-29"
   },
   {
@@ -15092,7 +15107,7 @@
     "Verified",
     "Still not verified"
    ],
-   "keywords": "cart cashier close empty files guard hook kasir passed pos",
+   "keywords": "cart cashier close empty files guard hook kasir passed pelanggan pos",
    "audited": "2026-10-15"
   },
   {
@@ -15164,7 +15179,7 @@
     "8. Verified accurate (no action)",
     "9. Recommended order of repair"
    ],
-   "keywords": "cabang check claims crate drift exists files locales stock stok test",
+   "keywords": "cabang check claims crate drift exists files locales opname stock stok test",
    "audited": "2026-09-29"
   },
   {
@@ -16195,7 +16210,7 @@
     "Assumptions",
     "Live Dashboard (POS-Screen campaign)"
    ],
-   "keywords": "cart cartpanel cashier fence file files hook kasir line stock stok test",
+   "keywords": "cart cartpanel cashier fence file files hook kasir line opname stock stok test",
    "audited": "2026-09-29"
   },
   {
@@ -16333,7 +16348,7 @@
     "Refund guards — rust-auditor COR-25/COR-26 (CLOSED 2026-08-30)",
     "PG integration harness — silently-skipped tests (CLOSED 2026-08-30)"
    ],
-   "keywords": "commit currency customer fixed line loyalitas penjualan retur sale scoped verified",
+   "keywords": "commit currency customer fixed line loyalitas pelanggan penjualan retur sale scoped verified",
    "audited": "2026-09-29"
   },
   {
@@ -16412,7 +16427,7 @@
     "CITE-ROUND-225-TWO-STALE-LINE-CITATIONS — CLOSED round 225 (2026-12-24)",
     "ANALYTICS-DELTA-MIXED-BASELINE-02 — CLOSED round 224 (RevenueCard, TopItemsCard)",
     "PAYMENTS-DELTA-MIXED-BASELINE-01 — CLOSED round 223",
-    "Round 222 — two latent hazards measured, neither live (2026-12-24)",
+    "Round 222 — two latent hazards measured, neither live (2026-12-24) — NO FINDING",
     "TBL-STATUS-LEAVES-STALE-SALE-LINK-01 — CLOSED round 221",
     "TBL-ASSIGN-STEALS-OCCUPIED-TABLE-01 — CLOSED round 220",
     "PO-RECEIVE-UNKNOWN-LINE-SILENTLY-DROPPED-01 — CLOSED round 219",
@@ -16440,8 +16455,8 @@
     "Git scratch — git clean -xdf deletes the ignored .agents/ set and .env (GH-CLEAN-01, PARTLY MITIGATED 2026-10-27, added 2026-09-13 11:15 +07, tip 867cec26a)",
     "Six gate-integrity findings this lane measured and cannot repair (GI-1–GI-6, added 2026-09-13 11:55 +07, tip 335dcc306)",
     "Bug-hunt round 1 — full-repo sweep, areas 2–10 (added 2026-12-10, from JOURNAL-part-9.md, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)",
-    "A gate that read nothing reports clean: the empty-corpus green, plus four siblings (GI-7,",
-    "The records index has no caller, and its drift report counts positions (RI-1 parked, RI-2",
+    "A gate that read nothing reports clean: the empty-corpus green, plus four siblings (GI-7, — OPEN",
+    "The records index has no caller, and its drift report counts positions (RI-1 parked, RI-2 — PARTIAL",
     "SYNC-11 — a transient cloud store failure stranded every sale in the push page (CLOSED 2026-12-10, landed in ae3a55857, added 2026-12-10 round 3)",
     "SYNC-12 — a superseded session's sync plan still painted on the offline queue (CLOSED 2026-12-10, landed in a839a24b9, added 2026-12-10 round 1)",
     "COR-25R — a read failure in the kasbon, BOM-cost or stock readers read as zero (CLOSED 2026-12-10, landed in 084b4b745, added 2026-12-10 round 8)",
@@ -16492,11 +16507,11 @@
     "2026-12-10 — ROOT-01: the root-policy gate was red at step 01 on the E2E build-stamp file, now allowlisted — CLOSED",
     "2026-12-10 (later) — JOURNAL-01 addendum: DEFERRED, gate green in cd4e7e988",
     "2026-12-10 — SPLIT-LIBRS-01: three desktop tests still read the registry and the window setup from lib.rs",
-    "2026-12-10 — SPLIT-LIBRS-02: four .rs doc comments cite lib.rs line ranges the split deleted",
-    "2026-12-10 — CITE-LINES-01: the gate was red at HEAD for four citations, and the other 29 rows are another lane's split",
-    "2026-12-10 — SABOTAGE-FIRSTFUNC-01: the sabotage survey gutted the first function in every checker, so 48 of its 50 SURVIVED rows were false",
+    "2026-12-10 — SPLIT-LIBRS-02: four .rs doc comments cite lib.rs line ranges the split deleted — CLOSED",
+    "2026-12-10 — CITE-LINES-01: the gate was red at HEAD for four citations, and the other 29 rows are another lane's split — CLOSED",
+    "2026-12-10 — SABOTAGE-FIRSTFUNC-01: the sabotage survey gutted the first function in every checker, so 48 of its 50 SURVIVED rows were false — PARTIAL",
     "2026-12-10 — DEAD-REFS-01: the runbook cited a file the split lane never committed, so seven references resolved to nothing — CLOSED",
-    "2026-12-10 — CORE-SIZE-01: the ratchet was red by 398 lines, and the raise is attributable rather than slack",
+    "2026-12-10 — CORE-SIZE-01: the ratchet was red by 398 lines, and the raise is attributable rather than slack — CLOSED",
     "SALES-VOID-01 — the sale void answered success for a sale it never touched (CLOSED 2026-12-10, landed in 1f8a757a6 + 595143a7f, added 2026-12-10 round 16)",
     "INV-BOM-01 — a restaurant product's recipe ingredients are never deducted (CLOSED 2026-12-10, landed in 557e6bb09, filed 2026-12-10 round 16)",
     "SET-WRITE-TX-01 — the settings mirror's write door writes outside a transaction, with no production caller (CLOSED 2026-12-12, landed in a0d7b3e84, filed 2026-12-10 round 16)",
@@ -16939,13 +16954,13 @@
     "TABLET-ADVERTISES-WITHDRAWN-SCREENS-01 — the tablet kept doors into two screens it cannot open (FIXED 2026-12-24 round 101, UI lane)",
     "DASHBOARD-CHARTS-MIXED-CURRENCY-01 — the dashboard drew IDR and USD on one axis under one currency label (FIXED 2026-12-24 round 102, UI lane)",
     "TOP-PRODUCTS-MIXED-CURRENCY-01 — the 'Top Product' KPI compared rupiah integers to dollars (FIXED 2026-12-24 round 103, UI lane)",
-    "Addendum — DASHBOARD-CHARTS-MIXED-CURRENCY-01",
-    "Addendum — TOP-PRODUCTS-MIXED-CURRENCY-01",
+    "Addendum — DASHBOARD-CHARTS-MIXED-CURRENCY-01 — FIXED",
+    "Addendum — TOP-PRODUCTS-MIXED-CURRENCY-01 — FIXED",
     "ANALYTICS-TOP-ITEMS-RANK-MIXED-CURRENCY-01 — the Top Items card ranked rupiah lines against dollar lines (FIXED 2026-12-24 round 104, UI lane)",
     "SALES-REPORT-RANK-MIXED-CURRENCY-01 — the sales report numbered rupiah rows against dollar rows (FIXED 2026-12-24 round 105, UI lane)",
     "LOW-STOCK-RESTOCK-MIXED-CURRENCY-01 — the restock total summed dollars into rupiah (FIXED 2026-12-24 round 106, UI lane)",
     "TOP-ITEMS-CSV-UNLABELLED-CURRENCY-01 — the top-products export priced every row in the store's currency (FIXED 2026-12-24 round 106, UI lane)",
-    "Addendum (round 106) — LOW-STOCK-RESTOCK-MIXED-CURRENCY-01",
+    "Addendum (round 106) — LOW-STOCK-RESTOCK-MIXED-CURRENCY-01 — FIXED",
     "PAYMENTS-CSV-UNLABELLED-CURRENCY-01 — the payments export merged two currencies into one unlabelled column (FIXED 2026-12-24 round 107, UI lane)",
     "STAFF-CSV-SALE-TOTAL-IN-WORKSPACE-CODE-01 — the staff export printed a rupiah amount beside a USD cell (FIXED 2026-12-24 round 107, UI lane)",
     "Detector (round 108) — the exporter currency walker — PINNED",
@@ -16974,7 +16989,7 @@
     "INVENTORY-STAMPS-DEVICE-ZONE-01 — six inventory stamps read the till's clock instead of the store's day (FIXED 2026-12-25 round 124, UI lane)",
     "RETAIL-CLOSE-SHIFT-NO-EXPECTATION-01 — the retail till asked for counted cash without showing what it would be compared against (FIXED 2026-12-25 round 125, UI lane)"
    ],
-   "keywords": "cabang cadangan call cancel cargo diskon follow harga karyawan langganan license lisensi loyalitas pajak pembayaran pengguna penjualan printing retur scripts src stok struk tauri toko tsx verify",
+   "keywords": "cabang cadangan call cancel cargo dinamis diskon follow harga karyawan kategori kuota langganan license lisensi lokasi loyalitas opname pajak pelanggan pembayaran pengguna penjualan printing produk retur scripts sinkronisasi src stok struk tauri toko tsx verify",
    "audited": "2026-09-29"
   },
   {
@@ -17076,7 +17091,7 @@
     "2026-08-06 — Full UI suite back to green: reduced-motion gate + stale test contracts + picker pending state",
     "2026-08-06 — TDD cycle: KDS product picker contract + double-confirm merge guard (TODO 3f)"
    ],
-   "keywords": "cabang cancel cashier clean gudang karyawan kasir langganan pajak pass pembayaran pengguna penjualan printing problem red retur sale solution src stock stok struk toko user"
+   "keywords": "cabang cancel cashier clean gudang karyawan kasir kuota langganan lokasi opname pajak pass pembayaran pengguna penjualan printing problem produk red retur sale sinkronisasi solution src stock stok struk toko user"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-10.md",
@@ -17165,7 +17180,7 @@
     "2026-12-25 — Whitespace licence tenant quarantined every pulled row",
     "2026-12-25 — Contradictory image-push outcomes resolved last-wins"
    ],
-   "keywords": "commits counts key license lisensi pajak pembayaran penjualan problem pushed retur risks solution still"
+   "keywords": "commits counts key license lisensi pajak pembayaran penjualan problem produk pushed retur risks sinkronisasi solution still"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-11.md",
@@ -17209,7 +17224,7 @@
     "2026-12-25 — platform-sync coverage batch: ranked uncovered map",
     "2026-12-25 — Revised 5-hour plan consolidation (H1–H4; H5 journal)"
    ],
-   "keywords": "commits daemon lane nothing pathspec pembayaran penjualan problem pushed retur test"
+   "keywords": "commits daemon lane nothing pathspec pembayaran penjualan problem pushed retur sinkronisasi test"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -17299,7 +17314,7 @@
     "2026-08-08 — Repair: desktop app auto-connects to the local sync docker (debug builds)",
     "2026-08-08 — TDD follow-up: auto-provision respects a deliberately disabled sync (resolves risk 1 above)"
    ],
-   "keywords": "both cabang clean commits green gudang inventory loyalitas pajak path pembayaran pengguna penjualan problem red still stok toko void"
+   "keywords": "both cabang clean commits green gudang inventory lokasi loyalitas opname pajak path pembayaran pengguna penjualan problem produk red sinkronisasi still stok toko void"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-3.md",
@@ -17310,7 +17325,7 @@
     "Engineering Journal - part 3 of 8",
     "2026-08-08 — Fix: clippy -D warnings CI gate passes again (toomanyarguments + collapsibleif)"
    ],
-   "keywords": "commits editor inventory node round stock stok test topology wire",
+   "keywords": "commits editor inventory node opname round stock stok test topology wire",
    "audited": "2026-08-09"
   },
   {
@@ -17403,7 +17418,7 @@
     "2026-08-30 — Admin bug hunt round 8: a11y announcements + property fuzz (B33-B37)",
     "2026-08-30 — TDD cycle: shortfall reconstruction carries line currency (FRONTEND-03 follow-up)"
    ],
-   "keywords": "clean commits green pajak pengguna penjualan problem retur risks solution stock stok toko ups warnings"
+   "keywords": "clean commits green opname pajak pengguna penjualan problem retur risks solution stock stok toko ups warnings"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-6.md",
@@ -17452,7 +17467,7 @@
     "2026-08-31 — check-watch round 3: oz-cloud-server red on macro recursion limit",
     "2026-08-31 — check-watch: standing cargo check, and how to read it"
    ],
-   "keywords": "agent both cadangan cancel client commit every file git karyawan licence lisensi loyalitas never penjualan retur stock stok toko"
+   "keywords": "agent both cadangan cancel client commit every file git karyawan licence lisensi loyalitas never opname penjualan produk retur stock stok toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-7.md",
@@ -17539,7 +17554,7 @@
     "2026-12-10 — A revoked machine kept consuming the tenant’s seat",
     "2026-12-10 — A failed redemption write was “non-fatal”, so one approval code could mint unlimited Enterprise keys"
    ],
-   "keywords": "both error fix inventory karyawan license lisensi passed pembayaran penjualan product row src stok test toko"
+   "keywords": "both error fix inventory karyawan license lisensi lokasi opname passed pelanggan pembayaran penjualan product produk row src stok test toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-8b.md",
@@ -17633,7 +17648,7 @@
     "2026-12-11 — The queue that settled a sale by dropping the second instruction",
     "2026-12-11 — The gate suite was red one step past where anyone had looked"
    ],
-   "keywords": "cabang cadangan cancel cargo cashier check crates diskon exit fix harga karyawan kasir kasirmu pajak penjualan printing scripts src stok struk toko"
+   "keywords": "cabang cadangan cancel cargo cashier check crates diskon exit fix harga karyawan kasir kasirmu kategori lokasi opname pajak penjualan printing produk scripts src stok struk toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9b.md",
@@ -17718,7 +17733,7 @@
     "2026-12-22 — LAN-02: a discovered table snapshot no longer rolls the floor plan back",
     "2026-12-22 — WEBHOOK-DEDUP-OPEN-01: a database fault no longer makes the dedup gate fail open"
    ],
-   "keywords": "cabang call cashier check kasir kasirmu pengguna read scripts self sites src toko"
+   "keywords": "cabang call cashier check kasir kasirmu lanjutkan pengguna read scripts self sites src toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9d.md",
@@ -17851,7 +17866,7 @@
     "2026-12-23 — round 9 (cont.): sale-line taxrate FK on import",
     "2026-12-23 — round 10: sale update-status done alias"
    ],
-   "keywords": "cadangan cashier clean core crates kasirmu lib pajak passed pembayaran pengguna penjualan pos retur run src stok struk toko",
+   "keywords": "cadangan cashier clean core crates kasirmu kategori kuota lib lokasi opname pajak passed pelanggan pembayaran pengguna penjualan pos produk retur run sinkronisasi src stok struk toko",
    "audited": "2026-09-26"
   },
   {
@@ -18022,7 +18037,7 @@
     "2026-12-24 — the restaurant payments settings screen lost its saved gateway credentials in the browser mock",
     "2026-12-24 — the brand settings screen toasted success without writing anything"
    ],
-   "keywords": "both cabang cancel commit core count diskon harga pajak pembayaran penjualan red retur src still stok struk test toko"
+   "keywords": "both cabang cancel commit core count diskon harga kategori kuota opname pajak pelanggan pembayaran penjualan produk red retur sinkronisasi src still stok struk test toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9f.md",
@@ -18097,7 +18112,7 @@
     "2026-12-24 — job: the hash that looked like argon2 but could never log in",
     "2026-12-24 — job: the tablet promised a vendor debt it could not write"
    ],
-   "keywords": "cadangan cancel cashier check clean diskon harga inventory passed pembayaran penjualan pin pos retur scoped src step still stok struk toko"
+   "keywords": "cadangan cancel cashier check clean diskon harga inventory opname passed pelanggan pembayaran penjualan pin pos produk retur scoped sinkronisasi src step still stok struk toko"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9g.md",
@@ -18203,7 +18218,7 @@
     "2026-12-24 — job: give the kiosk the retry id the backend has always understood",
     "2026-12-24 — round 56: file: URI mode=memory stores refused; URI parent dir fixed"
    ],
-   "keywords": "both cabang check diskon harga inventory loyalitas passed pembayaran pengguna penjualan retur sales scoped shifts src stok struk toko tsx"
+   "keywords": "both cabang check diskon harga inventory loyalitas opname passed pelanggan pembayaran pengguna penjualan retur sales scoped shifts src stok struk toko tsx"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-9h.md",
@@ -18317,7 +18332,7 @@
     "2026-12-25 — Auth classification through a tick: invalid never refreshes, pull refreshes for next cycle",
     "2026-12-25 — platform-sync versioned delete contract: consumer pinned, producer is cross-lane"
    ],
-   "keywords": "cabang cancel counts fix follow kasir license lisensi passed pembayaran penjualan problem retur risks solution stok struk toko ups"
+   "keywords": "cabang cancel counts fix follow kasir kategori license lisensi opname passed pembayaran penjualan problem produk retur risks sinkronisasi solution stok struk toko ups"
   },
   {
    "path": "docs/records/journal/JOURNAL.md",
@@ -18398,7 +18413,7 @@
     "Documentation",
     "Bug Fixes (Misc)"
    ],
-   "keywords": "cashier currency fixed full gate guard key pembayaran pos rate session",
+   "keywords": "cashier currency fixed full gate guard key pembayaran pos rate session sinkronisasi",
    "audited": "2026-09-29"
   },
   {
@@ -18421,7 +18436,7 @@
     "CI & Refactoring",
     "Clippy Resolution"
    ],
-   "keywords": "api card cashier closed cor image pos server tests tier",
+   "keywords": "api card cashier closed cor image pos produk server sinkronisasi tests tier",
    "audited": "2026-09-29"
   },
   {
@@ -18548,7 +18563,7 @@
     "5. Decisions needing an owner in the morning",
     "Re-measured 2026-10-11 (coordinates repaired, counts re-derived)"
    ],
-   "keywords": "api credential key list platform server src url",
+   "keywords": "api credential key list platform server sinkronisasi src url",
    "audited": "2026-10-11"
   },
   {
@@ -18563,7 +18578,7 @@
     "What a reader must not conclude",
     "Method note, because one report of mine got this wrong"
    ],
-   "keywords": "keys pin platform server settings src sync tests",
+   "keywords": "keys pin platform server settings sinkronisasi src sync tests",
    "audited": "2026-10-11"
   },
   {
@@ -18697,7 +18712,7 @@
     "6. Invariants that must not regress",
     "7. Coordinate correction (2026-10-11)"
    ],
-   "keywords": "cabang kasirmu mode never pajak penjualan rates sales src store tests toko",
+   "keywords": "cabang kasirmu mode never pajak penjualan rates sales sinkronisasi src store tests toko",
    "audited": "2026-10-11"
   },
   {
@@ -18736,7 +18751,7 @@
     "Failure Modes & Remediation",
     "SLO Targets"
    ],
-   "keywords": "build cache cashier check fails min pos push run rust stock stok",
+   "keywords": "build cache cashier check fails min opname pos push run rust stock stok",
    "audited": "2026-09-29"
   },
   {
@@ -18805,7 +18820,7 @@
     "Error Handling",
     "Testing"
    ],
-   "keywords": "auth bearer cashier endpoint method pos post products returns sync",
+   "keywords": "auth bearer cashier endpoint method pos post products produk returns sinkronisasi sync",
    "audited": "2026-09-29"
   },
   {
@@ -18823,7 +18838,7 @@
     "6. Action items surfaced (not executed here)",
     "Re-measured 2026-10-11 (docs-auditor)"
    ],
-   "keywords": "completed inventory live penjualan plan sale src startup stock stok tests"
+   "keywords": "completed inventory live opname penjualan plan sale src startup stock stok tests"
   },
   {
    "path": "docs/records/superseded/i18n-todo.md",
@@ -18862,7 +18877,7 @@
     "Conclusion",
     "Recommendation & Priority"
    ],
-   "keywords": "add cashier commands device event order pos restaurant src",
+   "keywords": "add cashier commands device event lokasi order pos restaurant src",
    "audited": "2026-09-29"
   },
   {
@@ -18886,7 +18901,7 @@
     "Conclusion",
     "Recommendation & Priority"
    ],
-   "keywords": "already carts cashier commands shift src store terminal tests toko",
+   "keywords": "already carts cashier commands lokasi shift src store terminal tests toko",
    "audited": "2026-09-29"
   },
   {
@@ -18927,7 +18942,7 @@
     "8. Open questions for the reviewer — RESOLVED 2026-10-02",
     "References"
    ],
-   "keywords": "governance marker namespace registry scripts src stock stok table type"
+   "keywords": "governance marker namespace opname registry scripts src stock stok table type"
   },
   {
    "path": "docs/records/superseded/phase2-implementation-tickets.md",
@@ -18998,7 +19013,7 @@
     "Tickets",
     "Verification for every ticket"
    ],
-   "keywords": "customers foreign kasirmu lifecycle owned sales stock stok tests"
+   "keywords": "customers foreign kasirmu lifecycle opname owned pelanggan sales stock stok tests"
   },
   {
    "path": "docs/records/superseded/plan-media-binary-sync.md",
@@ -19012,7 +19027,7 @@
     "Rules for implementers",
     "Open items (tracked, not blocking)"
    ],
-   "keywords": "assets bytes cloud object path rows storage tenant",
+   "keywords": "assets bytes cloud object path rows sinkronisasi storage tenant",
    "audited": "2026-09-29",
    "token": "plan"
   },
@@ -19039,7 +19054,7 @@
     "Security Considerations",
     "Success Metrics"
    ],
-   "keywords": "add file free phase server src sync upload",
+   "keywords": "add file free phase produk server sinkronisasi src sync upload",
    "audited": "2026-09-29",
    "token": "plan"
   },
@@ -19059,7 +19074,7 @@
     "7. Acceptance evidence",
     "References"
    ],
-   "keywords": "alert lines products read refund retur sales stock stok table"
+   "keywords": "alert lines opname products produk read refund retur sales stock stok table"
   },
   {
    "path": "docs/records/superseded/sqlcipher-migration-plan.md",
@@ -19093,7 +19108,7 @@
     "6. Remediation Status",
     "7. Best-Practices Compliance Checklist"
    ],
-   "keywords": "cashier commands data key pengguna pos secret session settings sync user",
+   "keywords": "cashier commands data key pengguna pos secret session settings sinkronisasi sync user",
    "audited": "2026-09-29"
   },
   {
@@ -19155,7 +19170,7 @@
     "8. Open Questions",
     "9. Related Documents"
    ],
-   "keywords": "cashier gudang instances kasir key order pengguna pos product toko type user warehouse",
+   "keywords": "cashier gudang instances kasir key order pengguna pos product produk toko type user warehouse",
    "audited": "2026-09-29"
   },
   {
@@ -19217,7 +19232,7 @@
     "B. Quick Reference Card",
     "C. Version History"
    ],
-   "keywords": "activation admin affected alert api apps artefacts attack backup business cadangan call cardholder cashier ceo checklist cloud compliance crates database days detected developer dss entries exist file full hours initial kasirmu lead legal licence license lisensi logging login lua may min missing months offline operations outcome pci pembayaran pending pengguna pos rate records report responsibility revoke rotation server slack src status store sync system tenant terminals time toko user verify warning within",
+   "keywords": "activation admin affected alert api apps artefacts attack backup business cadangan call cardholder cashier ceo checklist cloud compliance crates database days detected developer dss entries exist file full hours initial kasirmu lead legal licence license lisensi logging login lua may min missing months offline operations outcome pci pembayaran pending pengguna pos rate records report responsibility revoke rotation server sinkronisasi slack src status store sync system tenant terminals time toko user verify warning within",
    "audited": "2026-12-09"
   },
   {
@@ -19253,7 +19268,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "any api apps audit backup both cadangan cashier client cloud core crates days delete desktop device enforced exists kasirmu keys langganan licence license lisensi local memos path pengguna pos purge rows server src stock stok subscription sweep tenant tier users window",
+   "keywords": "any api apps audit backup both cadangan cashier client cloud core crates days delete desktop device enforced exists kasirmu keys langganan licence license lisensi local memos opname path pengguna pos purge rows server sinkronisasi src stock stok subscription sweep tenant tier users window",
    "audited": "2026-10-11"
   },
   {
@@ -19284,7 +19299,7 @@
     "A known numbering collision — documented, not fixed",
     "Related"
    ],
-   "keywords": "across active audit because count file folder ids journal number plan rbac read records sequential sync",
+   "keywords": "across active audit because count file folder ids journal number plan rbac read records sequential sinkronisasi sync",
    "audited": "2026-12-08"
   },
   {
@@ -19335,7 +19350,7 @@
     "Phase 3 — critical event policy design",
     "Phase 4 — durable ordering and recovery"
    ],
-   "keywords": "add applied apply audit checkout commit daemon fail handler inventory item mutation penjualan receipt sale stock stok struk transaction verify",
+   "keywords": "add applied apply audit checkout commit daemon fail handler inventory item mutation opname penjualan receipt sale sinkronisasi stock stok struk transaction verify",
    "audited": "2026-10-11"
   },
   {
@@ -19349,7 +19364,7 @@
     "Acceptance criteria",
     "Follow-up acceptance criteria"
    ],
-   "keywords": "applied atomic best cargo core daemon effort event existing ids inventory item kasirmu nocapture remote stock stok test",
+   "keywords": "applied atomic best cargo core daemon effort event existing ids inventory item kasirmu nocapture opname remote sinkronisasi stock stok test",
    "audited": "2026-10-11"
   },
   {
@@ -19362,7 +19377,7 @@
     "Focused checks",
     "Acceptance criteria"
    ],
-   "keywords": "anchor applies cargo core daemon expected failure failures item kasirmu lettered migrations nocapture platform remote test",
+   "keywords": "anchor applies cargo core daemon expected failure failures item kasirmu lettered migrations nocapture platform remote sinkronisasi test",
    "audited": "2026-10-11"
   },
   {
@@ -19379,7 +19394,7 @@
     "5. Decision log",
     "6. Risks"
    ],
-   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image kasirmu never primary slot tablet volume",
+   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image kasirmu never primary produk slot tablet volume",
    "audited": "2026-10-11"
   },
   {
@@ -19415,7 +19430,7 @@
     "7. Open questions",
     "8. Related documents"
    ],
-   "keywords": "api attacker cache data dns images jwt key origin phase request secret snapshot sync tenant terminal",
+   "keywords": "api attacker cache data dns images jwt key origin phase request secret sinkronisasi snapshot sync tenant terminal",
    "audited": "2026-10-11"
   },
   {
@@ -19468,7 +19483,7 @@
     "11. C-1 Closure (Epic X-3)",
     "12. H-1 / H-2 / H-3 Closure (0.0.23)"
    ],
-   "keywords": "cargo cashier client closed currency exchange file fix kasirmu licence license lisensi path pos rate src state sync tauri test",
+   "keywords": "cargo cashier client closed currency exchange file fix kasirmu licence license lisensi path pos rate sinkronisasi src state sync tauri test",
    "audited": "2026-12-08"
   },
   {
@@ -19485,7 +19500,7 @@
     "5. Sale Execution Guarantees (Zero-Lookup Path)",
     "6. Verification & Test Suite"
    ],
-   "keywords": "activemarketprofile adr assert checkout country currency field kasirmu legal location offline open pajak penjualan regional settings shift tax toko",
+   "keywords": "activemarketprofile adr assert checkout country currency field kasirmu legal location lokasi offline open pajak penjualan regional settings shift tax toko",
    "audited": "2026-10-07"
   },
   {
@@ -19602,7 +19617,7 @@
     "10. Audit logging",
     "9. Visual design tokens"
    ],
-   "keywords": "button category color colour event existing header item line min open shows status tap terminal time",
+   "keywords": "button category color colour event existing header item kategori line min open shows sinkronisasi status tap terminal time",
    "audited": "2026-10-11"
   },
   {
@@ -19620,7 +19635,7 @@
     "Residual / follow-ups",
     "References"
    ],
-   "keywords": "archive batch cloud core days delta gzip inventory item migrations movements rollup rows server src stock stok vacuum",
+   "keywords": "archive batch cloud core days delta gzip inventory item migrations movements opname rollup rows server sinkronisasi src stock stok vacuum",
    "audited": "2026-10-11"
   },
   {
@@ -19638,7 +19653,7 @@
     "Residual / follow-ups",
     "References"
    ],
-   "keywords": "api batches cloud core critical default items kasirmu main normal offline platform queue server src threads",
+   "keywords": "api batches cloud core critical default items kasirmu main normal offline platform queue server sinkronisasi src threads",
    "audited": "2026-10-11"
   },
   {
@@ -19656,7 +19671,7 @@
     "Residual / follow-ups",
     "References"
    ],
-   "keywords": "api apps cache client cloud created cursor disk health ozpkg platform push server src status tenant",
+   "keywords": "api apps cache client cloud created cursor disk health ozpkg platform push server sinkronisasi src status tenant",
    "audited": "2026-10-11"
   },
   {
@@ -19722,7 +19737,7 @@
     "10. Test level",
     "11. Resolved decisions"
    ],
-   "keywords": "adds barcode bin cashier count damage existing gudang inventory kasir line order pick print qty receiving scan session stock stok transfer",
+   "keywords": "adds barcode bin cashier count damage existing gudang inventory kasir line opname order pick print qty receiving scan session stock stok transfer",
    "audited": "2026-10-11"
   },
   {
@@ -19743,7 +19758,7 @@
     "9. Rollback plan",
     "10. Completion record (2026-08-11)"
    ],
-   "keywords": "core enforced every family inventory karyawan kasirmu key module platform role sales sensitive staff stock stok strings view wildcard",
+   "keywords": "core enforced every family inventory karyawan kasirmu key module opname platform role sales sensitive staff stock stok strings view wildcard",
    "audited": "2026-10-11"
   },
   {
@@ -19756,7 +19771,7 @@
     "Executed checks (2026-08-11)",
     "Acceptance criteria"
    ],
-   "keywords": "cargo clean core create enforced family grants karyawan kasirmu keys lib pass products role sensitive staff test",
+   "keywords": "cargo clean core create enforced family grants karyawan kasirmu keys lib pass products produk role sensitive staff test",
    "audited": "2026-10-11"
   },
   {
@@ -19790,7 +19805,7 @@
     "Executed checks",
     "Acceptance criteria"
    ],
-   "keywords": "app audit cargo clean clippy commands customers denies drift exchange kasirmu lib permission pin role test",
+   "keywords": "app audit cargo clean clippy commands customers denies drift exchange kasirmu lib pelanggan permission pin role test",
    "audited": "2026-10-11"
   },
   {
@@ -19877,7 +19892,7 @@
     "6. Definition of done",
     "8. Related documents"
    ],
-   "keywords": "action button cashier check disabled error every form handler loading pos report screen settings state submit tests verify",
+   "keywords": "action button cashier check disabled error every form handler kategori loading pos report screen settings state submit tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -19892,7 +19907,7 @@
     "3. Per-file element inventory (high-level)",
     "4. Recommendations summary"
    ],
-   "keywords": "button cashier confirm disabled form ftl handler import input loading pos reset resolution save src stock stok tests tsx wired",
+   "keywords": "button cashier confirm disabled form ftl handler import input loading opname pos reset resolution save src stock stok tests tsx wired",
    "audited": "2026-10-11"
   },
   {
@@ -20050,7 +20065,7 @@
     "Residual / follow-ups",
     "References"
    ],
-   "keywords": "add card cashier category change ftl icon items kasir keys nav operations pos settingscontext settingsnavtree settingspage store toko tsx",
+   "keywords": "add card cashier category change ftl icon items kasir kategori keys nav operations pos settingscontext settingsnavtree settingspage store toko tsx",
    "audited": "2026-10-11"
   },
   {
@@ -20158,7 +20173,7 @@
     "Parsing",
     "Related"
    ],
-   "keywords": "action array capabilities default dependencies empty fields json kernel load must permissions platform sales src string",
+   "keywords": "action array capabilities default dependencies empty fields json kernel load lokasi must permissions platform sales src string",
    "audited": "2026-12-08"
   },
   {
@@ -20189,7 +20204,7 @@
     "Immediate Action Items",
     "Success Metrics"
    ],
-   "keywords": "cashier categories coverage crates create critical error integration key modules money paths penjualan phase pos sale sales test weeks",
+   "keywords": "cashier categories coverage crates create critical error integration kategori key modules money paths penjualan phase pos sale sales test weeks",
    "audited": "2026-10-11"
   },
   {

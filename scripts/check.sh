@@ -319,7 +319,7 @@ step "unguarded ambient ipc calls self-test" "$PYTHON scripts/verify/verify-scop
 # SAFETY at all. This makes the justification mechanical instead of a
 # reviewer's-eye exercise. Gate: scripts/gates.json -> "unsafe-safety".
 step "unsafe safety comments" "$PYTHON scripts/verify/verify-unsafe-safety.py --self-test" "$PYTHON" scripts/verify/verify-unsafe-safety.py --self-test
-# The debt journal (docs/plans/_active/todo-optimize-crates.md) is the source of truth for what is still open,
+# The debt journal (docs/plans/_done/done-todo-optimize-crates.md) is the closed debt ledger (167/167, archived 2026-12-25),
 # and five entries were caught ranked as open work after they were already fixed -- O-H23,
 # O-H24 and O-H26 by other lanes on 2026-09-27, O-H03/O-H04/O-H08 which said "Fixed:" in their
 # own text, and O-H22 whose commit touched the journal without adding a section. A SIXTH

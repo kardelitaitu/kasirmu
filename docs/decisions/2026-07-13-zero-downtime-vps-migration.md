@@ -13,7 +13,7 @@ status: Implemented (2026-07-15)
 >
 > **Verified at source:** `apps/cloud-server/src/redirect.rs` exists and returns HTTP 421
 > (`StatusCode::MISDIRECTED_REQUEST`) with `{"error":"server_migrated","new_url":"<url>"}`;
-> `OZ_SYNC_REDIRECT_URL` and `OZ_REDIRECT_ONLY` are read in `apps/cloud-server/src/config.rs:191-195`
+> `OZ_SYNC_REDIRECT_URL` and `OZ_REDIRECT_ONLY` are read in `apps/cloud-server/src/config.rs:182`
 > with the documented dependency between them (`OZ_REDIRECT_ONLY=true` requires the URL);
 > `SyncError::ServerMigrated` is in `platform/sync/src/lib.rs:105` and handled on push, pull and
 > snapshot paths in `transport.rs:453/519/603`; `parse_server_migrated()` is at `transport.rs:638`;

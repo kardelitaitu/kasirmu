@@ -570,7 +570,8 @@ def main() -> int:
         # Advisory arm: ambiguous basename must never be accused; a unique
         # shorthand drift is reported but cannot change the exit code.
         doc = root / "SELFTEST.md"
-        doc.write_text("`lib.rs:1` `desktop_link`\n"
+        doc.write_text("`dev-ci.yml:999999` `northflank`\n\n\n"
+                       "`lib.rs:1` `desktop_link`\n"
                        "`dev-ci.yml:1` `northflank`\n"
                        # Segment scoping: the second pin's segment must not
                        # borrow the first pin's anchor, and vice versa.
@@ -583,7 +584,8 @@ def main() -> int:
             adv_rows, adv_counts = advisory(root, [doc])
         finally:
             doc.unlink()
-        adv_ok = (adv_counts["ambiguous"] >= 1
+        adv_ok = (adv_counts["oor"] >= 1
+                  and adv_counts["ambiguous"] >= 1
                   and adv_counts["historical"] >= 1
                   and all("lib.rs" not in r[2] for r in adv_rows)
                   and all("2665" not in r[2] for r in adv_rows))
@@ -634,13 +636,21 @@ def main() -> int:
           "%(ambiguous)d no-candidate %(no-candidate)d historical "
           "%(historical)d no-anchor %(no-anchor)d ok %(ok)d | "
           "ADV-DRIFTED? strong %(strong)d weak %(weak)d ADV-OOR %(oor)d "
-          "ADV-SYMBOL-GONE? %(gone)d (not graded, exit unchanged)"
+          "ADV-SYMBOL-GONE? %(gone)d (symbol arm not graded; ADV-OOR is exit-affecting)"
           % adv_counts)
     if args.list_advisory or args.verbose:
         for rel, dl, pin, trel, verdict, anchor, hit in adv_rows:
             print("  %s:%d  %s  -> %s  %s anchor=%s nearest :%s"
                   % (rel, dl, pin, trel, verdict, anchor, hit))
 
+    adv_oor = [r for r in adv_rows if r[4] == "ADV-OOR"]
+    if adv_oor:
+        print("")
+        for rel, dl, pin, trel, verdict, anchor, hit in adv_oor:
+            print("  %s:%d  %s  -> %s  ADV-OOR (past EOF, %s lines)"
+                  % (rel, dl, pin, trel, hit))
+        print("DRIFT: shorthand pin past EOF; re-derive or suppress with `dead-ref: ok:`.")
+        return 1
     if findings:
         print("")
         for rel, dl, target, n, verdict, hit, full in findings:

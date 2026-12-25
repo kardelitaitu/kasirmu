@@ -116,7 +116,7 @@ The repository has five live workflows (`android.yml`, `dev-ci.yml`, `docker-dig
   nothing."* **That is the opposite of the truth** and it is the dangerous direction to be wrong in.
   `dev-ci.yml:3-8` declares `pull_request: branches: [main]`, `push: branches: [main]` **and**
   `workflow_dispatch`. A push to `main` therefore runs the full gate suite, and it also **deploys the
-  backend**: `northflank-deploy` (`dev-ci.yml:2665`) is gated at `:2755` on
+  backend**: `northflank-deploy` (`dev-ci.yml:2677`) is gated at `:2767` on
   `(github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref ==
   'refs/heads/main'`. It still builds no installers — that part was right — so a push to `main` runs
   CI *and* ships the server, while producing no APK or desktop artifact.

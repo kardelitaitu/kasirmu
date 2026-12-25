@@ -117,7 +117,7 @@ kasir.mu/
 ├─ apps/              Deployable applications
 │   ├─ cloud-server/    Cloud HTTP API (axum, for hosted tenants)
 │   ├─ desktop-tauri/   Windows + macOS + Linux (keyboard/mouse, Tauri v2; Linux not pilot-promised)
-│   ├─ license-server/  License activation & validation (Go)
+│   ├─ license-server/  License, web-session account, admin & payment webhooks (Go)
 │   ├─ mobile-tauri/    Android tablet (touch, Tauri v2; iOS out for beta, ADR-79)
 │   └─ unified/         Containerized all-in-one deployment (Caddy + supervisord)
 │
@@ -393,7 +393,7 @@ kasir.mu/
 │   │       ├─ lib.rs     (uses platform_startup::init_module_system)
 │   │       ├─ main.rs
 │   │       └─ state.rs
-│   ├─ license-server/  License activation & validation (Go)
+│   ├─ license-server/  License, web-session account, admin & payment webhooks (Go)
 │   ├─ mobile-tauri/   Android tablet (touch-optimized shell; iOS/iPad out for beta, ADR-79)
 │   │   └─ src/
 │   │       ├─ commands/  (shared with desktop-tauri)
@@ -682,7 +682,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 - **Stack**: React 18 + TypeScript + Vite 6 + `@fluent/react` (i18n) + Vitest (testing).
 - **Architecture rule**: Components never call `invoke()` directly — they go through `ui/src/api/` (or a documented infrastructure adapter). `scripts/verify/verify-architecture-boundaries.py` blocks new production direct calls and tracks existing exceptions in an expiring baseline.
 - **i18n rule**: All user-visible strings use `@fluent/react`. No hardcoded English in JSX.
-- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money). Pilot IPC DTOs are the exception: since 2026-12-25 (`8adefc812`) currency/categories/audit/customers/products commands (42 desktop / 41 tablet) dispatch through each shell's `ipc_specta.rs` tauri-specta Builder ahead of the legacy `generate_handler!` list, with DTOs generated into `ui/src/api/generated/{desktop,tablet}.ts`, routed through `loggedInvoke`, re-exported by `ui/src/api/currency.ts`, and drift-gated by `verify-ipc-bindings.py`. The rest of `ui/src/api/*` remains hand-written.
+- **Types**: `ui/src/types/domain.ts` mirrors Rust types with branded TypeScript (CartId, LineId, Sku, Money). Pilot IPC DTOs are the exception: since 2026-12-25 (`8adefc812`) currency (+exchange-rates)/categories/audit/customers/products commands (42 desktop / 41 tablet) dispatch through each shell's `ipc_specta.rs` tauri-specta Builder ahead of the legacy `generate_handler!` list, with DTOs generated into `ui/src/api/generated/{desktop,tablet}.ts`, routed through `loggedInvoke`, re-exported by the domain wrappers in `ui/src/api/{currency,audit,customers,products}.ts`, and drift-gated by `verify-ipc-bindings.py`. The rest of `ui/src/api/*` remains hand-written.
 
 ---
 

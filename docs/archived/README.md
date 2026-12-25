@@ -3,7 +3,7 @@
      Every claim verified against the tree, because a tombstone that misdirects is worse than a missing file.
      The folder really holds ONLY this README (`docs/archived/` = ["README.md"]), so no document is still
      hiding here. All three destinations exist: `docs/records/audits/` (44 items),
-     `docs/records/superseded/` (23), `docs/records/campaigns/` (exactly the 2 campaign journals the page
+     `docs/records/superseded/` (24), `docs/records/campaigns/` (exactly the 2 campaign journals the page
      says moved, and it correctly records they moved in two separate un-batched commits). The filename-
      collision example resolves on BOTH sides: `docs/records/superseded/2026-08-17-ci-pipeline.md` and
      `docs/operations/ci-pipeline.md` are both real, which is exactly why the rename was needed. The plan and

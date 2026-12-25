@@ -18,7 +18,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > exactly the callable surface — every name here can be invoked on the shells its
 > marker names, and no registered command is missing.**
 >
-> **Live 2026-12-25** — Specta migrated domains: 42 desktop / 41 tablet currency+categories+audit+customers+products
+> **Live 2026-12-25** — Specta migrated domains: 42 desktop / 41 tablet currency+exchange-rates+categories+audit+customers+products
 > commands dispatch through `apps/<shell>-tauri/src/ipc_specta.rs` ahead of the
 > legacy `generate_handler!` list (`8adefc812`). Pilot names remain in the legacy
 > lists, so the registry-derivation method above is unchanged, but

@@ -29,7 +29,7 @@ kasir.mu uses Tauri v2 to bridge Rust and a React/TypeScript front-end. The IPC 
 | # | Rule | Why |
 |---|------|-----|
 | 1 | **Rust commands live in `apps/<shell>-tauri/src/commands/<feature>.rs`** — `apps/desktop-tauri` (crate `kasirmu-app`, lib `kasirmu_app_lib`) and `apps/mobile-tauri` (crate `kasirmu-mobile`, lib `kasirmu_mobile_lib`, the tablet shell). | One folder per feature per shell, easy to find. |
-| 2 | **A command is registered in BOTH shells' `app_builder.rs` legacy `generate_handler!` list** (Specta pilot commands additionally in each shell's `ipc_specta.rs` `PILOT_COMMANDS` + `collect_commands!`, dispatched there first), or the shell that lacks it is recorded in `scripts/ipc-parity-allowlist.json`. | Registration lives next to `Builder::default()` in each `invoke_handler!` list, and the two lists are not the same list (measured 2026-10-12: 544 entries in `apps/desktop-tauri/src/lib.rs` vs 482 in `apps/mobile-tauri/src/lib.rs`). |
+| 2 | **A command is registered in BOTH shells' `app_builder.rs` legacy `generate_handler!` list** (Specta pilot commands additionally in each shell's `ipc_specta.rs` `PILOT_COMMANDS` + `collect_commands!`, dispatched there first), or the shell that lacks it is recorded in `scripts/ipc-parity-allowlist.json`. | Registration lives next to `Builder::default()` in each `invoke_handler!` list, and the two lists are not the same list (the lists moved from `lib.rs` to `app_builder.rs`; 2026-10-12 counts are dated). |
 | 3 | **Front-end calls go through `ui/src/api/` (per-domain files).** Components never call `invoke()` directly. |
 | 4 | **Every command is `async fn` and returns `Result<T, AppError>`.** | Errors are typed on both sides; no stringified blobs. |
 | 5 | **Every command takes its dependencies via `tauri::State<...>`.** | No globals, no thread-locals. |
@@ -42,18 +42,18 @@ kasir.mu uses Tauri v2 to bridge Rust and a React/TypeScript front-end. The IPC 
 
 ├── apps/desktop-tauri/              # the desktop shell
 ├── apps/mobile-tauri/               # the tablet shell — the same commands/ layout
-│                                    #   below, but its OWN lib.rs registration list;
+│                                    #   below, but its OWN app_builder.rs registration list;
 │                                    #   neither list contains the other
 └── src/
     ├── main.rs                      # thin entry point — calls kasirmu_app_lib::run()
-    ├── lib.rs                       # the run() function: app setup + command registration
+    ├── lib.rs                       # the run() function: app setup (registration in app_builder.rs)
     └── commands/
         ├── mod.rs                   # pub use for each command module
         ├── pos.rs                   # start_sale_scoped, add_line_scoped, complete_sale_scoped
         ├── inventory.rs             # lookup_sku_scoped, adjust_stock_scoped
         ├── hardware.rs              # open_cash_drawer(_scoped), print_receipt(_scoped)
         ├── reports.rs               # get_daily_revenue_scoped, get_menu_engineering_scoped, …
-        └── …                        # 68 non-test modules at HEAD, of 75 .rs files
+        └── …                        # 73 non-test modules at HEAD, of 85 .rs files
                                      #   (currencies, exchange_rates, gift_cards, kds,
                                      #   license, audit, …). There is NO payments.rs —
                                      #   payment commands are split (e.g. void.rs,
@@ -126,7 +126,7 @@ pub async fn add_line_scoped(
 
 ---
 
-## Registering in `lib.rs`
+## Registering in `app_builder.rs` (+ `ipc_specta.rs` for migrated domains)
 
 ```rust
  // apps/desktop-tauri/src/main.rs
@@ -199,7 +199,7 @@ export async function addLine(sessionToken: string, args: AddLineArgs): Promise<
 **Rules:**
 - One TypeScript function per Rust command. Names are camelCase; Rust is snake_case — `invoke()` does the conversion automatically.
 - Route calls through `loggedInvoke` (`ui/src/utils/logged-invoke.ts`) so every IPC call gets timing/telemetry logging. Components and hooks never import `@tauri-apps/api/*` — that's the enforceable line; `ui/src/api/tauri.ts` is the sanctioned re-export surface.
-- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type. Exception: Specta migrated-domain DTOs (currency/categories/audit/customers/products) are generated in `ui/src/api/generated/{desktop,tablet}.ts` — re-export them, never hand-mirror; regen via `scripts/dev/gen-ipc-bindings.sh` and keep `verify-ipc-bindings.py` green.
+- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type. Exception: Specta migrated-domain DTOs (currency+exchange-rates/categories/audit/customers/products) are generated in `ui/src/api/generated/{desktop,tablet}.ts` — re-export them, never hand-mirror; regen via `scripts/dev/gen-ipc-bindings.sh` and keep `verify-ipc-bindings.py` green.
 - All errors are `Result<T, AppError>`; Tauri serializes `AppError` with a camelCase `kind` discriminator (and a typed `subKind` on core/hardware failures) — branch on those fields, never on message strings.
 - Domain types (`CartId`, `Sku`, `Money`, …) live in `ui/src/types/domain.ts` and are imported everywhere.
 
@@ -281,9 +281,9 @@ export const onBarcodeScanned = (
 
 - [ ] Rust: define `*Args` and `*Result` types in `commands/<feature>.rs`.
 - [ ] Rust: write the `#[tauri::command] async fn` taking `State<'_, AppState>`.
-- [ ] Rust: register the command in `lib.rs`'s `invoke_handler!` list — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python3.12 scripts/verify/verify-ipc-parity.py`.
+- [ ] Rust: register the command in `app_builder.rs`'s legacy `generate_handler!` list (migrated domains: `ipc_specta.rs`) — in **both** `apps/desktop-tauri` and `apps/mobile-tauri`, or allowlist the shell that lacks it in `scripts/ipc-parity-allowlist.json` with its reason. Then run `python3.12 scripts/verify/verify-ipc-parity.py`.
 - [ ] TS: define `*Args` and `*Result` interfaces in `ui/src/api/<feature>.ts`.
-- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper. Migrated domains (currency/categories/audit/customers/products): instead add the command to `ipc_specta.rs` in both shells, regen bindings, and call the generated `commands.<camelCase>()` (routes through `loggedInvoke`); do not hand-write the DTO or wrapper.
+- [ ] TS: write the `invoke<>('cmd_name', { args })` wrapper. Migrated domains (currency+exchange-rates/categories/audit/customers/products): instead add the command to `ipc_specta.rs` in both shells, regen bindings, and call the generated `commands.<camelCase>()` (routes through `loggedInvoke`); do not hand-write the DTO or wrapper.
 - [ ] TS: create a hook in `ui/src/features/<feature>/` that calls the wrapper.
 - [ ] Tests: add unit tests in the sibling `commands/<feature>_tests.rs` (wired via `#[cfg(test)] #[path = ...] mod tests;` — see `rust-backend`), using a mock `AppState`.
 - [ ] Tests: add a component test in `ui/src/__tests__/` for the hook.

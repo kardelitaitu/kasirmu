@@ -150,13 +150,19 @@ function bodyKeywords(rel, text, title, headings, cls) {
 const SYNONYM_GROUPS = [
   ['license', 'licence', 'lisensi'], ['refund', 'retur'],
   ['cashier', 'kasir', 'pos'], ['receipt', 'struk'],
-  ['stock', 'stok', 'inventory'], ['warehouse', 'gudang'],
+  ['stock', 'stok', 'inventory', 'opname'], ['warehouse', 'gudang'],
   ['payment', 'pembayaran'], ['sale', 'penjualan'],
   ['discount', 'diskon'], ['tax', 'pajak'], ['backup', 'cadangan'],
   ['subscription', 'langganan'], ['store', 'toko'], ['user', 'pengguna'],
   ['loyalty', 'loyalitas'], ['revocation', 'pencabutan'],
   ['void', 'cancel'], ['branch', 'cabang'], ['staff', 'karyawan'],
   ['price', 'harga'], ['printer', 'printing'], ['sideload', 'sideloading'],
+  // Round 4 (2026-12-25): zero-hit Indonesian domain terms harvested
+  // from real-query testing (jeda/kuota/sinkronisasi etc. returned
+  // nothing while English twins succeeded).
+  ['pause', 'jeda'], ['resume', 'lanjutkan'], ['sync', 'sinkronisasi'],
+  ['location', 'lokasi'], ['quota', 'kuota'], ['dynamic', 'dinamis'],
+  ['category', 'kategori'], ['product', 'produk'], ['customer', 'pelanggan'],
 ];
 
 function synonymTerms(rel, title, headings, keywords, cls) {

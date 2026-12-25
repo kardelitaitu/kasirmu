@@ -27,7 +27,7 @@ File collisions are the *least* common failure here. Chokepoints and gates are t
 | **License server** | `apps/license-server/**` | env vars on the Northflank service | `go -C apps/license-server test -short ./...` |
 | **Desktop shell** | `apps/desktop-tauri/**`, `crates/kasirmu-bridge/**` | the chokepoints in section 3 | `cargo check -p kasirmu-app` + the census test |
 | **Tablet** | `apps/mobile-tauri/**` | the chokepoints in section 3 | `cargo check -p kasirmu-mobile` + the census test |
-| **Core + schema** | `crates/kasirmu-core/**`, `migrations/**` | `init.pg.sql` is single-writer | `python scripts/verify/verify-migration-column-types.py` |
+| **Core + schema** | `crates/kasirmu-core/**` (incl. `migrations/`) | `init.pg.sql` is single-writer | `python scripts/verify/verify-migration-column-types.py` |
 | **Shared UI kit** | `ui/src/{components,features,theme,hooks,contexts}` | FTL bundles, both shells' registration | `cd ui && npm run check:all` |
 | **Integrator** | `.github/**`, `scripts/**`, `.agents/skills/**`, `gates.json` | — | `bash scripts/check.sh` |
 
@@ -119,7 +119,7 @@ ui/src/dev-mock/**                             the invoke target for local dev
   manifest gate to exist in `check:all`, so a registry entry is a three-file change, not one.
 - **A new pre-commit step.** `.githooks/pre-commit` has **nine** sections (`scripts/verify/verify-agents-mirrors.py` polices the step count and names in `AGENTS.md` and the job-count prose here). (It read "seven" until 2026-10-11, then "eight" after "Rust format: staged files only" landed 2026-10-09 in `5e8977387`; the ninth, "Rust compile: affected crates", was added 2026-12-14.) Promoting this checker means editing the hook, `gates.json`, `check:all`, the
   workflows and the two docs together — a deliberate change, not a side effect.
-- **Lane-scoped CI.** Today one push runs `dev-ci.yml`'s nineteen jobs including the full 9,922-test suite <!-- docs-auditor 2026-10-08: the 9,922 figure has no deriving artifact in the tree (no script computes it and stats.json has no test-only breakdown), and the measurable FUNCTION bases were re-derived 2026-10-11 over the tracked tree (`git ls-files '*.rs'`): **9,532** `#[test]` and **11,283** counting `#[tokio::test]` (the older 9,378/11,078 pair was untracked-inclusive, 98 of it in the gitignored `scratch/`), because a *case* count exists only in a run and none is recorded; supersede when a runner can produce it -->. That
+- **Lane-scoped CI.** Today one push runs `dev-ci.yml`'s 25 jobs including the full 9,922-test suite <!-- docs-auditor 2026-10-08: the 9,922 figure has no deriving artifact in the tree (no script computes it and stats.json has no test-only breakdown), and the measurable FUNCTION bases were re-derived 2026-10-11 over the tracked tree (`git ls-files '*.rs'`): **9,532** `#[test]` and **11,283** counting `#[tokio::test]` (the older 9,378/11,078 pair was untracked-inclusive, 98 of it in the gitignored `scratch/`), because a *case* count exists only in a run and none is recorded; supersede when a runner can produce it -->. That
   is the real ceiling on how many lanes can land per hour, and splitting it is the highest
   value follow-up on this page.
 

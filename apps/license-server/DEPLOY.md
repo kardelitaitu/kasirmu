@@ -374,7 +374,14 @@ The license server requires the RSA private key as an environment variable. **Ne
 
 ### 7.2 CORS for the website
 
-The website is served from `https://kasir.mu` — with the account portal at `https://kasir.mu/en/account/` and the admin panel at `https://admin.kasir.mu` — and calls the web endpoints (`/api/v1/web/contact`, `request-otp`, `verify-otp`, `/me`, `logout`) cross-origin.
+The website is served from `https://kasir.mu` — with the account portal at `https://kasir.mu/en/account/` and the admin panel at `https://admin.kasir.mu` — and calls the web endpoints cross-origin (including `/api/v1/web/contact`, `request-otp`, `verify-otp`, `/me`, `logout`, `usage`, `devices`, `identities`, `subscription/pause`, `subscription/resume`, plus login/register/password-reset/exchange).
+
+**Web subscription pause/resume** (web-session auth; tenant is session-derived, body tenant ids are ignored):
+
+| Route | Body | Idempotency / errors |
+|---|---|---|
+| `POST /api/v1/web/subscription/pause` | `pause_months` 1–3 | 5/hr/tenant; already paused → 200 `paused:false`; none/revoked/expired/other → 409 machine codes; invalid months → 400 `invalid_pause_months`. Pause longer than the remaining period is allowed; resume credits actual elapsed pause. |
+| `POST /api/v1/web/subscription/resume` | not read | Latest subscription by `starts_at`; already active → 200 `resumed:false`; 409 `no_subscription`/`subscription_revoked`/`subscription_expired`/`subscription_not_paused`. Signed payload is deliberately not returned. |
 
 - **Web OTP endpoints** enforce an **in-handler CORS allowlist** read from `OZ_WEB_ALLOWED_ORIGINS` (Step 6 above); `OZ_CORS_ORIGINS` is merged in, so one value covers the Go and Rust services. Its default already includes `kasir.mu`, `dashboard.kasir.mu`, `admin.kasir.mu` and `http://localhost:4321`, so **no configuration is needed** — just don't set the variable to an empty string, or the allowlist falls back to the default.
 - **A stale override is worse than no override.** Every origin the allowlist omits gets `403 {"error":"origin not allowed"}` on login, signup, OTP, password reset and the exchange handoff. A rebrand that leaves these vars naming the **old** domain breaks the entire web login surface while every page still renders — the outage is silent, because the pages themselves are static. Never leave a *blank* value either: on the Rust side a blank `OZ_CORS_ORIGINS` means *deny every cross-origin request* (fail closed), not "use the defaults".

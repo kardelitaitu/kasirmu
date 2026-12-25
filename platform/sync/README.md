@@ -52,11 +52,17 @@ platform/sync/
 ├── pg_transport.rs   — HTTP/PG client for communicating with the remote sync server
 ├── replication.rs    — Push + pull orchestration
 ├── conflict.rs       — Conflict resolution strategies (LWW initially); crdt/ holds the CRDT types
+├── lib.rs            — crate root / SyncEngine
+├── daemon.rs         — HTTP sync daemon (wakeup, tick)
+├── pg_daemon.rs      — PostgreSQL sync daemon
+├── transport.rs      — HTTP push/pull client
+├── image_push.rs     — product image push
 └── crdt/             — CRDT types (clock_store, delta_mutation, lamport, push_stamp, version_vector)
 ```
 
-These are flat files, not directories: `transport/` never existed as a path (the transport
-lives in `pg_transport.rs`), and `queue/` and `crdt/` are the only subdirectories here.
+These are flat files, not directories: `transport/` never existed as a path (`transport.rs` is the HTTP client; `pg_transport.rs` is the PG-side transport), and `queue/` and `crdt/` are the only subdirectories here.
+
+Entity families sync through the queue/appliers path, including locations (`location.created`/`location.deleted` are envelope-keyed; `location.updated` is unkeyed like settings and carries a whole-profile payload), so cloud materialization can count locations against the plan quota.
 
 ## Usage
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check docs/plans/_active/todo-optimize-crates.md against commits that claim to close entries.
+"""Cross-check docs/plans/_done/done-todo-optimize-crates.md against commits that claim to close entries.
 
 WHY THIS EXISTS
 ---------------
@@ -52,7 +52,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-LEDGER = REPO / "docs/plans/_active/todo-optimize-crates.md"
+LEDGER = REPO / "docs/plans/_done/done-todo-optimize-crates.md"
 
 ID_RE = re.compile(r"\bO-[HMLT]\d+\b")
 CLOSING_VERBS = ("resolve", "fix", "close", "finish")
@@ -496,7 +496,7 @@ def _shell_ladder_body() -> int:
     """r228: the root contract, graded on fixture repositories through main.
 
     Each rung's fixture is a throwaway git repo holding a miniature
-    docs/plans/_active/todo-optimize-crates.md and (where the rung needs one) a closing commit
+    docs/plans/_done/done-todo-optimize-crates.md and (where the rung needs one) a closing commit
     written with inline -c identity, so no global git config is trusted. The
     five report arms (table, dead refs, missing sections, unknown sections,
     gutted bodies) each get a rung that fires exactly that arm; rung 7 is the
@@ -526,7 +526,7 @@ def _shell_ladder_body() -> int:
             # before open(), so the FileNotFoundError behind it never surfaced. First
             # visible 2026-12-08 when the suite ran under python3.12.
             (base / "docs/plans/_active").mkdir(parents=True, exist_ok=True)
-            (base / "docs/plans/_active/todo-optimize-crates.md").write_text(
+            (base / "docs/plans/_done/done-todo-optimize-crates.md").write_text(
                 journal, encoding="utf-8", newline="\n")
         for msg in commits:
             _sp.run(["git", "init", "-q"], cwd=base, capture_output=True)
@@ -614,7 +614,7 @@ def _shell_ladder_body() -> int:
         # rung 7: no journal in the fixture tree at all
         root = mkrepo(tmp)
         rc, said = run(root)
-        if rc != 1 or "docs/plans/_active/todo-optimize-crates.md not found" not in said:
+        if rc != 1 or "docs/plans/_done/done-todo-optimize-crates.md not found" not in said:
             print("  x rung 7: a root without the journal must refuse rc 1 "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
@@ -653,7 +653,7 @@ def main(argv=None, root=None) -> int:
         root = Path(root).resolve()
     else:
         root = REPO
-    ledger = root / "docs/plans/_active/todo-optimize-crates.md"
+    ledger = root / "docs/plans/_done/done-todo-optimize-crates.md"
 
     # The plan was split into an index plus ordered parts on 2026-12-07
     # (plan-docs-system-and-budget.md, P1/I7). A checker that reads only the index
@@ -674,7 +674,7 @@ def main(argv=None, root=None) -> int:
             + [p.read_text(encoding="utf-8") for p in parts]
         )
     except FileNotFoundError:
-        print("check-debt-ledger: docs/plans/_active/todo-optimize-crates.md not found")
+        print("check-debt-ledger: docs/plans/_done/done-todo-optimize-crates.md not found")
         return 1
 
     defined = defined_entries(text)
