@@ -103,7 +103,6 @@ pub const LIST_AUDIT_ENTRIES_SQL: &str =
 #[rustfmt::skip]
 pub const VERIFY_AUDIT_CHAIN_SQL: &str = "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at, previous_hash, hash
              FROM audit_log
-             WHERE hash != ''
              ORDER BY created_at ASC, id ASC";
 
 /// `Store::count_audit_entries_after`: the unreviewed badge (AUD-02/AUD-04),
@@ -405,6 +404,82 @@ pub(crate) fn set_audit_rate_limit_for_test(conn: &Connection, count: u64, windo
         rusqlite::params![AUDIT_WINDOW_KEY, window_start_secs.to_string()],
     );
 }
+
+/// Settings key counting audit writes dropped by the rate limiter.
+pub const AUDIT_DROPPED_TOTAL_KEY: &str = "audit.rate_limit.dropped_total";
+/// Settings key holding the window start a gap marker was written for.
+const AUDIT_GAP_WINDOW_KEY: &str = "audit.rate_limit.gap_window";
+/// Action of the in-chain marker recording rate-limit drops.
+pub const AUDIT_GAP_ACTION: &str = "audit.gap";
+
+/// Security-relevant events are never rate-limit dropped: the security
+/// action set, the gap marker itself, and every failure outcome. A
+/// flood-then-act attacker must not be able to exhaust the budget with
+/// noise and then act unrecorded.
+fn is_security_relevant(entry: &AuditEntry) -> bool {
+    entry.outcome == "failure"
+        || entry.action == AUDIT_GAP_ACTION
+        || super::audit_security::SECURITY_ACTIONS.contains(&entry.action.as_str())
+}
+
+fn bump_dropped_counter(conn: &Connection) {
+    let current: u64 = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [AUDIT_DROPPED_TOTAL_KEY],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let _ = conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        rusqlite::params![AUDIT_DROPPED_TOTAL_KEY, (current + 1).to_string()],
+    );
+}
+
+/// Write one `audit.gap` marker per rate-limit window so the drop is
+/// itself part of the hash chain, not a silent hole.
+fn write_gap_marker(conn: &Connection, dropped_action: &str) {
+    let window: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [AUDIT_WINDOW_KEY],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    let marked: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [AUDIT_GAP_WINDOW_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    if marked.as_deref() == Some(window.as_str()) {
+        return;
+    }
+    let _ = conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        rusqlite::params![AUDIT_GAP_WINDOW_KEY, window],
+    );
+    let marker = AuditEntry::new(
+        "system",
+        AUDIT_GAP_ACTION,
+        Some("audit_log"),
+        None::<String>,
+        Some(format!(
+            "{{\"reason\":\"rate_limited\",\"dropped_action\":\"{}\"}}",
+            dropped_action.replace('"', "")
+        )),
+        "failure",
+    );
+    if let Err(err) = insert_audit(conn, &marker) {
+        tracing::warn!(error = %err, "failed to write audit gap marker");
+    }
+}
+
 /// Canonical SHA-256 hash calculation for an audit log entry (P1).
 ///
 /// Hashing payload format:
@@ -448,6 +523,84 @@ pub fn compute_audit_entry_hash(
     hex::encode(hasher.finalize())
 }
 
+/// Canonical audit hash payload, shared by the legacy SHA-256 chain and
+/// the keyed HMAC chain so both cover exactly the same fields.
+#[allow(clippy::too_many_arguments)]
+fn audit_hash_payload(
+    previous_hash: Option<&str>,
+    id: &str,
+    user_id: &str,
+    action: &str,
+    target_type: Option<&str>,
+    target_id: Option<&str>,
+    details: &str,
+    outcome: &str,
+    created_at: &str,
+) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        previous_hash.unwrap_or(""),
+        id,
+        user_id,
+        action,
+        target_type.unwrap_or(""),
+        target_id.unwrap_or(""),
+        details,
+        outcome,
+        created_at
+    )
+}
+
+/// Prefix marking a keyed (HMAC) audit hash. Legacy rows carry a bare
+/// SHA-256 hex digest; keyed rows carry `h1:<hmac-hex>`.
+pub const AUDIT_KEYED_HASH_PREFIX: &str = "h1:";
+
+/// Settings key holding the signed audit head checkpoint:
+/// `count|head_hash|mac` where mac is the audit-chain HMAC over
+/// `count|head_hash`, or empty in the degraded no-install-key mode.
+/// Stored outside `audit_log` and updated in the same transaction as
+/// every insert and retention sweep, so tail truncation and whole-chain
+/// recompute change the observed head/count away from the checkpoint.
+/// Without an install key the checkpoint is unsigned: it still catches
+/// truncation/recompute by an attacker who edits only `audit_log`, but
+/// not one who also rewrites this settings row — that residual is why
+/// the keyed mode exists and why `checkpoint_present` is surfaced.
+pub const AUDIT_HEAD_CHECKPOINT_KEY: &str = "audit.chain.head.v1";
+
+fn checkpoint_payload(count: u64, head_hash: &str) -> String {
+    format!("{count}|{head_hash}")
+}
+
+/// Recompute and persist the head checkpoint from the current table.
+/// Caller must already hold the transaction that mutated `audit_log`.
+fn refresh_audit_head_checkpoint(conn: &Connection) -> Result<(), CoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM audit_log WHERE hash != ''",
+        [],
+        |row| row.get(0),
+    )?;
+    if count == 0 {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            rusqlite::params![AUDIT_HEAD_CHECKPOINT_KEY],
+        )?;
+        return Ok(());
+    }
+    let head: String = conn.query_row(
+        "SELECT hash FROM audit_log WHERE hash != '' ORDER BY created_at DESC, id DESC LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let payload = checkpoint_payload(count.max(0) as u64, &head);
+    let mac = kasirmu_crypto::audit_chain_mac(payload.as_bytes()).unwrap_or_default();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        rusqlite::params![AUDIT_HEAD_CHECKPOINT_KEY, format!("{payload}|{mac}")],
+    )?;
+    Ok(())
+}
+
 /// Result of an audit log hash chain verification sweep (P1).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuditChainVerificationResult {
@@ -457,6 +610,16 @@ pub struct AuditChainVerificationResult {
     pub is_valid: bool,
     /// ID of the first broken entry, if tamper or discontinuity was detected.
     pub broken_at_id: Option<String>,
+    /// Machine-readable failure class (`continuity`, `hash-mismatch`,
+    /// `keyed-mac`, `empty-hash-after-genesis`, `checkpoint-mac`,
+    /// `checkpoint-mismatch`), or `None` when valid.
+    #[serde(default)]
+    pub failure: Option<String>,
+    /// Whether a signed/unsigned head checkpoint was present to check
+    /// truncation/recompute against. False on legacy databases that
+    /// predate checkpoints (until the next audit write creates one).
+    #[serde(default)]
+    pub checkpoint_present: bool,
 }
 
 /// Action name for off-device audit log shipping (P2).
@@ -513,11 +676,25 @@ fn enqueue_audit_for_sync(
     let queue_id = crate::new_id();
     let priority = crate::offline::SyncPriority::Low as i32;
     let origin = super::offline::enqueue_origin(conn).ok().flatten();
+    // Tenant-correct: the licensed tenant this install syncs as, so the
+    // tenant-scoped push actually selects the row. The old hardcoded
+    // 'default' stranded copies in the queue forever, defeating
+    // retention. Unlicensed installs keep 'default'.
+    let tenant_id: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'license.tenant_id'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "default".to_string());
 
     conn.execute(
         "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id)
-         VALUES (?1, ?2, ?3, 'pending', 0, NULL, ?4, NULL, 'default', ?5, ?6)",
-        rusqlite::params![queue_id, AUDIT_SHIP_ACTION, payload, entry.created_at, priority, origin],
+         VALUES (?1, ?2, ?3, 'pending', 0, NULL, ?4, NULL, ?5, ?6, ?7)",
+        rusqlite::params![queue_id, AUDIT_SHIP_ACTION, payload, entry.created_at, tenant_id, priority, origin],
     )?;
     Ok(())
 }
@@ -532,8 +709,14 @@ fn enqueue_audit_for_sync(
 /// the statement, so neither writer can bypass it.
 fn insert_audit(conn: &rusqlite::Connection, entry: &AuditEntry) -> Result<(), CoreError> {
     if let Err(err) = check_audit_rate_limit(conn) {
-        tracing::warn!(action = %entry.action, error = %err, "audit rate limit exceeded, skipping write");
-        return Ok(());
+        if is_security_relevant(entry) {
+            tracing::warn!(action = %entry.action, error = %err, "audit rate limit exceeded; security event written anyway");
+        } else {
+            tracing::warn!(action = %entry.action, error = %err, "audit rate limit exceeded, skipping write");
+            bump_dropped_counter(conn);
+            write_gap_marker(conn, &entry.action);
+            return Ok(());
+        }
     }
     let details = sanitize_details(&entry.details);
 
@@ -547,7 +730,7 @@ fn insert_audit(conn: &rusqlite::Connection, entry: &AuditEntry) -> Result<(), C
         )
         .optional()?;
 
-    let hash = compute_audit_entry_hash(
+    let payload = audit_hash_payload(
         previous_hash.as_deref(),
         &entry.id,
         &entry.user_id,
@@ -558,6 +741,23 @@ fn insert_audit(conn: &rusqlite::Connection, entry: &AuditEntry) -> Result<(), C
         &entry.outcome,
         &entry.created_at,
     );
+    // Keyed chain when a durable install key is installed; otherwise the
+    // legacy unkeyed digest (documented degraded mode — the checkpoint
+    // still detects truncation/recompute against audit_log-only edits).
+    let hash = match kasirmu_crypto::audit_chain_mac(payload.as_bytes()) {
+        Some(mac) => format!("{AUDIT_KEYED_HASH_PREFIX}{mac}"),
+        None => compute_audit_entry_hash(
+            previous_hash.as_deref(),
+            &entry.id,
+            &entry.user_id,
+            &entry.action,
+            entry.target_type.as_deref(),
+            entry.target_id.as_deref(),
+            &details,
+            &entry.outcome,
+            &entry.created_at,
+        ),
+    };
 
     conn.execute(
         "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at, previous_hash, hash)
@@ -569,6 +769,8 @@ fn insert_audit(conn: &rusqlite::Connection, entry: &AuditEntry) -> Result<(), C
             previous_hash, hash,
         ],
     )?;
+
+    refresh_audit_head_checkpoint(conn)?;
 
     // P2: Best-effort off-device forensic log shipping.
     if let Err(err) = enqueue_audit_for_sync(conn, entry, &details, previous_hash.as_deref(), &hash)
@@ -660,7 +862,12 @@ impl Store<'_> {
                     rusqlite::params![cutoff_str],
                     |row| row.get(0),
                 )?;
-                if expired == 0 {
+                let expired_ship: i64 = self.conn.query_row(
+                    "SELECT COUNT(*) FROM offline_queue WHERE action = ?1 AND created_at < ?2",
+                    rusqlite::params![AUDIT_SHIP_ACTION, cutoff_str],
+                    |row| row.get(0),
+                )?;
+                if expired == 0 && expired_ship == 0 {
                     return Ok(0);
                 }
 
@@ -689,6 +896,12 @@ impl Store<'_> {
                     "DELETE FROM audit_log WHERE created_at < ?1",
                     rusqlite::params![cutoff_str],
                 )?;
+                // Ship copies carry the same payload: retention must
+                // reach them or the queue becomes a shadow audit log.
+                tx.execute(
+                    "DELETE FROM offline_queue WHERE action = ?1 AND created_at < ?2",
+                    rusqlite::params![AUDIT_SHIP_ACTION, cutoff_str],
+                )?;
                 // If no chained row survives, the anchor must go with the
                 // rows it names: the next entry written has a NULL
                 // previous_hash (the table was empty), so a stale anchor
@@ -711,6 +924,7 @@ impl Store<'_> {
                         rusqlite::params![Self::CHAIN_ANCHOR_KEY, tail_hash],
                     )?;
                 }
+                refresh_audit_head_checkpoint(&tx)?;
                 tx.execute(
                     "DELETE FROM settings WHERE key = ?1",
                     rusqlite::params![Self::SWEEP_MARKER_KEY],
@@ -728,7 +942,12 @@ impl Store<'_> {
         let total: i64 = self
             .conn
             .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))?;
-        if total == 0 {
+        let ship_total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = ?1",
+            rusqlite::params![AUDIT_SHIP_ACTION],
+            |row| row.get(0),
+        )?;
+        if total == 0 && ship_total == 0 {
             return Ok(0);
         }
         let tx = self.conn.unchecked_transaction()?;
@@ -738,6 +957,10 @@ impl Store<'_> {
             rusqlite::params![Self::SWEEP_MARKER_KEY],
         )?;
         let deleted = tx.execute("DELETE FROM audit_log", [])?;
+        tx.execute(
+            "DELETE FROM offline_queue WHERE action = ?1",
+            rusqlite::params![AUDIT_SHIP_ACTION],
+        )?;
         // The whole chain is gone, so the re-anchor points at nothing: drop
         // it with the rows it names. A stale anchor would make the first
         // entry logged after the purge fail continuity (its previous_hash is
@@ -746,6 +969,7 @@ impl Store<'_> {
             "DELETE FROM settings WHERE key = ?1",
             rusqlite::params![Self::CHAIN_ANCHOR_KEY],
         )?;
+        refresh_audit_head_checkpoint(&tx)?;
         tx.execute(
             "DELETE FROM settings WHERE key = ?1",
             rusqlite::params![Self::SWEEP_MARKER_KEY],
@@ -1173,16 +1397,6 @@ impl Store<'_> {
     /// 1. Its `previous_hash` matches the preceding entry's `hash`.
     /// 2. Its `hash` matches the recomputed canonical SHA-256 hash.
     pub fn verify_audit_chain(&self) -> Result<AuditChainVerificationResult, CoreError> {
-        let mut stmt = self.conn.prepare(VERIFY_AUDIT_CHAIN_SQL)?;
-
-        let mut rows = stmt.query([])?;
-        // A retention sweep deletes the oldest rows, so a swept log starts at
-        // a legitimate re-anchor: the hash of the newest row the sweep
-        // deleted, recorded by sweep_audit_retention. Without it the first
-        // surviving row's previous_hash could never match None and every
-        // swept tenant would report tampering (AUDIT-01). A missing or empty
-        // anchor means the log has never had its head swept, so the walk
-        // starts strictly at None.
         let anchor: Option<String> = self
             .conn
             .query_row(
@@ -1191,8 +1405,31 @@ impl Store<'_> {
                 |row| row.get(0),
             )
             .optional()?;
-        let mut expected_previous: Option<String> = anchor.filter(|value| !value.is_empty());
+        let anchor = anchor.filter(|value| !value.is_empty());
+        let checkpoint: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                rusqlite::params![AUDIT_HEAD_CHECKPOINT_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let checkpoint_present = checkpoint.is_some();
+        let invalid = |total_checked: u64, broken_at_id: Option<String>, failure: &str| {
+            Ok(AuditChainVerificationResult {
+                total_checked,
+                is_valid: false,
+                broken_at_id,
+                failure: Some(failure.to_string()),
+                checkpoint_present,
+            })
+        };
+
+        let mut stmt = self.conn.prepare(VERIFY_AUDIT_CHAIN_SQL)?;
+        let mut rows = stmt.query([])?;
+        let mut expected_previous: Option<String> = anchor.clone();
         let mut total_checked = 0u64;
+        let mut last_hash: Option<String> = None;
 
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
@@ -1206,17 +1443,22 @@ impl Store<'_> {
             let previous_hash: Option<String> = row.get(8)?;
             let stored_hash: String = row.get(9)?;
 
-            // Continuity check: previous_hash must match preceding entry's hash
-            if previous_hash != expected_previous {
-                return Ok(AuditChainVerificationResult {
-                    total_checked,
-                    is_valid: false,
-                    broken_at_id: Some(id),
-                });
+            if stored_hash.is_empty() {
+                // Grandfathered pre-chain rows are legitimate only as a
+                // prefix before the chained genesis and only when no
+                // retention anchor exists. An unhashed row after genesis
+                // is a planted row the old WHERE hash != '' walk hid.
+                if total_checked == 0 && anchor.is_none() {
+                    continue;
+                }
+                return invalid(total_checked, Some(id), "empty-hash-after-genesis");
             }
 
-            // Integrity check: stored hash must match computed hash
-            let computed_hash = compute_audit_entry_hash(
+            if previous_hash != expected_previous {
+                return invalid(total_checked, Some(id), "continuity");
+            }
+
+            let payload = audit_hash_payload(
                 previous_hash.as_deref(),
                 &id,
                 &user_id,
@@ -1227,23 +1469,58 @@ impl Store<'_> {
                 &outcome,
                 &created_at,
             );
-
-            if stored_hash != computed_hash {
-                return Ok(AuditChainVerificationResult {
-                    total_checked,
-                    is_valid: false,
-                    broken_at_id: Some(id),
-                });
+            if let Some(mac) = stored_hash.strip_prefix(AUDIT_KEYED_HASH_PREFIX) {
+                if !kasirmu_crypto::audit_chain_mac_matches(payload.as_bytes(), mac) {
+                    return invalid(total_checked, Some(id), "keyed-mac");
+                }
+            } else {
+                let computed_hash = compute_audit_entry_hash(
+                    previous_hash.as_deref(),
+                    &id,
+                    &user_id,
+                    &action,
+                    target_type.as_deref(),
+                    target_id.as_deref(),
+                    &details,
+                    &outcome,
+                    &created_at,
+                );
+                if stored_hash != computed_hash {
+                    return invalid(total_checked, Some(id), "hash-mismatch");
+                }
             }
 
-            expected_previous = Some(stored_hash);
+            expected_previous = Some(stored_hash.clone());
+            last_hash = Some(stored_hash);
             total_checked += 1;
+        }
+        drop(rows);
+        drop(stmt);
+
+        // Head checkpoint: catches tail truncation and whole-chain
+        // recompute, which leave an internally consistent chain.
+        if let Some(checkpoint) = checkpoint {
+            let mut parts = checkpoint.rsplitn(2, '|');
+            let mac = parts.next().unwrap_or("");
+            let payload = parts.next().unwrap_or("");
+            if !mac.is_empty() && !kasirmu_crypto::audit_chain_mac_matches(payload.as_bytes(), mac)
+            {
+                return invalid(total_checked, None, "checkpoint-mac");
+            }
+            let expected = checkpoint_payload(total_checked, last_hash.as_deref().unwrap_or(""));
+            // A checkpoint over an empty surviving chain is written as
+            // absent by refresh; a present one must match exactly.
+            if payload != expected {
+                return invalid(total_checked, None, "checkpoint-mismatch");
+            }
         }
 
         Ok(AuditChainVerificationResult {
             total_checked,
             is_valid: true,
             broken_at_id: None,
+            failure: None,
+            checkpoint_present,
         })
     }
 

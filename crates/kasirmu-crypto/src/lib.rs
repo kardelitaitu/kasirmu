@@ -614,6 +614,53 @@ pub fn install_key(domain: &[u8], install_secret: &[u8; 32]) -> [u8; 32] {
     hmac_key(install_secret, domain)
 }
 
+/// Domain separation for audit-chain MACs. Distinct from every at-rest
+/// encryption domain so an audit MAC key can never be confused with a
+/// row-encryption key derived from the same install secret.
+const AUDIT_CHAIN_DOMAIN: &[u8] = b"oz-pos.audit-chain.v1:";
+
+/// HMAC-SHA256 (hex) over `payload` under a key derived from `secret`
+/// for the audit chain. Pure form: tests drive this directly because the
+/// process-global install key is set-once.
+#[must_use]
+pub fn audit_chain_mac_with_secret(secret: &[u8; 32], payload: &[u8]) -> String {
+    let key = hmac_key(secret, AUDIT_CHAIN_DOMAIN);
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key).expect("HMAC accepts any key length");
+    mac.update(payload);
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Audit-chain MAC under the process install key, or `None` when no
+/// install key is installed (non-durable keyring / pre-boot). Callers
+/// must treat `None` as a documented degraded mode, never as verified.
+#[must_use]
+pub fn audit_chain_mac(payload: &[u8]) -> Option<String> {
+    install_key_from_process().map(|secret| audit_chain_mac_with_secret(&secret, payload))
+}
+
+/// Whether `expected_hex` is a valid audit-chain MAC for `payload`
+/// under the current or previous (rotating) install key. False when no
+/// key is installed: an unverifiable MAC is not a verified one.
+#[must_use]
+pub fn audit_chain_mac_matches(payload: &[u8], expected_hex: &str) -> bool {
+    let mut candidates = Vec::new();
+    if let Some(secret) = install_key_from_process() {
+        candidates.push(secret);
+    }
+    if let Some(secret) = previous_install_key_from_process() {
+        candidates.push(secret);
+    }
+    candidates.iter().any(|secret| {
+        let actual = audit_chain_mac_with_secret(secret, payload);
+        actual.len() == expected_hex.len()
+            && actual
+                .bytes()
+                .zip(expected_hex.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+    })
+}
+
 /// The process-wide per-install at-rest key, installed once at boot.
 ///
 /// C1 slice S2b-1. A `OnceLock` rather than a parameter threaded through the

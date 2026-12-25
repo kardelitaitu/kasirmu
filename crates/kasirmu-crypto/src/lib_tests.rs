@@ -1626,3 +1626,14 @@ fn v2_key_id_separates_families_and_derivations() {
     // A v2 row does not open under a sibling family.
     assert!(decrypt_lan_psk(&sync).is_err());
 }
+
+#[test]
+fn audit_chain_mac_is_keyed_and_domain_separated() {
+    let secret = [7u8; 32];
+    let other = [8u8; 32];
+    let mac = audit_chain_mac_with_secret(&secret, b"3|headhash");
+    assert_eq!(mac.len(), 64);
+    assert_eq!(mac, audit_chain_mac_with_secret(&secret, b"3|headhash"));
+    assert_ne!(mac, audit_chain_mac_with_secret(&other, b"3|headhash"));
+    assert_ne!(mac, audit_chain_mac_with_secret(&secret, b"2|headhash"));
+}
