@@ -367,3 +367,7 @@ pub fn parsed_crl_cache_for(json: &str) -> Option<Arc<ParsedCrlSets>> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "crl_tests.rs"]
+mod tests;
