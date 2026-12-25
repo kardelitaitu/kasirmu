@@ -569,3 +569,330 @@ fn trait_objects_are_send_sync() {
     let _printer: Option<Arc<dyn crate::traits::printer::ReceiptPrinter>> = None;
     let _terminal: Option<Arc<dyn EdcTerminal>> = None;
 }
+
+// ── identity normalisation (HAL-3) ───────────────────────────────────
+
+#[tokio::test]
+async fn blank_printer_ids_are_skipped_not_registered() {
+    // A printer bound under "" or "  " can never be reached by the
+    // receipt path's printer("default") lookup, yet the report claimed
+    // it registered — and its companion drawer polluted drawer_ids.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        printers: vec![
+            printer("", Connection::Network { addr: "a:1".into() }),
+            printer("   ", Connection::Network { addr: "b:1".into() }),
+        ],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped.len(), 2, "{report}");
+    assert!(reg.printer_ids().await.is_empty());
+    assert!(reg.drawer_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn printer_id_is_trimmed_to_the_lookup_key() {
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        printers: vec![printer(
+            "  default  ",
+            Connection::Network { addr: "a:1".into() },
+        )],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered, vec!["printer:default".to_string()]);
+    assert!(reg.printer("default").await.is_some());
+    assert!(reg.cash_drawer("drawer:kick:default").await.is_some());
+}
+
+#[tokio::test]
+async fn directly_constructed_blank_connections_are_skipped() {
+    // Connection::parse refuses a blank address, but the enum variants
+    // are pub: a hand-built config bypassed that guard and registered
+    // drivers bound to a whitespace port/address.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        printers: vec![
+            printer(
+                "ser",
+                Connection::Serial {
+                    port: "  ".into(),
+                    baud: 9600,
+                },
+            ),
+            printer(
+                "bt",
+                Connection::Bluetooth {
+                    port: String::new(),
+                },
+            ),
+            printer(
+                "net",
+                Connection::Network {
+                    addr: " \t ".into(),
+                },
+            ),
+        ],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped.len(), 3, "{report}");
+    assert!(reg.printer_ids().await.is_empty());
+    assert!(reg.drawer_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn blank_display_drawer_and_terminal_ids_are_skipped() {
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        displays: vec![DisplayConfig {
+            id: " ".into(),
+            port: "COM2".into(),
+            baud: 9600,
+            info: info("pole"),
+        }],
+        drawers: vec![DrawerConfig {
+            id: String::new(),
+            port: "COM4".into(),
+            baud: 9600,
+            info: info("till"),
+        }],
+        terminals: vec![TerminalConfig {
+            id: "  ".into(),
+            connection: TerminalConnection::Wired {
+                port: "COM3".into(),
+                baud: 9600,
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped.len(), 3, "{report}");
+    assert!(reg.display_ids().await.is_empty());
+    assert!(reg.drawer_ids().await.is_empty());
+    assert!(reg.terminal_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn display_drawer_and_terminal_ids_are_trimmed() {
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        displays: vec![DisplayConfig {
+            id: " pole ".into(),
+            port: " COM2 ".into(),
+            baud: 19200,
+            info: info("pole"),
+        }],
+        drawers: vec![DrawerConfig {
+            id: " till ".into(),
+            port: " COM4 ".into(),
+            baud: 19200,
+            info: info("till"),
+        }],
+        terminals: vec![TerminalConfig {
+            id: " edc ".into(),
+            connection: TerminalConnection::Wireless {
+                target: crate::drivers::edc::WirelessTarget::Network(" 10.0.0.9:9500 ".into()),
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 3, "{report}");
+    assert!(reg.display("pole").await.is_some());
+    assert!(reg.cash_drawer("till").await.is_some());
+    assert!(reg.terminal("edc").await.is_some());
+}
+
+#[tokio::test]
+async fn duplicate_printer_id_last_wins_and_report_counts_it_once() {
+    // Registry overwrite semantics are documented, so the later entry
+    // wins — but the report must not claim two registrations for the
+    // one entry the registry actually holds.
+    let reg = DriverRegistry::default();
+    let mut first = printer("default", Connection::Network { addr: "a:1".into() });
+    first.info = info("first");
+    let mut second = printer("default", Connection::Network { addr: "b:1".into() });
+    second.info = info("second");
+    let cfg = HardwareConfig {
+        printers: vec![first, second],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered, vec!["printer:default".to_string()]);
+    assert_eq!(reg.printer_ids().await.len(), 1);
+    assert_eq!(
+        reg.printer("default").await.unwrap().device_info().model,
+        "second"
+    );
+}
+
+#[tokio::test]
+async fn blank_loopback_terminal_address_is_skipped() {
+    // A loopback terminal approves sales; a blank address silently
+    // building the default approving simulator is the one skip that
+    // must never become a registration.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        terminals: vec![TerminalConfig {
+            id: "sim".into(),
+            connection: TerminalConnection::Loopback {
+                address: "  ".into(),
+            },
+            info: info("sim"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped.len(), 1, "{report}");
+    assert!(reg.terminal("sim").await.is_none());
+}
+
+#[test]
+fn claimed_ports_trims_drops_blanks_and_dedupes() {
+    let cfg = HardwareConfig {
+        printers: vec![
+            printer(
+                "default",
+                Connection::Serial {
+                    port: " COM7 ".into(),
+                    baud: 9600,
+                },
+            ),
+            printer(
+                "kitchen",
+                Connection::Bluetooth {
+                    port: "COM8 ".into(),
+                },
+            ),
+        ],
+        displays: vec![DisplayConfig {
+            id: "pole".into(),
+            port: "com7".into(),
+            baud: 9600,
+            info: info("pole"),
+        }],
+        drawers: vec![DrawerConfig {
+            id: "till".into(),
+            port: "  ".into(),
+            baud: 9600,
+            info: info("till"),
+        }],
+        terminals: vec![
+            TerminalConfig {
+                id: "edc".into(),
+                connection: TerminalConnection::Wired {
+                    port: " COM6 ".into(),
+                    baud: 115200,
+                },
+                info: info("edc"),
+            },
+            TerminalConfig {
+                id: "edc-mobile".into(),
+                connection: TerminalConnection::Wireless {
+                    target: crate::drivers::edc::WirelessTarget::Network(" 10.0.0.9:9500 ".into()),
+                },
+                info: info("edc-mobile"),
+            },
+        ],
+        autodetect_scanners: true,
+    };
+    assert_eq!(
+        claimed_ports(&cfg),
+        vec![
+            "COM7".to_string(),
+            "COM8".into(),
+            "COM6".into(),
+            "10.0.0.9:9500".into()
+        ]
+    );
+}
+
+#[test]
+fn serial_registration_honours_the_configured_baud() {
+    // DisplayConfig/DrawerConfig carried a baud the registry helpers
+    // silently replaced with 9600. The pure registration decision is
+    // the seam: apply_config passes exactly this baud through.
+    assert_eq!(
+        serial_registration(" pole ", " COM2 ", 19200),
+        Some(("pole".to_string(), "COM2".to_string(), 19200))
+    );
+    assert_eq!(
+        serial_registration("till", "COM4", 0),
+        Some(("till".to_string(), "COM4".to_string(), DEFAULT_BAUD))
+    );
+    assert_eq!(serial_registration(" ", "COM2", 9600), None);
+    assert_eq!(serial_registration("pole", "  ", 9600), None);
+}
+
+#[test]
+fn connection_normalized_trims_and_defaults_zero_baud() {
+    assert_eq!(
+        Connection::Serial {
+            port: " COM3 ".into(),
+            baud: 0
+        }
+        .normalized(),
+        Some(Connection::Serial {
+            port: "COM3".into(),
+            baud: DEFAULT_BAUD
+        })
+    );
+    assert_eq!(
+        Connection::Serial {
+            port: "COM3".into(),
+            baud: 115200
+        }
+        .normalized(),
+        Some(Connection::Serial {
+            port: "COM3".into(),
+            baud: 115200
+        })
+    );
+    assert_eq!(Connection::Usb.normalized(), Some(Connection::Usb));
+    assert_eq!(Connection::Network { addr: " ".into() }.normalized(), None);
+}
+
+#[test]
+fn terminal_connection_normalized_trims_and_refuses_blank() {
+    assert_eq!(
+        normalized_terminal_connection(&TerminalConnection::Wireless {
+            target: crate::drivers::edc::WirelessTarget::Bluetooth(" AA:BB ".into()),
+        }),
+        Some(TerminalConnection::Wireless {
+            target: crate::drivers::edc::WirelessTarget::Bluetooth("AA:BB".into()),
+        })
+    );
+    assert_eq!(
+        normalized_terminal_connection(&TerminalConnection::Wired {
+            port: " COM3 ".into(),
+            baud: 0,
+        }),
+        Some(TerminalConnection::Wired {
+            port: "COM3".into(),
+            baud: crate::drivers::edc::wired::DEFAULT_BAUD,
+        })
+    );
+    assert_eq!(
+        normalized_terminal_connection(&TerminalConnection::Loopback {
+            address: " loopback://decline ".into(),
+        }),
+        Some(TerminalConnection::Loopback {
+            address: "loopback://decline".into(),
+        })
+    );
+    assert_eq!(
+        normalized_terminal_connection(&TerminalConnection::Loopback {
+            address: String::new(),
+        }),
+        None
+    );
+}
