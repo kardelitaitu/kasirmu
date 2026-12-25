@@ -93,6 +93,10 @@ CRATE_PREFIXES = {
     "modules-sales": "modules/sales/",
     "modules-tax": "modules/tax/",
     "modules-currency": "modules/currency/",
+    # Checkpoint re-baseline floors added 2026-12-25 (see
+    # _rebaseline_2026_12_25_checkpoint in scripts/coverage-floors.json).
+    "kasirmu-notification": "crates/kasirmu-notification/",
+    "kasirmu-plugin": "crates/kasirmu-plugin/",
 }
 
 

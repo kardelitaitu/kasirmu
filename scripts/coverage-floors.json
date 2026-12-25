@@ -60,20 +60,55 @@
   "_not_floored": {
     "kasirmu-security": "Critical target 90, NO floor: unmeasurable 2026-12-25 -- 2 macOS keychain tests fail over SSH (user interaction not allowed), llvm-cov aborts, no JSON. Floor it from the first green workspace/CI measurement, not by guessing.",
     "kasirmu-api": "Platform/API target 85, NO floor: unmeasurable 2026-12-25 -- 3 Postgres tests failed (resource unreachable + schema error) against uncommitted changes. CI has the PG service; floor from a workspace run.",
-    "kasirmu-lua": "Platform/API target 85, NO floor yet: per-crate 66.92 (269/402) but denominator unstable across object sets; needs canonical-protocol repeatability (twice, identical denominators) before a floor is evidence.",
+    "kasirmu-lua": "Platform/API target 85, NO floor: checkpoint 2026-12-25 read 34.21 but denominator still moving across object sets; needs canonical-protocol repeatability (twice, identical denominators) before a floor is evidence. See _rebaseline_2026_12_25_checkpoint.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
+  },
+  "_rebaseline_2026_12_25_checkpoint": {
+    "date": "2026-12-25",
+    "decision": "Team-leader Option A recorded act per _moving_a_floor: re-baseline floors to canonical checkpoint measured minus 2. Targets unchanged (Critical 90 / Platform-API 85 / Modules-support 80 / foundation 97).",
+    "why": "Denominator expansion, not coverage regression: covered lines ROSE in every re-baselined crate (kasirmu-payment +178, qris-core +104, kasirmu-notification +213 vs earlier baseline) while honest denominators grew faster as new driver/parser/notification surfaces entered the object set. Old payment/qris floors sat above the canonical measurement, so they either fired forever or were ignored.",
+    "measured": {
+      "kasirmu-payment": {
+        "covered_total": "1267/2117",
+        "line_pct": 59.85,
+        "floor": "76.9 -> 57.9"
+      },
+      "qris-core": {
+        "covered_total": "1455/2069",
+        "line_pct": 70.32,
+        "floor": "77.4 -> 68.3"
+      },
+      "kasirmu-notification": {
+        "covered_total": "516/1014",
+        "line_pct": 50.89,
+        "floor": "none -> 48.9 (new floor, Modules/support target 80)"
+      },
+      "kasirmu-plugin": {
+        "covered_total": "1324/2121",
+        "line_pct": 62.42,
+        "regions_pct": 60.03,
+        "floor": "none -> 60.4 (new floor, Platform/API target 85)",
+        "method": "Re-measured post-signing (8f43caa1c) per _measurement_protocol: sequential, quiet-checked, cargo llvm-cov clean --profraw-only before each, per-crate --all-features dev profile, twice identical denominators (1324/2121 both runs, HEAD aacf3cac6). Supersedes stale pre-signing 75.86."
+      },
+      "kasirmu-lua": {
+        "line_pct": 34.21,
+        "floor": "none, stays unfloored: denominator still moving across object sets; floor only after canonical-protocol repeatability (twice, identical denominators). Target 85 unchanged."
+      }
+    }
   },
   "floors": {
     "foundation": 97.0,
     "kasirmu-core": 81.0,
     "modules-inventory": 76.0,
     "platform-sync": 56.6,
-    "kasirmu-payment": 76.9,
-    "qris-core": 77.4,
+    "kasirmu-payment": 57.9,
+    "qris-core": 68.3,
     "kasirmu-crypto": 91.7,
     "modules-sales": 89.7,
     "modules-tax": 91.5,
-    "modules-currency": 94.3
+    "modules-currency": 94.3,
+    "kasirmu-notification": 48.9,
+    "kasirmu-plugin": 60.4
   },
   "_measured_ui": {
     "date": "2026-10-28",
