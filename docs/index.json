@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 924,
+ "count": 944,
  "docs": [
   {
    "path": "docs/README.md",
@@ -101,7 +101,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "audited": "2026-10-19"
+   "audited": "2026-10-08"
   },
   {
    "path": "docs/architecture/module-namespace-governance.md",
@@ -199,7 +199,7 @@
    "path": "docs/decisions/2026-07-10-data-scope-guard.md",
    "class": "claims",
    "title": "ADR #7: Data Scope Guard & Query Enforcement",
-   "lines": 234,
+   "lines": 221,
    "headings": [
     "ADR #7: Data Scope Guard & Query Enforcement",
     "Context",
@@ -208,7 +208,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/2026-07-10-license-server.md",
@@ -229,7 +229,7 @@
    "path": "docs/decisions/2026-07-10-scoped-event-bus.md",
    "class": "claims",
    "title": "ADR #8: Scoped Real-Time Event Bus",
-   "lines": 171,
+   "lines": 158,
    "headings": [
     "ADR #8: Scoped Real-Time Event Bus",
     "Context",
@@ -238,7 +238,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/2026-07-10-workspace-type-instance-design.md",
@@ -270,7 +270,7 @@
    "path": "docs/decisions/2026-07-13-sync-performance-compression-batching.md",
    "class": "claims",
    "title": "ADR #10: Sync Performance Strategy",
-   "lines": 138,
+   "lines": 123,
    "headings": [
     "ADR #10: Sync Performance Strategy",
     "Context",
@@ -279,13 +279,13 @@
     "Related",
     "Addendum: Event-Triggered Wakeup (SYNC-EW, 2026-09-17)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-13"
   },
   {
    "path": "docs/decisions/2026-07-13-zero-downtime-vps-migration.md",
    "class": "claims",
    "title": "ADR #11: Zero-Downtime VPS Migration Strategy",
-   "lines": 173,
+   "lines": 158,
    "headings": [
     "ADR #11: Zero-Downtime VPS Migration Strategy",
     "Context",
@@ -294,7 +294,7 @@
     "Implementation Summary",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-13"
   },
   {
    "path": "docs/decisions/2026-07-15-whitelabel-branding-system.md",
@@ -458,7 +458,7 @@
    "path": "docs/decisions/2026-07-20-ai-demand-forecasting-research.md",
    "class": "claims",
    "title": "Research: On-Device ML for Demand Forecasting",
-   "lines": 209,
+   "lines": 205,
    "headings": [
     "Research: On-Device ML for Demand Forecasting",
     "Context",
@@ -472,7 +472,7 @@
     "Recommendation",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-20"
   },
   {
    "path": "docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md",
@@ -695,20 +695,20 @@
    "path": "docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md",
    "class": "claims",
    "title": "Phase 1 — Local Docker and Dev Tauri Sync Diagnostics",
-   "lines": 41,
+   "lines": 37,
    "headings": [
     "Phase 1 — Local Docker and Dev Tauri Sync Diagnostics",
     "Evidence",
     "Conclusion",
     "Next phase"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-phase2-startup.md",
    "class": "claims",
    "title": "Phase 2 — Deterministic Local Sync Startup",
-   "lines": 37,
+   "lines": 33,
    "headings": [
     "Phase 2 — Deterministic Local Sync Startup",
     "Problem",
@@ -716,7 +716,7 @@
     "Verification",
     "Follow-up"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md",
@@ -735,27 +735,27 @@
    "path": "docs/decisions/2026-08-09-local-sync-phase4-verification.md",
    "class": "claims",
    "title": "Phase 4 — Local Sync End-to-End Verification",
-   "lines": 36,
+   "lines": 32,
    "headings": [
     "Phase 4 — Local Sync End-to-End Verification",
     "Verification performed",
     "Regression contract",
     "Remaining boundary"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-status-retry.md",
    "class": "claims",
    "title": "Local Sync Status Retry",
-   "lines": 28,
+   "lines": 24,
    "headings": [
     "Local Sync Status Retry",
     "Problem",
     "Decision",
     "Regression coverage"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-sync-plan-gating.md",
@@ -805,27 +805,27 @@
    "path": "docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md",
    "class": "claims",
    "title": "ADR: Topology Phase 2 — KDS Operation Source Parity",
-   "lines": 50,
+   "lines": 46,
    "headings": [
     "ADR: Topology Phase 2 — KDS Operation Source Parity",
     "Problem",
     "Decision",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase3-semantic-wire-parity.md",
    "class": "claims",
    "title": "ADR: Topology Phase 3 — Semantic Wire Validation Parity",
-   "lines": 49,
+   "lines": 45,
    "headings": [
     "ADR: Topology Phase 3 — Semantic Wire Validation Parity",
     "Problem",
     "Decision",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md",
@@ -845,27 +845,27 @@
    "path": "docs/decisions/2026-08-09-topology-phase5-cycle-validation.md",
    "class": "claims",
    "title": "ADR: Topology Phase 5 — Directed Cycle Validation",
-   "lines": 39,
+   "lines": 35,
    "headings": [
     "ADR: Topology Phase 5 — Directed Cycle Validation",
     "Problem",
     "Decision",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase6-legacy-wire-hardening.md",
    "class": "claims",
    "title": "ADR: Topology Phase 6 — Legacy Wire Hardening",
-   "lines": 47,
+   "lines": 43,
    "headings": [
     "ADR: Topology Phase 6 — Legacy Wire Hardening",
     "Problem",
     "Decision",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md",
@@ -964,7 +964,7 @@
    "path": "docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md",
    "class": "claims",
    "title": "ADR #38: Retail POS Row Context Menu — View Product Images in Browser",
-   "lines": 153,
+   "lines": 144,
    "headings": [
     "ADR #38: Retail POS Row Context Menu — View Product Images in Browser",
     "Context",
@@ -974,7 +974,7 @@
     "Verification",
     "Implementation Status"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-11"
   },
   {
    "path": "docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md",
@@ -1011,7 +1011,7 @@
    "path": "docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md",
    "class": "claims",
    "title": "ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBAC)",
-   "lines": 211,
+   "lines": 202,
    "headings": [
     "ADR #41: App Lifecycle, Device Onboarding, Dynamic Topology Workspaces, and Two-Layer Gated Home Experience (Tier & RBAC)",
     "1. Context & Motivation",
@@ -1020,7 +1020,7 @@
     "4. Implementation Blueprint",
     "5. Consequences"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-28"
   },
   {
    "path": "docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md",
@@ -1114,7 +1114,7 @@
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
    "class": "claims",
    "title": "ADR #48: Location Timezone Representation & asof Semantics",
-   "lines": 134,
+   "lines": 128,
    "headings": [
     "ADR #48: Location Timezone Representation & asof Semantics",
     "1. Context & Motivation",
@@ -1123,7 +1123,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "audited": "2026-09-29"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/decisions/2026-09-11-adr49-headless-command-bridge.md",
@@ -1348,7 +1348,7 @@
    "path": "docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md",
    "class": "claims",
    "title": "ADR-62: Module Seam Taxonomy",
-   "lines": 199,
+   "lines": 185,
    "headings": [
     "ADR-62: Module Seam Taxonomy",
     "Context",
@@ -1356,7 +1356,7 @@
     "Consequences",
     "References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-30"
   },
   {
    "path": "docs/decisions/2026-10-01-adr63-event-sink-seam.md",
@@ -1651,7 +1651,7 @@
    "path": "docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md",
    "class": "claims",
    "title": "ADR #5: Subscription Tier & Entitlement Architecture",
-   "lines": 236,
+   "lines": 225,
    "headings": [
     "ADR #5: Subscription Tier & Entitlement Architecture",
     "Context",
@@ -1661,7 +1661,7 @@
     "Open Questions",
     "Related"
    ],
-   "audited": "2026-07-22"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md",
@@ -2074,7 +2074,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 85,
+   "lines": 82,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -2084,7 +2084,7 @@
     "Tablet Usage",
     "Session Lock"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/legal/README.md",
@@ -7001,6 +7001,16 @@
    "audited": "2026-09-08"
   },
   {
+   "path": "docs/records/audits/architecture-module-namespace-firewall-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/module-namespace-firewall.md",
+   "lines": 10,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/module-namespace-firewall.md"
+   ],
+   "audited": "2026-10-19"
+  },
+  {
    "path": "docs/records/audits/archived-product-screen-still-graded.md",
    "class": "records",
    "title": "An archived screen still graded by 24 unit tests and 5 E2E tests (round 146)",
@@ -7660,12 +7670,52 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-10-data-scope-guard-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-10-data-scope-guard.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-10-data-scope-guard.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-10-license-server-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md",
    "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-10-scoped-event-bus-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-10-scoped-event-bus.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-10-scoped-event-bus.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-13-sync-performance-compression-batching-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-13-zero-downtime-vps-migration-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-13-zero-downtime-vps-migration.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-13-zero-downtime-vps-migration.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7686,6 +7736,16 @@
    "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-18-shadow-banding-css-dither.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-20-ai-demand-forecasting-research-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7770,12 +7830,52 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase1-diagnostics-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase2-startup-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase2-startup.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase2-startup.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase3-tauri-diagnostics-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md",
    "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase4-verification-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase4-verification.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase4-verification.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-status-retry-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-status-retry.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-status-retry.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7811,12 +7911,52 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase2-kds-source-parity-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase3-semantic-wire-parity-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase3-semantic-wire-parity.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase3-semantic-wire-parity.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase4-runtime-compiler-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md",
    "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase5-cycle-validation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase5-cycle-validation.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase5-cycle-validation.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase6-legacy-wire-hardening-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase6-legacy-wire-hardening.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase6-legacy-wire-hardening.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7861,6 +8001,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-11-adr38-retail-row-context-menu-browser-images-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-18-adr39-midtrans-subscription-payments-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md",
@@ -7877,6 +8027,16 @@
    "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md"
    ],
    "audited": "2026-10-11"
   },
@@ -7919,6 +8079,16 @@
     "Audit stamps relocated from docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
+   "lines": 16,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md"
+   ],
+   "audited": "2026-09-29"
   },
   {
    "path": "docs/records/audits/decisions-2026-09-11-adr50-sync-auth-hardening-audit-stamps.md",
@@ -7989,6 +8159,26 @@
     "Audit stamps relocated from docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-30-adr62-module-seam-taxonomy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md"
+   ],
+   "audited": "2026-07-22"
   },
   {
    "path": "docs/records/audits/deduction-badge-trace.md",
@@ -8736,6 +8926,16 @@
     "Audit stamps relocated from docs/guides/product/WHITEPAPER.md"
    ],
    "audited": "2026-12-09"
+  },
+  {
+   "path": "docs/records/audits/guides-user-user-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/user/user-guide.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/guides/user/user-guide.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/hardware-load-failure-pinned-save-shut.md",
@@ -12797,7 +12997,7 @@
    "path": "docs/records/journal/JOURNAL-part-9.md",
    "class": "records",
    "title": "Engineering Journal - part 9",
-   "lines": 14300,
+   "lines": 14348,
    "headings": [
     "Engineering Journal - part 9",
     "Round 209 — the test that proved a queue item found a bug instead",
