@@ -22,7 +22,7 @@ use kasirmu_core::db::tax::TaxRateWindow;
 use kasirmu_core::tax_rate::RoundingMode;
 use rusqlite::Connection;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// DTO for a tax rate sent to the front-end.
@@ -172,21 +172,6 @@ pub struct TaxRateDependencyCountsDto {
     pub categories: i64,
     /// Number of historical sale lines referencing this rate.
     pub sale_lines: i64,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the tax write gates
-/// use `Store::require_permission` (not the scope-aware form), so they need
-/// the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a tax permission against the global identity database.

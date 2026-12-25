@@ -24,7 +24,7 @@ use kasirmu_core::Customer;
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 // ── DTO for the front-end ────────────────────────────────────────────
@@ -182,21 +182,6 @@ pub struct CustomerHistoryDto {
     pub sales: Vec<CustomerSaleSummaryDto>,
     /// Total number of sales across all pages.
     pub sales_total: u64,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the customer gates
-/// use `Store::require_permission` (not the scope-aware form), so they need
-/// the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a customer permission against the global identity database.

@@ -23,7 +23,7 @@ use kasirmu_core::loyalty::{
 };
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// The result of a successful loyalty points redemption.
@@ -33,19 +33,6 @@ pub struct RedeemResult {
     pub transaction: LoyaltyTransaction,
     /// The calculated discount amount in minor currency units.
     pub discount_minor: i64,
-}
-
-/// Local mirror of the private helper in [`crate::ctx`]: the loyalty gates use
-/// `Store::require_permission` (not the scope-aware form), so they need the
-/// same `PermissionDenied` → [`BridgeError::PermissionDenied`] translation
-/// the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a loyalty permission against the global identity database.

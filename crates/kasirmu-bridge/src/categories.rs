@@ -16,7 +16,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
 use rusqlite::Connection;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// A category DTO for the front-end.
@@ -84,21 +84,6 @@ pub struct DeleteCategoryArgs {
 pub struct DeleteCategoryResult {
     /// Number of products unlinked from the deleted category.
     pub affected_products: i64,
-}
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the category write
-/// gates use `Store::require_permission` (not the scope-aware form), so they
-/// need the same `PermissionDenied` → [`BridgeError::PermissionDenied`]
-/// translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
 }
 
 /// Verify a category permission against the global identity database.

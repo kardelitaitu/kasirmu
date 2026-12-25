@@ -1,21 +1,21 @@
-//! The `map_gate_error` copies must stay one rule.
+//! The `map_gate_error` rule must stay one rule.
 //!
-//! Eleven copies of this function exist: `ctx.rs` (canonical), `apps/desktop-tauri`'s
-//! `commands/authz.rs`, and nine `kasirmu-bridge` modules that each carry a private
-//! mirror — `staff`, `loyalty`, `customers`, `categories`, `inventory_counts`,
-//! `inventory`, `regional`, `stock_transfers`, `tax`.
+//! The bridge carries ONE copy, in `ctx.rs`, shared `pub(crate)` by every module
+//! gate that needs it. (Until 2026-12-25 nine bridge modules — `staff`, `loyalty`,
+//! `customers`, `categories`, `inventory_counts`, `inventory`, `regional`,
+//! `stock_transfers`, `tax` — each carried a private mirror of it; the dedupe
+//! this file's earlier header deferred has landed, and the module list below
+//! shrank accordingly, as that header instructed.) The shells keep their own
+//! copies because they target `AppError`, not `BridgeError`; the desktop copy
+//! is pinned here.
 //!
-//! The copies are load-bearing, not cosmetic. `impl From<CoreError> for BridgeError`
+//! The mapping is load-bearing, not cosmetic. `impl From<CoreError> for BridgeError`
 //! maps `CoreError::PermissionDenied` to `BridgeError::Core { sub_kind: PermissionDenied }`
 //! — a generic core error — while the UI branches on `BridgeError::PermissionDenied`
 //! itself. Every gate therefore needs this correction, and a copy that drifts would
-//! silently hand the front end the wrong wire shape for a denial.
-//!
-//! The duplication is deliberate and already ruled on: the port journal records that
-//! each module keeps its own mirror because `ctx`'s helper is private, with the
-//! dedupe deferred. What was never pinned is that the copies still AGREE — nothing
-//! fails when one of them changes. These tests read the real sources, so the claim is
-//! checked against the tree rather than restated here.
+//! silently hand the front end the wrong wire shape for a denial. These tests read
+//! the real sources, so the claim is checked against the tree rather than restated
+//! here.
 //!
 //! Scope note: this pins agreement, not correctness of the canonical mapping. If the
 //! rule itself should change, change `ctx.rs` and this file's expectation together.
@@ -23,23 +23,14 @@
 /// The canonical mapper's match body, verbatim from `ctx.rs`.
 ///
 /// Kept as a literal rather than derived from `ctx.rs` at test time: deriving it
-/// would make the test pass whenever all copies agree with each OTHER, including
+/// would make the test pass whenever the copies agree with each OTHER, including
 /// when every one of them drifted together — which is the failure this catches.
 const CANONICAL_ARMS: &str = "match e {\n        kasirmu_core::CoreError::PermissionDenied(message) => {\n            BridgeError::PermissionDenied(message)\n        }\n        other => BridgeError::from(other),\n    }";
 
-/// Every bridge-local copy of the mapper, as `(module, source)`.
-const BRIDGE_MODULES: [(&str, &str); 10] = [
-    ("ctx", include_str!("ctx.rs")),
-    ("staff", include_str!("staff.rs")),
-    ("loyalty", include_str!("loyalty.rs")),
-    ("customers", include_str!("customers.rs")),
-    ("categories", include_str!("categories.rs")),
-    ("inventory_counts", include_str!("inventory_counts.rs")),
-    ("inventory", include_str!("inventory.rs")),
-    ("regional", include_str!("regional.rs")),
-    ("stock_transfers", include_str!("stock_transfers.rs")),
-    ("tax", include_str!("tax.rs")),
-];
+/// Every bridge-local copy of the mapper, as `(module, source)`. One entry
+/// since the 2026-12-25 dedupe; a module that grows its own mirror again
+/// belongs back on this list.
+const BRIDGE_MODULES: [(&str, &str); 1] = [("ctx", include_str!("ctx.rs"))];
 
 /// Pull the match body out of a module's `map_gate_error` definition.
 ///
@@ -68,7 +59,7 @@ fn every_map_gate_error_copy_carries_the_canonical_arms() {
     for (module, src) in BRIDGE_MODULES {
         let body = mapper_body(src).unwrap_or_else(|| {
             panic!(
-                "{module}.rs has no map_gate_error. If the dedupe finally landed, delete this \
+                "{module}.rs has no map_gate_error. If a further dedupe landed, delete this \
                  module from BRIDGE_MODULES — do not delete the assertion for the others."
             )
         });

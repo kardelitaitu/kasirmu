@@ -21,7 +21,7 @@ use kasirmu_core::{
     CountType, StockAdjustment, StockCount, StockCountLine, StockCountStatus, Store,
 };
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 // ── DTOs ──────────────────────────────────────────────────────────────
@@ -195,20 +195,6 @@ pub struct CompleteStockCountArgs {
 }
 
 // ── Shared helpers ────────────────────────────────────────────────────
-
-/// Map a gate denial to the client's `permissionDenied` wire shape.
-///
-/// Local mirror of the private helper in [`crate::ctx`]: the inventory-count
-/// gate uses `Store::require_permission` (not the scope-aware form), so it
-/// needs the same `PermissionDenied` translation the authz seam applies.
-fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
-    match e {
-        kasirmu_core::CoreError::PermissionDenied(message) => {
-            BridgeError::PermissionDenied(message)
-        }
-        other => BridgeError::from(other),
-    }
-}
 
 /// Verify that the authenticated user may manage physical inventory counts.
 ///
