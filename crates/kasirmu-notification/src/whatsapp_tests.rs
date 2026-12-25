@@ -642,3 +642,649 @@ async fn unbuildable_http_client_refuses_instead_of_unbounded_fallback() {
         .unwrap_err();
     assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
 }
+
+// ── Retry-After parsing matrix ───────────────────────────────────────
+// `parse_retry_after` is pure, so pin it directly with a fixed `now`
+// instead of through the stub (which can only assert inequalities
+// against the wall clock).
+
+#[test]
+fn parse_retry_after_delta_seconds_table() {
+    for (value, expected) in [
+        ("0", Some(0)),
+        ("7", Some(7)),
+        ("  42  ", Some(42)),
+        ("86400", Some(86_400)),
+        // Not delta-seconds and not an HTTP-date: caller default applies.
+        ("-5", None),
+        ("1.5", None),
+        ("", None),
+        ("   ", None),
+        ("soon", None),
+        // Overflow of u64 is malformed, not a wrap to a small retry.
+        ("18446744073709551616", None),
+    ] {
+        assert_eq!(
+            parse_retry_after(value, 1_000),
+            expected,
+            "Retry-After: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_retry_after_http_date_every_month() {
+    // 2001-01-01T00:00:00Z is epoch 978_307_200; each row is the 1st
+    // of the month at midnight GMT. A wrong month arm (or an off-by-one
+    // in the civil-date conversion) shifts the retry by whole months.
+    for (month, epoch) in [
+        ("Jan", 978_307_200),
+        ("Feb", 980_985_600),
+        ("Mar", 983_404_800),
+        ("Apr", 986_083_200),
+        ("May", 988_675_200),
+        ("Jun", 991_353_600),
+        ("Jul", 993_945_600),
+        ("Aug", 996_624_000),
+        ("Sep", 999_302_400),
+        ("Oct", 1_001_894_400),
+        ("Nov", 1_004_572_800),
+        ("Dec", 1_007_164_800),
+    ] {
+        let value = format!("Mon, 01 {month} 2001 00:00:00 GMT");
+        assert_eq!(
+            parse_retry_after(&value, 0),
+            Some(epoch),
+            "Retry-After: {value:?}"
+        );
+        // Relative to a `now` one hour before the date: 3600s.
+        assert_eq!(
+            parse_retry_after(&value, epoch - 3600),
+            Some(3600),
+            "Retry-After: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_retry_after_http_date_time_and_past_edges() {
+    // Time-of-day fields all contribute.
+    assert_eq!(
+        parse_retry_after("Sat, 01 Jan 2000 01:02:03 GMT", 946_684_800),
+        Some(3723)
+    );
+    // A leap second (60) is valid IMF-fixdate grammar.
+    assert_eq!(
+        parse_retry_after("Sat, 01 Jan 2000 23:59:60 GMT", 946_684_800),
+        Some(86_400)
+    );
+    // Exactly now and already past both mean retry now, never negative.
+    assert_eq!(
+        parse_retry_after("Sat, 01 Jan 2000 00:00:00 GMT", 946_684_800),
+        Some(0)
+    );
+    assert_eq!(
+        parse_retry_after("Sat, 01 Jan 2000 00:00:00 GMT", 946_684_801),
+        Some(0)
+    );
+    // Pre-epoch dates clamp to 0 rather than wrapping.
+    assert_eq!(
+        parse_retry_after("Wed, 31 Dec 1969 00:00:00 GMT", 0),
+        Some(0)
+    );
+    // Leap day exists in a leap year (2096).
+    assert_eq!(
+        parse_retry_after("Wed, 29 Feb 2096 00:00:00 GMT", 0),
+        Some(3_981_312_000)
+    );
+}
+
+#[test]
+fn parse_retry_after_weekday_name_is_not_cross_checked() {
+    // Decision, pinned deliberately: the weekday token must be a real
+    // weekday name, but it is NOT cross-checked against the date.
+    // 01 Jan 2098 is a Wednesday; a server that writes "Mon," still
+    // communicated an unambiguous date, and rejecting it would swap a
+    // precise retry time for the 60s default over a redundant field.
+    // The calendar fields are authoritative (RFC 9110 recipients parse
+    // the date; the weekday is redundant information).
+    assert_eq!(
+        parse_retry_after("Mon, 01 Jan 2098 00:00:00 GMT", 0),
+        parse_retry_after("Wed, 01 Jan 2098 00:00:00 GMT", 0),
+    );
+    assert_eq!(
+        parse_retry_after("Wed, 01 Jan 2098 00:00:00 GMT", 0),
+        Some(4_039_372_800)
+    );
+}
+
+#[test]
+fn parse_retry_after_rejects_impossible_calendar_dates() {
+    // An impossible date is malformed, not a date in the next month:
+    // "31 Feb" used to roll over to 03 Mar, silently retrying days
+    // later than any date the server actually sent. Malformed means
+    // None, so the caller's 60s default applies.
+    for value in [
+        "Mon, 31 Feb 2001 00:00:00 GMT",
+        "Mon, 30 Feb 2096 00:00:00 GMT", // leap year still has no Feb 30
+        "Mon, 29 Feb 2099 00:00:00 GMT", // 2099 is not a leap year
+        "Mon, 31 Apr 2001 00:00:00 GMT",
+        "Mon, 31 Jun 2001 00:00:00 GMT",
+        "Mon, 31 Sep 2001 00:00:00 GMT",
+        "Mon, 31 Nov 2001 00:00:00 GMT",
+        "Mon, 00 Jan 2001 00:00:00 GMT",
+        "Mon, 32 Jan 2001 00:00:00 GMT",
+    ] {
+        assert_eq!(parse_retry_after(value, 0), None, "Retry-After: {value:?}");
+    }
+    // The last real day of those months still parses.
+    for value in [
+        "Mon, 28 Feb 2001 00:00:00 GMT",
+        "Mon, 30 Apr 2001 00:00:00 GMT",
+        "Mon, 31 Jan 2001 00:00:00 GMT",
+    ] {
+        assert!(
+            parse_retry_after(value, 0).is_some(),
+            "Retry-After: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn parse_retry_after_malformed_http_dates_are_none() {
+    for value in [
+        "Wed 01 Jan 2098 00:00:00 GMT",        // missing comma
+        "Xyz, 01 Jan 2098 00:00:00 GMT",       // not a weekday
+        "wed, 01 Jan 2098 00:00:00 GMT",       // case-sensitive grammar
+        "Wed, 01 Foo 2098 00:00:00 GMT",       // not a month
+        "Wed, 01 jan 2098 00:00:00 GMT",       // lowercase month
+        "Wed, xx Jan 2098 00:00:00 GMT",       // non-numeric day
+        "Wed, 01 Jan xxxx 00:00:00 GMT",       // non-numeric year
+        "Wed, 01 Jan 2098 24:00:00 GMT",       // hour out of range
+        "Wed, 01 Jan 2098 00:60:00 GMT",       // minute out of range
+        "Wed, 01 Jan 2098 00:00:61 GMT",       // second past leap second
+        "Wed, 01 Jan 2098 00:00 GMT",          // truncated time
+        "Wed, 01 Jan 2098 00:00:00:00 GMT",    // extra time field
+        "Wed, 01 Jan 2098 00:00:00 UTC",       // zone must be GMT
+        "Wed, 01 Jan 2098 00:00:00",           // missing zone
+        "Wed, 01 Jan 2098 00:00:00 GMT extra", // trailing junk
+        "Wed, 01 Jan 2098",                    // truncated date
+        "01 Jan 2098 00:00:00 GMT",            // missing weekday
+    ] {
+        assert_eq!(parse_retry_after(value, 0), None, "Retry-After: {value:?}");
+    }
+}
+
+// ── parse_response status matrix ─────────────────────────────────────
+
+#[test]
+fn parse_response_non_accepted_statuses_are_rejected_not_errors() {
+    // A present message_status other than the literal "accepted" is a
+    // rejection that still carries the id; comparison is exact, so
+    // case variants and empty strings do not sneak through as accepted.
+    for status in ["rejected", "failed", "Accepted", "ACCEPTED", ""] {
+        let body = serde_json::json!({
+            "messages": [{"id": "wamid.9", "message_status": status}]
+        });
+        let parsed = WhatsAppClient::parse_response(&body).unwrap();
+        assert_eq!(parsed.message_id.as_deref(), Some("wamid.9"), "{status:?}");
+        assert!(!parsed.accepted, "{status:?}");
+        assert_eq!(parsed.status, "rejected", "{status:?}");
+    }
+    // A non-string message_status carries no verdict; like an absent
+    // one (the text-send shape), the id alone is the acceptance signal.
+    for status in [serde_json::json!(null), serde_json::json!(42)] {
+        let body = serde_json::json!({
+            "messages": [{"id": "wamid.9", "message_status": status}]
+        });
+        let parsed = WhatsAppClient::parse_response(&body).unwrap();
+        assert!(parsed.accepted, "{status}");
+        assert_eq!(parsed.status, "accepted", "{status}");
+    }
+}
+
+#[test]
+fn parse_response_unusable_message_ids_are_errors() {
+    for body in [
+        serde_json::json!({"messages": [{"id": "", "message_status": "accepted"}]}),
+        serde_json::json!({"messages": [{"id": 42, "message_status": "accepted"}]}),
+        serde_json::json!({"messages": [{"message_status": "accepted"}]}),
+        serde_json::json!({"messages": [null]}),
+        serde_json::json!({"messages": "wamid.1"}),
+        serde_json::json!({"messages": null}),
+        serde_json::json!(null),
+    ] {
+        let err = WhatsAppClient::parse_response(&body).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::Api(_)),
+            "{body} -> {err:?}"
+        );
+    }
+}
+
+// ── handle_send_response via the stub: 429 defaults, error combos ────
+
+#[tokio::test]
+async fn rate_limit_defaults_when_header_or_message_missing() {
+    // (extra headers, body, expected retry seconds, expected message)
+    let cases: [(&str, &str, u64, &str); 5] = [
+        // No header, no error object: both defaults.
+        ("", "{}", 60, "rate limited"),
+        // Malformed header falls back to 60, message still surfaces.
+        (
+            "retry-after: soon\r\n",
+            r#"{"error":{"message":"slow down","code":130429}}"#,
+            60,
+            "slow down",
+        ),
+        // Impossible HTTP-date is malformed, so the default applies.
+        (
+            "retry-after: Mon, 31 Feb 2098 00:00:00 GMT\r\n",
+            r#"{"error":{"message":"slow down"}}"#,
+            60,
+            "slow down",
+        ),
+        // Header honoured, missing message defaults.
+        ("retry-after: 3\r\n", "{}", 3, "rate limited"),
+        // Non-JSON body: defaults, still RateLimited (not Api).
+        ("", "<html>too many</html>", 60, "rate limited"),
+    ];
+    for (headers, body, retry, message) in cases {
+        let (base, _rx) = stub_meta("429 Too Many Requests", headers, body).await;
+        let err = stub_client(base)
+            .send_text("+6281234567890", "hello")
+            .await
+            .unwrap_err();
+        match err {
+            NotificationError::RateLimited {
+                retry_after_seconds,
+                message: got,
+            } => {
+                assert_eq!(retry_after_seconds, retry, "{headers:?} {body}");
+                assert_eq!(got, message, "{headers:?} {body}");
+            }
+            other => panic!("{headers:?} {body} -> {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_wins_over_template_error_code() {
+    // 429 is checked before the template-code arm: a throttled template
+    // send must back off, not report a missing template.
+    let (base, _rx) = stub_meta(
+        "429 Too Many Requests",
+        "retry-after: 9\r\n",
+        r#"{"error":{"message":"Template does not exist","code":132001}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            NotificationError::RateLimited {
+                retry_after_seconds: 9,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn template_error_code_on_a_text_send_is_a_plain_api_error() {
+    // 132001 only means TemplateNotFound when a template was sent; on
+    // the text path there is no template name to report.
+    let (base, _rx) = stub_meta(
+        "400 Bad Request",
+        "",
+        r#"{"error":{"message":"Template does not exist","code":132001}}"#,
+    )
+    .await;
+    let err = stub_client(base)
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    match &err {
+        NotificationError::Api(msg) => {
+            assert!(msg.contains("132001"), "{msg}");
+            assert!(msg.contains("400"), "{msg}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn api_error_message_code_combinations() {
+    // (body, substrings the Api message must carry)
+    let cases: [(&str, &[&str]); 6] = [
+        (
+            r#"{"error":{"message":"Invalid parameter","code":100}}"#,
+            &["Invalid parameter", "code 100", "400"],
+        ),
+        (
+            r#"{"error":{"message":"Invalid parameter"}}"#,
+            &["Invalid parameter", "400"],
+        ),
+        // Code without a message: the code is the only diagnostic the
+        // operator gets, so it must not be dropped.
+        (r#"{"error":{"code":131047}}"#, &["code 131047", "400"]),
+        // Empty message is no message; same code-preserving shape.
+        (
+            r#"{"error":{"message":"","code":131047}}"#,
+            &["code 131047", "400"],
+        ),
+        // Neither field: generic message, still names the HTTP status.
+        (r#"{"error":{}}"#, &["WhatsApp API error", "400"]),
+        // A stringly-typed code is not a code; message still surfaces.
+        (
+            r#"{"error":{"message":"Invalid parameter","code":"100"}}"#,
+            &["Invalid parameter", "400"],
+        ),
+    ];
+    for (body, needles) in cases {
+        let (base, _rx) = stub_meta("400 Bad Request", "", body).await;
+        let err = stub_client(base)
+            .send_text("+6281234567890", "hello")
+            .await
+            .unwrap_err();
+        match &err {
+            NotificationError::Api(msg) => {
+                for needle in needles {
+                    assert!(msg.contains(needle), "{body} -> {msg:?} lacks {needle:?}");
+                }
+            }
+            other => panic!("{body} -> {other:?}"),
+        }
+    }
+}
+
+// ── Network failure and config refusal ───────────────────────────────
+
+#[tokio::test]
+async fn closed_port_is_a_network_error_for_both_send_paths() {
+    // Bind then drop: nothing listens on this port, so the connect is
+    // refused. That must surface as Network (retryable by callers),
+    // never as Api/Config, and must not hang.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let client = stub_client(format!("http://{addr}/v21.0"));
+    let err = client
+        .send_text("+6281234567890", "hello")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Network(_)), "{err:?}");
+    let err = client
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, NotificationError::Network(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn validate_config_refuses_bad_routing_before_network() {
+    for (phone_id, token) in [
+        ("", "token"),
+        ("   ", "token"),
+        ("123a456", "token"), // non-numeric id would mangle the URL path
+        ("123 456", "token"),
+        ("+123456", "token"),
+        ("123456", ""), // blank token with a good id
+        ("123456", "   "),
+    ] {
+        let client =
+            WhatsAppClient::new(phone_id, token).with_base_url_for_test("http://127.0.0.1:1/v21.0");
+        let err = client
+            .send_text("+6281234567890", "hello")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, NotificationError::Config(_)),
+            "{phone_id:?}/{token:?} -> {err:?}"
+        );
+    }
+}
+
+// ── from_env success path ────────────────────────────────────────────
+
+#[test]
+#[serial_test::serial]
+fn from_env_success_trims_values_and_wires_secret() {
+    let saved: Vec<(&str, Option<String>)> = [
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_APP_SECRET",
+    ]
+    .iter()
+    .map(|k| (*k, std::env::var(k).ok()))
+    .collect();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", " 123456 ");
+        std::env::set_var("WHATSAPP_ACCESS_TOKEN", " env-token ");
+        std::env::set_var("WHATSAPP_APP_SECRET", " env-secret ");
+    }
+    let client = WhatsAppClient::from_env();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+    let client = client.unwrap();
+    // Values are trimmed before they reach the URL or the auth header.
+    assert_eq!(client.phone_number_id, "123456");
+    assert_eq!(client.access_token, "env-token");
+    assert_eq!(client.app_secret.as_deref(), Some("env-secret"));
+    assert_eq!(
+        client.messages_url(),
+        "https://graph.facebook.com/v21.0/123456/messages"
+    );
+    // The trimmed secret is the live verification key.
+    let payload = b"payload";
+    let mut mac = HmacSha256::new_from_slice(b"env-secret").unwrap();
+    mac.update(payload);
+    let signature = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    assert!(
+        client
+            .verify_webhook_signature(payload, &signature)
+            .unwrap()
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn from_env_missing_token_and_blank_secret() {
+    let saved: Vec<(&str, Option<String>)> = [
+        "WHATSAPP_PHONE_NUMBER_ID",
+        "WHATSAPP_ACCESS_TOKEN",
+        "WHATSAPP_APP_SECRET",
+    ]
+    .iter()
+    .map(|k| (*k, std::env::var(k).ok()))
+    .collect();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        std::env::set_var("WHATSAPP_PHONE_NUMBER_ID", "123456");
+        std::env::remove_var("WHATSAPP_ACCESS_TOKEN");
+        std::env::remove_var("WHATSAPP_APP_SECRET");
+    }
+    let missing_token = WhatsAppClient::from_env();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        std::env::set_var("WHATSAPP_ACCESS_TOKEN", "token");
+        std::env::set_var("WHATSAPP_APP_SECRET", "   ");
+    }
+    let blank_secret = WhatsAppClient::from_env();
+    // SAFETY: serial_test::serial serializes env access in this crate.
+    unsafe {
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+    let err = missing_token.unwrap_err();
+    assert!(matches!(err, NotificationError::Config(_)), "{err:?}");
+    assert!(err.to_string().contains("WHATSAPP_ACCESS_TOKEN"), "{err}");
+    // A blank optional secret reads as "not configured", never as a key.
+    let client = blank_secret.unwrap();
+    assert_eq!(client.app_secret, None);
+}
+
+// ── Wire shape: what actually reaches Meta ───────────────────────────
+
+/// Split a captured stub request into (head, parsed JSON body).
+fn captured_json(request: &str) -> (String, serde_json::Value) {
+    let (head, body) = request
+        .split_once("\r\n\r\n")
+        .expect("captured request has a head/body split");
+    (
+        head.to_string(),
+        serde_json::from_str(body).expect("captured body is JSON"),
+    )
+}
+
+#[tokio::test]
+async fn template_wire_shape_empty_params_default_language_and_auth() {
+    let (base, rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let status = stub_client(base)
+        .send_template("+6281234567890", "order_confirmed", &[], None)
+        .await
+        .unwrap();
+    assert!(status.accepted);
+    let request = rx.await.unwrap();
+    let (head, body) = captured_json(&request);
+    assert!(head.starts_with("POST /v21.0/123456/messages "), "{head}");
+    let head_lower = head.to_ascii_lowercase();
+    assert!(head_lower.contains("authorization: bearer token"), "{head}");
+    assert!(
+        head_lower.contains("content-type: application/json"),
+        "{head}"
+    );
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "+6281234567890",
+            "type": "template",
+            "template": {
+                "name": "order_confirmed",
+                // No language given: the crate default is Indonesian.
+                "language": {"code": "id"},
+                "components": [{"type": "body", "parameters": []}]
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn template_wire_shape_text_and_currency_params_and_language() {
+    let (base, rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let params = [
+        TemplateParameter::text("Order #42"),
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: Some("Rp50.000".into()),
+            currency_code: Some("IDR".into()),
+            amount_1000: Some(50_000_000),
+        },
+        TemplateParameter {
+            param_type: "currency".into(),
+            text: Some("$12.34".into()),
+            currency_code: Some("USD".into()),
+            amount_1000: Some(12_340),
+        },
+    ];
+    let status = stub_client(base)
+        .send_template("+6281234567890", "payment_receipt", &params, Some("en_US"))
+        .await
+        .unwrap();
+    assert!(status.accepted);
+    let request = rx.await.unwrap();
+    let (head, body) = captured_json(&request);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("authorization: bearer token"),
+        "{head}"
+    );
+    // The real code/amount_1000/fallback reach the wire per parameter,
+    // in order (the N-1 stub sent IDR/0 for every currency).
+    assert_eq!(
+        body["template"],
+        serde_json::json!({
+            "name": "payment_receipt",
+            "language": {"code": "en_US"},
+            "components": [{
+                "type": "body",
+                "parameters": [
+                    {"type": "text", "text": "Order #42"},
+                    {"type": "currency", "currency": {
+                        "fallback_value": "Rp50.000",
+                        "code": "IDR",
+                        "amount_1000": 50_000_000
+                    }},
+                    {"type": "currency", "currency": {
+                        "fallback_value": "$12.34",
+                        "code": "USD",
+                        "amount_1000": 12_340
+                    }}
+                ]
+            }]
+        })
+    );
+    assert_eq!(body["to"], "+6281234567890");
+    assert_eq!(body["type"], "template");
+}
+
+#[tokio::test]
+async fn text_wire_shape_and_auth_header() {
+    let (base, rx) = stub_meta("200 OK", "", r#"{"messages":[{"id":"wamid.text"}]}"#).await;
+    let status = stub_client(base)
+        .send_text("+6281234567890", "hello there")
+        .await
+        .unwrap();
+    // Text-send success shape (no message_status) is accepted end to end.
+    assert!(status.accepted);
+    assert_eq!(status.message_id.as_deref(), Some("wamid.text"));
+    let request = rx.await.unwrap();
+    let (head, body) = captured_json(&request);
+    assert!(head.starts_with("POST /v21.0/123456/messages "), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("authorization: bearer token"),
+        "{head}"
+    );
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "+6281234567890",
+            "type": "text",
+            "text": {"preview_url": false, "body": "hello there"}
+        })
+    );
+}
+
+#[test]
+fn debug_without_app_secret_and_custom_http_client() {
+    let client = WhatsAppClient::new("123456", "token").with_http_client(reqwest::Client::new());
+    let rendered = format!("{client:?}");
+    assert!(rendered.contains("app_secret: None"), "{rendered}");
+    assert!(!rendered.contains("\"token\""), "{rendered}");
+    // with_app_secret keeps a non-blank secret verbatim (only from_env
+    // trims); a padded secret is a different key, pinned so a future
+    // trim does not silently change verification behaviour.
+    let client = WhatsAppClient::new("123456", "token").with_app_secret(" padded ");
+    assert_eq!(client.app_secret.as_deref(), Some(" padded "));
+}

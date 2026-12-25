@@ -149,7 +149,20 @@ fn parse_retry_after(value: &str, now_epoch_secs: u64) -> Option<u64> {
     if time.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
         return None;
     }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    // The day must exist in that month of that year: "31 Feb" used to
+    // roll over into March in the civil-date conversion below,
+    // silently retrying days after any date the server sent. An
+    // impossible date is malformed, so the caller's default applies.
+    // (The weekday name is deliberately not cross-checked: it is
+    // redundant with the calendar fields, which are authoritative.)
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if leap => 29,
+        _ => 28,
+    };
+    if day < 1 || day > days_in_month || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     // Days from civil date (Howard Hinnant's algorithm), then epoch.
@@ -359,7 +372,11 @@ impl WhatsAppClient {
         if status.is_success() {
             return Self::parse_response(&body);
         }
-        let error = body["error"]["message"].as_str();
+        // An empty message is no message: it used to produce
+        // " (code 131047, HTTP ...)" and defeat the 429 default.
+        let error = body["error"]["message"]
+            .as_str()
+            .filter(|msg| !msg.trim().is_empty());
         let code = body["error"]["code"].as_i64();
         if status.as_u16() == 429 {
             return Err(NotificationError::RateLimited {
@@ -377,7 +394,10 @@ impl WhatsAppClient {
         Err(NotificationError::Api(match (error, code) {
             (Some(msg), Some(code)) => format!("{msg} (code {code}, HTTP {status})"),
             (Some(msg), None) => format!("{msg} (HTTP {status})"),
-            _ => format!("WhatsApp API error (HTTP {status})"),
+            // Code without a message is still the operator's only
+            // diagnostic; it used to be dropped entirely.
+            (None, Some(code)) => format!("WhatsApp API error (code {code}, HTTP {status})"),
+            (None, None) => format!("WhatsApp API error (HTTP {status})"),
         }))
     }
 }
