@@ -43,6 +43,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
+import { headerProblems } from './verify-deploy-headers.mjs';
+
+export { headerProblems };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WRANGLER_TOML = path.join(HERE, '..', 'wrangler.toml');
@@ -167,41 +170,9 @@ async function probeOf(origin) {
   }
 }
 
-/**
- * The security-header problems on one answer, named by header. Only a 200
- * HTML answer is held to the /* rule in public/_headers: a 3xx is the
- * dashboard working as designed, and a non-HTML 200 (an asset, a JSON probe)
- * is not the surface the rule exists for. `headers` is a plain object with
- * lower-cased names, as fetch's Headers entries produce.
- */
-export function headerProblems(status, headers) {
-  if (status !== 200) return [];
-  if (!String(headers?.['content-type'] ?? '').includes('text/html')) return [];
-  const problems = [];
-  if (!String(headers['content-security-policy'] ?? '').trim()) {
-    problems.push('content-security-policy missing');
-  }
-  if (String(headers['x-content-type-options'] ?? '').trim().toLowerCase() !== 'nosniff') {
-    problems.push('x-content-type-options is not nosniff');
-  }
-  if (!String(headers['referrer-policy'] ?? '').trim()) {
-    problems.push('referrer-policy missing');
-  }
-  const reportOnly = String(headers['content-security-policy-report-only'] ?? '');
-  if (!reportOnly.trim()) {
-    problems.push('content-security-policy-report-only missing');
-  } else if (!/'sha256-[A-Za-z0-9+/=]+'/.test(reportOnly)) {
-    // Postbuild (scripts/csp-hashes.mjs) injects build-generated hash
-    // sources for the inline survivors; their absence means the deploy
-    // shipped a dist that skipped postbuild, and the trial would report
-    // violations the hashes were meant to silence.
-    problems.push('content-security-policy-report-only has no sha256 hash sources');
-  }
-  if (!String(headers['reporting-endpoints'] ?? '').trim()) {
-    problems.push('reporting-endpoints missing');
-  }
-  return problems;
-}
+// headerProblems lives in ./verify-deploy-headers.mjs (split out for the
+// file-size ratchet, see that file's header); imported and re-exported
+// above so this module's surface and verdict() are unchanged.
 
 /** Reachable means "answers without a 5xx"; a 3xx is a pass (see the header). */
 export function reachable(status) {
