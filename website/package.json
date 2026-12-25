@@ -15,6 +15,7 @@
     "check:password-policy": "node --experimental-strip-types scripts/check-password-policy.mjs",
     "check:password-policy:self-test": "node --experimental-strip-types scripts/check-password-policy.mjs --self-test",
     "check:i18n": "node scripts/audit-i18n.mjs",
+    "check:i18n:self-test": "node scripts/audit-i18n-self-test.mjs",
     "check:strings": "node --experimental-strip-types scripts/check-ui-strings.mjs",
     "check:strings:self-test": "node --experimental-strip-types scripts/check-ui-strings.mjs --self-test",
     "check:links": "node scripts/check-links.mjs",
