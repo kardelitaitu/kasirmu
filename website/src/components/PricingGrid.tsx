@@ -46,6 +46,17 @@ export const PRICING_LABELS = [
  * copy, features, CTA and period suffix stay in the page locale — an EN
  * page for an id-region buyer shows Rp, never USD it will not charge.
  *
+ * First paint already shows the charged money: each price dual-renders
+ * locale + alt-region text (<=5 extra spans) and CSS keyed on
+ * `html[data-region]` — set pre-paint by SiteHead's inline script from
+ * validated `oz_region`, else the locale default — selects which span is
+ * visible. SSR/no-JS therefore shows locale money, a stored-region
+ * visitor never sees the other currency flash before hydration, and
+ * hydration renders the identical dual DOM (no mismatch). The hidden
+ * span is `display:none`, so it stays out of the accessibility tree and
+ * find-in-page. This island keeps `data-region` synced with the
+ * effective region so cross-tab storage changes re-select too.
+ *
  * Tiers carrying bundle data (Plus / Restaurant Starter) render an
  * accessible toggle swapping price + checkout to the bundle;
  * `?bundle=restaurant_starter` preselects it.
@@ -110,13 +121,18 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
     window.addEventListener('storage', check);
     return () => window.removeEventListener('storage', check);
   }, [localeRegion]);
-  const activeTiers =
-    tiersAlt && effectiveRegion !== localeRegion
-      ? tiers.map((tier) => {
-          const alt = tiersAlt.find((a) => a.tierKey === tier.tierKey);
-          return alt ? mergeTierMoney(tier, alt) : tier;
-        })
-      : tiers;
+  // Keep the pre-paint CSS selector in step with the charged region
+  // (SiteHead sets it before first paint; this covers storage changes).
+  useEffect(() => {
+    document.documentElement.dataset.region = effectiveRegion;
+  }, [effectiveRegion]);
+  const altRegion: Region = localeRegion === 'id' ? 'global' : 'id';
+  // Locale tier paired with its alt-money merge; the loop picks the
+  // effective one for checkout and dual-renders both monies for display.
+  const tierPairs = tiers.map((tier) => {
+    const alt = tiersAlt?.find((a) => a.tierKey === tier.tierKey);
+    return { localeTier: tier, mergedTier: alt ? mergeTierMoney(tier, alt) : tier };
+  });
   // Bundle toggle selection by bundle id (Plus → restaurant_starter).
   const [selectedBundles, setSelectedBundles] = useState<Record<string, boolean>>({});
   const trackRef = useRef<HTMLDivElement>(null);
@@ -186,7 +202,7 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                 <span
                   className={[
                     'ml-1.5 rounded-full px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap',
-                    billing === 'yearly' ? 'bg-white/20 text-on-primary' : 'bg-accent/15 text-link',
+                    billing === 'yearly' ? 'bg-black/20 text-on-primary' : 'bg-accent/15 text-link',
                   ].join(' ')}
                 >
                   {btn.note}
@@ -198,7 +214,8 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
       </div>
 
       <div className="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 items-stretch">
-        {activeTiers.map((tier) => {
+        {tierPairs.map(({ localeTier, mergedTier }) => {
+          const tier = effectiveRegion !== localeRegion ? mergedTier : localeTier;
           const isFree = tier.tierKey === 'free';
           const isEnterprise = tier.tierKey === 'enterprise';
           const bundleSelected = Boolean(tier.bundle && selectedBundles[tier.bundle.id]);
@@ -214,6 +231,17 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
           if (effectiveRegion === 'global' && abVariant === 'pro_price' && price.variantPriceId && billing === 'monthly') {
             price = { ...price, priceId: price.variantPriceId, price: price.variantPrice ?? price.price };
             abActive = true;
+          }
+          // Dual-rendered display money (see header comment): same
+          // bundle/billing selection on both tiers; the A/B variant
+          // belongs to whichever span carries global money.
+          const selectMoney = (t: PricingTier) =>
+            bundleSelected && t.bundle ? t.bundle.prices[billing].price : t.prices[billing].price;
+          let localeMoney = selectMoney(localeTier);
+          let altMoney = selectMoney(mergedTier);
+          if (abActive) {
+            if (localeRegion === 'global') localeMoney = price.price;
+            else altMoney = price.price;
           }
           const checkoutTier: CheckoutTier = {
             tierKey: tier.tierKey,
@@ -257,7 +285,32 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                     Enterprise declares an empty period, so the period span
                     renders for every other tier without a special case. */}
                 <p className="flex flex-wrap items-baseline gap-x-1.5 text-2xl font-bold tabular-nums tracking-tight">
-                  <span className="whitespace-nowrap">{price.price}</span>
+                  {altMoney !== localeMoney ? (
+                    <>
+                      <span
+                        data-money={localeRegion}
+                        className={
+                          localeRegion === 'id'
+                            ? 'whitespace-nowrap [[data-region=global]_&]:hidden'
+                            : 'whitespace-nowrap [[data-region=id]_&]:hidden'
+                        }
+                      >
+                        {localeMoney}
+                      </span>
+                      <span
+                        data-money={altRegion}
+                        className={
+                          localeRegion === 'id'
+                            ? 'hidden whitespace-nowrap [[data-region=global]_&]:inline'
+                            : 'hidden whitespace-nowrap [[data-region=id]_&]:inline'
+                        }
+                      >
+                        {altMoney}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="whitespace-nowrap">{localeMoney}</span>
+                  )}
                   {price.period && <span className="whitespace-nowrap text-xs font-normal text-muted">{price.period}</span>}
                 </p>
                 {billing === 'yearly' && !isFree && !isEnterprise ? (

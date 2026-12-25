@@ -10,7 +10,9 @@
  */
 export type Region = 'global' | 'id';
 
-const STORAGE_KEY = 'oz_region';
+/** The one spelling of the storage key; SiteHead's pre-paint script receives it via define:vars. */
+export const REGION_STORAGE_KEY = 'oz_region';
+const STORAGE_KEY = REGION_STORAGE_KEY;
 
 export function getExplicitRegion(): Region | null {
   if (typeof window === 'undefined') return null;

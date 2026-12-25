@@ -23,6 +23,7 @@ import { ClientRouter } from 'astro:transitions';
 import { getAbsoluteLocaleUrl } from 'astro:i18n';
 import { locales } from '../i18n';
 import { fitDocumentTitle } from '../lib/seo';
+import { REGION_STORAGE_KEY } from '../lib/region';
 import interLatin from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url';
 
 interface Props {
@@ -131,6 +132,28 @@ const path = !rawPath || rawPath.replace(/^\/+/, '').startsWith('404') ? '/' : r
     };
     applyTheme();
     document.addEventListener('astro:after-swap', applyTheme);
+  })();
+</script>
+<!-- Charged region before first paint: PricingGrid dual-renders locale +
+     alt-region money and CSS keyed on html[data-region] selects the span
+     the visitor will actually be charged, so a stored region differing
+     from the page locale never flashes the wrong currency pre-hydration.
+     Validated like lib/region.ts; unset/invalid falls back to the locale
+     default. Re-applied on SPA swaps, which replace <html> attributes. -->
+<script is:inline define:vars={{ localeRegion: locale === 'id' ? 'id' : 'global', regionKey: REGION_STORAGE_KEY }}>
+  (() => {
+    const applyRegion = () => {
+      let stored = null;
+      try {
+        stored = localStorage.getItem(regionKey);
+      } catch {
+        stored = null;
+      }
+      document.documentElement.dataset.region =
+        stored === 'id' || stored === 'global' ? stored : localeRegion;
+    };
+    applyRegion();
+    document.addEventListener('astro:after-swap', applyRegion);
   })();
 </script>
 <meta name="description" content={description} />

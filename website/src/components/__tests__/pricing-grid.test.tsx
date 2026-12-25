@@ -379,7 +379,10 @@ describe('PricingGrid region-following display + bundle (Batch 2 lane A)', () =>
     // Money follows the charged region; card copy stays English.
     expect(container.textContent).toContain('Rp 990.000');
     expect(container.textContent).toContain('Rp 490.000');
-    expect(container.textContent).not.toContain('$99');
+    // Dual-rendered money: the USD span exists but CSS hides it under
+    // html[data-region=id] (first-paint selection, probed in browser).
+    expect(document.documentElement.dataset.region).toBe('id');
+    expect(container.querySelector('article[id="pro"] [data-money="id"]')?.textContent).toBe('Rp 990.000');
     expect(container.textContent).toContain('For growing businesses.');
     expect(container.textContent).toContain('/year');
     await unmount();
@@ -390,7 +393,8 @@ describe('PricingGrid region-following display + bundle (Batch 2 lane A)', () =>
     const { container, unmount } = await renderGrid('id');
     expect(container.textContent).toContain('$99');
     expect(container.textContent).toContain('$49.90');
-    expect(container.textContent).not.toContain('Rp 990.000');
+    expect(document.documentElement.dataset.region).toBe('global');
+    expect(container.querySelector('article[id="pro"] [data-money="global"]')?.textContent).toBe('$99');
     expect(container.textContent).toContain('Untuk bisnis berkembang.');
     expect(container.textContent).toContain('/tahun');
     await unmount();
@@ -481,5 +485,55 @@ describe('PricingGrid region-following display + bundle (Batch 2 lane A)', () =>
     expect(toggle?.getAttribute('aria-pressed')).toBe('true');
     expect(plus?.textContent).toContain('$79.90');
     await unmount();
+  });
+});
+
+describe('PricingGrid first-paint region money (hydration flash fix)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setSearch('');
+    delete document.documentElement.dataset.region;
+  });
+
+  it('dual-renders locale + alt money, CSS-selected by html[data-region]', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const pro = container.querySelector('article[id="pro"]');
+    const localeMoney = pro?.querySelector('[data-money="global"]');
+    const altMoney = pro?.querySelector('[data-money="id"]');
+    // No-JS / no stored region: locale money visible, alt money hidden.
+    expect(localeMoney?.textContent).toBe('$99');
+    expect(localeMoney?.className).toContain('[[data-region=id]_&]:hidden');
+    expect(altMoney?.textContent).toBe('Rp 990.000');
+    expect(altMoney?.className).toContain('hidden');
+    expect(altMoney?.className).toContain('[[data-region=id]_&]:inline');
+    await unmount();
+  });
+
+  it('mirrors the selection classes on the id locale', async () => {
+    const { container, unmount } = await renderGrid('id');
+    const pro = container.querySelector('article[id="pro"]');
+    expect(pro?.querySelector('[data-money="id"]')?.className).toContain(
+      '[[data-region=global]_&]:hidden',
+    );
+    const altMoney = pro?.querySelector('[data-money="global"]');
+    expect(altMoney?.textContent).toBe('$99');
+    expect(altMoney?.className).toContain('[[data-region=global]_&]:inline');
+    await unmount();
+  });
+
+  it('syncs html[data-region] with the effective charged region', async () => {
+    localStorage.setItem('oz_region', 'id');
+    const { unmount } = await renderGrid('en');
+    expect(document.documentElement.dataset.region).toBe('id');
+    await unmount();
+  });
+
+  it('SiteHead sets data-region before paint from validated oz_region', () => {
+    const src = readFileSync(join(import.meta.dirname, '../SiteHead.astro'), 'utf-8');
+    expect(src).toContain('localStorage.getItem(regionKey)');
+    expect(src).toContain('REGION_STORAGE_KEY');
+    expect(src).toContain('document.documentElement.dataset.region');
+    expect(src).toContain('astro:after-swap');
   });
 });
