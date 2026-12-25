@@ -489,7 +489,8 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window |
 | `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 = implicit TLS, anything else = STARTTLS. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
 | `OZ_WEB_ALLOWED_ORIGINS` | optional | unset = defaults already include the deployed site + localhost |
-| `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration) |
+| `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid values fail boot in production, and sliding refresh never extends a session past 30 days from issuance |
+| `STRIPE_PRO_PRICE_IDS` | unset = fail-closed | comma-separated Stripe `price_...` ids that entitle cloud sync Pro; empty/unset grants nothing on subscription events (downgrades still apply), and `checkout.session.completed` alone never grants |
 | `OZ_DISCORD_WEBHOOK` | optional | support-contact target for `/api/v1/web/contact`; unset → 503 + mailto fallback |
 | `OZ_HEALTH_SMTP_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `smtp.verified:false` probes |
 | `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes; skipped entirely when `paddle.enabled:false` (declared disabled mode) |
@@ -514,7 +515,16 @@ Web admin access is an email match against this variable (`admin_dashboard.go:87
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
-Sessions are in-memory (`web_otp.go:13-19`), so a restart drops admin sessions: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
+Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works.
+
+> **PocketBase generic API is superuser-only (2026-12-26, `c2b0d20a9`).**
+> A boot sweep normalizes every non-system collection to nil API rules
+> and deletes the default `users` auth collection when empty (kept,
+> locked, with a warning when it holds records). The old
+> `@request.auth.id != ""` rules admitted any authenticated PocketBase
+> identity, not just admins. Operator consequence: generic
+> `/api/collections/...` access needs superuser credentials; the Go
+> handlers are unaffected.
 
 > **Scaling beyond the free tier:** the unified image defaults to SQLite
 > (sync `/data/kasir.db` + PocketBase `/data/pb_data/`), which is fine for
@@ -1192,8 +1202,8 @@ the sync daemon (`platform/sync/src/daemon.rs:464`, the `unwrap_or(false)` fallb
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:315`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:690`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:800`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:818`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `crates/kasirmu-core/src/settings.rs:989` facade wrapper, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
@@ -1479,7 +1489,7 @@ a fresh-install-only path:
 
 That is survivable for most of the registry and **not** survivable for four entries, which are
 nailed by the dropped/renamed source each one reads — verified in the migration SQL itself, and
-incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:512`, with the incident narrative at `:493-511`):
+incident-documented for the first of them at `init_script_re_applies_after_a_later_migration_replaces_its_seed_column` (`crates/kasirmu-core/src/migrations_tests.rs:540`, with the incident narrative at `:519-538`):
 
 | Migration | Why re-running it is impossible by construction |
 |---|---|

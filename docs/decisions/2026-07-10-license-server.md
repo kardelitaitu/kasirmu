@@ -15,7 +15,7 @@ status: Implemented (2026-07-15)
 **Tags:** licensing, activation, subscription-signing, pocketbase, northflank
 
 > **Re-scope note:** the architecture described below is implemented and
-> operational. Two deviations from the original design are recorded below:
+> operational. Three deviations from the original design are recorded below:
 >
 > **Deviation 1 (security improvement):** the `/status` endpoint changed from
 > `GET /api/v1/license/status/{tenant_id}` to `POST /api/v1/license/status`
@@ -31,6 +31,18 @@ status: Implemented (2026-07-15)
 > - Added `macos` and `unknown` to the `platform` select values
 > - Updated help text to reflect the hardware-fingerprint trial lock
 >   (SPEC-2026-TRIAL-LOCK)
+>
+> **Deviation 3 (security correction, 2026-12-26, `c2b0d20a9`):** the
+> PocketBase generic collection API is locked to superuser-only. A boot
+> sweep normalizes every non-system collection to nil API rules, and the
+> default `users` auth collection is deleted when empty; when it holds
+> records it is kept, locked, and a warning is logged. This corrects the
+> §5 rule annotations below: `@request.auth.id != ""` was never
+> "admin only" — it admitted **any authenticated** PocketBase identity,
+> not just a superuser. No legitimate non-superuser generic-API client
+> exists; all access is Go handlers or superuser tooling, so nil rules
+> (superuser-only) are the shipped posture and `pb_schema.json` carries
+> null core rules.
 
 ---
 
@@ -227,11 +239,11 @@ Custom fields:
   notes             text                          admin notes
 
 API Rules:
-  list/search:   @request.auth.id != ""           (admin only)
-  view:          @request.auth.id != ""           (admin only)
-  create:        @request.auth.id != ""           (admin only)
-  update:        @request.auth.id != ""           (admin only)
-  delete:        @request.auth.id != ""           (admin only)
+  list/search:   nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  view:          nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  create:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  update:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  delete:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
 ```
 
 #### `tenants` collection
@@ -256,11 +268,11 @@ Custom fields:
   status            select (required)              active | suspended | revoked
 
 API Rules:
-  list/search:   @request.auth.id != ""           (admin only)
+  list/search:   nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
   view:          @request.auth.id != "" || api_key = @request.query.api_key  (admin or tenant via api_key)
   create:                                                                     (only via Go hook)
-  update:        @request.auth.id != ""           (admin only)
-  delete:        @request.auth.id != ""           (admin only)
+  update:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  delete:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
 ```
 
 #### `subscriptions` collection
@@ -283,11 +295,11 @@ Custom fields:
   signature         text (required)               RSA-2048 signature over signed_payload
 
 API Rules:
-  list/search:   @request.auth.id != ""           (admin only)
-  view:          @request.auth.id != ""           (admin only)
+  list/search:   nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  view:          nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
   create:                                          (only via Go hook)
   update:                                          (only via Go hook)
-  delete:        @request.auth.id != ""           (admin only)
+  delete:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
 ```
 
 > **Note (2026-09-29) — the `max_warehouses` row above is history, not the current
@@ -310,11 +322,11 @@ Custom fields:
   last_seen_at      date (updated by Go hook on each request)
 
 API Rules:
-  list/search:   @request.auth.id != ""           (admin only)
-  view:          @request.auth.id != ""           (admin only)
+  list/search:   nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  view:          nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
   create:                                          (only via Go hook)
   update:                                          (only via Go hook)
-  delete:        @request.auth.id != ""           (admin only)
+  delete:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
 ```
 
 #### `trial_registrations` collection (SPEC-2026-TRIAL-LOCK)
@@ -332,11 +344,11 @@ Custom fields:
   ip_address           text
 
 API Rules:
-  list/search:   @request.auth.id != ""           (admin only)
-  view:          @request.auth.id != ""           (admin only)
+  list/search:   nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
+  view:          nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
   create:                                          (only via Go hook)
   update:                                          (only via Go hook)
-  delete:        @request.auth.id != ""           (admin only)
+  delete:        nil (superuser-only; was @request.auth.id != "", any-authenticated — Deviation 3)
 ```
 
 > **Note:** The `tenant_id` field was added to support the hardware-fingerprint

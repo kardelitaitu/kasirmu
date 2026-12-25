@@ -298,7 +298,7 @@
    "path": "docs/decisions/2026-07-10-license-server.md",
    "class": "claims",
    "title": "ADR #9: License Server Architecture (PocketBase on Northflank)",
-   "lines": 807,
+   "lines": 819,
    "headings": [
     "ADR #9: License Server Architecture (PocketBase on Northflank)",
     "Context",
@@ -336,7 +336,7 @@
     "Phase 3: Northflank Deployment (Done 2026-07-15)",
     "Related"
    ],
-   "keywords": "activate add added alpine any apps backup below bindings build cadangan cashier code container create crud data database days defined design deviation docker dockerfile embedded env expires field free full generate handles http implement instance json kasir kasirmu langganan licence lisensi machine machines memory month note offline path persistent post private pro pub renew response returns rsa separate service signature signed single status step test tier time updater v1 v2 volume zero",
+   "keywords": "activate add added alpine any apps backup below bindings build cadangan cashier code container create crud data database days defined design deviation docker dockerfile embedded env expires field free full generate handles http implement instance json kasir kasirmu langganan licence lisensi machine machines note pengguna persistent post private pro pub record renew response returns rsa rules separate service signature signed single status step superuser test tier time updater user v1 v2 volume zero",
    "audited": "2026-10-11"
   },
   {
@@ -1274,7 +1274,7 @@
    "path": "docs/decisions/2026-08-09-sync-plan-gating.md",
    "class": "claims",
    "title": "ADR: Gate cloud sync behind a paid plan",
-   "lines": 114,
+   "lines": 125,
    "headings": [
     "ADR: Gate cloud sync behind a paid plan",
     "Problem",
@@ -1286,7 +1286,7 @@
     "Follow-ups",
     "Completed follow-up: Stripe subscription webhook wiring"
    ],
-   "keywords": "admin api checkout core crates customer daemon deleted endpoint error events free invoice items kasirmu keep langganan local metadata middleware migrations pelanggan pending planrequired pro queued required server session set sinkronisasi src store tenant terminal toko v1",
+   "keywords": "admin allowlisted api checkout core crates customer daemon deleted endpoint error events free grants harga invoice items kasirmu keep langganan local metadata middleware pelanggan price pro required requires server session set sinkronisasi src store tenant terminal toko v1",
    "audited": "2026-10-11"
   },
   {
@@ -1881,7 +1881,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 919,
+   "lines": 940,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -1912,7 +1912,7 @@
     "9. Open questions",
     "10. References"
    ],
-   "keywords": "address admin amplop api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry envelope flow form half host kasirmu key license link linked lisensi login machine must next oauth otp page password pengguna rather read record refusal refused registered request returns row shell shipped sinkronisasi src state step still sync tauri tenant terminal test token uri url user v0 v1 v2 verified",
+   "keywords": "address admin amplop api app because both bound bridge browser callback calls cannot carries client command consent consume control device door entry envelope exchange flow form half host kasirmu key license link lisensi login machine must oauth otp page password pengguna rather read record refusal refused registered request returns row set shell shipped sinkronisasi src state step still sync tauri tenant terminal test token uri url user v0 v1 v2 verified",
    "audited": "2026-10-11"
   },
   {
@@ -2037,7 +2037,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1395,
+   "lines": 1413,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2084,7 +2084,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin amplop any arm auth authenticated because behaviour below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate grace inside kasirmu keeps kuota langganan license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row run section set ships side sinkronisasi src still subscription sync terminal test tsx until v1 verification window without written wrong",
+   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate gated grace inside kasirmu keeps kuota langganan license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier tsx until v1 verification window without written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -3929,7 +3929,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt ftl github guard ipc json key kuota list live main manifest migration needs never nextest northflank note nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment coverage deploy dev dispatch dmg docker drift every fails file fmt ftl github guard ipc json key kuota legs list live main manifest migration needs never nextest northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4014,7 +4014,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 216,
+   "lines": 217,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
@@ -4131,7 +4131,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1957,
+   "lines": 1967,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4198,7 +4198,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin outlet paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin outlet paddle page password path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -19415,7 +19415,7 @@
     "Maintain an Information Security Policy",
     "Quick Reference — kasir.mu PCI-DSS Features"
    ],
-   "keywords": "amplop audit card cashier code core crates envelope exists file gift implemented kasirmu key last level log mask never nothing pan pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified workflows yml",
+   "keywords": "amplop audit card cashier code core crates envelope exist file gift implemented kasirmu key last level log mask note notes nothing pan path pengguna penjualan pin pos rbac release requirement review role row sale src stored user v1 v2 v4 verified",
    "audited": "2026-10-19"
   },
   {
