@@ -40,7 +40,7 @@
   "pageDesc": {
     "features": "Point of sale that keeps working without internet: sales, shifts, and stock stay usable with zero connectivity.",
     "pricing": "Five plans — Free forever, Plus, Pro, Premium, and Enterprise. Yearly = 2 months free.",
-    "download": "Download the free POS app for macOS (Apple Silicon) — lightweight and easy to install. Windows, Android and tablets are coming soon.",
+    "download": "Download the free POS app for macOS (Apple Silicon) — an unsigned pilot; Intel Macs not supported yet. Windows, Linux and Android are coming soon.",
     "support": "Get help with kasir.mu — email support and answers to the most common questions.",
     "cara": "Step-by-step kasir.mu how-to guides: install, first sale, QRIS, stock, and selling offline.",
     "perbandingan": "Honest kasir.mu vs other POS apps comparison: Moka, Majoo, Olsera, Qasir, and Pawoon — price, features, and offline.",
@@ -377,7 +377,7 @@
     "steps": [
       {
         "title": "Download & Install",
-        "body": "Download the macOS (Apple Silicon) disk image and drag kasir.mu to Applications."
+        "body": "Download the macOS (Apple Silicon) disk image, drag kasir.mu to Applications, then approve the first launch in System Settings → Privacy & Security with Open Anyway."
       },
       {
         "title": "Start free, no registration",
@@ -391,7 +391,7 @@
     "trialCallout": "You came from a restaurant/cafe page — download for macOS and start free; choose your plan in the app.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
     "notifyMe": "ask us",
-    "macosUnsigned": "The macOS build is an unsigned pilot and is not yet notarized. On first launch, right-click (Control-click) kasir.mu in Applications and choose Open, then confirm. Intel Macs are not supported yet. Verify the download against the .sha256 checksum file.",
+    "macosUnsigned": "The macOS build is an unsigned pilot and is not yet notarized. On first launch macOS will block it: click Done, then open System Settings → Privacy & Security and choose Open Anyway (on macOS 14 or earlier, right-click kasir.mu in Applications and choose Open). Intel Macs are not supported yet. Verify the download against the .sha256 checksum file.",
     "checksumLink": "Download the SHA-256 checksum (.sha256)"
   },
   "login": {
@@ -959,7 +959,7 @@
       ],
       "howTitle": "Get selling in three steps",
       "how": [
-        "Download the macOS disk image and drag kasir.mu to Applications — on first launch, right-click (Control-click) it and choose Open.",
+        "Download the macOS disk image and drag kasir.mu to Applications — on first launch, approve it in System Settings → Privacy & Security with Open Anyway.",
         "Open the app and set your business name and default currency; both can be changed later in settings.",
         "Ring up a sale straight away: the free plan starts on first launch — one store, one register, and 3 months of sales history."
       ]
@@ -1033,7 +1033,7 @@
         },
         {
           "q": "Does it run on cheap tablets?",
-          "a": "Yes — kasir.mu is built lightweight for cheap Android tablets and phones, and keeps selling offline."
+          "a": "That is the target — the Android app is coming soon, built lightweight for cheap tablets and phones so it keeps selling offline. Today kasir.mu runs on macOS (Apple Silicon)."
         },
         {
           "q": "Can it be used on touchscreen cashier phones?",
@@ -1041,7 +1041,7 @@
         },
         {
           "q": "Will the Android app work offline too?",
-          "a": "Yes. The same core runs on every platform, so a tablet or phone keeps selling when the connection drops and catches up when it returns."
+          "a": "Yes, when it ships. The same core will run on Android, so a tablet or phone keeps selling when the connection drops and catches up when it returns."
         },
         {
           "q": "What will the tablet need?",

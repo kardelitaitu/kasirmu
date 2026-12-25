@@ -313,6 +313,20 @@ describe('Download platform detection', () => {
     expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(0);
   });
 
+  it('iPhone/iPad UA emphasises nothing (no card exists for it)', () => {
+    // Apple mobile UAs contain "like Mac OS X", so a bare /mac/ match
+    // steers phone/tablet visitors to the arm64 dmg they cannot run.
+    for (const userAgent of [
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15',
+      'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15',
+    ]) {
+      setupGrid();
+      setNav({ userAgent, platform: 'iPhone' });
+      eval(PLATFORM_SCRIPT);
+      expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(0);
+    }
+  });
+
   it('macOS card links the direct arm64 asset; checksum is its .sha256 sibling', () => {
     // v0.0.43 publishes only kasir.mu_<version>_aarch64.dmg plus the
     // matching .dmg.sha256 — no Windows/Android/Linux download exists.
@@ -340,5 +354,41 @@ describe('Download platform detection', () => {
       ['android', 'false'],
     ]);
     expect(DOWNLOAD_SRC).toContain("label: 'macOS 12+ (Apple Silicon)'");
+  });
+});
+
+describe('Download unsigned-build copy honesty', () => {
+  const enJson = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', 'i18n', 'en.json'), 'utf-8'),
+  );
+  const idJson = JSON.parse(
+    readFileSync(join(import.meta.dirname, '..', 'i18n', 'id.json'), 'utf-8'),
+  );
+
+  it('Gatekeeper note names the macOS 15+ Open Anyway route, both locales', () => {
+    // Control-click Open was removed as a bypass in macOS 15; the note
+    // must carry the System Settings route the install docs already give.
+    for (const d of [enJson, idJson]) {
+      expect(d.download.macosUnsigned).toContain('Open Anyway');
+      expect(d.download.macosUnsigned).toContain('Privacy & Security');
+      expect(d.download.steps[0].body).toContain('Open Anyway');
+      expect(d.landing.gratis.how[0]).toContain('Open Anyway');
+    }
+  });
+
+  it('download meta names every coming-soon platform and the unsigned pilot', () => {
+    expect(enJson.pageDesc.download).toContain('Linux');
+    expect(enJson.pageDesc.download).toMatch(/unsigned/i);
+    expect(enJson.pageDesc.download).not.toMatch(/easy to install/i);
+    expect(idJson.pageDesc.download).toContain('Linux');
+    expect(idJson.pageDesc.download).toMatch(/belum ditandatangani/i);
+    expect(idJson.pageDesc.download).not.toMatch(/mudah dipasang/i);
+  });
+
+  it('Android FAQ does not claim the unshipped app already runs', () => {
+    expect(enJson.landing.android.faq[1].a).toMatch(/coming soon/i);
+    expect(enJson.landing.android.faq[3].a).toMatch(/when it ships|coming soon/i);
+    expect(idJson.landing.android.faq[1].a).toMatch(/segera hadir/i);
+    expect(idJson.landing.android.faq[3].a).toMatch(/saat rilis|segera hadir/i);
   });
 });

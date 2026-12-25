@@ -40,7 +40,7 @@
   "pageDesc": {
     "features": "Kasir yang tetap jalan tanpa internet: penjualan, shift, dan stok berjalan penuh walau koneksi mati.",
     "pricing": "Lima paket — Gratis selamanya, Plus, Pro, Premium, dan Enterprise. Tahunan = 2 bulan gratis.",
-    "download": "Unduh aplikasi kasir gratis untuk macOS (Apple Silicon) — ringan dan mudah dipasang. Windows, Android, dan tablet segera hadir.",
+    "download": "Unduh aplikasi kasir gratis untuk macOS (Apple Silicon) — pilot yang belum ditandatangani; Mac Intel belum didukung. Windows, Linux, dan Android segera hadir.",
     "support": "Dapatkan bantuan kasir.mu — dukungan email dan jawaban untuk pertanyaan paling umum.",
     "cara": "Panduan cara pakai kasir.mu langkah demi langkah: instalasi, transaksi pertama, QRIS, stok, dan jualan offline.",
     "perbandingan": "Perbandingan jujur kasir.mu vs aplikasi kasir lain: Moka, Majoo, Olsera, Qasir, dan Pawoon — harga, fitur, dan offline.",
@@ -377,7 +377,7 @@
     "steps": [
       {
         "title": "Unduh & Pasang",
-        "body": "Unduh disk image macOS (Apple Silicon) lalu seret kasir.mu ke Applications."
+        "body": "Unduh disk image macOS (Apple Silicon), seret kasir.mu ke Applications, lalu setujui pembukaan pertama di System Settings → Privacy & Security dengan Open Anyway."
       },
       {
         "title": "Mulai gratis, tanpa pendaftaran",
@@ -391,7 +391,7 @@
     "trialCallout": "Anda datang dari halaman kafe/restoran — unduh untuk macOS dan mulai gratis; pilih paket di aplikasi.",
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
     "notifyMe": "Tanya kami",
-    "macosUnsigned": "Build macOS ini pilot yang belum ditandatangani dan belum dinotarisasi. Saat pertama dibuka, klik kanan (Control-klik) kasir.mu di Applications lalu pilih Open dan konfirmasi. Mac Intel belum didukung. Verifikasi unduhan dengan berkas checksum .sha256.",
+    "macosUnsigned": "Build macOS ini pilot yang belum ditandatangani dan belum dinotarisasi. Saat pertama dibuka macOS akan memblokirnya: klik Done, lalu buka System Settings → Privacy & Security dan pilih Open Anyway (di macOS 14 atau lebih lama, klik kanan kasir.mu di Applications lalu pilih Open). Mac Intel belum didukung. Verifikasi unduhan dengan berkas checksum .sha256.",
     "checksumLink": "Unduh checksum SHA-256 (.sha256)"
   },
   "login": {
@@ -959,7 +959,7 @@
       ],
       "howTitle": "Mulai jualan dalam tiga langkah",
       "how": [
-        "Unduh disk image macOS lalu seret kasir.mu ke Applications — saat pertama dibuka, klik kanan (Control-klik) lalu pilih Open.",
+        "Unduh disk image macOS lalu seret kasir.mu ke Applications — saat pertama dibuka, setujui di System Settings → Privacy & Security dengan Open Anyway.",
         "Buka aplikasi dan isi nama usaha serta mata uang bawaan; keduanya bisa diubah kapan saja di pengaturan.",
         "Langsung catat penjualan: paket Gratis dimulai pada peluncuran pertama — satu toko, satu register, dan riwayat penjualan 3 bulan."
       ]
@@ -1033,7 +1033,7 @@
         },
         {
           "q": "Apakah jalan di tablet murah?",
-          "a": "Ya — kasir.mu dirancang ringan untuk tablet dan HP Android murah, dan tetap jualan offline."
+          "a": "Itu targetnya — aplikasi Android segera hadir, dirancang ringan untuk tablet dan HP murah agar tetap jualan offline. Hari ini kasir.mu berjalan di macOS (Apple Silicon)."
         },
         {
           "q": "Apakah bisa dipakai di HP kasir layar sentuh?",
@@ -1041,7 +1041,7 @@
         },
         {
           "q": "Apakah aplikasi Android juga jalan offline?",
-          "a": "Ya. Inti yang sama berjalan di semua platform, jadi tablet atau ponsel tetap bisa jualan saat koneksi putus dan mengejar ketertinggalan saat kembali."
+          "a": "Ya, saat rilis. Inti yang sama akan berjalan di Android, jadi tablet atau ponsel tetap bisa jualan saat koneksi putus dan mengejar ketertinggalan saat kembali."
         },
         {
           "q": "Apa yang dibutuhkan tabletnya?",

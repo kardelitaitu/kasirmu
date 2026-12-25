@@ -149,6 +149,10 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         let detected = '';
         if (/android/i.test(hay)) detected = 'android';
         else if (/win/i.test(hay)) detected = 'windows';
+        // Apple mobile UAs contain "like Mac OS X": without this guard a
+        // phone/tablet visitor is detected into the macOS card and steered
+        // to an arm64 dmg that cannot run there (no card exists for it).
+        else if (/iphone|ipad|ipod/i.test(hay)) detected = '';
         else if (/mac/i.test(hay)) detected = 'macos';
         else if (/linux|x11/i.test(hay)) detected = 'linux';
         if (!detected) return;
