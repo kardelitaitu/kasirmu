@@ -936,3 +936,130 @@ async fn http_harness_push_auth_expired_refreshes_key_and_retries_once() {
         .unwrap();
     assert_eq!(local_status, "synced");
 }
+
+#[tokio::test]
+async fn http_harness_push_auth_invalid_never_refreshes() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    enqueue_local(&db, "local-1");
+    // invalid_token is a configuration problem (P4): refreshing would
+    // mask it by minting over a broken config. The tick must surface
+    // it and leave the item queued, with no mint attempted.
+    let (transport, _script) = SyncTransport::scripted(
+        vec![Err(crate::SyncError::AuthInvalid)],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "invalid_token must not trigger a refresh mint"
+    );
+    assert!(
+        mock.push_auth.lock().unwrap().is_empty(),
+        "no retry push may be attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.pending_count, 1, "the item stays queued for the operator");
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("invalid token")),
+        "the config problem surfaces: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("stale-test-key"),
+        "the stored key is untouched"
+    );
+}
+
+#[tokio::test]
+async fn http_harness_pull_auth_expired_refreshes_key_for_next_cycle() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let (server_url, mock) = spawn_auth_mock_server().await;
+    let db = auth_harness_db(&server_url);
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+            .unwrap();
+    }
+    // Pull-side 401 has no in-tick retry (the apply block is
+    // anchor-sensitive): the key refreshes so the NEXT cycle pulls
+    // with fresh credentials, and the anchor does not move.
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![
+            Err(crate::SyncError::AuthExpired),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        mock.token_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the pull 401 mints exactly one refreshed key"
+    );
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("will retry next cycle")),
+            "status explains the deferred recovery: {:?}",
+            s.last_error
+        );
+    }
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        assert_eq!(store.get_stock("prod-coffee").unwrap(), 50);
+        assert_eq!(
+            store.get_sync_pull_state().unwrap().since.as_deref(),
+            Some("2026-01-01T00:00:00.000Z"),
+            "a rejected pull must not move the durable anchor"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("fresh-test-key"),
+            "the refreshed key is persisted before the next cycle"
+        );
+    }
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert_eq!(
+        script.pull_calls().len(),
+        2,
+        "the next cycle pulls again from the retained anchor"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    assert!(
+        s.last_error.is_none(),
+        "recovery clears the error: {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(Store::new(&conn).get_stock("prod-coffee").unwrap(), 60);
+}
