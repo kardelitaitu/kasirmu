@@ -90,7 +90,13 @@ pub(crate) fn open_store_connection(db_path: &std::path::Path) -> Result<Connect
     let mut last: Option<(&'static str, rusqlite::Error)> = None;
     for attempt in 0..ATTEMPTS {
         match open_store_connection_once(db_path) {
-            Ok(conn) => return Ok(conn),
+            Ok(conn) => {
+                // Repair owner-only permissions on db + sidecars each boot.
+                if let Err(e) = platform_core::file_hardening::harden_db_family(db_path) {
+                    tracing::warn!(path = %db_path.display(), error = %e, "could not harden db permissions");
+                }
+                return Ok(conn);
+            }
             Err((step, e)) => {
                 if e.sqlite_error_code() != Some(rusqlite::ffi::ErrorCode::CannotOpen) {
                     return Err(AppError::Internal(format!("{step} {db_path:?}: {e}")));

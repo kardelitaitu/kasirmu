@@ -229,3 +229,22 @@ fn row_to_product_fails_when_a_read_column_is_missing() {
         "expected the missing column to be named, got {err:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn backup_destination_and_generations_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let conn = fresh();
+    let s = store(&conn);
+    s.set_setting("audit.key", "value").unwrap();
+    let scratch = kasirmu_test_support::ScratchDir::new("db-backup-modes");
+    let path = scratch.path().join("kasir.db.backup.db");
+    // Two backups so a rotated generation exists beside the destination.
+    s.backup(&path.to_string_lossy()).unwrap();
+    s.backup(&path.to_string_lossy()).unwrap();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    let gen1 = scratch.path().join("kasir.db.backup.1.db");
+    assert!(gen1.exists());
+    assert_eq!(mode(&gen1), 0o600);
+}

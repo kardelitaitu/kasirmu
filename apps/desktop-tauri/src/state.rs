@@ -893,17 +893,21 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.app → mu.kasir.app),
     // the DB lived at <base>/com.ozpos.app/oz-pos.db. After the change,
-    // app_data_dir() returns the new path. Copy (not move) the old DB to
-    // the new location so existing installs keep their data.
+    // app_data_dir() returns the new path. Migrate the old DB so existing
+    // installs keep their data; the copy is verified, hardened, and the
+    // legacy plaintext copy secure-deleted (it used to survive forever
+    // as a second unprotected copy of the whole database).
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
-        if old_db.exists() && !new_db.exists() {
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| AppError::Internal(format!("creating app data dir {dir:?}: {e}")))?;
-            std::fs::copy(&old_db, &new_db).map_err(|e| {
-                AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
-            })?;
+        platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
+            AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
+        })?;
+    }
+    // Owner-only data dir, repaired every boot.
+    if dir.exists() {
+        if let Err(e) = platform_core::file_hardening::harden_dir(&dir) {
+            tracing::warn!(path = %dir.display(), error = %e, "could not harden app data dir");
         }
     }
 

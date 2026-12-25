@@ -321,6 +321,14 @@ impl Store<'_> {
             });
         }
         let snapshot = self.write_verified_snapshot(destination)?;
+        // Owner-only before promotion: the rename preserves the mode, so
+        // the destination is never briefly world-readable.
+        if let Err(e) = platform_core::file_hardening::harden_file(&snapshot) {
+            let _ = std::fs::remove_file(&snapshot);
+            return Err(CoreError::Internal(format!(
+                "failed to harden backup snapshot permissions: {e}"
+            )));
+        }
         // The verified snapshot exists, so the old destination can be moved out
         // of the way. A rotation failure discards the new snapshot and leaves
         // the previous one exactly where it was.
@@ -336,7 +344,15 @@ impl Store<'_> {
             CoreError::Internal(format!(
                 "failed to move the verified backup into place at '{output_path}': {e}"
             ))
-        })
+        })?;
+        // Repair rotated generations created before hardening existed.
+        for generation in 1..BACKUP_GENERATIONS {
+            let _ = platform_core::file_hardening::harden_file(&Self::backup_generation_path(
+                destination,
+                generation,
+            ));
+        }
+        Ok(())
     }
 
     /// Whether `destination` names the database file this connection reads.

@@ -492,6 +492,13 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
     // The verify open left temp sidecars beside the staged snapshot; renaming
     // only the main file into place would strand them in the store's directory.
     remove_sidecars(&temporary);
+    // Owner-only before promotion; rename preserves the mode.
+    if let Err(e) = platform_core::file_hardening::harden_file(&temporary) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(CoreError::Internal(format!(
+            "failed to harden pre-restore snapshot permissions: {e}"
+        )));
+    }
     std::fs::rename(&temporary, snapshot).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         remove_sidecars(&temporary);

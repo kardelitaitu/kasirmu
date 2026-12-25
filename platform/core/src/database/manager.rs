@@ -157,6 +157,10 @@ impl StoreDatabaseManager {
             std::fs::create_dir_all(parent).map_err(|e| {
                 PlatformError::Internal(format!("creating data dir {parent:?}: {e}"))
             })?;
+            // Plaintext DB: data dir owner-only (repair on every open).
+            if let Err(e) = crate::file_hardening::harden_dir(parent) {
+                tracing::warn!(path = %parent.display(), error = %e, "could not harden data dir permissions");
+            }
         }
 
         let is_new = !path.exists();
@@ -177,6 +181,12 @@ impl StoreDatabaseManager {
 
         // Always run migrations — idempotent, and recovers from partial failures.
         crate::database::migrations::run(&mut conn, self.migrations)?;
+
+        // Repair permissions on the db file and any sidecars migrations
+        // created; best-effort so a hardening failure never bricks boot.
+        if let Err(e) = crate::file_hardening::harden_db_family(&path) {
+            tracing::warn!(path = %path.display(), error = %e, "could not harden store db permissions");
+        }
 
         if is_new {
             tracing::info!(store_id, path = %path.display(), "store database created and migrated");

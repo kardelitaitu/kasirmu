@@ -570,3 +570,17 @@ fn pc4_close_unknown_store_and_open_store_ids() {
     manager.close_store("store-one");
     assert_eq!(manager.open_store_ids(), ["store-two"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn open_store_hardens_db_file_and_data_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let (manager, dir) = setup();
+    // Pre-existing world-readable data dir is repaired on open.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _conn = manager.open_store("hardened").unwrap();
+    let path = manager.store_db_path("hardened");
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir.path()), 0o700);
+    assert_eq!(mode(&path), 0o600);
+}
