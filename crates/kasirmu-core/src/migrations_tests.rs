@@ -237,7 +237,21 @@ fn cosmetic_edit_to_any_migration_re_applies_cleanly() {
     const NOT_REAPPLIABLE: &[&str] = &[
         "20260831_loyalty_multiplier_fixedpoint.sql",
         "20260906_rename_store_to_location.sql",
+        // DB-03, exact-shape class (restored 2026-12-26). The four ids below are one
+        // class, split only by registry order: each is a constraint-bearing
+        // `ALTER TABLE ... ADD COLUMN` (REFERENCES or CHECK). `pragma_table_info`
+        // records type, nullability and default but NOT a constraint, so since
+        // c0908fb96 (exact-shape skip proofs) the proof refuses them outright and the
+        // duplicate column stays fatal. The effect IS in the final schema; the proof
+        // is what cannot certify it, and a proof that cannot certify must not skip.
+        // c0908fb96 wrote these entries and a wtree-guard incident in that batch
+        // reverted the file (JOURNAL-part-12, 2026-12-25 platform-core+media lane),
+        // which left kasirmu-core's own suite red until this restore.
+        "20260908_legal_entities.sql",
         "20260913_memo_locations.sql",
+        "20260916_role_assignment_scopes.sql",
+        "20260921_tax_rate_scoping.sql",
+        "20260929_tax_rate_rounding_mode.sql",
         // DB-03 one-shot: SQLite has no `DROP COLUMN IF EXISTS`, so re-applying
         // this against a schema where the columns are already gone fails with
         // "no such column". Forward-only by construction; a drifted database
@@ -419,8 +433,22 @@ fn every_migration_re_applies_against_the_final_schema() {
     const NOT_REAPPLIABLE_AGAINST_FINAL_SCHEMA: &[&str] = &[
         "20260831_loyalty_multiplier_fixedpoint.sql",
         "20260906_rename_store_to_location.sql",
+        // DB-03, exact-shape class (restored 2026-12-26). The four ids below are one
+        // class, split only by registry order: each is a constraint-bearing
+        // `ALTER TABLE ... ADD COLUMN` (REFERENCES or CHECK). `pragma_table_info`
+        // records type, nullability and default but NOT a constraint, so since
+        // c0908fb96 (exact-shape skip proofs) the proof refuses them outright and the
+        // duplicate column stays fatal. The effect IS in the final schema; the proof
+        // is what cannot certify it, and a proof that cannot certify must not skip.
+        // c0908fb96 wrote these entries and a wtree-guard incident in that batch
+        // reverted the file (JOURNAL-part-12, 2026-12-25 platform-core+media lane),
+        // which left kasirmu-core's own suite red until this restore.
+        "20260908_legal_entities.sql",
         "20260911_memo_fk_restrict.sql",
         "20260913_memo_locations.sql",
+        "20260916_role_assignment_scopes.sql",
+        "20260921_tax_rate_scoping.sql",
+        "20260929_tax_rate_rounding_mode.sql",
         // Same DB-03 reason as the list above: a column drop cannot be
         // re-applied once the column is gone, and SQLite offers no
         // `IF EXISTS` form to make it idempotent.
