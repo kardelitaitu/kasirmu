@@ -1,6 +1,6 @@
 ---
 title: Workspaces
-description: Choose what each screen does — retail checkout, restaurant service, kitchen, or back office.
+description: Choose what each kasir.mu screen does — retail checkout, restaurant service, kitchen, or back office — with assignment, pinning, and settings.
 category: gettingStarted
 order: 7
 updated: "2026-12-08"

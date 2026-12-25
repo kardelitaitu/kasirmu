@@ -1,6 +1,6 @@
 ---
 title: Terminal
-description: Daftarkan dan konfigurasikan perangkat yang menjalankan kasir.mu.
+description: "Daftarkan dan konfigurasikan terminal kasir.mu: binding perangkat, pengesampingan fitur, preferensi, status terminal, diagnostik, dan topologi."
 category: guides
 order: 5
 updated: "2026-12-08"

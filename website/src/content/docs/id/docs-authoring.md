@@ -1,6 +1,6 @@
 ---
 title: Panduan Gaya Dokumentasi
-description: Cara menggunakan callout, tautan, tabel, kode, dan bagan saat menulis dokumentasi.
+description: Cara menulis dokumentasi kasir.mu dengan callout, tautan, tabel, blok kode, bagan, dan diagram bermerek yang tampil dengan benar.
 category: reference
 order: 4
 updated: "2026-12-09"

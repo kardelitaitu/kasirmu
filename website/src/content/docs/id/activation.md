@@ -1,6 +1,6 @@
 ---
 title: Aktivasi Lisensi
-description: Dapatkan kunci lisensi, aktifkan di aplikasi, dan kelola perangkat Anda.
+description: Dapatkan kunci lisensi kasir.mu, aktifkan di aplikasi, ikat perangkat, dan pulihkan akses setelah instal ulang, termasuk masa tenggang offline.
 category: gettingStarted
 order: 4
 updated: "2026-12-08"

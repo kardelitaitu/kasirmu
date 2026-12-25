@@ -1,6 +1,6 @@
 ---
 title: Instalasi
-description: Pasang kasir.mu di Windows, macOS, atau Linux.
+description: "Pasang kasir.mu langkah demi langkah: persyaratan sistem, mengunduh dan memasang aplikasi, peluncuran pertama, pembaruan, dan langkah berikutnya."
 category: gettingStarted
 order: 3
 updated: "2026-12-18"

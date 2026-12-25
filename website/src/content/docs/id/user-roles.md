@@ -1,6 +1,6 @@
 ---
 title: Peran Pengguna
-description: Lima preset izin menentukan apa yang bisa dilakukan dan dilihat setiap akun staf.
+description: Lima preset izin kasir.mu menentukan apa yang bisa dilakukan dan dilihat setiap akun staf, plus cara peran kustom disusun dan ditegakkan.
 category: guides
 order: 6
 updated: "2026-12-08"

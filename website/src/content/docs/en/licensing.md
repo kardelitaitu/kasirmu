@@ -1,6 +1,6 @@
 ---
 title: Licensing & Plans
-description: Plans, the free-forever tier, expiry, and the grace period.
+description: "How kasir.mu plans and licensing work: the free-forever tier, buying and activating, expiry and grace period, and machine limits."
 category: reference
 order: 1
 updated: "2026-12-08"

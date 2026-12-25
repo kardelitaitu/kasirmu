@@ -1,6 +1,6 @@
 ---
 title: Inventaris & Gudang
-description: Pantau stok lintas gudang dengan riwayat pergerakan.
+description: "Pantau stok lintas gudang di kasir.mu: level stok, penyesuaian, stok opname, batas peringatan, transfer, pesanan pembelian, dan riwayat pergerakan."
 category: guides
 order: 3
 updated: "2026-12-08"

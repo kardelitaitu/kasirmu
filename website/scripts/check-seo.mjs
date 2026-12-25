@@ -42,8 +42,10 @@
 //      Article's mainEntityOfPage must be this page, and every FAQPage question
 //      must appear as text in the body.
 //   6. titles and descriptions — present on every page that can be indexed,
-//      unique site-wide, and inside the SERP budget (TITLE_BUDGET /
-//      DESCRIPTION_BUDGET from src/lib/seo.ts). Length is measured on the
+//      unique site-wide, inside the SERP budget (TITLE_BUDGET /
+//      DESCRIPTION_BUDGET from src/lib/seo.ts), and — for docs/guide
+//      articles only — at or over DESCRIPTION_FLOOR, so long-form snippet
+//      copy cannot shrink back to a stub. Length is measured on the
 //      decoded text, so an `&amp;` counts as the one character a searcher
 //      sees. `SiteHead` drops the brand prefix from an over-long title rather
 //      than trimming the page name, so what this catches is a page name that
@@ -176,7 +178,7 @@ import { collectScriptSources, scriptControlVerdict } from '../src/lib/script-co
 import { LANDING_CONTRACTS } from '../src/lib/landings.ts';
 import { GUIDE_CONTRACT, GUIDE_SEGMENT } from '../src/lib/guides.ts';
 import { NON_PUBLIC_PAGES, SITE, isNonPublic } from '../src/lib/site.ts';
-import { DESCRIPTION_BUDGET, TITLE_BUDGET } from '../src/lib/seo.ts';
+import { DESCRIPTION_BUDGET, DESCRIPTION_FLOOR, TITLE_BUDGET } from '../src/lib/seo.ts';
 import { FOOTER_COLUMNS } from '../src/lib/footer-nav.ts';
 import {
   collapse,
@@ -590,6 +592,22 @@ function verdict(list) {
   return { exitCode: list.length ? 1 : 0 };
 }
 
+/**
+ * The description-length floor for long-form articles (docs + guides):
+ * the finding message for a page whose description is present but under
+ * DESCRIPTION_FLOOR, else null. Content pages are exempt (tagline-shaped
+ * descriptions are legitimate there), and an empty description is left
+ * to the presence arm of check 6 so one defect is reported once. Length
+ * is measured on the decoded text, like the budget arm. A pure decision
+ * over the page record so --self-test re-enters the same rule.
+ */
+function descriptionFloorFinding(page) {
+  if (page.rec?.kind !== 'docs article' && page.rec?.kind !== 'guide') return null;
+  const length = decode(page.description ?? '').trim().length;
+  if (length === 0 || length >= DESCRIPTION_FLOOR) return null;
+  return `has a ${length}-character description (floor ${DESCRIPTION_FLOOR} for docs/guides) — expand the frontmatter description toward 120-155 characters so the SERP snippet says what the article covers`;
+}
+
 const byCanonical = new Map();
 for (const page of pages) if (page.canonical?.length === 1) byCanonical.set(page.canonical[0], page);
 
@@ -926,6 +944,8 @@ for (const page of titled) {
       `has a ${descText.length}-character description (budget ${DESCRIPTION_BUDGET}) — the tail is ellipsised in a SERP snippet`,
     );
   }
+  const floorProblem = descriptionFloorFinding(page);
+  if (floorProblem) add('titles', page.url, floorProblem);
 }
 for (const [field, of] of [
   ['<title>', (p) => p.title],
@@ -1359,5 +1379,5 @@ if (SELF_TEST) {
 // reason the block exists — every one of them names an input that makes a set
 // comparison agree with itself for no reason.
 if (SELF_TEST) {
-  runSeoSelfTest({ walkAll, sitemapVerdict, buildDocsCorpus, docsCorpusFrom, buildGuidesCorpus, corpusBuildFindings, unclassifiedPages, verdict, liveExitCode, findings, classify, guideCounterpart });
+  runSeoSelfTest({ walkAll, sitemapVerdict, buildDocsCorpus, docsCorpusFrom, buildGuidesCorpus, corpusBuildFindings, unclassifiedPages, verdict, liveExitCode, findings, classify, guideCounterpart, descriptionFloorFinding });
 }

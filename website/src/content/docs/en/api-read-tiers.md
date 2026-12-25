@@ -1,6 +1,6 @@
 ---
 title: API Read Tiers
-description: Control GET access through scoped JWT permissions — mint, preset, call.
+description: "Control API GET access with scoped JWT permissions: presets, minting tokens, terminal credentials, admin keys, and the read-key map."
 category: reference
 order: 3
 updated: "2026-12-08"

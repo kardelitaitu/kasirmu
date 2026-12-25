@@ -1,6 +1,6 @@
 ---
 title: Mulai Cepat
-description: Dari unduh hingga kasir siap hitung dalam sekitar 15 menit.
+description: "Dari unduh hingga kasir kasir.mu siap hitung dalam sekitar 15 menit: pasang, provisi toko, tambah produk, dan lakukan transaksi uji pertama."
 category: gettingStarted
 order: 2
 updated: "2026-12-08"

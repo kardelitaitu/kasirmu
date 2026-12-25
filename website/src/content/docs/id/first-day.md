@@ -1,6 +1,6 @@
 ---
 title: Hari Pertama Beroperasi
-description: Daftar periksa go-live — perangkat terverifikasi, shift dibuka, staf menerima konter.
+description: "Daftar periksa hari pertama beroperasi dengan kasir.mu: verifikasi perangkat dan pembayaran, buka shift, serahkan konter, dan uji offline."
 category: gettingStarted
 order: 8
 updated: "2026-09-30"

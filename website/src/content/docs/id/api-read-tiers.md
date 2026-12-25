@@ -1,6 +1,6 @@
 ---
 title: Tingkat Akses Baca API
-description: Kontrol akses GET melalui izin JWT terbatas — mint, preset, panggil.
+description: "Kontrol akses GET API dengan izin JWT terbatas: preset, pembuatan token, kredensial terminal, kunci admin, dan peta kunci baca."
 category: reference
 order: 3
 updated: "2026-12-08"

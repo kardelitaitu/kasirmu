@@ -1,6 +1,6 @@
 ---
 title: Pengaturan & Data
-description: Branding, struk, mata uang, dan data lokal.
+description: "Atur pengaturan dan data kasir.mu: branding toko dan struk, mata uang, preferensi perangkat, keamanan staf, dan pengelolaan data lokal."
 category: reference
 order: 2
 updated: "2026-12-08"

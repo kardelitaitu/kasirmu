@@ -1,6 +1,6 @@
 ---
 title: Mode Offline-First
-description: Bagaimana kasir.mu tetap berjalan tanpa koneksi sama sekali.
+description: "Bagaimana kasir.mu tetap berjualan tanpa koneksi sama sekali: antrean offline, memeriksa transaksi antre, menyelesaikan konflik, dan sinkron per paket."
 category: guides
 order: 7
 updated: "2026-12-08"

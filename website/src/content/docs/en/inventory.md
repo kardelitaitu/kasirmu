@@ -1,6 +1,6 @@
 ---
 title: Inventory & Warehouses
-description: Track stock across warehouses with movement history.
+description: "Track stock across warehouses in kasir.mu: levels, adjustments, stock counts, thresholds, transfers, purchase orders, and movement history."
 category: guides
 order: 3
 updated: "2026-12-08"

@@ -1,6 +1,6 @@
 ---
 title: Welcome to kasir.mu
-description: What kasir.mu is and how this documentation is organized.
+description: What kasir.mu is, what makes it different, and how this documentation is organized — hardware, plans, and where each reader should start.
 category: gettingStarted
 order: 1
 updated: "2026-10-01"

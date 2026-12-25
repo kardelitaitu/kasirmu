@@ -1,6 +1,6 @@
 ---
 title: Shift & Rekonsiliasi
-description: Tutup shift kasir dengan rapi dan jejak audit lengkap.
+description: "Buka dan tutup shift kasir dengan rapi di kasir.mu: penarikan tunai, rekonsiliasi penutupan, riwayat shift, akhir hari, dan jejak audit."
 category: guides
 order: 2
 updated: "2026-10-01"

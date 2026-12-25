@@ -1,6 +1,6 @@
 ---
 title: Locations & Topology
-description: Model locations, registers, and warehouses in one visual editor.
+description: "Model locations, registers, and warehouses in one visual topology editor: nodes, connections, validation, deploy history, and plan limits."
 category: guides
 order: 4
 updated: "2026-12-08"

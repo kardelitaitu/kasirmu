@@ -1,6 +1,6 @@
 ---
 title: Pembayaran & QRIS
-description: Terima tunai dan QRIS di semua paket — QR statis dan QR dinamis, tanpa perangkat tambahan.
+description: Terima tunai dan QRIS di semua paket kasir.mu, QR statis dan dinamis tanpa perangkat tambahan, plus tagihan terbuka, tahan pesanan, dan refund.
 category: guides
 order: 1
 updated: "2026-12-08"

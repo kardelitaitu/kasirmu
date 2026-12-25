@@ -1,6 +1,6 @@
 ---
 title: Offline-First Mode
-description: How kasir.mu keeps working with zero connectivity.
+description: "How kasir.mu keeps selling with zero connectivity: the offline queue, checking queued sales, resolving conflicts, and cloud sync by plan."
 category: guides
 order: 7
 updated: "2026-12-08"

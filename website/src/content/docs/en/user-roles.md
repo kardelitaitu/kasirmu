@@ -1,6 +1,6 @@
 ---
 title: User Roles
-description: Five permission presets decide what each staff account can do and see.
+description: Five kasir.mu permission presets decide what each staff account can do and see, plus how custom roles are authored and enforced.
 category: guides
 order: 6
 updated: "2026-12-08"

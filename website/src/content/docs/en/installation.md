@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Install kasir.mu on Windows, macOS, or Linux.
+description: "Install kasir.mu step by step: system requirements, downloading and installing the app, first launch, updates, and where to go next."
 category: gettingStarted
 order: 3
 updated: "2026-12-18"

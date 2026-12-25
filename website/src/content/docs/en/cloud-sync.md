@@ -1,6 +1,6 @@
 ---
 title: Cloud Sync
-description: Sync across locations and registers through the cloud.
+description: "How kasir.mu cloud sync works across locations and registers: sync status, what data syncs, and the plan entitlement behind it."
 category: guides
 order: 8
 updated: "2026-12-08"

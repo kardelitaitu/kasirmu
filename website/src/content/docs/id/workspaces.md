@@ -1,6 +1,6 @@
 ---
 title: Ruang Kerja
-description: Pilih fungsi setiap layar — kasir ritel, layanan restoran, dapur, atau back office.
+description: Pilih fungsi setiap layar kasir.mu — kasir ritel, layanan restoran, dapur, atau back office — dengan penugasan, sematan, dan pengaturannya.
 category: gettingStarted
 order: 7
 updated: "2026-12-08"

@@ -1,6 +1,6 @@
 ---
 title: Settings & Data
-description: Branding, receipts, currencies, and local data.
+description: "Configure kasir.mu settings and data: store branding and receipts, currencies, device preferences, staff security, and local data management."
 category: reference
 order: 2
 updated: "2026-12-08"

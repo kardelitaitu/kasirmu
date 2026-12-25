@@ -1,6 +1,6 @@
 ---
 title: Lisensi & Paket
-description: Paket, paket gratis selamanya, kedaluwarsa, dan masa tenggang.
+description: "Cara paket dan lisensi kasir.mu bekerja: paket gratis selamanya, membeli dan mengaktifkan, kedaluwarsa dan masa tenggang, serta batas perangkat."
 category: reference
 order: 1
 updated: "2026-12-08"

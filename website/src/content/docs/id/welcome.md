@@ -1,6 +1,6 @@
 ---
 title: Selamat Datang di kasir.mu
-description: Apa itu kasir.mu dan bagaimana dokumentasi ini disusun.
+description: Apa itu kasir.mu, apa yang membuatnya berbeda, dan bagaimana dokumentasi ini disusun — perangkat keras, paket, dan titik awal tiap pembaca.
 category: gettingStarted
 order: 1
 updated: "2026-10-01"

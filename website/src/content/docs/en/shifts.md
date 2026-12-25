@@ -1,6 +1,6 @@
 ---
 title: Shifts & Reconciliation
-description: Close cashier shifts cleanly with a full audit trail.
+description: "Open and close cashier shifts cleanly in kasir.mu: cash payouts, closing reconciliation, shift history, end of day, and the audit trail."
 category: guides
 order: 2
 updated: "2026-10-01"

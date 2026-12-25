@@ -44,6 +44,29 @@ export const TITLE_BUDGET = 60;
  */
 export const DESCRIPTION_BUDGET = 160;
 
+/**
+ * Shortest `<meta name="description">` a docs or guide article may ship,
+ * in characters. Enforced by `scripts/check-seo.mjs` on those two page
+ * classes only.
+ *
+ * WHY A FLOOR, AND WHY ONLY THERE. A description far under the budget is
+ * not truncated — it is a wasted snippet: the searcher sees one short
+ * clause where the page could have said what it covers. The docs corpus
+ * proved the drift is real: all 40 articles sat at 43-92 characters
+ * (median ~60) while guides, written later against the budget, sat at
+ * 131-157. Marketing/content pages are exempt because their descriptions
+ * are deliberately tagline-shaped (several legitimately run 53-109
+ * characters); long-form articles have no such excuse, since their
+ * frontmatter description is written as snippet copy for that article.
+ *
+ * WHY 110. It sits below the shortest guide (131) and below the
+ * 120-155 range docs descriptions were expanded into, so the corpus
+ * passes with headroom, while still refusing the stub shape (under ~90)
+ * that prompted it. Raising it toward 120 is a copy decision for whoever
+ * next expands the corpus; lowering it re-admits stubs.
+ */
+export const DESCRIPTION_FLOOR = 110;
+
 /** The composed form a branded title opens with. */
 const BRAND_PREFIX = `${BRAND} — `;
 

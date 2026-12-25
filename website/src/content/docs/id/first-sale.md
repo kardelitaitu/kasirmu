@@ -1,6 +1,6 @@
 ---
 title: Transaksi Pertama Anda
-description: Lakukan transaksi dari awal hingga akhir — bahkan tanpa internet.
+description: "Lakukan transaksi pertama di kasir.mu dari awal hingga akhir: siapkan ruang kerja, tambah kategori dan produk, terima pembayaran, cetak struk."
 category: gettingStarted
 order: 6
 updated: "2026-12-08"

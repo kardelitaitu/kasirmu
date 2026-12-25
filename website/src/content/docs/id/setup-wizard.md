@@ -1,6 +1,6 @@
 ---
 title: Wizard Pengaturan
-description: Apa yang ditanyakan layar provisi peluncuran pertama dan kapan tiap langkah penting.
+description: Apa yang ditanyakan wizard pengaturan kasir.mu saat peluncuran pertama — langkah akun, toko, dan owner — plus bawaan lokal dan langkah setelahnya.
 category: gettingStarted
 order: 4
 updated: "2026-09-30"

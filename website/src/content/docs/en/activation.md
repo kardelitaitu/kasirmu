@@ -1,6 +1,6 @@
 ---
 title: License Activation
-description: Get a license key, activate it in the app, and manage your machines.
+description: Get your kasir.mu license key, activate it in the app, bind machines, and recover access after a reinstall, with offline grace explained.
 category: gettingStarted
 order: 4
 updated: "2026-12-08"

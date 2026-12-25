@@ -1,6 +1,6 @@
 ---
 title: Terminals
-description: Register and configure the devices that run kasir.mu.
+description: "Register and configure kasir.mu terminals: device binding, feature overrides, preferences, terminal status, diagnostics, and topology."
 category: guides
 order: 5
 updated: "2026-12-08"

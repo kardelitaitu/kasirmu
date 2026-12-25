@@ -23,7 +23,7 @@ import { parseHeadersText } from './check-seo-parse.mjs';
 // reported and the shape that must not. The `empty-*` cases are the whole
 // reason the block exists — every one of them names an input that makes a set
 // comparison agree with itself for no reason.
-export function runSeoSelfTest({ walkAll, sitemapVerdict, buildDocsCorpus, docsCorpusFrom, buildGuidesCorpus, corpusBuildFindings, unclassifiedPages, verdict, liveExitCode, findings, classify, guideCounterpart }) {
+export function runSeoSelfTest({ walkAll, sitemapVerdict, buildDocsCorpus, docsCorpusFrom, buildGuidesCorpus, corpusBuildFindings, unclassifiedPages, verdict, liveExitCode, findings, classify, guideCounterpart, descriptionFloorFinding }) {
 const results = [];
 const expect = (name, ok, detail) => results.push({ name, ok: Boolean(ok), detail });
 /** The same finding, as the one line it would print — what a case matches on. */
@@ -431,6 +431,48 @@ const S = 'https://kasir.mu';
   const rec = { kind: 'content' };
   const found = unclassifiedPages([{ url: '/a.html', rec }, { url: '/b.html', rec: null }]);
   expect('unclassified', found.length === 1 && found[0].url === '/b.html', JSON.stringify(found));
+}
+
+// ── descriptionFloorFinding ───────────────────────────────────────────────
+{
+  // The floor is 110: docs/guides descriptions are snippet copy for
+  // long-form articles and must not shrink back to the 43-92 character
+  // stubs the corpus carried. Content pages (taglines, pageDesc) are
+  // deliberately exempt — several are legitimately shorter.
+  const below = descriptionFloorFinding({
+    url: '/en/docs/settings/',
+    rec: { kind: 'docs article' },
+    description: 'x'.repeat(109),
+  });
+  expect('description-floor-docs-below-fails',
+    typeof below === 'string' && /109-character description/.test(below) && /floor 110/.test(below),
+    String(below));
+  const atFloor = descriptionFloorFinding({
+    url: '/en/docs/settings/',
+    rec: { kind: 'docs article' },
+    description: 'x'.repeat(110),
+  });
+  expect('description-floor-at-floor-passes', atFloor === null, String(atFloor));
+  const guideBelow = descriptionFloorFinding({
+    url: '/id/panduan/x/',
+    rec: { kind: 'guide' },
+    description: 'x'.repeat(80),
+  });
+  expect('description-floor-guide-below-fails',
+    typeof guideBelow === 'string' && /80-character description/.test(guideBelow),
+    String(guideBelow));
+  const contentBelow = descriptionFloorFinding({
+    url: '/en/warung/',
+    rec: { kind: 'content' },
+    description: 'x'.repeat(58),
+  });
+  expect('description-floor-content-exempt', contentBelow === null, String(contentBelow));
+  const empty = descriptionFloorFinding({
+    url: '/en/docs/settings/',
+    rec: { kind: 'docs article' },
+    description: '',
+  });
+  expect('description-floor-empty-left-to-presence-check', empty === null, String(empty));
 }
 
 // ── verdict ───────────────────────────────────────────────────────────────

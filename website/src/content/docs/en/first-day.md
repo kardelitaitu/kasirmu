@@ -1,6 +1,6 @@
 ---
 title: First Day Live
-description: The go-live checklist — hardware verified, shift opened, staff handed the counter.
+description: "The go-live checklist for your first day on kasir.mu: verify hardware and payments, open the shift, hand over the counter, and drill offline."
 category: gettingStarted
 order: 8
 updated: "2026-09-30"

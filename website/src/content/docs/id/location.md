@@ -1,6 +1,6 @@
 ---
 title: Lokasi & Topologi
-description: Modelkan cabang, register, dan gudang dalam satu editor visual.
+description: "Modelkan cabang, register, dan gudang dalam satu editor topologi visual: node, koneksi, validasi, riwayat deploy, dan batas paket."
 category: guides
 order: 4
 updated: "2026-12-08"

@@ -1,6 +1,6 @@
 ---
 title: Payments & QRIS
-description: Accept cash and QRIS on every plan — static and dynamic QR, no extra hardware.
+description: Accept cash and QRIS on every kasir.mu plan, static and dynamic QR with no extra hardware, plus open bills, hold orders, and refunds.
 category: guides
 order: 1
 updated: "2026-12-08"

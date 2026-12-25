@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: From download to a working counter in about 15 minutes.
+description: "From download to a working kasir.mu counter in about 15 minutes: install, provision your shop, add products, and ring a first test sale."
 category: gettingStarted
 order: 2
 updated: "2026-12-08"

@@ -1,6 +1,6 @@
 ---
 title: Sinkron Cloud
-description: Sinkron lintas lokasi dan register melalui cloud.
+description: "Cara sinkron cloud kasir.mu bekerja lintas lokasi dan register: status sinkron, data yang tersinkron, dan hak paket di baliknya."
 category: guides
 order: 8
 updated: "2026-12-08"
