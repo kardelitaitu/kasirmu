@@ -2042,8 +2042,8 @@ async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
 
     // Push half: the local item went out once and is marked synced.
     assert_eq!(
-        script.pushed_ids().as_slice(),
-        [local_id.clone()],
+        script.pushed_ids(),
+        std::slice::from_ref(&local_id),
         "exactly the seeded pending item is pushed"
     );
     // Pull half: page 2 was requested with page 1's cursor, from the
