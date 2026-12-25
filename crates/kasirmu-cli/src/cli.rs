@@ -128,6 +128,8 @@ pub enum Command {
     User(UserArgs),
     /// Read and edit store settings (list, get, set).
     Settings(SettingsArgs),
+    /// Read the audit log (list, with window and actor filters).
+    Audit(AuditArgs),
     /// Restore the database from a backup file.
     Restore {
         /// Path to the backup file.
@@ -477,6 +479,43 @@ pub struct SettingsArgs {
     /// Settings action to run.
     #[command(subcommand)]
     pub action: SettingsAction,
+}
+
+/// Arguments for the `audit` subcommand family.
+#[derive(Debug, Args)]
+pub struct AuditArgs {
+    /// Audit action to run.
+    #[command(subcommand)]
+    pub action: AuditAction,
+}
+
+/// Action taken by `kasir audit`.
+#[derive(Debug, Subcommand)]
+pub enum AuditAction {
+    /// List audit entries, newest first.
+    List {
+        /// Maximum rows per page (1..=200, default 50).
+        #[arg(long, allow_negative_numbers = true)]
+        limit: Option<i64>,
+        /// Rows to skip before returning (>= 0).
+        #[arg(long, allow_negative_numbers = true)]
+        offset: Option<i64>,
+        /// Only rows created at or after this RFC 3339 timestamp.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only rows created at or before this RFC 3339 timestamp.
+        #[arg(long)]
+        until: Option<String>,
+        /// Only rows for this user id.
+        #[arg(long)]
+        actor: Option<String>,
+        /// Match this text in action, target type/id or user id.
+        #[arg(long)]
+        action: Option<String>,
+        /// Only `success` or `failure` rows.
+        #[arg(long)]
+        outcome: Option<String>,
+    },
 }
 
 /// Action taken by `kasir settings`.

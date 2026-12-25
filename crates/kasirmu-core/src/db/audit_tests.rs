@@ -2006,3 +2006,73 @@ fn log_audit_is_resilient_when_offline_queue_is_dropped() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, entry.id);
 }
+
+#[test]
+fn list_audit_entries_window_filters_by_time_actor_outcome_and_query() {
+    let conn = fresh();
+    seed_audit_entries(&conn);
+    let s = store(&conn);
+
+    let since = s
+        .list_audit_entries_window(
+            None,
+            None,
+            None,
+            Some("2025-01-01T12:03:00.000Z"),
+            None,
+            10,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        since.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["aud-4", "aud-3", "aud-2"],
+        "newest first, aud-1 excluded by the window"
+    );
+
+    let revoked = s
+        .list_audit_entries_window(
+            None,
+            None,
+            None,
+            None,
+            Some("2025-01-01T12:30:00.000Z"),
+            10,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        revoked.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["aud-2", "aud-1"],
+        "until is exclusive of later rows"
+    );
+
+    let actor = s
+        .list_audit_entries_window(None, None, Some("user-1"), None, None, 10, 0)
+        .unwrap();
+    assert_eq!(
+        actor.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["aud-3", "aud-1"]
+    );
+
+    let failures = s
+        .list_audit_entries_window(Some("failure"), None, None, None, None, 10, 0)
+        .unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].id, "aud-4");
+
+    let searched = s
+        .list_audit_entries_window(None, Some("void"), None, None, None, 10, 0)
+        .unwrap();
+    assert_eq!(searched.len(), 1);
+    assert_eq!(searched[0].id, "aud-2");
+
+    let page = s
+        .list_audit_entries_window(None, None, None, None, None, 2, 2)
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        vec!["aud-2", "aud-1"],
+        "offset resumes the newest-first page"
+    );
+}

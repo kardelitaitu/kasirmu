@@ -1119,3 +1119,90 @@ fn settings_get_missing_exits_three() {
     assert_eq!(error["error"]["kind"], "not_found");
     assert_eq!(error["error"]["entity"], "setting");
 }
+
+fn seed_audit_rows(store: &Store) {
+    let conn = rusqlite::Connection::open(store.db_path()).expect("open scratch store");
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at) VALUES
+            ('aud-1', 'user-1', 'sale.create',   'sale',   'sale-1', '{\"total\":1000}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-2', 'user-2', 'sale.void',     'sale',   'sale-2', '{}', 'success', '2025-01-01T12:05:00.000Z'),
+            ('aud-3', 'user-1', 'product.create','product','prod-1', '{}', 'success', '2025-01-01T13:00:00.000Z'),
+            ('aud-4', 'system', 'user.login',    'user',   'user-1', '{}', 'failure', '2025-01-01T14:00:00.000Z');",
+    )
+    .expect("seed audit rows");
+}
+
+#[test]
+fn audit_list_filters_window_actor_action_and_outcome() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    seed_audit_rows(&store);
+
+    let since = store.run(&[
+        "audit",
+        "list",
+        "--since",
+        "2025-01-01T12:03:00Z",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&since), 0, "stderr: {}", stderr(&since));
+    let rows: serde_json::Value = serde_json::from_slice(&since.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["aud-4", "aud-3", "aud-2"]);
+    assert_eq!(rows[1]["details"], serde_json::json!({}));
+
+    let actor = store.run(&["audit", "list", "--actor", "user-1", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&actor.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["id"], "aud-3");
+
+    let action = store.run(&["audit", "list", "--action", "void", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&action.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "aud-2");
+
+    let failure = store.run(&["audit", "list", "--outcome", "failure", "--format", "json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&failure.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], "aud-4");
+
+    let page = store.run(&[
+        "audit", "list", "--limit", "2", "--offset", "2", "--format", "json",
+    ]);
+    assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
+    let rows: serde_json::Value = serde_json::from_slice(&page.stdout).unwrap();
+    let ids: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["aud-2", "aud-1"]);
+}
+
+#[test]
+fn audit_list_rejects_bad_filters() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    for (args, field) in [
+        (vec!["audit", "list", "--since", "yesterday"], "since"),
+        (vec!["audit", "list", "--outcome", "ok"], "outcome"),
+        (vec!["audit", "list", "--limit", "0"], "limit"),
+        (vec!["audit", "list", "--limit", "201"], "limit"),
+        (vec!["audit", "list", "--offset", "-1"], "offset"),
+    ] {
+        let mut argv = args.clone();
+        argv.extend_from_slice(&["--format", "json"]);
+        let out = store.run(&argv);
+        assert_eq!(code(&out), 4, "{args:?}: stderr {}", stderr(&out));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["field"], field, "{args:?}");
+    }
+}

@@ -3440,3 +3440,59 @@ fn settings_get_missing_is_not_found() {
     ));
     assert_eq!(cli.exit_code(), 3);
 }
+
+// ── audit lane ────────────────────────────────────────────────────
+
+use super::audit::run_list as audit_list;
+
+fn seed_audit_rows(conn: &Connection) {
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at) VALUES
+            ('aud-1', 'user-1', 'sale.create',   'sale',   'sale-1', '{\"total\":1000}', 'success', '2025-01-01T12:00:00.000Z'),
+            ('aud-2', 'user-2', 'sale.void',     'sale',   'sale-2', '{}', 'success', '2025-01-01T12:05:00.000Z'),
+            ('aud-3', 'user-1', 'product.create','product','prod-1', '{}', 'success', '2025-01-01T13:00:00.000Z'),
+            ('aud-4', 'system', 'user.login',    'user',   'user-1', '{}', 'failure', '2025-01-01T14:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn audit_list_pages_without_error() {
+    let conn = setup_in_memory_db();
+    seed_audit_rows(&conn);
+    let store = make_store(&conn);
+    audit_list(&store, Some(2), Some(2), None, None, None, None, None).unwrap();
+    audit_list(
+        &store,
+        None,
+        None,
+        Some("2025-01-01T12:03:00Z"),
+        None,
+        Some("user-1"),
+        Some("product"),
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn audit_list_validates_each_filter() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+
+    for (limit, offset, since, outcome, field) in [
+        (Some(0), None, None, None, "limit"),
+        (Some(201), None, None, None, "limit"),
+        (None, Some(-1), None, None, "offset"),
+        (None, None, Some("yesterday"), None, "since"),
+        (None, None, None, Some("ok"), "outcome"),
+    ] {
+        let error = audit_list(&store, limit, offset, since, None, None, None, outcome)
+            .expect_err("an invalid filter must be refused");
+        let cli = error.downcast::<CliError>().expect("typed CliError");
+        match cli {
+            CliError::Validation { field: got, .. } => assert_eq!(got, field),
+            other => panic!("expected validation for {field}, got {other:?}"),
+        }
+    }
+}

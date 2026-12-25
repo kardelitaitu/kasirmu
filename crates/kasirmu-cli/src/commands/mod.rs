@@ -22,6 +22,7 @@ use crate::cli::*;
 use crate::error::CliError;
 use crate::seed_demo::run_seed_demo;
 
+pub(crate) mod audit;
 pub(crate) mod backup;
 pub(crate) mod catalog;
 pub(crate) mod credential_deltas;
@@ -472,6 +473,7 @@ fn lane_name(command: &Command) -> &'static str {
         Command::Customer(_) => "customer",
         Command::User(_) => "user",
         Command::Settings(_) => "settings",
+        Command::Audit(_) => "audit",
         Command::Restore { .. } => "restore",
         Command::Export { .. } => "export",
         Command::Import { .. } => "import",
@@ -631,6 +633,7 @@ pub fn run() -> std::result::Result<(), CliError> {
         Command::Settings(args) => {
             settings::run_settings(&kasirmu_core::db::Store::new(&conn), args)
         }
+        Command::Audit(args) => audit::run_audit(&kasirmu_core::db::Store::new(&conn), args),
         Command::Restore { input } => run_restore(conn, &input),
         Command::Export {
             output,
