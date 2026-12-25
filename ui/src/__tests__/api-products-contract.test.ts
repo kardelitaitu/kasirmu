@@ -34,7 +34,6 @@ describe('products.ts API contract', () => {
 
   it('createProductScoped calls correct command', async () => {
     const args = {
-      userId: 'u1',
       sku: 'SKU-002',
       name: 'Scoped Product',
       priceMinor: 5000,

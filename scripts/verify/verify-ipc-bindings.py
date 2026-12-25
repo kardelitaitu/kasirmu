@@ -20,8 +20,9 @@ import argparse, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GEN = ROOT / "ui/src/api/generated"
-DESKTOP_COMMANDS = ["currency_info","currency_info_scoped","list_currencies_scoped","get_default_currency","get_default_currency_scoped","set_default_currency_scoped","list_exchange_rates_scoped","list_latest_exchange_rates_scoped","create_exchange_rate_scoped","delete_exchange_rate_scoped","get_latest_exchange_rate_scoped","list_categories_scoped","create_category_scoped","update_category_scoped","delete_category_scoped","list_audit_log_scoped","list_security_events_scoped","get_audit_review_status_scoped","mark_audit_reviewed_scoped","export_audit_log_scoped","export_security_events_scoped","list_customers_scoped","get_customer_scoped","create_customer_scoped","update_customer_scoped","delete_customer_scoped","search_customers_scoped","get_customer_history_scoped"]
-TABLET_COMMANDS = [c for c in DESKTOP_COMMANDS if c != "currency_info_scoped"]
+DESKTOP_COMMANDS = ["currency_info","currency_info_scoped","list_currencies_scoped","get_default_currency","get_default_currency_scoped","set_default_currency_scoped","list_exchange_rates_scoped","list_latest_exchange_rates_scoped","create_exchange_rate_scoped","delete_exchange_rate_scoped","get_latest_exchange_rate_scoped","list_categories_scoped","create_category_scoped","update_category_scoped","delete_category_scoped","list_audit_log_scoped","list_security_events_scoped","get_audit_review_status_scoped","mark_audit_reviewed_scoped","export_audit_log_scoped","export_security_events_scoped","list_customers_scoped","get_customer_scoped","create_customer_scoped","update_customer_scoped","delete_customer_scoped","search_customers_scoped","get_customer_history_scoped","adjust_stock_scoped","list_products_scoped","list_warehouse_products_at_location","lookup_by_barcode_scoped","lookup_product_by_sku_scoped","create_product_scoped","update_product_scoped","get_product_track_serial_scoped","get_product_track_serial_batch_scoped","record_product_search_scoped","delete_product_scoped","get_recipe_scoped","set_recipe_scoped","delete_recipe_scoped"]
+TABLET_COMMANDS = [c if c != "list_warehouse_products_at_location" else "list_warehouse_products_scoped"
+                   for c in DESKTOP_COMMANDS if c != "currency_info_scoped"]
 EVENTS = ["kds:orders-changed", "kds:course-fired"]
 SHELLS = {"desktop.ts": "apps/desktop-tauri/src/ipc_specta.rs",
           "tablet.ts": "apps/mobile-tauri/src/ipc_specta.rs"}
@@ -37,7 +38,7 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
     for cmd in commands:
         if f'"{cmd}"' not in text:
             errs.append(f"{name}: pilot command {cmd} missing from bindings")
-    for field in ["rate_millionths: number", "affected_products: number", "unreviewed_count: number", "total_minor: number"]:
+    for field in ["rate_millionths: number", "affected_products: number", "unreviewed_count: number", "total_minor: number", "minor_units: number", "cost_minor: number"]:
         if field not in text:
             errs.append(f"{name}: money field not TS number: {field}")
     if "bigint" in text:
@@ -90,6 +91,11 @@ def check_dir(gen: pathlib.Path) -> list[str]:
     tablet = gen / "tablet.ts"
     if tablet.exists() and '"currency_info_scoped"' in tablet.read_text():
         errs.append("tablet.ts: promises desktop-only currency_info_scoped")
+    if tablet.exists() and '"list_warehouse_products_at_location"' in tablet.read_text():
+        errs.append("tablet.ts: promises desktop-only list_warehouse_products_at_location")
+    desktop = gen / "desktop.ts"
+    if desktop.exists() and '"list_warehouse_products_scoped"' in desktop.read_text():
+        errs.append("desktop.ts: promises tablet-only list_warehouse_products_scoped")
     return errs
 
 def self_test() -> int:
@@ -99,6 +105,7 @@ def self_test() -> int:
         "dropped command": base["desktop.ts"].replace('"list_categories_scoped"', '"list_categories_gone"'),
         "dropped audit command": base["desktop.ts"].replace('"export_security_events_scoped"', '"export_security_events_gone"'),
         "dropped customer command": base["desktop.ts"].replace('"get_customer_history_scoped"', '"get_customer_history_gone"'),
+        "dropped product command": base["desktop.ts"].replace('"delete_recipe_scoped"', '"delete_recipe_gone"'),
         "raw invoke": base["desktop.ts"].replace("../../utils/logged-invoke", "@tauri-apps/api/core"),
         "bigint leak": base["desktop.ts"].replace("rate_millionths: number", "rate_millionths: bigint"),
         "dropped event": base["desktop.ts"].replace('"kds:course-fired"', '"kds:course-gone"'),
@@ -135,7 +142,7 @@ def main() -> int:
     if errs:
         for e in errs: print("ipc-bindings:", e)
         return 1
-    print("ipc-bindings: ok (desktop 28 + tablet 27 specta commands, loggedInvoke-routed, "
+    print("ipc-bindings: ok (desktop 42 + tablet 41 specta commands, loggedInvoke-routed, "
           "shared AppErrorDto, kds events, registry shape)")
     return 0
 

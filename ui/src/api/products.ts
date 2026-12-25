@@ -1,49 +1,89 @@
 // ── Products: CRUD, variants, categories, barcode, stock adjustment ──
+//
+// Specta H2 (2026-12-25): DTO types and command functions are generated
+// from Rust. The shared surface imports ui/src/api/generated/tablet.ts
+// (both shells register the same product commands except the warehouse
+// pair: desktop has list_warehouse_products_at_location, tablet has
+// list_warehouse_products_scoped — the at-location wrapper below uses
+// the desktop bindings and stays shell-guarded by its callers, as
+// before). Generated calls route through loggedInvoke. Do not
+// hand-mirror these DTOs here. Response DTOs re-export the generated
+// `_Serialize` shape; argument types the `_Deserialize` shape.
+//
+// Product images (spec 0046b) are NOT migrated yet: those wrappers at
+// the bottom still hand-mirror ProductImageDto's sibling surface and
+// call loggedInvoke directly, pending the products_images domain.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/tablet';
+import { commands as desktopCommands } from './generated/desktop';
+import type {
+  AdjustStockArgs,
+  CategoryDto,
+  CreateCategoryArgs,
+  CreateProductResult,
+  CreateProductScopedArgs_Deserialize,
+  ProductDto_Serialize,
+  ProductImageDto,
+  RecipeIngredientInputDto,
+  RecipeItemDto,
+  SetRecipeScopedArgs,
+  UpdateCategoryArgs,
+  UpdateProductResult,
+  UpdateProductScopedArgs_Deserialize,
+} from './generated/tablet';
+
+/**
+ * A product as returned by the backend. Field names/types are the
+ * generated wire shape (`ProductDto_Serialize`); the fields the old
+ * hand mirror declared optional stay optional here because UI code
+ * constructs local/unsaved products and fixtures without them (the
+ * backend itself always sends them). Plus two UI-only optional fields
+ * the backend never sends: the retail screens read
+ * `low_stock_threshold` / `high_stock_threshold` with defaults when
+ * absent, and EditProductModal round-trips them on the local object.
+ * They are not part of the IPC contract.
+ */
+type ProductDtoOptionalFields =
+  | 'id'
+  | 'cost_minor'
+  | 'brand'
+  | 'rack_location'
+  | 'notes'
+  | 'unit'
+  | 'is_active'
+  | 'default_supplier_id'
+  | 'popularity_score'
+  | 'image_hash'
+  | 'images';
+export type ProductDto = Omit<ProductDto_Serialize, ProductDtoOptionalFields> &
+  Partial<Pick<ProductDto_Serialize, ProductDtoOptionalFields>> & {
+    low_stock_threshold?: number | null;
+    high_stock_threshold?: number | null;
+  };
+
+/** ADR #7: Scoped product creation — `userId` is read from session, not args. */
+export type CreateProductScopedArgs = CreateProductScopedArgs_Deserialize;
+/** ADR #7: Scoped product update — `userId` is read from session, not args. */
+export type UpdateProductScopedArgs = UpdateProductScopedArgs_Deserialize;
+/** Arguments for adjusting a product's stock quantity. */
+export type { AdjustStockArgs };
+/** A product category (generated; pilot domain, re-exported here for callers). */
+export type { CategoryDto };
+/** Arguments for creating a new product category. */
+export type { CreateCategoryArgs };
+/** Arguments for updating an existing product category. */
+export type { UpdateCategoryArgs };
+/** A product image assignment returned by the backend (spec 0046b). */
+export type { ProductImageDto };
+/** A recipe ingredient row returned by the backend. */
+export type { RecipeItemDto };
+/** Input for defining an ingredient row in a recipe. */
+export type { RecipeIngredientInputDto };
+/** Request payload for `setRecipeScoped`. */
+export type { SetRecipeScopedArgs };
 
 // ── Products ──────────────────────────────────────────────────────
-
-/** A product as returned by the backend. */
-export interface ProductDto {
-  /** Internal product ID (UUID) — used by image commands (spec 0046b).
-   *  Absent only in fixtures/unsaved products. */
-  id?: string;
-  sku: string;
-  name: string;
-  category: string | null;
-  price: { minor_units: number; currency: string };
-  barcode: string | null;
-  in_stock: boolean;
-  stock_qty: number | null;
-  tax_rate_ids: string[];
-  created_at: string;
-  price_updated_at: string;
-  product_type: string;
-  low_stock_threshold?: number | null;
-  high_stock_threshold?: number | null;
-  /** Cost price in minor units (local-only, ADR #36). Optional: legacy
-   *  fixtures / pre-migration backends may omit it; treat missing as 0. */
-  cost_minor?: number;
-  /** Brand (free text). */
-  brand?: string | null;
-  /** Rack position code. */
-  rack_location?: string | null;
-  /** Free-text notes. */
-  notes?: string | null;
-  /** Unit of measure. */
-  unit?: string | null;
-  /** Active/sellable status (missing = active). */
-  is_active?: boolean;
-  /** Default supplier FK (local-only). */
-  default_supplier_id?: string | null;
-  /** Materialized popularity score (ADR #37) — retail grid sort key. */
-  popularity_score?: number;
-  /** Slot-1 primary image content hash (spec 0046b); absent = no image. */
-  image_hash?: string;
-  /** Content-addressed image assignments (slots 1..5) from the snapshot. */
-  images?: ProductImageDto[];
-}
 
 /**
  * Fetch products scoped to the store resolved from a session token.
@@ -55,85 +95,39 @@ export interface ProductDto {
  * This is the only door: the unscoped `list_products` it used to be preferred over is gone (T21)
  * -- neither shell registers it, and the desktop has no body for it at all, so "prefer this" was
  * describing a choice between one working call and one that cannot.
+ *
+ * Signature asymmetry (kept, Specta H2): the tablet command takes
+ * limit/offset, the desktop command takes only the token and ignores
+ * the extra keys — exactly what this wrapper sent before the migration.
  */
 export const listProductsScoped = (
   sessionToken: string,
   limit?: number,
   offset?: number,
 ): Promise<ProductDto[]> =>
-  loggedInvoke<ProductDto[]>('list_products_scoped', { sessionToken, limit, offset });
+  commands.listProductsScoped(sessionToken, limit ?? null, offset ?? null);
 
 /**
  * List inventory-tracked products with stock at a specific warehouse location.
  * Used by the warehouse workspace to show per-location stock levels.
+ * Desktop-only command (tablet registers list_warehouse_products_scoped
+ * with no location id); callers shell-guard this, as before.
  */
 export const listWarehouseProductsAtLocation = (
   sessionToken: string,
   locationId: string,
 ): Promise<ProductDto[]> =>
-  loggedInvoke<ProductDto[]>('list_warehouse_products_at_location', {
-    sessionToken,
-    locationId,
-  });
+  desktopCommands.listWarehouseProductsAtLocation(sessionToken, locationId);
 
-/** ADR #7: Scoped product creation — `userId` is read from session, not args. */
-export interface CreateProductScopedArgs {
-  sku: string;
-  name: string;
-  priceMinor: number;
-  currency: string;
-  categoryId?: string | null | undefined;
-  barcode?: string | null | undefined;
-  initialStock: number;
-  productType?: string;
-  taxRateIds: string[];
-  /** Cost price in minor units (ADR #36). */
-  costMinor?: number;
-  /** Brand (free text). */
-  brand?: string | null;
-  /** Rack position code. */
-  rackLocation?: string | null;
-  /** Free-text notes. */
-  notes?: string | null;
-  /** Unit of measure. */
-  unit?: string | null;
-  /** Active/sellable status (default true). */
-  isActive?: boolean;
-  /** Default supplier FK (local-only). */
-  defaultSupplierId?: string | null;
-}
+export const createProductScoped = (
+  sessionToken: string,
+  args: CreateProductScopedArgs,
+): Promise<CreateProductResult> => commands.createProductScoped(sessionToken, args);
 
-export const createProductScoped = (sessionToken: string, args: CreateProductScopedArgs): Promise<{ sku: string }> =>
-  loggedInvoke<{ sku: string }>('create_product_scoped', { sessionToken, args });
-
-/** ADR #7: Scoped product update — `userId` is read from session, not args. */
-export interface UpdateProductScopedArgs {
-  sku: string;
-  name: string;
-  priceMinor: number;
-  currency: string;
-  categoryId?: string | null | undefined;
-  barcode?: string | null | undefined;
-  productType?: string;
-  taxRateIds: string[];
-  /** Cost price in minor units (ADR #36, PATCH: absent/null keeps). */
-  costMinor?: number | null | undefined;
-  /** Brand — `null` clears, string sets, absent keeps (PATCH). */
-  brand?: string | null;
-  /** Rack position code — `null` clears, string sets, absent keeps (PATCH). */
-  rackLocation?: string | null;
-  /** Free-text notes — `null` clears, string sets, absent keeps (PATCH). */
-  notes?: string | null;
-  /** Unit of measure — `null` clears, string sets, absent keeps (PATCH). */
-  unit?: string | null;
-  /** Active status — absent keeps. */
-  isActive?: boolean | null;
-  /** Default supplier — `null` clears, string sets, absent keeps (PATCH). */
-  defaultSupplierId?: string | null;
-}
-
-export const updateProductScoped = (sessionToken: string, args: UpdateProductScopedArgs): Promise<{ sku: string }> =>
-  loggedInvoke<{ sku: string }>('update_product_scoped', { sessionToken, args });
+export const updateProductScoped = (
+  sessionToken: string,
+  args: UpdateProductScopedArgs,
+): Promise<UpdateProductResult> => commands.updateProductScoped(sessionToken, args);
 
 /**
  * Record an acted-upon product search for the popularity index (ADR #37 D2).
@@ -142,106 +136,74 @@ export const updateProductScoped = (sessionToken: string, args: UpdateProductSco
  * The UI calls this when a search result is actually added to the cart.
  */
 export const recordProductSearchScoped = (sessionToken: string, sku: string): Promise<void> =>
-  loggedInvoke<void>('record_product_search_scoped', { sessionToken, sku }).catch((err) => {
-    // ADR #37 D3: non-blocking — a tracking failure must never fail an add-to-cart.
-    console.warn('record_product_search_scoped failed (ignored)', err);
-  });
+  commands.recordProductSearchScoped(sessionToken, sku)
+    .then(() => undefined)
+    .catch((err) => {
+      // ADR #37 D3: non-blocking — a tracking failure must never fail an add-to-cart.
+      console.warn('record_product_search_scoped failed (ignored)', err);
+    });
 
 /** ADR #7: Scoped product deletion — `userId` is read from session, not args. */
 export const deleteProductScoped = (sessionToken: string, sku: string): Promise<void> =>
-  loggedInvoke('delete_product_scoped', { sessionToken, args: { sku } });
+  commands.deleteProductScoped(sessionToken, { sku }).then(() => undefined);
 
 // ── Barcode / SKU Lookup ───────────────────────────────────────────
 
 /** ADR #7: Scoped barcode lookup using session token. */
-export const lookupByBarcodeScoped = (sessionToken: string, barcode: string): Promise<ProductDto | null> =>
-  loggedInvoke<ProductDto | null>('lookup_by_barcode_scoped', { sessionToken, barcode });
+export const lookupByBarcodeScoped = (
+  sessionToken: string,
+  barcode: string,
+): Promise<ProductDto | null> => commands.lookupByBarcodeScoped(sessionToken, barcode);
 
 /** Check whether a product tracks serial numbers, store-scoped. ADR #7. */
 export const getProductTrackSerialScoped = (sessionToken: string, sku: string): Promise<boolean> =>
-  loggedInvoke<boolean>('get_product_track_serial_scoped', { sessionToken, sku });
+  commands.getProductTrackSerialScoped(sessionToken, sku);
 
 /** ADR #7: Scoped SKU lookup using session token. */
-export const lookupProductBySkuScoped = (sessionToken: string, sku: string): Promise<ProductDto | null> =>
-  loggedInvoke<ProductDto | null>('lookup_product_by_sku_scoped', { sessionToken, sku });
+export const lookupProductBySkuScoped = (
+  sessionToken: string,
+  sku: string,
+): Promise<ProductDto | null> => commands.lookupProductBySkuScoped(sessionToken, sku);
 
 // ── Inventory Adjustment ──────────────────────────────────────────
-
-/** Arguments for adjusting a product's stock quantity. */
-export interface AdjustStockArgs {
-  sku: string;
-  delta: number;
-  reason: string;
-}
-
-/** Adjust a product's stock level by a delta value. Returns the new stock quantity. */
-export const adjustStock = (args: AdjustStockArgs): Promise<number> =>
-  loggedInvoke<number>('adjust_stock', { args });
 
 /**
  * Adjust stock scoped to the store resolved from a session token.
  *
- * ADR #7: Prefer this over `adjustStock()` in multi-store deployments.
+ * The unscoped `adjustStock` wrapper was deleted in Specta H2
+ * (2026-12-25): neither shell registered `adjust_stock`, no production
+ * caller used it, and its ipc-parity allowlist entries (desktop +
+ * tablet) shrank away with it.
  */
 export const adjustStockScoped = (sessionToken: string, args: AdjustStockArgs): Promise<number> =>
-  loggedInvoke<number>('adjust_stock_scoped', { sessionToken, args });
-
+  commands.adjustStockScoped(sessionToken, args);
 
 // ── Categories ────────────────────────────────────────────────────
 
-export interface CategoryDto {
-  id: string;
-  name: string;
-  colour: string;
-  /** Icon identifier, e.g. "dots-1". Empty string = no icon. */
-  icon: string;
-}
-
-/** Arguments for creating a new product category. */
-export interface CreateCategoryArgs {
-  id: string;
-  name: string;
-  colour: string;
-  /** Icon identifier, e.g. "dots-1". */
-  icon: string;
-}
-
-/** Arguments for updating an existing product category. */
-export interface UpdateCategoryArgs {
-  id: string;
-  name: string;
-  colour: string;
-  /** Icon identifier, e.g. "dots-2". */
-  icon: string;
-}
-
 /** List all product categories for the store resolved from a session token. ADR #7. */
 export const listCategoriesScoped = (sessionToken: string): Promise<CategoryDto[]> =>
-  loggedInvoke<CategoryDto[]>('list_categories_scoped', { sessionToken });
+  commands.listCategoriesScoped(sessionToken);
 
 /** Create a new product category in the store resolved from a session token. ADR #7 (CAT-01). */
-export const createCategoryScoped = (sessionToken: string, args: CreateCategoryArgs): Promise<{ id: string }> =>
-  loggedInvoke('create_category_scoped', { sessionToken, args });
+export const createCategoryScoped = (
+  sessionToken: string,
+  args: CreateCategoryArgs,
+): Promise<{ id: string }> => commands.createCategoryScoped(sessionToken, args);
 
 /** Update an existing product category in the store resolved from a session token. ADR #7 (CAT-01). */
-export const updateCategoryScoped = (sessionToken: string, args: UpdateCategoryArgs): Promise<{ id: string }> =>
-  loggedInvoke('update_category_scoped', { sessionToken, args });
+export const updateCategoryScoped = (
+  sessionToken: string,
+  args: UpdateCategoryArgs,
+): Promise<{ id: string }> => commands.updateCategoryScoped(sessionToken, args);
 
 /** Delete a product category in the store resolved from a session token (CAT-01). */
-export const deleteCategoryScoped = (sessionToken: string, id: string): Promise<{ affected_products: number }> =>
-  loggedInvoke('delete_category_scoped', { sessionToken, args: { id } });
+export const deleteCategoryScoped = (
+  sessionToken: string,
+  id: string,
+): Promise<{ affected_products: number }> =>
+  commands.deleteCategoryScoped(sessionToken, { id });
 
-// ── Product images (spec 0046b) ───────────────────────────────────────
-
-/** A product image assignment returned by the backend (spec 0046b §3.2). */
-export interface ProductImageDto {
-  /** Slot 1 = primary; slots 2..5 = alternatives. */
-  slot: number;
-  /** Content-addressed hash (first 16 hex chars of sha-256). */
-  hash: string;
-  /** Display order of alternatives (0-based). */
-  position: number;
-}
+// ── Product images (spec 0046b, not yet specta-migrated) ──────────
 
 /**
  * Assign the image at `sourcePath` to `productId` at `slot` (1..=5).
@@ -275,63 +237,20 @@ export const productsListImagesScoped = (
 
 // ── Recipe / BOM (ingredient deduction & authoring) ──────────────────
 
-/** A recipe ingredient row returned by the backend. */
-export interface RecipeItemDto {
-  /** Recipe row primary key. */
-  id: string;
-  /** Composite/parent product ID. */
-  parentProductId: string;
-  /** Ingredient product ID. */
-  ingredientProductId: string;
-  /** Ingredient SKU. */
-  ingredientSku: string;
-  /** Ingredient display name. */
-  ingredientName: string;
-  /** Quantity required per unit of parent product. */
-  quantityRequired: number;
-  /** Unit of measurement (e.g. "pcs", "g", "ml"). */
-  unit: string;
-  /** Unit cost of the ingredient in minor units. */
-  costMinor: number;
-}
-
-/** Input for defining an ingredient row in a recipe. */
-export interface RecipeIngredientInputDto {
-  ingredientProductId: string;
-  quantityRequired: number;
-  unit: string;
-}
-
-/** Request payload for `setRecipeScoped`. */
-export interface SetRecipeScopedArgs {
-  parentProductId: string;
-  ingredients: RecipeIngredientInputDto[];
-}
-
-/**
- * Fetch recipe ingredients for a parent product, store-scoped.
- */
+/** Fetch recipe ingredients for a parent product, store-scoped. */
 export const getRecipeScoped = (
   sessionToken: string,
   parentProductId: string,
-): Promise<RecipeItemDto[]> =>
-  loggedInvoke<RecipeItemDto[]>('get_recipe_scoped', { sessionToken, parentProductId });
+): Promise<RecipeItemDto[]> => commands.getRecipeScoped(sessionToken, parentProductId);
 
-/**
- * Set or replace the recipe ingredients for a parent product, store-scoped.
- */
+/** Set or replace the recipe ingredients for a parent product, store-scoped. */
 export const setRecipeScoped = (
   sessionToken: string,
   args: SetRecipeScopedArgs,
-): Promise<RecipeItemDto[]> =>
-  loggedInvoke<RecipeItemDto[]>('set_recipe_scoped', { sessionToken, args });
+): Promise<RecipeItemDto[]> => commands.setRecipeScoped(sessionToken, args);
 
-/**
- * Delete all recipe ingredients for a parent product, store-scoped.
- */
+/** Delete all recipe ingredients for a parent product, store-scoped. */
 export const deleteRecipeScoped = (
   sessionToken: string,
   parentProductId: string,
-): Promise<number> =>
-  loggedInvoke<number>('delete_recipe_scoped', { sessionToken, parentProductId });
-
+): Promise<number> => commands.deleteRecipeScoped(sessionToken, parentProductId);

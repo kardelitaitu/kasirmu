@@ -497,7 +497,7 @@ describe('settings.ts IPC contract', () => {
 
 import {
   listProductsScoped,
-  adjustStock,
+  adjustStockScoped,
 } from '@/api/products';
 
 describe('products.ts IPC contract', () => {
@@ -509,23 +509,36 @@ describe('products.ts IPC contract', () => {
   it('listProductsScoped invokes "list_products_scoped" with the session token', async () => {
     mockInvoke.mockResolvedValue([]);
     await listProductsScoped('tok');
-    expect(mockInvoke).toHaveBeenCalledWith('list_products_scoped', { sessionToken: 'tok' });
+    // Specta H2: generated from the tablet signature, so limit/offset cross
+    // as explicit nulls (the desktop command ignores the extra keys, as it
+    // did when the hand wrapper sent them undefined).
+    expect(mockInvoke).toHaveBeenCalledWith('list_products_scoped', {
+      sessionToken: 'tok',
+      limit: null,
+      offset: null,
+    });
   });
 
 
 
 
-  it('adjustStock invokes "adjust_stock" with AdjustStockArgs(sku, delta, reason)', async () => {
+  // Specta H2: the unscoped adjustStock wrapper was deleted (neither shell
+  // registered adjust_stock; its allowlist entries shrank away). The scoped
+  // door is the contract now.
+  it('adjustStockScoped invokes "adjust_stock_scoped" with sessionToken + AdjustStockArgs', async () => {
     mockInvoke.mockResolvedValue(20);
-    await adjustStock({ sku: 'SKU-1', delta: 10, reason: 'restock' });
-    expect(mockInvoke).toHaveBeenCalledWith('adjust_stock', {
+    await adjustStockScoped('tok', { sku: 'SKU-1', delta: 10, reason: 'restock' });
+    expect(mockInvoke).toHaveBeenCalledWith('adjust_stock_scoped', {
+      sessionToken: 'tok',
       args: { sku: 'SKU-1', delta: 10, reason: 'restock' },
     });
   });
 
   it('propagates backend errors', async () => {
     mockInvoke.mockRejectedValueOnce(new Error('not found'));
-    await expect(adjustStock({ sku: 'SKU-1', delta: 10, reason: 'restock' })).rejects.toThrow('not found');
+    await expect(
+      adjustStockScoped('tok', { sku: 'SKU-1', delta: 10, reason: 'restock' }),
+    ).rejects.toThrow('not found');
   });
 });
 

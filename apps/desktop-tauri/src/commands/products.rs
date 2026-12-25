@@ -44,6 +44,7 @@ pub use kasirmu_bridge::products::{
 /// `StockAdjusted` domain event (published only after the transaction
 /// commits) run inside the bridge.
 #[tauri::command]
+#[specta::specta]
 pub async fn adjust_stock_scoped(
     session_token: String,
     args: AdjustStockArgs,
@@ -66,6 +67,7 @@ pub async fn adjust_stock_scoped(
 /// This is the reference implementation for all store-scoped domain
 /// commands. New commands should follow this pattern.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_products_scoped(
     state: State<'_, AppState>,
     session_token: String,
@@ -92,6 +94,7 @@ fn run_list_products(conn: &rusqlite::Connection) -> Result<Vec<ProductDto>, App
 /// The `location_id` is the bound warehouse location from the topology
 /// editor (workspace_instances → inventory_locations).
 #[tauri::command]
+#[specta::specta]
 pub async fn list_warehouse_products_at_location(
     state: State<'_, AppState>,
     session_token: String,
@@ -112,6 +115,7 @@ pub async fn list_warehouse_products_at_location(
 /// Look up a product by barcode for the store resolved from a
 /// session token. ADR #7 scoped variant.
 #[tauri::command]
+#[specta::specta]
 pub async fn lookup_by_barcode_scoped(
     session_token: String,
     barcode: String,
@@ -139,6 +143,7 @@ fn run_lookup_by_barcode(
 /// Look up a product by SKU for the store resolved from a
 /// session token. ADR #7 scoped variant.
 #[tauri::command]
+#[specta::specta]
 pub async fn lookup_product_by_sku_scoped(
     session_token: String,
     sku: String,
@@ -173,6 +178,7 @@ fn run_lookup_product_by_sku(
 /// the store-scoped database for the session's `store_id`. The
 /// `ProductCreated` domain event is published inside the bridge.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_product_scoped(
     session_token: String,
     args: CreateProductScopedArgs,
@@ -191,6 +197,7 @@ pub async fn create_product_scoped(
 /// ADR #7: Scoped variant of `update_product`. The `user_id` for
 /// permission checks is read from the resolved `SessionContext`.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_product_scoped(
     session_token: String,
     args: UpdateProductScopedArgs,
@@ -204,6 +211,7 @@ pub async fn update_product_scoped(
 
 /// Check whether a product tracks serial numbers, store-scoped. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_product_track_serial_scoped(
     session_token: String,
     sku: String,
@@ -217,6 +225,7 @@ pub async fn get_product_track_serial_scoped(
 
 /// Store-scoped batch variant of `get_product_track_serial_batch`. ADR #7.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_product_track_serial_batch_scoped(
     session_token: String,
     skus: Vec<String>,
@@ -253,6 +262,7 @@ fn run_get_product_track_serial_batch(
 /// Fire-and-forget from the frontend: the response is `()` and failures
 /// are logged, never surfaced.
 #[tauri::command]
+#[specta::specta]
 pub async fn record_product_search_scoped(
     session_token: String,
     sku: String,
@@ -271,6 +281,7 @@ pub async fn record_product_search_scoped(
 /// ADR #7: Scoped variant of `delete_product`. The `user_id` for
 /// permission checks is read from the resolved `SessionContext`.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_product_scoped(
     session_token: String,
     args: DeleteProductScopedArgs,
@@ -286,6 +297,7 @@ pub async fn delete_product_scoped(
 
 /// Look up recipe ingredients for a composite product, store-scoped.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_recipe_scoped(
     session_token: String,
     parent_product_id: String,
@@ -299,6 +311,7 @@ pub async fn get_recipe_scoped(
 
 /// Set or update the recipe for a composite product, store-scoped.
 #[tauri::command]
+#[specta::specta]
 pub async fn set_recipe_scoped(
     session_token: String,
     args: SetRecipeScopedArgs,
@@ -312,6 +325,7 @@ pub async fn set_recipe_scoped(
 
 /// Delete the recipe for a composite product, store-scoped.
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_recipe_scoped(
     session_token: String,
     parent_product_id: String,

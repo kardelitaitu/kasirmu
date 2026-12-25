@@ -139,12 +139,16 @@ UI_INVOKE_RE = re.compile(
 # from ui/src/api/currency.ts (11 -> 1) and this gate's scoped-orphan leg
 # promptly flagged all 8 scoped pilot commands as caller-less. A
 # `commands.<camelCase>(` call in a file importing the generated bindings
-# IS a client invocation; the accessor is the command name camelCased by
+# IS a client invocation (per-shell aliases desktopCommands/tabletCommands
+# count too: products.ts imports both shells' bindings for the warehouse
+# pair, Specta H2); the accessor is the command name camelCased by
 # the generator, so snake_case it back. The generated files themselves
 # are excluded by the caller (their object literal defines accessors, it
 # does not call them -- counting a definition as a caller would make the
 # orphan leg unable to fail for any generated command).
-UI_GENERATED_CALL_RE = re.compile(r"\bcommands\.([a-z][A-Za-z0-9]*)\s*\(")
+UI_GENERATED_CALL_RE = re.compile(
+    r"\b(?:commands|desktopCommands|tabletCommands)\.([a-z][A-Za-z0-9]*)\s*\("
+)
 
 
 def _camel_to_snake(name: str) -> str:
@@ -2999,7 +3003,9 @@ def self_test() -> int:
         (api / "generated").mkdir(parents=True)
         (api / "currency.ts").write_text(
             "import { commands } from './generated/tablet';\n"
-            "export const f = (t: string) => commands.listCurrenciesScoped(t);\n",
+            "import { commands as desktopCommands } from './generated/desktop';\n"
+            "export const f = (t: string) => commands.listCurrenciesScoped(t);\n"
+            "export const g = (t: string) => desktopCommands.currencyInfoScoped(t);\n",
             encoding="utf-8")
         (api / "generated" / "tablet.ts").write_text(
             "export const commands = {\n"
@@ -3016,6 +3022,8 @@ def self_test() -> int:
              "orphan_scoped" not in ui_found)
         case("case 5d commands.* without a generated import is not counted",
              "not_generated_scoped" not in ui_found)
+        case("case 5d a desktopCommands.* alias call is a client invocation",
+             "currency_info_scoped" in ui_found)
 
     # Location independence, both directions: the pass is found wherever it sits under the
     # tree, and a commented-out pass is NOT found.
