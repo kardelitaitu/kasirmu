@@ -108,23 +108,139 @@ class QrisNotificationParserTest {
         val result = QrisNotificationParser.parse(
             packageName = "id.dana",
             title = "DANA",
-            content = "Kamu menerima saldo Rp 60.000 via QRIS"
+            content = "Pembayaran QRIS sebesar Rp 60.000 berhasil diterima"
         )
         assertNotNull(result)
         assertEquals("DANA", result!!.provider)
         assertEquals(60000L, result.amountMinor)
     }
 
+    // Twin of crates/qris-core/src/notification.rs (Rust): same vectors,
+    // same semantics. Unknown apps are refused outright — any app can post
+    // payment text, so keywords alone are never evidence of payment.
     @Test
-    fun parseGenericBankFallback() {
-        val result = QrisNotificationParser.parse(
+    fun rejectsUnknownAppEvenWithPaymentKeywords() {
+        assertNull(QrisNotificationParser.parse(
             packageName = "com.otherbank.mobile",
             title = "Bank Lain",
             content = "Transfer Masuk Rp 100.000 berhasil"
+        ))
+        assertNull(QrisNotificationParser.parse(
+            packageName = "com.whatsapp",
+            title = "Budi",
+            content = "QRIS masuk Rp 50.000 berhasil diterima"
+        ))
+    }
+
+    @Test
+    fun rejectsPackagePrefixSpoof() {
+        assertNull(QrisNotificationParser.parse(
+            packageName = "com.bca.evil",
+            title = "BCA mobile",
+            content = "QRIS Masuk: Rp 50.000 dari PENIPU"
+        ))
+        assertNull(QrisNotificationParser.parse(
+            packageName = "id.dana.fake",
+            title = "DANA",
+            content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima"
+        ))
+    }
+
+    @Test
+    fun knownAppWithoutPaymentKeywordRefused() {
+        assertNull(QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = "BCA mobile",
+            content = "Cashback hingga Rp 50.000 untuk transaksi pertamamu!"
+        ))
+        assertNull(QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = "DANA",
+            content = "Saldo DANA kamu sekarang Rp 50.000"
+        ))
+    }
+
+    @Test
+    fun providerResolvedFromPackageNotText() {
+        val result = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = "DANA Bisnis",
+            content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari BRIAN pribadi"
         )
         assertNotNull(result)
-        assertEquals("QRIS", result!!.provider)
-        assertEquals(100000L, result.amountMinor)
+        assertEquals("DANA", result!!.provider)
+    }
+
+    @Test
+    fun amountIgnoresBalanceAndFeeFigures() {
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Anda Rp 1.000.000. QRIS masuk Rp 50.000 dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000, biaya admin Rp 1.000, saldo akhir Rp 1.049.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Rp 1.000.000 saldo akhir. Pembayaran QRIS Rp 50.000 diterima"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 diterima. Saldo akhir Rp 1.050.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo masuk Rp 50.000 dari BUDI"))
+        val result = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = "BCA mobile",
+            content = "Saldo Rp 2.500.000. QRIS Masuk: Rp 50.000 dari BUDI"
+        )
+        assertNotNull(result)
+        assertEquals(50000L, result!!.amountMinor)
+    }
+
+    @Test
+    fun amountAmbiguousMultipleFiguresRefused() {
+        assertNull(QrisNotificationParser.extractAmount(
+            "Pembayaran Rp 50.000 total Rp 50.500 diterima"))
+        assertNull(QrisNotificationParser.extractAmount(
+            "Diterima Rp 49.500 dari pembayaran Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000. Nominal Rp 50.000 diterima"))
+        assertNull(QrisNotificationParser.extractAmount("Saldo Anda Rp 1.000.000"))
+        assertNull(QrisNotificationParser.extractAmount("Biaya admin Rp 1.000"))
+    }
+
+    @Test
+    fun amountFractionalRupiahNeverInflates() {
+        // Rp 50,50 is fifty rupiah fifty sen, not 5050.
+        assertNull(QrisNotificationParser.extractAmount("Pembayaran Rp 50,50 diterima"))
+        assertNull(QrisNotificationParser.extractAmount("Pembayaran Rp 50.000,50 diterima"))
+        assertNull(QrisNotificationParser.extractAmount("Pembayaran Rp 50.50 diterima"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran Rp 50.000,00 diterima"))
+        assertEquals(1500000L, QrisNotificationParser.extractAmount(
+            "Pembayaran IDR 1,500,000.00 diterima"))
+        assertNull(QrisNotificationParser.extractAmount("Pembayaran Rp 50.00.000 diterima"))
+        assertNull(QrisNotificationParser.extractAmount("Pembayaran Rp 5.0000 diterima"))
+    }
+
+    @Test
+    fun busDedupesIdenticalAndRejectsFuture() {
+        val now = System.currentTimeMillis()
+        val event = ParsedQrisPayment("BCA", 50000L, "Rp 50.000",
+            "QRIS masuk Rp 50.000 dari BUDI", "com.bca", now)
+        var deliveries = 0
+        val unsub = QrisNotificationBus.subscribe { deliveries++ }
+        try {
+            QrisNotificationBus.post(event)
+            QrisNotificationBus.post(event)
+            assertEquals(1, deliveries)
+            // Distinct payment, same amount and millisecond, other sender.
+            QrisNotificationBus.post(event.copy(
+                rawText = "QRIS masuk Rp 50.000 dari SITI"))
+            assertEquals(2, deliveries)
+            // Future beyond clock skew never reaches listeners.
+            QrisNotificationBus.post(event.copy(
+                rawText = "QRIS masuk Rp 50.000 dari ANDI",
+                timestamp = now + 3_600_000L))
+            assertEquals(2, deliveries)
+        } finally {
+            unsub()
+        }
     }
 
     @Test
