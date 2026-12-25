@@ -71,6 +71,7 @@ const alternatePaths = Object.fromEntries(
   alternatePaths={alternatePaths}
   ogType="article"
   articleUpdatedAt={guide.data.updated}
+  ogImage={`/og/guides/${locale}-${slug}.png`}
 >
   <script type="application/ld+json" is:inline set:html={JSON.stringify({
     "@context": "https://schema.org",
@@ -87,7 +88,7 @@ const alternatePaths = Object.fromEntries(
     "headline": guide.data.title,
     "description": guide.data.description,
     "inLanguage": locale,
-    "image": new URL('/og-image.png', Astro.site).toString(),
+    "image": new URL(`/og/guides/${locale}-${slug}.png`, Astro.site).toString(),
     "mainEntityOfPage": canonical,
     ...(guide.data.updated ? { "dateModified": guide.data.updated } : {}),
     "author": { "@type": "Organization", "name": "kasir.mu", "url": "https://kasir.mu" },

@@ -28,9 +28,11 @@ interface Props {
    * docs-ness rule stays with the routes, so this layout owns no data fetch.
    */
   searchDocs?: SearchDoc[];
+  /** Per-article social card path, forwarded to SiteHead (docs route). */
+  ogImage?: string;
 }
 
-const { locale, title, description, updated, entries, currentSlug, headings, searchDocs } = Astro.props;
+const { locale, title, description, updated, entries, currentSlug, headings, searchDocs, ogImage } = Astro.props;
 const toc = (headings ?? []).filter((h) => h.depth >= 2 && h.depth <= 3);
 const docDesc = description ?? t(locale, 'docs.title');
 // The copy button is built by the inline script below, and an `is:inline`
@@ -60,7 +62,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 <!doctype html>
 <html lang={locale}>
   <head>
-    <SiteHead title={title} titleTag={`${title} — ${t(locale, 'docs.title')}`} description={docDesc} locale={locale} runtimeConfig={false} ogType="article" articleUpdatedAt={updated}>
+    <SiteHead title={title} titleTag={`${title} — ${t(locale, 'docs.title')}`} description={docDesc} locale={locale} runtimeConfig={false} ogType="article" articleUpdatedAt={updated} ogImage={ogImage}>
       <script type="application/ld+json" is:inline set:html={JSON.stringify({
         "@context": "https://schema.org",
         "@type": "BreadcrumbList",
@@ -79,7 +81,7 @@ const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
         // image, publisher and mainEntityOfPage are part of Google's Article
         // guidance; without them the Article block was incomplete and the
         // docs pages could not qualify for an article rich result.
-        "image": new URL('/og-image.png', Astro.site).toString(),
+        "image": new URL(ogImage ?? '/og-image.png', Astro.site).toString(),
         "mainEntityOfPage": new URL(Astro.url.pathname, Astro.site).toString(),
         ...(updated ? { "dateModified": updated } : {}),
         "author": { "@type": "Organization", "name": "kasir.mu", "url": "https://kasir.mu" },

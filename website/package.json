@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
-    "postbuild": "node scripts/bust-admin-cache.mjs && node scripts/inject-module-preloads.mjs",
+    "postbuild": "node scripts/bust-admin-cache.mjs && node scripts/inject-module-preloads.mjs && node scripts/og-images.mjs",
     "prebuild": "node scripts/prebuild.mjs",
     "build:fast": "astro build",
     "build:clean": "node scripts/clean-build-cache.mjs && astro build",

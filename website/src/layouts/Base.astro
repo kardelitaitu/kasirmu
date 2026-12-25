@@ -43,6 +43,8 @@ interface Props {
   ogType?: 'website' | 'article';
   /** ISO date for `article:modified_time`; only emitted when ogType==='article'. */
   articleUpdatedAt?: string;
+  /** Per-page social card path, forwarded to SiteHead (guides layer). */
+  ogImage?: string;
 }
 
 const {
@@ -56,6 +58,7 @@ const {
   alternatePaths,
   ogType,
   articleUpdatedAt,
+  ogImage,
 } = Astro.props;
 const locale = localeOverride ?? Astro.currentLocale ?? 'en';
 const resolvedCurrency = offerCurrency ?? (locale === 'id' ? 'IDR' : 'USD');
@@ -73,6 +76,7 @@ const desc = description ?? t(locale, 'meta.description');
       alternatePaths={alternatePaths}
       ogType={ogType}
       articleUpdatedAt={articleUpdatedAt}
+      ogImage={ogImage}
     >
       <script type="application/ld+json" is:inline set:html={JSON.stringify({
         "@context": "https://schema.org",
