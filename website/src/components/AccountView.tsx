@@ -258,6 +258,21 @@ export const ACCOUNT_LABELS = [
   'account.resumeErrorRevoked',
   'account.resumeErrorExpired',
   'account.resumeErrorNotPaused',
+  'account.pauseNow',
+  'account.pausing',
+  'account.pauseConfirm',
+  'account.pauseDuration',
+  'account.pauseDuration1',
+  'account.pauseDuration2',
+  'account.pauseDuration3',
+  'account.pauseConfirmYes',
+  'account.pauseDone',
+  'account.pauseFailed',
+  'account.pauseErrorInvalidMonths',
+  'account.pauseErrorNoSubscription',
+  'account.pauseErrorRevoked',
+  'account.pauseErrorExpired',
+  'account.pauseErrorNotActive',
   'account.pendingHint',
   'account.password',
   'account.passwordError',
@@ -410,6 +425,10 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [resumeDone, setResumeDone] = useState(false);
   const resumeInFlight = useRef(false);
+  const [pausing, setPausing] = useState(false);
+  const [pauseError, setPauseError] = useState<string | null>(null);
+  const [pauseDone, setPauseDone] = useState(false);
+  const pauseInFlight = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -691,6 +710,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     setResuming(true);
     setResumeError(null);
     setResumeDone(false);
+    setPauseDone(false);
     try {
       const token = await getSessionToken();
       if (!token) { if (mountedRef.current) setState('anon'); return; }
@@ -720,6 +740,57 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     } finally {
       resumeInFlight.current = false;
       if (mountedRef.current) setResuming(false);
+    }
+  };
+
+  /**
+   * Pause an active subscription via the web-session endpoint
+   * (POST /api/v1/web/subscription/pause, body {pause_months: 1|2|3};
+   * tenant session-derived). Already-paused is an idempotent no-op
+   * server-side and never extends. Single-flight like resume; success
+   * refetches /me so the paused state + resume surface are server truth;
+   * 400/409 codes localize, 429/5xx/network reuse auth-flow sentences.
+   * Pausing longer than the remaining paid period is allowed — elapsed
+   * pause is credited back on resume.
+   */
+  const pauseSubscription = async (months: number) => {
+    if (!API || pauseInFlight.current) return;
+    pauseInFlight.current = true;
+    setPausing(true);
+    setPauseError(null);
+    setPauseDone(false);
+    setResumeDone(false);
+    try {
+      const token = await getSessionToken();
+      if (!token) { if (mountedRef.current) setState('anon'); return; }
+      const res = await authFetch(`${API}/api/v1/web/subscription/pause`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pause_months: months }),
+      });
+      if (res.status === 401) { clearSession(); if (mountedRef.current) setState('anon'); return; }
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        const codeKeys: Record<string, string> = {
+          invalid_pause_months: 'account.pauseErrorInvalidMonths',
+          no_subscription: 'account.pauseErrorNoSubscription',
+          subscription_revoked: 'account.pauseErrorRevoked',
+          subscription_expired: 'account.pauseErrorExpired',
+          subscription_not_active: 'account.pauseErrorNotActive',
+        };
+        const key = body.error ? codeKeys[body.error] : undefined;
+        if (mountedRef.current) {
+          setPauseError(key ? t(labels, key) : localizedServerError(labels, res.status, body.error, 'account.pauseFailed'));
+        }
+        return;
+      }
+      const fresh = await fetchMe(API).catch(() => null);
+      if (mountedRef.current) { setPauseDone(true); if (fresh) { setMe(fresh); setState('ready'); } }
+    } catch {
+      if (mountedRef.current) setPauseError(localizedNetworkError(labels));
+    } finally {
+      pauseInFlight.current = false;
+      if (mountedRef.current) setPausing(false);
     }
   };
 
@@ -1050,6 +1121,10 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         resumeError={resumeError}
         resumeDone={resumeDone}
         onResume={() => void resumeSubscription()}
+        pausing={pausing}
+        pauseError={pauseError}
+        pauseDone={pauseDone}
+        onPause={(months) => void pauseSubscription(months)}
       /></DeferredSection>
     </div>
   );

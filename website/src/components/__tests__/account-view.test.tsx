@@ -2644,3 +2644,151 @@ describe('Account security/billing audit (H3)', () => {
     expect(save).toContain('passwordSame');
   });
 });
+
+describe('AccountView — active subscription pause', () => {
+  const ACTIVE = { tierKey: 'pro', status: 'active', startsAt: '2026-01-01', expiresAt: '2027-06-01', pausedAt: null, pausedUntil: null };
+  const PAUSED = {
+    tierKey: 'pro', status: 'paused', startsAt: '2026-01-01', expiresAt: '2027-06-01',
+    pausedAt: '2026-12-25T00:00:00Z', pausedUntil: '2027-02-25T00:00:00Z',
+  };
+  const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 60)); }); };
+  const btn = (c: HTMLElement, text: string) =>
+    Array.from(c.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+
+  function stubPause(pause: (url: string, init?: RequestInit) => unknown, meAfter: Record<string, unknown> = PAUSED) {
+    let paused = false;
+    const bodies: string[] = [];
+    mockFetch((url, init) => {
+      if (url.endsWith('/api/v1/web/subscription/pause')) {
+        paused = true;
+        bodies.push(String(init?.body ?? ''));
+        return pause(url, init) as never;
+      }
+      return okJson({
+        tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
+        license: STUB_LICENSE,
+        subscription: paused ? meAfter : ACTIVE,
+      });
+    });
+    return bodies;
+  }
+
+  it('active state shows a 44px Pause button; paused state does not', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-btn');
+    stubPause(() => okJson({ status: 'paused', paused: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      const b = btn(container, 'Pause subscription');
+      expect(b).toBeDefined();
+      expect(b?.className).toContain('min-h-11');
+      assertNoText(container, 'Resume now');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('duration picker is keyboard-operable and confirm posts selected months once', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-ok');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const bodies = stubPause(async () => { await gate; return okJson({ status: 'paused', paused: true, paused_until: PAUSED.pausedUntil }); });
+    const { container, root } = await renderAccount('en');
+    try {
+      act(() => { btn(container, 'Pause subscription')!.focus(); });
+      clickButton(container, 'Pause subscription');
+      // Elapsed-credit truth up front, auto-resume date shown.
+      assertText(container, 'Access stops during the pause');
+      assertText(container, 'time you spend paused is added back to your expiry date');
+      assertText(container, 'resume early anytime');
+      // Segmented picker: roving tabindex, arrows/Home/End move selection+focus.
+      const one = btn(container, '1 month')!;
+      const two = btn(container, '2 months')!;
+      const three = btn(container, '3 months')!;
+      expect(one.getAttribute('aria-pressed')).toBe('true');
+      act(() => { one.focus(); });
+      act(() => { one.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+      expect(two.getAttribute('aria-pressed')).toBe('true');
+      expect(document.activeElement?.textContent?.trim()).toBe('2 months');
+      act(() => { two.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true })); });
+      expect(three.getAttribute('aria-pressed')).toBe('true');
+      act(() => { three.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })); });
+      expect(one.getAttribute('aria-pressed')).toBe('true');
+      clickButton(container, '2 months');
+      const confirm = btn(container, 'Yes, pause')!;
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      act(() => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+      await settle();
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/pause'))).toHaveLength(1);
+      expect(JSON.parse(bodies[0])).toEqual({ pause_months: 2 });
+      assertText(container, 'Pausing…');
+      expect(document.activeElement).not.toBe(document.body);
+      release();
+      await settle(); await settle();
+      // Success re-renders paused state with resume surface + announcement.
+      assertText(container, 'Paused');
+      assertText(container, 'Resume now');
+      assertNoText(container, 'Pause subscription');
+      const status = Array.from(container.querySelectorAll('[role="status"]')).find((n) => n.textContent?.includes('paused'));
+      expect(status?.textContent).toContain('Subscription paused');
+      expect(document.activeElement?.textContent?.trim()).toBe('Subscription');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('Esc/Cancel return focus to the Pause trigger without posting', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-esc');
+    stubPause(() => okJson({ status: 'paused', paused: true }));
+    const { container, root } = await renderAccount('en');
+    try {
+      act(() => { btn(container, 'Pause subscription')!.focus(); });
+      clickButton(container, 'Pause subscription');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, pause');
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      expect(document.activeElement?.textContent?.trim()).toBe('Pause subscription');
+      clickButton(container, 'Pause subscription');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Pause subscription');
+      expect(fetchMockCalls().filter((u) => u.endsWith('/subscription/pause'))).toHaveLength(0);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it.each([
+    [400, 'invalid_pause_months', 'That pause duration is not available. Choose 1, 2, or 3 months.'],
+    [409, 'no_subscription', 'We could not find a subscription to pause.'],
+    [409, 'subscription_revoked', 'This subscription was revoked and cannot be paused.'],
+    [409, 'subscription_expired', 'This subscription has expired and cannot be paused.'],
+    [409, 'subscription_not_active', 'Only an active subscription can be paused.'],
+  ])('%s %s renders localized copy, never the raw code', async (status, code, copy) => {
+    sessionStorage.setItem('oz_session', `tok-pause-${code}`);
+    stubPause(() => ({ ok: false, status, json: async () => ({ error: code }) }), ACTIVE);
+    const { container, root } = await renderAccount('en');
+    try {
+      clickButton(container, 'Pause subscription');
+      clickButton(container, 'Yes, pause');
+      await settle(); await settle();
+      assertText(container, copy);
+      assertNoText(container, code);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('429 and 5xx render localized honest states (id)', async () => {
+    sessionStorage.setItem('oz_session', 'tok-pause-429');
+    stubPause(() => ({ ok: false, status: 429, json: async () => ({ error: 'rate limit exceeded, try again later' }) }), ACTIVE);
+    const first = await renderAccount('en');
+    try {
+      clickButton(first.container, 'Pause subscription');
+      clickButton(first.container, 'Yes, pause');
+      await settle(); await settle();
+      assertText(first.container, 'Too many requests');
+    } finally { act(() => first.root.unmount()); first.container.remove(); }
+
+    sessionStorage.setItem('oz_session', 'tok-pause-500');
+    stubPause(() => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }), ACTIVE);
+    const second = await renderAccount('id');
+    try {
+      clickButton(second.container, 'Tangguhkan langganan');
+      assertText(second.container, 'Akses berhenti selama masa tangguh');
+      clickButton(second.container, 'Ya, tangguhkan');
+      await settle(); await settle();
+      assertText(second.container, 'tidak tersedia untuk sementara');
+      assertNoText(second.container, 'boom');
+    } finally { act(() => second.root.unmount()); second.container.remove(); }
+  });
+});
