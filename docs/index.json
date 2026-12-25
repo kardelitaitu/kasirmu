@@ -16912,11 +16912,13 @@
    "path": "docs/records/journal/JOURNAL-part-11.md",
    "class": "records",
    "title": "Engineering Journal - part 11",
-   "lines": 7,
+   "lines": 95,
    "headings": [
-    "Engineering Journal - part 11"
+    "Engineering Journal - part 11",
+    "2026-12-25 — Journal rotation: part 10 frozen, part 11 opened",
+    "2026-12-25 — Team-leader lanes consolidated batch (architecture review follow-through)"
    ],
-   "keywords": "cap check line lines"
+   "keywords": "adr bundle commit core fail legacy lines shell"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
