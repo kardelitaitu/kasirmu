@@ -492,3 +492,52 @@ fn cached_origin_first_writer_wins() {
     assert!(!cache_origin(other), "second writer must lose");
     assert_eq!(resolved_origin().url, main.url);
 }
+
+#[test]
+fn verify_attestation_refusal_arms() {
+    let (key, pem) = keypair();
+    let nonce = "0123456789abcdef";
+    let sig = sign_payload(&key, &attestation_payload(nonce));
+    assert!(verify_attestation_signature("not a pem", nonce, &sig).is_err());
+    assert!(verify_attestation_signature(&pem, nonce, "!!!").is_err());
+    let short = base64::engine::general_purpose::STANDARD.encode([7_u8; 16]);
+    assert!(verify_attestation_signature(&pem, nonce, &short).is_err());
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn embedded_key_doors_refuse_a_foreign_stub() {
+    // attest_origin / resolve_attested_origin_against verify against the
+    // embedded production key, so a loopback stub can never attest: the
+    // refusal itself is the contract under test.
+    let (key, _pem) = keypair();
+    let nonce = "0123456789abcdef";
+    let stub = attest_stub(vec![(200, attest_body(&key, nonce)), (429, "{}".into())]).await;
+    assert!(attest_origin(&stub.base, nonce).await.is_err());
+    assert!(
+        resolve_attested_origin_against(&[&stub.base], nonce)
+            .await
+            .is_none()
+    );
+    stub.task.abort();
+}
+
+#[test]
+fn attest_error_origin_and_display_every_variant() {
+    let rejected = AttestError::Rejected {
+        origin: "https://main.example".to_string(),
+        source: Box::new(LicenseError::Internal("bad body".to_string())),
+    };
+    assert_eq!(rejected.origin(), "https://main.example");
+    assert!(rejected.to_string().contains("main.example"));
+    let transport = AttestError::Transport {
+        origin: "https://main.example".to_string(),
+        detail: "refused".to_string(),
+    };
+    assert!(transport.to_string().contains("refused"));
+    let status = AttestError::Status {
+        origin: "https://main.example".to_string(),
+        status: 503,
+    };
+    assert!(status.to_string().contains("503"));
+}

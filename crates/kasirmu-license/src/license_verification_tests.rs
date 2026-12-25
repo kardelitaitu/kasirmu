@@ -725,3 +725,119 @@ fn extract_server_error_and_quota_resolution() {
     assert_eq!(payload.effective_max_locations(), 0);
     assert!(!payload.is_trial && payload.features.is_empty());
 }
+
+#[tokio::test]
+async fn every_door_refuses_malformed_success_bodies() {
+    let stub = stub_server(vec![
+        (200, "not json".into()),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"TAMPERED"}"#.into(),
+        ),
+        (200, "not json".into()),
+        (403, r#"{"error":"pause not allowed"}"#.into()),
+        (200, "not json".into()),
+        (200, "not json".into()),
+    ])
+    .await;
+    let renew = RenewLicenseRequest {
+        tenant_id: "t1".into(),
+        api_key: "ak1".into(),
+        key: "KEY-2".into(),
+        machine_id: "machine-1".into(),
+    };
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    let err = renew_license_at(&stub.base, &renew).await.unwrap_err();
+    assert!(
+        matches!(err, LicenseError::InvalidSubscriptionSignature(_)),
+        "{err:?}"
+    );
+    assert!(
+        check_license_status_at(&stub.base, "ak1", "m", None, None, None)
+            .await
+            .is_err()
+    );
+    let err = pause_subscription_at(&stub.base, "ak1", 1)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("pause not allowed"), "{err}");
+    assert!(pause_subscription_at(&stub.base, "ak1", 1).await.is_err());
+    assert!(resume_subscription_at(&stub.base, "ak1").await.is_err());
+    stub.task.abort();
+}
+
+/// The public doors resolve the origin from the environment override.
+/// Exercised in a child process so no test mutates process-global env
+/// beside its neighbours: the parent serves the stub and re-executes
+/// this test binary with the override pointed at it; the child (marker
+/// env set) drives every public door against it.
+#[tokio::test]
+async fn public_doors_honour_env_override_in_child_process() {
+    if std::env::var_os("KASIRMU_LICENSE_CHILD").is_some() {
+        let ping = ping_license_server().await;
+        assert!(ping.ok, "{ping:?}");
+        #[cfg(debug_assertions)]
+        assert!(activate_license(&activate_req(None)).await.is_ok());
+        #[cfg(not(debug_assertions))]
+        assert!(activate_license(&activate_req(None)).await.is_err());
+        let renew = RenewLicenseRequest {
+            tenant_id: "t1".into(),
+            api_key: "ak1".into(),
+            key: "KEY-2".into(),
+            machine_id: "machine-1".into(),
+        };
+        #[cfg(debug_assertions)]
+        assert!(renew_license(&renew).await.is_ok());
+        #[cfg(not(debug_assertions))]
+        assert!(renew_license(&renew).await.is_err());
+        assert!(
+            check_license_status("ak1", "machine-1", None, None, None)
+                .await
+                .is_ok()
+        );
+        assert!(pause_subscription("ak1", 1).await.is_ok());
+        assert!(resume_subscription("ak1").await.is_ok());
+        return;
+    }
+    let stub = stub_server(vec![
+        (200, r#"{"status":"ok","db_connected":true}"#.into()),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
+                .into(),
+        ),
+        (
+            200,
+            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE"}"#.into(),
+        ),
+        (
+            200,
+            r#"{"tenant_id":"t1","status":"active","tier":"pro","active":true}"#.into(),
+        ),
+        (200, r#"{"status":"paused","tier_key":"pro"}"#.into()),
+        (200, r#"{"status":"active","tier_key":"pro"}"#.into()),
+    ])
+    .await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "tests::public_doors_honour_env_override_in_child_process",
+                "--nocapture",
+            ])
+            .env("KASIRMU_LICENSE_CHILD", "1")
+            .env(crate::server_origin::ORIGIN_ENV_OVERRIDE, &base)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
