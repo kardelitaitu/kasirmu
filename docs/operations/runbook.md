@@ -278,9 +278,11 @@ The `ops/docker/docker-compose.yml` full-stack path enforces this even earlier: 
 `docker compose up` fails at parse time when either is unset — regardless of
 `OZ_PRODUCTION` (DOCKER-04). Generate both with `openssl rand -hex 32`.
 
-The license server has its own fail-fast boot gates (Paddle webhook secret + price
-tiers are unconditional; Brevo SMTP once `OZ_SMTP_HOST` is set) — the ordered,
-paste-ready checklist for taking the deployed instance from pre-gate to sandbox-live
+The license server has its own fail-fast boot gates (Midtrans server key + price
+tiers unconditional; Paddle webhook secret + price tiers only when Paddle is
+enabled — `PADDLE_ENABLED=false` is the declared disabled mode for the ID-only
+beta, unset means enabled; Brevo SMTP once `OZ_SMTP_HOST` is set) — the ordered,
+paste-ready checklist for taking the deployed instance live
 is [`go-live-checklist.md`](./go-live-checklist.md), with the full variable reference in
 `apps/license-server/DEPLOY.md` §7.
 
@@ -457,8 +459,11 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
 | `OZ_REDIRECT_ONLY` / `OZ_SYNC_REDIRECT_URL` | optional | sync-redirect mode — `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL`; dev/testing only |
-| `PADDLE_WEBHOOK_SECRET` | sandbox endpoint secret | Paddle Billing webhook provisioning — **required at boot** (fail-fast gate) |
-| `PADDLE_PRICE_TIERS` | `price_id:tier_key` map | **required at boot** — unmapped prices fail provisioning with 500 → Paddle retries |
+| `PADDLE_ENABLED` | `false` (ID-only beta) | declared disabled mode: boot succeeds with no Paddle secret/tiers, webhook answers `503 paddle is disabled`, health reports `paddle.enabled=false`. Unset/blank/`true` = enabled; unparseable = fatal boot error |
+| `PADDLE_WEBHOOK_SECRET` | sandbox endpoint secret | Paddle Billing webhook provisioning — **required at boot when Paddle is enabled** (fail-fast gate); not needed while disabled |
+| `PADDLE_PRICE_TIERS` | `pri_…:tier_key:period` map | **required at boot when enabled** — real `pri_…` price ids only (parser rejects `pro_…` product ids); no ids needed until enablement. A set value must parse even when disabled |
+| `MIDTRANS_SERVER_KEY` | `Mid-server-…` / `SB-Mid-server-…` | Midtrans Snap + webhook signature — **required at boot** (fail-fast gate) |
+| `MIDTRANS_PRICE_TIERS` | canonical amount map | **required at boot** — `49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year` (drop bundle pair if bundle not live); checkout refuses mapped amounts disagreeing with the published price book |
 | `PADDLE_API_URL` | `https://api.paddle.com` (default) / `https://sandbox-api.paddle.com` | Paddle API base for webhook customer lookups; use the sandbox URL until the live catalog exists |
 | `PADDLE_API_KEY` | optional | server-side API key — fallback `GET /customers/{id}` when `custom_data.email` is absent (checkout passes it, so rarely needed) |
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window |
@@ -467,7 +472,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration) |
 | `OZ_DISCORD_WEBHOOK` | optional | support-contact target for `/api/v1/web/contact`; unset → 503 + mailto fallback |
 | `OZ_HEALTH_SMTP_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `smtp.verified:false` probes |
-| `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes |
+| `OZ_HEALTH_PADDLE_MAX_FAILS` | `3` | container healthcheck (unified image): fail after N consecutive `paddle.secret_configured:false` probes; skipped entirely when `paddle.enabled:false` (declared disabled mode) |
 
 > ⚠️ **Do not set `OZ_PRODUCTION=1` unless both `OZ_API_SECRET` and
 > `OZ_ADMIN_KEY` are set** — startup fails fast by design (no dev-secret
@@ -545,14 +550,14 @@ hand-typed URL.
 > this reason.
 
 ```bash
-BASE="https://license.ozpos.my.id"
+BASE="https://license.kasir.mu"
 curl -s "$BASE/health"                                  # sync pill → 200 ok
 curl -s "$BASE/api/health"                              # auth pill → 200
 curl -s -X POST "$BASE/api/v1/license/activate" \
   -H 'Content-Type: application/json' -d '{}'           # PocketBase 400 (not 404)
 curl -s -o /dev/null -w '%{http_code}' "$BASE/_/"       # admin UI → 200
 curl -s -o /dev/null -w '%{http_code}' -X POST \
-  "$BASE/api/v1/paddle/webhook"                          # 503 not-configured (not 404)
+  "$BASE/api/v1/paddle/webhook"                          # 503 paddle is disabled in declared disabled mode; 401 when enabled (not 404)
 
 # Origin attestation (ADR #55). 200 proves the route exists; the openssl verify
 # proves the deployed server signs with the key the POS binaries embed
@@ -654,7 +659,7 @@ All point at the unified host; each also has an env-var override:
 | `ui/src/features/auth/__tests__/LicenseActivationScreen.test.tsx` | pinned URL | — |
 
 The **sync server URL** is per-install user config: Settings → Cloud Sync
-→ enter `https://license.ozpos.my.id`. It is per-install user config, stored in the local DB —
+→ enter `https://license.kasir.mu`. It is per-install user config, stored in the local DB —
 and since ADR #55 it also has compiled fallbacks (`server_origin::MAIN_SERVER_ORIGIN` in the
 bridge probe, `FALLBACK_SERVER_ORIGIN` in the desktop debug bootstrap, and the `SettingsContext`
 draft), so the earlier claim that it is "never compiled in" no longer holds.
@@ -772,7 +777,7 @@ build for the same commit** and watches it to conclusion — a merge shows
 one green, auditable check either way.
 
 > **⏱️ Expected build time:** the unified image compiles the full Rust
-> workspace (`oz-cloud-server` + its dependency graph), which takes roughly
+> workspace (`kasirmu-cloud` + its dependency graph), which takes roughly
 > **15 minutes** on Northflank's 4-core / 16 GB builders. The deploy job's
 > 90-minute timeout and 50-minute poll window are sized for worst-case
 > cold caches — a warm cache (unchanged `Cargo.toml`/`Cargo.lock` between
@@ -871,7 +876,7 @@ anyway because the type could not be mapped`
 (`modules/inventory/src/handlers.rs`, `operation` =
 `InventoryStockHandler::handle_line`). Search the prefix, so that finding
 nothing for one never reads as health for the other — and know which half the
-lane you are reading can even produce: `oz-cloud-server` links `kasirmu-api` and
+lane you are reading can even produce: `kasirmu-cloud` links `kasirmu-api` and
 `kasirmu-core` only (`apps/cloud-server/Cargo.toml:19-20`), so container logs can
 carry the fallback line (its `operation` there is
 `pg_row_to_product_with_details`, `crates/kasirmu-api/src/pg/products.rs:134-137`) but **never**

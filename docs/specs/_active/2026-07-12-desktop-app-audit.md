@@ -255,8 +255,8 @@ if store.len() >= MAX_SESSIONS {
 
 **Location:** `apps/desktop-client/src/state.rs`:
 ```rust
-let redis_url = oz_core::Settings::get_redis_url(&conn).unwrap_or_else(|_| "redis://127.0.0.1/".into());
-let cache_ttl = oz_core::Settings::get_redis_cache_ttl(&conn).unwrap_or(300);
+let redis_url = kasirmu_core::Settings::get_redis_url(&conn).unwrap_or_else(|_| "redis://127.0.0.1/".into());
+let cache_ttl = kasirmu_core::Settings::get_redis_cache_ttl(&conn).unwrap_or(300);
 ```
 
 A broken SQLite read returns success with a default, masking the failure.
@@ -286,7 +286,7 @@ let currency_str = if args.currency.is_empty() {
 } else {
     &args.currency
 };
-let currency: oz_core::Currency = currency_str
+let currency: kasirmu_core::Currency = currency_str
     .parse()
     .map_err(|_| AppError::Invalid(format!("invalid currency code: {currency_str}")))?;
 ```
@@ -465,7 +465,7 @@ Add the result of each grep to the next audit report under a "Closure" column. I
 
 | File | Change |
 |------|--------|
-| `modules/currency/src/models.rs` (was `crates/oz-core/src/exchange_rate.rs`) | `ExchangeRateRow.rate: f64` → `rate_millionths: i64`; new `display_rate()` helper. Repointed 2026-09-25: the type moved to the `modules-currency` crate, so the old path no longer exists. |
+| `modules/currency/src/models.rs` (was `crates/kasirmu-core/src/exchange_rate.rs`) | `ExchangeRateRow.rate: f64` → `rate_millionths: i64`; new `display_rate()` helper. Repointed 2026-09-25: the type moved to the `modules-currency` crate, so the old path no longer exists. |
 | `crates/kasirmu-core/migrations/20260813_init.sql` | NEW: `ADD COLUMN rate_millionths INTEGER DEFAULT 0` → `UPDATE … = ROUND(rate * 1e6)` → `DROP COLUMN rate`. Documented rollback path. |
 | `crates/kasirmu-core/src/migrations.rs` | Registered migration `071` next to `070`. |
 | `crates/kasirmu-core/src/db/settings.rs` | `list_exchange_rates` / `create_exchange_rate` / `upsert_exchange_rate` all consume `i64 millionths`; the `<= 0` validation guard added to `create_exchange_rate` (defence in depth — `upsert_exchange_rate` already had it). |

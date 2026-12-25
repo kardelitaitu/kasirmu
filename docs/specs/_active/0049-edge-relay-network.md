@@ -18,7 +18,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: ACCURATE — 0 findings, no r
 
 ## 1. Motivation
 
-The Northflank origin (`license.ozpos.my.id`, 0.2 vCPU / 512 MB) handles all terminal traffic today. A cluster of cheap, disposable VPSes ($1–2/mo, 2c/4GB/40GB SSD each) placed geographically closer to terminals can:
+The Northflank origin (`license.kasir.mu`, 0.2 vCPU / 512 MB) handles all terminal traffic today. A cluster of cheap, disposable VPSes ($1–2/mo, 2c/4GB/40GB SSD each) placed geographically closer to terminals can:
 
 - **Absorb the bulk of request volume** — cache images, snapshots, and status responses so the tiny origin only sees cache misses + writes.
 - **Lower latency** — terminals connect to a nearby relay instead of a distant Northflank DC.
@@ -32,15 +32,15 @@ The Northflank origin (`license.ozpos.my.id`, 0.2 vCPU / 512 MB) handles all ter
 ### 2.1 Subdomain layout
 
 ```
-relay1.ozpos.my.id  ──→ VPS #1  (35.xxx.1)
-relay2.ozpos.my.id  ──→ VPS #2  (35.xxx.2)
-relay3.ozpos.my.id  ──→ VPS #3  (35.xxx.3)
-relay4.ozpos.my.id  ──→ VPS #4  (35.xxx.4)
+relay1.kasir.mu  ──→ VPS #1  (35.xxx.1)
+relay2.kasir.mu  ──→ VPS #2  (35.xxx.2)
+relay3.kasir.mu  ──→ VPS #3  (35.xxx.3)
+relay4.kasir.mu  ──→ VPS #4  (35.xxx.4)
      │
      │  (Cloudflare DNS — each A record points to its VPS IP)
      │
      ▼
-license.ozpos.my.id  ──→ Northflank origin (app + PG + PocketBase)
+license.kasir.mu  ──→ Northflank origin (app + PG + PocketBase)
 ```
 
 - **Cloudflare** handles DNS + TLS termination (Flexible SSL mode for the VPSes, Full (strict) for the origin).
@@ -52,7 +52,7 @@ license.ozpos.my.id  ──→ Northflank origin (app + PG + PocketBase)
 Each terminal holds an **ordered fallback list:**
 
 ```
-relay1.ozpos.my.id  →  relay2  →  relay3  →  relay4  →  license.ozpos.my.id
+relay1.kasir.mu  →  relay2  →  relay3  →  relay4  →  license.kasir.mu
 ```
 
 The terminal tries the first relay; if it fails (timeout, 5xx, connection refused), it moves to the next. If all relays fail, the origin serves as the final fallback. The terminal probes the current relay's `/health` endpoint periodically and rotates on failure.
@@ -71,7 +71,7 @@ Cloudflare (TLS) ──→ Port 80
                         │  (miss or pass-through)
                         ▼
                   Northflank origin
-                  license.ozpos.my.id:3099
+                  license.kasir.mu:3099
 ```
 
 Each relay runs **one stateless container** — no database, no secrets, no persistent state beyond the cache directory. The origin URL is the only config (not a secret — just a DNS name).
@@ -163,7 +163,7 @@ This model gives terminals **instant local responses** while the origin still co
 - Deploy 2–4 VPSes, each with the same relay container.
 - Add a `/health` endpoint to the relay that returns `200 OK` and optionally cache hit-rate.
 - Terminals rotate through the relay list, health-checking before sending traffic.
-- DNS: `relay1-4.ozpos.my.id` → A records to VPS IPs.
+- DNS: `relay1-4.kasir.mu` → A records to VPS IPs.
 - **Verification:** kill a relay → terminal moves to the next within one heartbeat cycle.
 
 ### Phase 4 — Observability
@@ -171,7 +171,7 @@ This model gives terminals **instant local responses** while the origin still co
 **Effort:** 1–2 hours
 
 - Each relay exposes Prometheus metrics on a separate port (cache hit/miss, request latency, origin latency).
-- The origin (`license.ozpos.my.id`) optionally scrapes relay metrics and aggregates them.
+- The origin (`license.kasir.mu`) optionally scrapes relay metrics and aggregates them.
 - Cache-hit-rate dashboard: aim for > 90% on images, > 70% on snapshot.
 
 ---
@@ -214,7 +214,7 @@ This model gives terminals **instant local responses** while the origin still co
 ## 7. Open questions
 
 1. **Which relay proxy software?** Nginx (built-in `proxy_cache`, no custom build) vs Caddy (needs `cache-handler` plugin, custom Docker image) vs a purpose-built minimal relay in Rust/Go. Nginx is the simplest for Phase 1; a purpose-built relay may be needed for Phase 2's JWT parsing.
-2. **DNS resolution on relays?** The relay needs to resolve `license.ozpos.my.id` at runtime. Should it use a resolver (e.g. `resolver 1.1.1.1;` in Nginx) or be configured with a static IP? Static IP is simpler but requires updating if the origin moves.
+2. **DNS resolution on relays?** The relay needs to resolve `license.kasir.mu` at runtime. Should it use a resolver (e.g. `resolver 1.1.1.1;` in Nginx) or be configured with a static IP? Static IP is simpler but requires updating if the origin moves.
 3. **Cache eviction policy?** 40 GB SSD with 30-day inactivity eviction for images; 15-min TTL for snapshot. Should we add a `/purge` endpoint (authenticated by a shared secret — but that's a secret) or just let TTL do its job?
 4. **Do we need HTTP/2 or HTTP/3 on the relay?** Terminals may benefit from multiplexed connections. Cloudflare already supports HTTP/2/3 to the terminal; the relay only needs HTTP/1.1 to the origin.
 5. **How many relays before diminishing returns?** For a terminal base of ~200–500, 2–4 relays provide good coverage. Beyond that, adding more relays reduces each one's cache hit rate (same tenants spread across more nodes).

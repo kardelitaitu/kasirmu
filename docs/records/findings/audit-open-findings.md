@@ -28,6 +28,10 @@
   Premium 5). Option B (stop advertising `max_locations`) was declined 2026-09-29:
   the limit is a sold term owed, not an aspiration. Option C (inert-axis pin) already
   landed; until A lands the axis is inert by construction and the alert cannot fire.
+- **Trigger now DUE (2026-12-25 doc audit):** the sync vocabulary was touched
+  extensively today (envelope v2, unknown-action quarantine `f01f9c2df`,
+  finalize DAG) with no locations action added. Status stays OPEN; the
+  next sync-vocabulary change owes option A or an explicit re-deferral.
 - **Trigger condition:** when the sync vocabulary is next touched. That is the
   sequencing the D10 ruling set — A is owed at that point, not before, and the
   D9 ingest-side follow-on waits on the same trigger. No tenant is stamped on the
@@ -764,7 +768,10 @@ Key open items:
 - ~~**REP-03** — Date boundaries have no store-timezone contract or input validation~~ — **CLOSED 2026-08-31 (`35f76dc3`)** per the design below, with one correction to the sketch: IANA names are NOT resolved (no `chrono-tz` dep) — the stored contract is a fixed offset string `'+HH:MM'`/`'-HH:MM'` (schema default `'UTC'` normalized to `'+00:00'`; anything unparseable falls back to UTC so a misconfigured store never silently shifts money buckets). The `UTC`→`+00:00` normalization is load-bearing: SQLite 3.45 (rusqlite bundled) treats the `UTC` *modifier* as a local→UTC conversion on bare values — `DATE('now','UTC')` shifted a whole day in tests; 3.50 behaves differently; `±HH:MM` is pure arithmetic and version-stable. Threaded through ALL date-bucket queries at once: 14 `reports.rs` functions incl. the REP-04 refund CTEs, `analytics.rs` staff series, `popularity.rs` trend (scoring decay windows stay UTC by design — rolling windows, not calendar buckets), `sales.rs` today-exports (both sides of the comparison shifted) and `shifts.rs` hourly labels (window filter stays on absolute instants). Boundaries validated as strict YYYY-MM-DD (SQLite silently NULLs garbage — a mistyped bound used to vanish rows instead of erroring). UI submits store-local boundary dates: `rangeForGranularity`/`cardRange`/presets/custom defaults anchor to the primary store day via `getPrimaryStoreScoped` (device-local legacy until the profile loads). **Open residual:** no settings UI exists to edit `store_profiles.timezone` (API + SQL only — the field had no editor before this slice either); cloud email tz parity needs a per-tenant setting (recorded above).
 - **ARCH-01 (new, found during the REP-04 cloud parity sweep 2026-08-31)** — POS terminals push offline_queue items to `/api/sync/push`, but the cloud stores them **store-and-forward with NO runtime drain into `sales`/`sale_lines`/`refunds`**: the cloud revenue tables are populated only by the `migrate_sqlite_to_pg` cutover tool and the REST `POST /api/v1/sales` path. Consequence: terminal sales and refunds never appear in cloud email reports — those reflect only cloud-owned (REST-created + cutover-copied) data. The approved "sync refunds to Postgres" premise for the netting slice was therefore WRONG as stated; slice 2 was honestly rescoped to cutover-copy coverage (refunds added to `DEFAULT_TABLES` + `tenant_id`/RLS/grants) + faithful query netting. **The drain gap is a separate architectural decision (who owns the write path, idempotency, tenant attribution of queued rows) — deliberately NOT silently fixed here.** That decision is now taken: **ADR-69** (`docs/decisions/2026-12-08-adr69-cloud-owns-the-drain.md`) rules that the cloud owns the drain, materializes inside the push transaction, is idempotent on the terminal's sale id via the existing `sale_idempotency` contract, and shares one materializer with `POST /api/v1/sales`. The finding stays OPEN: the ADR decides the shape, §6 of it is the (post-freeze) work. Implementer lane and
 target are now named: the cloud/sync lane, target January 2027, written up as
-`docs/plans/_backlog/plan-arch01-cloud-drain.md`.
+`docs/plans/_backlog/plan-arch01-cloud-drain.md`. **Progress 2026-12-25:**
+slices 0+1 landed unwired (payload contract/validator `64f550ab4`, D-A
+enrichment `43d92c075`, slice-2 extraction `68b6b9a91`); materializer still
+in flight. Status stays OPEN — no runtime drain yet.
 - Also: stale-request races, unbounded custom-report results, CSV escaping
 
 ---

@@ -77,15 +77,16 @@ the shape of the workspace rather than its third-party surface.
 | `modules/tax` | `modules-tax` | kasir.mu Tax Module: tax rate management, product/category tax assignments. | `foundation`, `kasirmu-core` | yes |
 | `modules/terminal` | `modules-terminal` | kasir.mu Terminal Module: registered POS device management, heartbeat tracking. | `foundation`, `kasirmu-core` | yes |
 
-### crates/ - 19 component(s)
+### crates/ - 20 component(s)
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
 | `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, maintenance. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
-| `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-license`, `platform-core` | yes |
+| `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |
+| `crates/kasirmu-export` | `kasirmu-export` | Analytics export for kasir.mu: bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations. | `foundation`, `kasirmu-crypto` | yes |
 | `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `kasirmu-core` | yes |
 | `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v1). | `foundation`, `kasirmu-core` | yes |
 | `crates/kasirmu-license` | `kasirmu-license` | Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation. | - | yes |
@@ -111,4 +112,4 @@ the shape of the workspace rather than its third-party surface.
 | `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `qris-core` | yes |
 | `apps/unified` | `apps/unified` | (no manifest description) | - | yes |
 
-_44 component(s), derived 2026-12-08._
+_45 component(s), derived 2026-12-08._

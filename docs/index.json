@@ -65,7 +65,7 @@
    "path": "docs/architecture/codebase-map.md",
    "class": "generated",
    "title": "Codebase map — what each component is, and what it depends on",
-   "lines": 115,
+   "lines": 116,
    "headings": [
     "Codebase map — what each component is, and what it depends on",
     "The five tiers",
@@ -3449,7 +3449,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr karyawan kasir kasirmu kds langganan licence license lisensi list location loyalitas loyalty max midtrans multi paddle page path paying pembayaran pengguna plan pos price products qris row sales screen server src staff tenant terminal test unlimited until untuk usd warehouse webhook",
+   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr ids karyawan kasir kds langganan licence license lisensi list location loyalitas loyalty max midtrans multi paddle page path paying pembayaran pengguna plan pos price products qris row sales screen server src staff tenant terminal test unlimited until untuk usd warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -3972,18 +3972,18 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 194,
+   "lines": 216,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
     "1. The three values only a human can copy",
-    "1b. Two Paddle dashboard actions (one-time, only you can click)",
+    "1b. Two Paddle dashboard actions (enablement-only — skip for ID-only beta)",
     "2. Full env block (paste-ready)",
     "3. Apply order (do this before the next deploy)",
     "4. Post-deploy verification",
     "5. Remaining go-live items outside Northflank (pointers)"
    ],
-   "keywords": "api boot brevo cashier checkout code configured default destination dev edit endpoint fail fast group harga image key licence link lisensi notifications pos price sandbox secret service set ships smtp tiers tokens true url verified webhook yml",
+   "keywords": "api boot brevo cashier checkout code configured default dev disabled enabled endpoint fails false group harga ids key licence lisensi midtrans mode pos price sandbox secret server service set smtp tiers tokens true url verified webhook yml",
    "audited": "2026-12-08"
   },
   {
@@ -4089,7 +4089,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1928,
+   "lines": 1933,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4156,7 +4156,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single size smtp source split sql src stale state status stays still store table tauri tests three toko total trigger true until value verify volume web window without workflow yml",
+   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4251,7 +4251,7 @@
     "Verification Checklist",
     "Related"
    ],
-   "keywords": "address any api apps backup below cadangan cashier cause checkpoint client cloud com compose config connection connects container copy docker down error every firewall fix follow http instance kasir kasirmu likely logs match method migrated mode name need next normal ops ozpos path pengguna port postgres propagation record require returns run running scp secret section src subdomain sync tls toko traffic true ttl url users wal without works",
+   "keywords": "address any api apps backup below cadangan cashier cause checkpoint client cloud compose config connection connects container copy docker down error every firewall fix follow http instance kasir kasirmu likely logs match method migrated mode name need next normal ops ozpos path pengguna port postgres propagation record require returns run running scp secret section service src subdomain sync tls toko traffic true ttl url users wal without works",
    "audited": "2026-10-11"
   },
   {
@@ -4366,7 +4366,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1870,
+   "lines": 1872,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4517,9 +4517,9 @@
     "43. The file-wide prefers-reduced-motion amnesty in animationCompliance.test.ts is a per-sheet PROXY for a cross-sheet guarantee, not a defect -- measured at e6d211b98, and this item exists so nobody briefs it as an accessibility bug",
     "44. Two WorkspaceContext fallbacks that read as fail-open are deliberate -- getDeviceId().catch(() => '') and listWorkspaceScreens(...).catch(() => []), measured at e6d211b98 -- plus the one real open item that pass left behind",
     "45. Restaurant coursing persists the ASSIGNMENT but not the FIRE -- and the asymmetry is a product ruling, not a bug to guess at",
-    "43. R7 superseded for the Specta pilot scope only (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record"
+    "46. R7 superseded for the Specta pilot scope only (filed as §43 on 2026-12-25; renumbered 2026-12-25 doc audit — §43 is reduced-motion) (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record"
    ],
-   "keywords": "both bridge cabang cadangan call core crates default every files grep karyawan lane licence lisensi loyalitas never pajak question rather rule stok toko tsx verify",
+   "keywords": "both bridge cabang cadangan call core crates every files grep karyawan kasirmu lane licence lisensi loyalitas never pajak question rather rule stok toko tsx verify",
    "audited": "2026-10-11",
    "token": "todo"
   },
@@ -16386,7 +16386,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17385,
+   "lines": 17392,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LOCATIONS-QUOTA-AXIS-INERT-01 — OPEN (transferred 2026-12-25, manager D10-A)",

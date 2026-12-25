@@ -6,7 +6,7 @@
 **Status:** Implemented (2026-07-15)
 **Target audience:** DevOps / system administrators
 
-This guide walks through migrating `oz-cloud-server` to a new VPS with zero
+This guide walks through migrating `kasirmu-cloud` to a new VPS with zero
 manual reconfiguration on POS terminals. Every step is labelled with which
 server to run it on.
 
@@ -16,7 +16,7 @@ server to run it on.
 
 ```
 Layer 1 — DNS (Primary, same domain)
-  Clients connect via domain (e.g. sync.ozpos.com).
+  Clients connect via domain (e.g. sync.kasir.mu).
   Update the A record → clients follow automatically on next DNS TTL expiry.
 
 Layer 2 — Server Auto-Redirect (Secondary, domain change)
@@ -180,11 +180,11 @@ migration, you must copy this file from the old VPS to the new VPS.
 
 ```bash
 docker run -d \
-  --name oz-cloud-server \
+  --name kasirmu-cloud \
   -p 3099:3099 \
-  -v oz-data:/data \
+  -v kasirmu-data:/data \
   -e OZ_DB_PATH=/data/kasir.db \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
 **Pros:** Zero external dependencies. **Cons:** Must copy the file during
@@ -198,11 +198,11 @@ using `deadpool-postgres` (pool size configurable via `OZ_DB_POOL_SIZE`, default
 
 ```bash
 docker run -d \
-  --name oz-cloud-server \
+  --name kasirmu-cloud \
   -p 3099:3099 \
   -e DATABASE_URL=postgres://user:pass@host:5432/ozpos \
   -e OZ_API_SECRET=<your-secret> \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
 **Connection string format:**
@@ -267,7 +267,7 @@ copying a live database file from a running process.
 
 ```bash
 # On the old VPS
-docker stop oz-cloud-server
+docker stop kasirmu-cloud
 ```
 
 **Flush WAL to the main database file.** kasir.mu enables SQLite WAL mode
@@ -334,10 +334,10 @@ S3 bucket, Google Drive, or Dropbox as a temporary transfer point.
 
 ```bash
 # On the old VPS: upload to S3
-aws s3 cp /data/kasir.db s3://my-bucket/oz-pos-backup.db
+aws s3 cp /data/kasir.db s3://my-bucket/kasirmu-pos-backup.db
 
 # On the new VPS: download from S3
-aws s3 cp s3://my-bucket/oz-pos-backup.db /data/kasir.db
+aws s3 cp s3://my-bucket/kasirmu-pos-backup.db /data/kasir.db
 ```
 
 Or with `rclone` (supports Google Drive, Dropbox, S3, and 40+ providers):
@@ -498,7 +498,7 @@ curl http://localhost:3099/health
 # Should return 200 with version info
 
 # Check the server logs for migration-related errors
-docker logs oz-cloud-server 2>&1 | tail -20
+docker logs kasirmu-cloud 2>&1 | tail -20
 # Look for: "database opened and migrations applied"
 # NOT: "panic", "corrupt", "FATAL"
 ```
@@ -548,7 +548,7 @@ the migration.
 
 ```bash
 # On the old VPS
-docker stop oz-cloud-server
+docker stop kasirmu-cloud
 ```
 
 ### Step 2: Dump the Old Database
@@ -655,22 +655,22 @@ Update the `DATABASE_URL` on the new VPS to point at the new PG instance:
 
 ```bash
 # Stop, update env, restart
-docker stop oz-cloud-server
-docker rm oz-cloud-server
+docker stop kasirmu-cloud
+docker rm kasirmu-cloud
 
 docker run -d \
-  --name oz-cloud-server \
+  --name kasirmu-cloud \
   -p 3099:3099 \
   -e DATABASE_URL=postgres://user:pass@new-pg-host:5432/ozpos \
   -e OZ_API_SECRET=<your-secret> \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
 ### Step 7: Verify the Server Starts Correctly
 
 ```bash
 curl http://localhost:3099/health
-docker logs oz-cloud-server 2>&1 | tail -20
+docker logs kasirmu-cloud 2>&1 | tail -20
 # Look for: "PostgreSQL database connected and tables initialised"
 ```
 
@@ -701,8 +701,8 @@ prevents a common failure mode.
 
 ```bash
 # On the old VPS — create a dated backup
-cp /data/kasir.db /data/oz-pos-backup-$(date +%Y%m%d-%H%M%S).db
-ls -lh /data/oz-pos-backup-*.db
+cp /data/kasir.db /data/kasirmu-pos-backup-$(date +%Y%m%d-%H%M%S).db
+ls -lh /data/kasirmu-pos-backup-*.db
 ```
 
 For PostgreSQL:
@@ -739,11 +739,11 @@ migration window:
 ```bash
 # On the new VPS — build and start with a temporary port
 cd kasirmu
-docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:latest .
-docker run -d --name oz-cloud-test -p 3099:3099 oz-pos-cloud:latest
+docker build -f ops/docker/Dockerfile.server -t kasirmu-cloud:latest .
+docker run -d --name kasirmu-cloud-test -p 3099:3099 kasirmu-cloud:latest
 sleep 5
 curl http://localhost:3099/health
-docker stop oz-cloud-test && docker rm oz-cloud-test
+docker stop kasirmu-cloud-test && docker rm kasirmu-cloud-test
 ```
 
 This catches build failures, missing dependencies, or port conflicts
@@ -777,7 +777,7 @@ Before starting, write down:
 - Old VPS IP address: `________`
 - New VPS IP address: `________`
 - Current DNS record value: `________`
-- Database backup path: `/data/oz-pos-backup-________.db`
+- Database backup path: `/data/kasirmu-pos-backup-________.db`
 - Rollback command ready:
   ```bash
   # Quick DNS rollback command (fill in before starting)
@@ -802,7 +802,7 @@ Before starting, write down:
 
 ## Scenario A: Same Domain (Layer 1 — DNS)
 
-Use when the sync server domain stays the same (e.g., `sync.ozpos.com`).
+Use when the sync server domain stays the same (e.g., `sync.kasir.mu`).
 
 ### On the New Server
 
@@ -810,22 +810,22 @@ Use when the sync server domain stays the same (e.g., `sync.ozpos.com`).
 
 ```bash
 # Build and run with Docker
-docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:latest .
+docker build -f ops/docker/Dockerfile.server -t kasirmu-cloud:latest .
 docker run -d \
-  --name oz-cloud-server \
+  --name kasirmu-cloud \
   -p 3099:3099 \
-  -v oz-data:/data \
+  -v kasirmu-data:/data \
   -e OZ_API_SECRET=<your-secret> \
   -e RUST_LOG=info \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
-> **On the two names in this section.** `oz-pos-cloud:latest` is a Docker image tag and
-> `oz-cloud-server` is a container name, and both are the OPERATOR'S choice at `docker build` /
+> **On the two names in this section.** `kasirmu-cloud:latest` is a Docker image tag and
+> `kasirmu-cloud` is a container name, and both are the OPERATOR'S choice at `docker build` /
 > `docker run` time -- this repository pins neither, and the `services` key below names it at `ops/docker/docker-compose.prod.yml:26`
 > and `ops/docker/docker-compose.override.yml:22` both name the service `pos-cloud-server`,
 > and no compose file in the repo sets `container_name:`. So every `docker stop
-> oz-cloud-server` below works only against a container created with exactly this
+> kasirmu-cloud` below works only against a container created with exactly this
 > section's `--name`; if you deploy through compose, substitute the name compose gives
 > it. The one name the repository does own is the Rust package, `kasirmu-cloud`, which
 > `ops/docker/Dockerfile.server:187` builds and `:224` copies to `/app/kasirmu-cloud`.
@@ -850,7 +850,7 @@ After the database file is in place, restart the server so it picks up
 the transferred database:
 
 ```bash
-docker restart oz-cloud-server
+docker restart kasirmu-cloud
 ```
 
 ### On the Old Server
@@ -858,7 +858,7 @@ docker restart oz-cloud-server
 **5. Update DNS**
 
 Go to your domain provider (Cloudflare, Route53, etc.) and:
-- Change the `A`/`AAAA` record for `sync.ozpos.com` to the new VPS IP address
+- Change the `A`/`AAAA` record for `sync.kasir.mu` to the new VPS IP address
 - Set TTL to **60 seconds** during the migration window
 - Save the old IP — you'll need it for rollback
 
@@ -866,11 +866,11 @@ Go to your domain provider (Cloudflare, Route53, etc.) and:
 
 ```bash
 # Run from multiple locations to check propagation
-dig sync.ozpos.com +short
+dig sync.kasir.mu +short
 # Should return the new VPS IP
 
 # Or test with curl once propagated:
-curl https://sync.ozpos.com/health
+curl https://sync.kasir.mu/health
 # Should return 200 from the new server
 ```
 
@@ -878,7 +878,7 @@ curl https://sync.ozpos.com/health
 
 ```bash
 # On the old server — watch for declining sync requests
-tail -f /var/log/oz-cloud-server.log | grep "POST /api/sync"
+tail -f /var/log/kasirmu-cloud.log | grep "POST /api/sync"
 ```
 
 Once traffic drops to zero (typically within 1–6 hours with a 60s TTL),
@@ -888,7 +888,7 @@ all active terminals have migrated.
 
 ```bash
 # After confirming zero traffic for 24 hours
-docker stop oz-cloud-server && docker rm oz-cloud-server
+docker stop kasirmu-cloud && docker rm kasirmu-cloud
 ```
 
 > ⚠️ **Keep a snapshot/backup of the old database** before shutting down, in case
@@ -899,20 +899,20 @@ docker stop oz-cloud-server && docker rm oz-cloud-server
 ## Scenario B: Domain Change (Layer 2 — Auto-Redirect)
 
 Use when moving to a completely different domain (e.g.,
-`sync.ozpos.com` → `pos-cloud.com`).
+`sync.kasir.mu` → `pos-cloud.com`).
 
 ### On the New Server
 
 **1. Deploy the new server**
 
 ```bash
-docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:latest .
+docker build -f ops/docker/Dockerfile.server -t kasirmu-cloud:latest .
 docker run -d \
-  --name oz-cloud-server \
+  --name kasirmu-cloud \
   -p 3099:3099 \
-  -v oz-data:/data \
+  -v kasirmu-data:/data \
   -e OZ_API_SECRET=<your-secret> \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
 **2. Verify health**
@@ -930,7 +930,7 @@ curl https://<new-vps-ip>:3099/health
 **4. Restart the new server**
 
 ```bash
-docker restart oz-cloud-server
+docker restart kasirmu-cloud
 ```
 
 ### On the Old Server
@@ -943,17 +943,17 @@ migration redirect — no database, no pruning, no metrics.
 
 ```bash
 # Stop the normal server
-docker stop oz-cloud-server
-docker rm oz-cloud-server
+docker stop kasirmu-cloud
+docker rm kasirmu-cloud
 
 # Start in redirect-only mode
 docker run -d \
-  --name oz-cloud-redirect \
+  --name kasirmu-cloud-redirect \
   -p 3099:3099 \
   -e OZ_REDIRECT_ONLY=true \
   -e OZ_SYNC_REDIRECT_URL=https://pos-cloud.com \
   -e RUST_LOG=info \
-  oz-pos-cloud:latest
+  kasirmu-cloud:latest
 ```
 
 > **Without Docker:** Set the env vars and run the binary directly:
@@ -968,20 +968,20 @@ docker run -d \
 
 ```bash
 # Test push endpoint
-curl -v https://sync.ozpos.com/api/sync/push \
+curl -v https://sync.kasir.mu/api/sync/push \
   -d '[]' \
   -H 'Content-Type: application/json'
 # Expected: HTTP 421 Misdirected Request
 # Body: {"error":"server_migrated","new_url":"https://pos-cloud.com"}
 
 # Test pull endpoint
-curl -v https://sync.ozpos.com/api/sync/pull \
+curl -v https://sync.kasir.mu/api/sync/pull \
   -d '{"since":null}' \
   -H 'Content-Type: application/json'
 # Expected: Same HTTP 421 response
 
 # Test snapshot endpoint (used after anchor expiry)
-curl -v https://sync.ozpos.com/api/sync/snapshot
+curl -v https://sync.kasir.mu/api/sync/snapshot
 # Expected: Same HTTP 421 response
 ```
 
@@ -1003,11 +1003,11 @@ recovery). Every transport method detects the redirect.
 
 ```bash
 # On the old server — count how many terminals have migrated
-tail -f /var/log/oz-cloud-server.log | grep "server migrated"
+tail -f /var/log/kasirmu-cloud.log | grep "server migrated"
 # Each line = one terminal that auto-updated
 
 # Also watch traffic declining
-tail -f /var/log/oz-cloud-server.log | grep "POST /api/sync"
+tail -f /var/log/kasirmu-cloud.log | grep "POST /api/sync"
 ```
 
 **9. Keep the old server running**
@@ -1021,7 +1021,7 @@ HTTP 421 response.
 
 ```bash
 # After the migration window (15-30 days) with zero remaining traffic
-docker stop oz-cloud-redirect && docker rm oz-cloud-redirect
+docker stop kasirmu-cloud-redirect && docker rm kasirmu-cloud-redirect
 ```
 
 ---
@@ -1069,18 +1069,18 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 
 1. Stop the new server:
    ```bash
-   docker stop oz-cloud-server && docker rm oz-cloud-server
+   docker stop kasirmu-cloud && docker rm kasirmu-cloud
    ```
 
 2. On the old server, switch back to normal mode:
    ```bash
-   docker stop oz-cloud-redirect && docker rm oz-cloud-redirect
+   docker stop kasirmu-cloud-redirect && docker rm kasirmu-cloud-redirect
    docker run -d \
-     --name oz-cloud-server \
+     --name kasirmu-cloud \
      -p 3099:3099 \
-     -v oz-data:/data \
+     -v kasirmu-data:/data \
      -e OZ_API_SECRET=<your-secret> \
-     oz-pos-cloud:latest
+     kasirmu-cloud:latest
    ```
 
 3. **Terminals that already migrated:** These now try to connect to the new
@@ -1091,14 +1091,14 @@ This is the safety net — it always works regardless of Layers 1 and 2.
    ```bash
    # On the new VPS, run the cloud server in redirect-only mode
    # pointing back to the old domain:
-   docker stop oz-cloud-server && docker rm oz-cloud-server
+   docker stop kasirmu-cloud && docker rm kasirmu-cloud
    docker run -d \
-     --name oz-cloud-redirect \
+     --name kasirmu-cloud-redirect \
      -p 3099:3099 \
      -e OZ_REDIRECT_ONLY=true \
-     -e OZ_SYNC_REDIRECT_URL=https://sync.ozpos.com \
+     -e OZ_SYNC_REDIRECT_URL=https://sync.kasir.mu \
      -e RUST_LOG=info \
-     oz-pos-cloud:latest
+     kasirmu-cloud:latest
    ```
 
    **Option B — Manual UI on each terminal:**
@@ -1114,7 +1114,7 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 | `docker build` fails | Missing Dockerfile or stale cache | Run `docker build --no-cache -f ops/docker/Dockerfile.server .` |
 | `docker run` exits immediately | Missing `OZ_API_SECRET` | Add `-e OZ_API_SECRET=<your-secret>` |
 | Port 3099 already in use | Another service on that port | `docker run -p 3090:3099` or `lsof -i :3099` to find the process |
-| `/health` returns connection refused | Container not running or wrong port | `docker ps`, check `docker logs oz-cloud-server` |
+| `/health` returns connection refused | Container not running or wrong port | `docker ps`, check `docker logs kasirmu-cloud` |
 
 ### During Data Transfer
 
@@ -1145,7 +1145,7 @@ This is the safety net — it always works regardless of Layers 1 and 2.
 | Redirect returns 421 but wrong URL | `OZ_SYNC_REDIRECT_URL` misconfigured | Verify the env var, restart |
 | Server exits at startup: `OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set` | The mode flag was set without a target URL. **Only this direction is checked** (`apps/cloud-server/src/config.rs:212-214`) — a `OZ_SYNC_REDIRECT_URL` with no `OZ_REDIRECT_ONLY=true` is silently ignored, which is the row below | Add `OZ_REDIRECT_ONLY=true`, or unset `OZ_SYNC_REDIRECT_URL` if you did not mean to run in redirect mode |
 | Terminals not migrating after hours | Terminals are offline or have long sync intervals | Check `tail -f` logs on old server; wait up to 30 days |
-| Old server OOM or crash in redirect mode | Very unlikely (~5 MB RAM usage) | Check `docker stats oz-cloud-redirect` |
+| Old server OOM or crash in redirect mode | Very unlikely (~5 MB RAM usage) | Check `docker stats kasirmu-cloud-redirect` |
 | New server shows "database opened" but no data | DB wasn't transferred correctly | Re-run Data Transfer verification steps |
 
 ### After Migration

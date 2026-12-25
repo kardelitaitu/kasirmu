@@ -461,7 +461,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 ### Vertical-Specific Bundles (Month 3-6)
 | Bundle | Target | Included Features | Discount |
 |--------|--------|-------------------|----------|
-| **Restaurant Starter** | Cafes, warung | POS + KDS + basic inventory | Bundle price (yearly = 10× monthly) |
+| **Restaurant Starter** | Cafes, warung | POS + KDS + basic inventory | Rp 75.000/mo · Rp 750.000/yr · $79.90/yr (yearly = 10× monthly) |
 | **Retail Pro** | Toko, minimarket | POS + advanced inventory + loyalty | Bundle price (yearly = 10× monthly) |
 | **Service Business** | Salons, repair shops | POS + staff management + receipts | Bundle price (yearly = 10× monthly) |
 
@@ -539,7 +539,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `apps/license-server/pb_schema.json` | Schema select values | free, plus, pro, premium, enterprise |
 | `apps/license-server/renew.go` | Offline renewal expiry | free +100y, plus/pro/premium +1y, enterprise +3y |
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
-| `apps/license-server` `PADDLE_PRICE_TIERS` (env) | Live billing map | **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
+| `apps/license-server` `PADDLE_ENABLED` + `PADDLE_PRICE_TIERS` (env) | Paddle switch + billing map | **DISABLED** — `PADDLE_ENABLED=false` declared disabled mode for the ID-only beta (unset = enabled); no `pri_…` ids needed until enablement. **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
 | `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:427`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
