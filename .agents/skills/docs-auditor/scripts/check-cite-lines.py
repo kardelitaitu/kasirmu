@@ -396,9 +396,9 @@ HIST_WORDS = re.compile(
     r"audit stamp|superseded|kept verbatim|now removed|earlier revision|"
     r"had drifted|used to|formerly|deleted|retired|re-pointed|repointed|"
     r"dated pointer correction|stands verbatim|coordinates re-verified|"
-    r"deliberately not rewritten", re.I)
+    r"deliberately not rewritten|left exactly as written|point-in-time", re.I)
 ADV_STOP = frozenset("test check dead required needs actually strict name deploy "
-                     "server cloud main grep tail workflow None true false".split())
+                     "server cloud main grep tail workflow None true false refs heads".split())
 _SKIP_DIRS = {".git", "node_modules", "target", "dist", ".next"}
 
 def _file_index(root):

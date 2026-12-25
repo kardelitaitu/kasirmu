@@ -77,7 +77,7 @@ TMP_ENV = ("TMPDIR", "TMP", "TEMP")
 #: only tightens: growth means a new statusless heading, shrinkage means
 #: normalization happened and the baseline drops in the same commit.
 UNMARKED_H2_BASELINE = 0
-UNMARKED_H3_BASELINE = 22
+UNMARKED_H3_BASELINE = 8
 
 _STATUS_VOCAB = ("REOPENED", "PARTIALLY REMEDIATED", "REMEDIATED IN PART",
                  "PARTLY MITIGATED", "PARTIAL", "OPEN", "FIXED", "CLOSED",

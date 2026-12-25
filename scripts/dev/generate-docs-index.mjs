@@ -107,7 +107,7 @@ function stem(w) {
   return w;
 }
 
-const MUST_INDEX = ['pause', 'resume', 'specta', 'envelope', 'quota', 'sideload', 'refund', 'bindings'];
+const MUST_INDEX = ['pause', 'resume', 'specta', 'envelope', 'quota', 'sideload', 'refund', 'bindings', 'dmg'];
 
 function bodyKeywords(rel, text, title, headings, cls) {
   const k = keywordK(cls, text.split('\n').length);
@@ -144,7 +144,9 @@ function bodyKeywords(rel, text, title, headings, cls) {
   // every class. Curated terms present in body bypass K/tf (beyond K, no
   // displacement), which also seeds their synonym groups.
   for (const term of MUST_INDEX) {
-    if (counts.has(stem(term)) && !ranked.includes(term)) ranked.push(term);
+    // Exact surface form only: stem matching seeded 'bindings' into every
+    // doc containing singular 'binding' (109 hits, 73 false). 2026-12-26.
+    if (counts.get(stem(term))?.forms.has(term) && !ranked.includes(term)) ranked.push(term);
   }
   for (const s of counts.keys()) {
     if (/^v\d+$/.test(s) && !ranked.includes(s)) ranked.push(s);
