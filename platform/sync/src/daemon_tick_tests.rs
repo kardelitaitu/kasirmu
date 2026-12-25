@@ -1754,3 +1754,75 @@ async fn http_harness_snapshot_server_migrated_persists_url_and_retains_anchor()
         "the anchor moves only once the snapshot actually imports"
     );
 }
+
+/// Read-phase failure through a whole tick: the offline queue table
+/// is unreadable, so `read_config_and_pending` fails. The tick must
+/// NOT look like a clean idle cycle — no push or pull may be
+/// attempted against a config/queue state that could not be read,
+/// the read error must surface on daemon status, and the pending
+/// count must report unknown rather than a drained-looking 0. The
+/// durable anchor and configured server are untouched, so the next
+/// healthy tick resumes from exactly this state.
+#[tokio::test]
+async fn http_harness_read_phase_failure_surfaces_and_attempts_nothing() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    enqueue_local(&db, "local-1");
+    {
+        let conn = db.lock().await;
+        conn.execute("DROP TABLE offline_queue", []).unwrap();
+    }
+    // Answers that WOULD succeed: any call into them is the failure.
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "a failed read phase must not push"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "a failed read phase must not pull"
+    );
+    assert_eq!(script.snapshot_calls(), 0);
+    let s = status.read().await;
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, PENDING_COUNT_UNKNOWN,
+        "an unreadable queue reports unknown depth, never a drained 0"
+    );
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("could not read the offline queue")),
+        "the read failure surfaces on daemon status: {:?}",
+        s.last_error
+    );
+    assert!(s.last_sync_at.is_some(), "the failed cycle still stamps");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("http://scripted.invalid"),
+        "config is untouched by a failed read"
+    );
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the durable anchor is untouched by a failed read"
+    );
+}
