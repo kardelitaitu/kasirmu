@@ -379,7 +379,7 @@
     "errorInvalidEmail": "Masukkan alamat email yang valid.",
     "loading": "Mohon tunggu…",
     "errorVerify": "Kode tidak valid atau kedaluwarsa. Silakan coba lagi.",
-    "notConfigured": "API autentikasi belum dikonfigurasi pada deployment ini.",
+    "notConfigured": "Layanan ini sedang tidak tersedia untuk sementara. Silakan coba lagi nanti.",
     "continueWithGoogle": "Lanjutkan dengan Google",
     "orUseEmail": "atau gunakan email Anda",
     "oauthFailed": "Masuk dengan Google tidak dapat diselesaikan. Coba lagi, atau gunakan email Anda.",
@@ -409,7 +409,10 @@
     "codeResent": "Kode verifikasi baru telah dikirim ke email Anda.",
     "errorRateLimit": "Demi keamanan, permintaan kode dibatasi — tunggu beberapa menit sebelum mencoba lagi.",
     "errorCors": "Permintaan diblokir oleh server. Silakan hubungi dukungan.",
-    "errorSmtp": "Pengiriman email belum dikonfigurasi pada deployment ini. Silakan hubungi dukungan."
+    "errorSmtp": "Pengiriman email belum dikonfigurasi pada deployment ini. Silakan hubungi dukungan.",
+    "errorUnavailable": "Layanan masuk kami sedang tidak tersedia untuk sementara. Silakan coba lagi dalam beberapa menit.",
+    "errorOffline": "Anda tampaknya sedang offline. Periksa koneksi Anda lalu coba lagi.",
+    "contactSupport": "Hubungi bantuan"
   },
   "account": {
     "title": "Akun",

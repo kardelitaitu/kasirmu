@@ -5,6 +5,7 @@ import PasswordField from './PasswordField';
 import PasswordStrength from './PasswordStrength';
 import OtpInput from './OtpInput';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
+import { authFetch, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 
 /**
  * Forgot-password flow (request-password-reset → reset-password), extracted
@@ -51,6 +52,9 @@ export default function PasswordResetForm({
   const [confirm, setConfirm] = useState('');
   const [cooldownUntil, setCooldownUntil] = useState('');
   const [error, setError] = useState('');
+  // Ours, not theirs: a service fault adds a contact link to the alert and
+  // never clears/refocuses the code boxes as if the code were wrong.
+  const [serviceFault, setServiceFault] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Same strand as AuthForm's sign-in code step: the boxes are
@@ -67,19 +71,21 @@ export default function PasswordResetForm({
 
   const requestResetCode = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setCooldownUntil('');
     setLoading(true);
     try {
-      const res = await fetch(`${api}/api/v1/web/request-password-reset`, {
+      const res = await authFetch(`${api}/api/v1/web/request-password-reset`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email }),
       });
-      const data: unknown = await res.json();
+      const data: unknown = await res.json().catch(() => ({}));
       if (!res.ok) {
-        // Show error with HTTP status code for debugging
-        setError(`${t(labels, 'login.errorResetRequest')} Code ${res.status}`);
+        // Localized like every other auth surface — never a raw status code.
+        const body = data as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorResetRequest'));
         return;
       }
       // Email was sent — advance to code step. The cooldown date is only
@@ -90,8 +96,8 @@ export default function PasswordResetForm({
       }
       setStep('code');
     } catch {
-      // Network error or parse failure
-      setError(`${t(labels, 'login.errorResetRequest')} Code 0`);
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
@@ -99,15 +105,21 @@ export default function PasswordResetForm({
 
   const submitResetPassword = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${api}/api/v1/web/reset-password`, {
+      const res = await authFetch(`${api}/api/v1/web/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, code, password, password_confirm: confirm }),
       });
-      if (!res.ok) throw new Error('reset-password failed');
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorReset'));
+        if (!isServiceFaultStatus(res.status)) refocusAfterFailure.current = true;
+        return;
+      }
       const data: unknown = await res.json();
       const token =
         data !== null && typeof data === 'object'
@@ -118,12 +130,27 @@ export default function PasswordResetForm({
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
       onAuthenticated();
     } catch {
-      setError(t(labels, 'login.errorReset'));
-      refocusAfterFailure.current = true;
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
   };
+
+  // Service faults carry a contact link; input faults do not need one.
+  const errorAlert = error ? (
+    <p className="text-sm text-danger" role="alert">
+      {error}
+      {serviceFault && (
+        <>
+          {' '}
+          <a href={`/${locale}/contact`} className="text-link underline">
+            {t(labels, 'login.contactSupport')}
+          </a>
+        </>
+      )}
+    </p>
+  ) : null;
 
   if (step === 'email') {
     return (
@@ -155,7 +182,7 @@ export default function PasswordResetForm({
               .
             </p>
           )}
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+          {errorAlert}
           <button
             type="submit"
             disabled={loading}
@@ -185,7 +212,7 @@ export default function PasswordResetForm({
             value={code}
             onChange={(val) => {
               setCode(val);
-              if (error) setError('');
+              if (error) { setError(''); setServiceFault(false); }
             }}
             error={!!error}
             disabled={loading}
@@ -206,7 +233,7 @@ export default function PasswordResetForm({
           onConfirmChange={setConfirm}
         />
         <PasswordStrength labels={labels} password={password} />
-        {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+        {errorAlert}
         <button
           type="submit"
           disabled={loading || code.length < 6 || !isStrongPassword(password) || !passwordsMatch(password, confirm)}

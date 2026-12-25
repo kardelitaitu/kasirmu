@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { labelMap } from '../../i18n';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, localizedServerError } from '../auth-flow';
+import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../auth-flow';
 
 const id = labelMap('id', [...AUTH_FLOW_LABELS, 'login.errorSend', 'signup.errorRegister']);
 
@@ -16,11 +16,32 @@ describe('localizedServerError', () => {
   it('status classes win, unknown text falls back and logs detail', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(localizedServerError(id, 429, 'whatever', 'login.errorSend')).toContain('Demi keamanan');
-    expect(localizedServerError(id, 500, 'internal melted', 'login.errorSend')).toBe(
-      'Tidak dapat mengirim kode. Silakan coba lagi nanti.',
+    // A 5xx is our fault, never the visitor's input: the fallback sentence
+    // (which can blame the code/credentials) must not stand in for it.
+    expect(localizedServerError(id, 500, 'internal melted', 'login.errorSend')).toContain(
+      'sedang tidak tersedia',
     );
     expect(warn.mock.calls.flat().join(' ')).toContain('internal melted');
     warn.mockRestore();
+  });
+});
+
+describe('service-fault classification', () => {
+  it('5xx is unavailable, except the known SMTP 503 sentence', () => {
+    expect(localizedServerError(id, 502, undefined, 'login.errorLogin')).toContain('sedang tidak tersedia');
+    expect(localizedServerError(id, 503, undefined, 'login.errorLogin')).toContain('sedang tidak tersedia');
+    expect(localizedServerError(id, 503, 'email delivery is not configured', 'login.errorSend')).toContain('Pengiriman email');
+    expect(isServiceFaultStatus(500)).toBe(true);
+    expect(isServiceFaultStatus(401)).toBe(false);
+  });
+
+  it('network failure distinguishes offline from unreachable service', () => {
+    const onLine = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    expect(localizedNetworkError(id)).toContain('offline');
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+    expect(localizedNetworkError(id)).toContain('sedang tidak tersedia');
+    if (onLine) Object.defineProperty(Navigator.prototype, 'onLine', onLine);
   });
 });
 

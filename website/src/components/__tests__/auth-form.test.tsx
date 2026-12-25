@@ -181,7 +181,8 @@ describe('AuthForm — OTP login flow', () => {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 10));
       });
-      assertText(container, "Couldn't send the code. Please try again later.");
+      assertText(container, 'Our sign-in service is temporarily unavailable.');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -757,6 +758,40 @@ describe('AuthForm — open redirect guard', () => {
 
 // ── Not-configured state ──────────────────────────────────────────────
 
+describe('AuthForm — service-fault resilience', () => {
+  it('network failure on password login never blames the credentials', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'whatever1');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('temporarily unavailable');
+      expect(container.textContent).not.toContain('Invalid email or password');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
+      const btn = container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      expect(btn.disabled).toBe(false);
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+  it('reset request 5xx shows unavailable, never a raw status code', async () => {
+    mockFetch(() => badRequest(500));
+    const { container, root } = await renderAuthForm('en');
+    try {
+      clickButton(container, 'Password');
+      clickButton(container, 'Forgot password?');
+      setEmail(container, 'reset@example.com');
+      clickSubmit(container);
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      expect(container.textContent).toContain('temporarily unavailable');
+      expect(container.textContent).not.toContain('Code 500');
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+});
+
 describe('AuthForm — not-configured state', () => {
   it('shows not-configured notice when API URL is absent after mount', async () => {
     const env = import.meta.env as Record<string, unknown>;
@@ -764,10 +799,11 @@ describe('AuthForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderAuthForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
       // The Google entry is hidden with it: it navigates to the licence host, so
       // offering it without an API URL would only produce a 404 for the user.
       expect(container.querySelector('a[href*="/api/v1/web/oauth/google/start"]')).toBeNull();
+      expect(container.querySelector('a[href="/en/contact"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -784,7 +820,7 @@ describe('AuthForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderAuthForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
 
       act(() => {
         window.__OZ_CONFIG__ = { licenseApiUrl: 'https://late.example' };
@@ -794,7 +830,7 @@ describe('AuthForm — not-configured state', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      assertNoText(container, 'The auth API is not configured on this deployment.');
+      assertNoText(container, 'This service is temporarily unavailable. Please try again later.');
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
       expect(container.querySelector('a[href*="/api/v1/web/oauth/google/start"]')).not.toBeNull();
     } finally {
@@ -869,7 +905,7 @@ describe('AuthForm — funnel leftovers (server errors, Google next, loading)', 
     setEmail(container, 'alice@example.com');
     clickSubmit(container);
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
-    expect(container.textContent).toContain('Tidak dapat mengirim kode');
+    expect(container.textContent).toContain('sedang tidak tersedia');
     expect(container.textContent).not.toContain('database exploded xyz');
     expect(warn.mock.calls.flat().join(' ')).toContain('database exploded xyz');
     warn.mockRestore();

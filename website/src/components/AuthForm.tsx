@@ -6,7 +6,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, localizedServerError } from '../lib/auth-flow';
+import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 import PasswordResetForm from './PasswordResetForm';
 
@@ -128,6 +128,9 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
+  // Ours, not theirs: a service fault adds a contact link to the alert and
+  // never clears/refocuses the code boxes as if the code were wrong.
+  const [serviceFault, setServiceFault] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
   // Resend cooldown, shared with the other auth form (use-resend-cooldown).
@@ -167,7 +170,14 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   }, [loading]);
 
   if (!API && mounted) {
-    return <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">{t(labels, 'login.notConfigured')}</p>;
+    return (
+      <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">
+        {t(labels, 'login.notConfigured')}{' '}
+        <a href={`/${locale}/contact`} className="text-link underline">
+          {t(labels, 'login.contactSupport')}
+        </a>
+      </p>
+    );
   }
 
   const redirectAfterAuth = async () => {
@@ -254,7 +264,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
 
   const switchMode = (next: Mode) => {
     setMode(next);
-    setError('');
+    setError(''); setServiceFault(false);
   };
 
   /**
@@ -284,22 +294,23 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
   };
 
   const openReset = () => {
-    setError('');
+    setError(''); setServiceFault(false);
     setView('reset');
   };
 
   const loginPassword = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/web/login`, {
+      const res = await authFetch(`${API}/api/v1/web/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
         setError(localizedServerError(labels, res.status, body.error, 'login.errorLogin'));
         return;
       }
@@ -311,7 +322,8 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       redirectAfterAuth();
     } catch {
-      setError(t(labels, 'login.errorLogin'));
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
@@ -319,23 +331,25 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
 
   const requestOtp = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/web/request-otp`, {
+      const res = await authFetch(`${API}/api/v1/web/request-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase() }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
         setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
         return;
       }
       startResendCooldown();
       setStep('code');
     } catch {
-      setError(t(labels, 'login.errorSend'));
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
@@ -343,18 +357,19 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
 
   const verifyOtp = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/web/verify-otp`, {
+      const res = await authFetch(`${API}/api/v1/web/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
         setError(localizedServerError(labels, res.status, body.error, 'login.errorVerify'));
-        refocusOtpAfterFailure.current = true;
+        if (!isServiceFaultStatus(res.status)) refocusOtpAfterFailure.current = true;
         return;
       }
       const data = (await res.json()) as { token?: string };
@@ -363,7 +378,10 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       sessionStorage.setItem(EMAIL_STORAGE_KEY, email.trim().toLowerCase());
       redirectAfterAuth();
     } catch {
-      setError(t(labels, 'login.errorVerify'));
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
+      // No refocus/clear here: the code was never judged. (The rejected-code
+      // recovery below applies to a judged code; see refocusOtpAfterFailure.)
       // The boxes carry `disabled={loading}`, so the box the user was typing in
       // became disabled mid-request and the browser moved focus to <body>; the
       // rejected code also stayed in the boxes, so typing did nothing there
@@ -372,11 +390,25 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
       // code and returning to the first box is where the correction starts —
       // done after the request settles, because a disabled input cannot take
       // focus. See `refocusOtpAfterFailure`.
-      refocusOtpAfterFailure.current = true;
     } finally {
       setLoading(false);
     }
   };
+
+  // Service faults carry a contact link; input faults do not need one.
+  const errorAlert = error ? (
+    <p className="text-sm text-danger" role="alert">
+      {error}
+      {serviceFault && (
+        <>
+          {' '}
+          <a href={`/${locale}/contact`} className="text-link underline">
+            {t(labels, 'login.contactSupport')}
+          </a>
+        </>
+      )}
+    </p>
+  ) : null;
 
   const inputClass =
     'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
@@ -414,7 +446,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               value={code}
               onChange={(val) => {
                 setCode(val);
-                if (error) setError('');
+                if (error) { setError(''); setServiceFault(false); }
               }}
               error={!!error}
               disabled={loading}
@@ -427,7 +459,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               ✓ {t(labels, 'login.codeResent')}
             </p>
           )}
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+          {errorAlert}
           <button
             type="submit"
             disabled={loading || code.length < 6}
@@ -445,24 +477,26 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               type="button"
               onClick={() => {
                 void (async () => {
-                  setError('');
+                  setError(''); setServiceFault(false);
                   setLoading(true);
                   try {
-                    const res = await fetch(`${API}/api/v1/web/request-otp`, {
+                    const res = await authFetch(`${API}/api/v1/web/request-otp`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ email: email.trim().toLowerCase() }),
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
-                      setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
+                      setServiceFault(isServiceFaultStatus(res.status));
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
                       return;
                     }
                     startResendCooldown();
                     setResendSuccess(true);
                     setTimeout(() => setResendSuccess(false), 4000);
                   } catch {
-                    setError(t(labels, 'login.errorSend'));
+                    setServiceFault(true);
+      setError(localizedNetworkError(labels));
                   } finally {
                     setLoading(false);
                   }
@@ -598,7 +632,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               {t(labels, 'login.forgotPasswordLink')}
             </button>
           </div>
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+          {errorAlert}
           <button
             type="submit"
             disabled={loading}
@@ -632,7 +666,7 @@ export default function AuthForm({ locale, labels, oauthReason }: Props) {
               className={inputClass}
             />
           </label>
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+          {errorAlert}
           <button
             type="submit"
             disabled={loading}

@@ -375,7 +375,7 @@
     "errorInvalidEmail": "Please enter a valid email address.",
     "loading": "Please wait…",
     "errorVerify": "Invalid or expired code. Please try again.",
-    "notConfigured": "The auth API is not configured on this deployment.",
+    "notConfigured": "This service is temporarily unavailable. Please try again later.",
     "continueWithGoogle": "Continue with Google",
     "orUseEmail": "or use your email",
     "oauthFailed": "Google sign-in could not be completed. Please try again, or use your email.",
@@ -405,7 +405,10 @@
     "codeResent": "A new verification code was sent to your email.",
     "errorRateLimit": "Too many requests — please wait a few minutes before trying again.",
     "errorCors": "Request blocked by the server. Please contact support.",
-    "errorSmtp": "Email delivery is not configured on this deployment. Please contact support."
+    "errorSmtp": "Email delivery is not configured on this deployment. Please contact support.",
+    "errorUnavailable": "Our sign-in service is temporarily unavailable. Please try again in a few minutes.",
+    "errorOffline": "You appear to be offline. Check your connection and try again.",
+    "contactSupport": "Contact support"
   },
   "account": {
     "title": "Account",

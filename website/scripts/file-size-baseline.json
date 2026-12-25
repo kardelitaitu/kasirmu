@@ -9,13 +9,13 @@
     "src/__tests__/admin-utils.test.ts": 80285,
     "src/__tests__/script-controls.test.ts": 27437,
     "src/__tests__/worker.test.ts": 46441,
-    "src/components/__tests__/account-view.test.tsx": 97710,
-    "src/components/__tests__/auth-form.test.tsx": 36983,
+    "src/components/__tests__/account-view.test.tsx": 98026,
+    "src/components/__tests__/auth-form.test.tsx": 38889,
     "src/components/__tests__/contact-form.test.tsx": 28186,
     "src/components/__tests__/pricing-content-invariants.test.ts": 31366,
-    "src/components/__tests__/signup-form.test.tsx": 31362,
-    "src/components/AccountView.tsx": 33589,
-    "src/components/AuthForm.tsx": 28022,
+    "src/components/__tests__/signup-form.test.tsx": 31551,
+    "src/components/AccountView.tsx": 35586,
+    "src/components/AuthForm.tsx": 29369,
     "src/components/Header.astro": 30389,
     "worker.ts": 62153
   }

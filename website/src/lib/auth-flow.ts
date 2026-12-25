@@ -29,11 +29,14 @@ const SERVER_ERROR_KEYS: Record<string, string> = {
 
 /** Every dictionary key `localizedServerError` can return, for label lists. */
 export const AUTH_FLOW_LABELS = [
+  'login.contactSupport',
   'login.errorCors',
   'login.errorInvalidEmail',
   'login.errorLogin',
   'login.errorRateLimit',
+  'login.errorOffline',
   'login.errorSmtp',
+  'login.errorUnavailable',
   'login.errorVerify',
   'password.mismatch',
   'signup.errorExists',
@@ -50,15 +53,49 @@ export function localizedServerError(
   // same thing at every call site before this helper existed).
   if (status === 429) return t(labels, 'login.errorRateLimit');
   if (status === 403) return t(labels, 'login.errorCors');
-  if (status === 503) return t(labels, 'login.errorSmtp');
   const known = serverError ? SERVER_ERROR_KEYS[serverError] : undefined;
   if (known) return t(labels, known);
+  // Any other 5xx is our fault: the caller's fallback can blame the code or
+  // credentials ("invalid or expired code"), which must never stand in for
+  // a server outage. The known SMTP 503 sentence above is the one exception.
+  if (isServiceFaultStatus(status)) {
+    if (serverError) console.warn(`auth request failed (${status}): ${serverError}`);
+    return t(labels, 'login.errorUnavailable');
+  }
   // Login lockout carries a variable wait: "too many failed attempts — …".
   if (serverError?.startsWith('too many failed attempts')) {
     return t(labels, 'login.errorRateLimit');
   }
   if (serverError) console.warn(`auth request failed (${status}): ${serverError}`);
   return t(labels, fallbackKey);
+}
+
+/** True when the failure is ours (5xx), so the UI offers contact, not blame. */
+export function isServiceFaultStatus(status: number): boolean {
+  return status >= 500;
+}
+
+/**
+ * A thrown fetch (unreachable API, DNS, abort) is also our-side from the
+ * visitor's seat — except when the browser itself reports offline, which
+ * is theirs to fix and worth saying plainly.
+ */
+export function localizedNetworkError(labels: Labels): string {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+    ? t(labels, 'login.errorOffline')
+    : t(labels, 'login.errorUnavailable');
+}
+
+/**
+ * Auth requests time out instead of spinning forever on a hung connection;
+ * the abort lands in the caller's catch as a service fault. 15s is generous
+ * for an OTP round-trip on a slow mobile link.
+ */
+export function authFetch(url: string, init: RequestInit): Promise<Response> {
+  const signal = typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+    ? AbortSignal.timeout(15_000)
+    : undefined;
+  return fetch(url, { ...init, signal });
 }
 
 /** Tier/bundle hints the pricing gate carries; shape-checked, never trusted raw. */

@@ -8,7 +8,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
-import { AUTH_FLOW_LABELS, authQuerySuffix, authReturnTarget, googleStartHref, localizedServerError } from '../lib/auth-flow';
+import { AUTH_FLOW_LABELS, authFetch, authQuerySuffix, authReturnTarget, googleStartHref, isServiceFaultStatus, localizedNetworkError, localizedServerError } from '../lib/auth-flow';
 import { useResendCooldown } from '../lib/use-resend-cooldown';
 
 /**
@@ -171,6 +171,9 @@ export default function SignupForm({ locale, labels }: Props) {
   const [confirm, setConfirm] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
+  // Ours, not theirs: a service fault adds a contact link to the alert and
+  // never clears/refocuses the code boxes as if the code were wrong.
+  const [serviceFault, setServiceFault] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
   // Resend cooldown, shared with the other auth form (use-resend-cooldown).
@@ -195,7 +198,14 @@ export default function SignupForm({ locale, labels }: Props) {
   useEffect(() => setAuthSuffix(authQuerySuffix(window.location.search)), []);
 
   if (!API && mounted) {
-    return <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">{t(labels, 'login.notConfigured')}</p>;
+    return (
+      <p className="rounded-md border border-ink/10 p-4 text-sm text-muted">
+        {t(labels, 'login.notConfigured')}{' '}
+        <a href={`/${locale}/contact`} className="text-link underline">
+          {t(labels, 'login.contactSupport')}
+        </a>
+      </p>
+    );
   }
 
   const redirectAfterAuth = () => {
@@ -209,10 +219,10 @@ export default function SignupForm({ locale, labels }: Props) {
 
   const register = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/web/register`, {
+      const res = await authFetch(`${API}/api/v1/web/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), password, password_confirm: confirm }),
@@ -223,13 +233,15 @@ export default function SignupForm({ locale, labels }: Props) {
       }
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
         setError(localizedServerError(labels, res.status, body.error, 'signup.errorRegister'));
         return;
       }
       startResendCooldown();
       setStep('code');
     } catch {
-      setError(t(labels, 'signup.errorRegister'));
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
@@ -237,18 +249,19 @@ export default function SignupForm({ locale, labels }: Props) {
 
   const verify = async (e: { preventDefault(): void }) => {
     e.preventDefault();
-    setError('');
+    setError(''); setServiceFault(false);
     setLoading(true);
     try {
-      const res = await fetch(`${API}/api/v1/web/verify-otp`, {
+      const res = await authFetch(`${API}/api/v1/web/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim().toLowerCase(), code }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({})) as { error?: string };
+        setServiceFault(isServiceFaultStatus(res.status));
         setError(localizedServerError(labels, res.status, body.error, 'login.errorVerify'));
-        refocusOtpAfterFailure.current = true;
+        if (!isServiceFaultStatus(res.status)) refocusOtpAfterFailure.current = true;
         return;
       }
       const data = (await res.json()) as { token?: string };
@@ -261,12 +274,27 @@ export default function SignupForm({ locale, labels }: Props) {
       setRegion(region);
       redirectAfterAuth();
     } catch {
-      setError(t(labels, 'login.errorVerify'));
-      refocusOtpAfterFailure.current = true;
+      setServiceFault(true);
+      setError(localizedNetworkError(labels));
     } finally {
       setLoading(false);
     }
   };
+
+  // Service faults carry a contact link; input faults do not need one.
+  const errorAlert = error ? (
+    <p className="text-sm text-danger" role="alert">
+      {error}
+      {serviceFault && (
+        <>
+          {' '}
+          <a href={`/${locale}/contact`} className="text-link underline">
+            {t(labels, 'login.contactSupport')}
+          </a>
+        </>
+      )}
+    </p>
+  ) : null;
 
   const inputClass = INPUT_CLASS;
 
@@ -282,7 +310,7 @@ export default function SignupForm({ locale, labels }: Props) {
               value={code}
               onChange={(val) => {
                 setCode(val);
-                if (error) setError('');
+                if (error) { setError(''); setServiceFault(false); }
               }}
               error={!!error}
               disabled={loading}
@@ -295,7 +323,7 @@ export default function SignupForm({ locale, labels }: Props) {
               ✓ {t(labels, 'login.codeResent')}
             </p>
           )}
-          {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+          {errorAlert}
           <button
             type="submit"
             disabled={loading || code.length < 6}
@@ -313,24 +341,26 @@ export default function SignupForm({ locale, labels }: Props) {
               type="button"
               onClick={() => {
                 void (async () => {
-                  setError('');
+                  setError(''); setServiceFault(false);
                   setLoading(true);
                   try {
-                    const res = await fetch(`${API}/api/v1/web/request-otp`, {
+                    const res = await authFetch(`${API}/api/v1/web/request-otp`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ email: email.trim().toLowerCase() }),
                     });
                     if (!res.ok) {
                       const body = await res.json().catch(() => ({})) as { error?: string };
-                      setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
+                      setServiceFault(isServiceFaultStatus(res.status));
+        setError(localizedServerError(labels, res.status, body.error, 'login.errorSend'));
                       return;
                     }
                     startResendCooldown();
                     setResendSuccess(true);
                     setTimeout(() => setResendSuccess(false), 4000);
                   } catch {
-                    setError(t(labels, 'login.errorSend'));
+                    setServiceFault(true);
+      setError(localizedNetworkError(labels));
                   } finally {
                     setLoading(false);
                   }
@@ -477,7 +507,7 @@ export default function SignupForm({ locale, labels }: Props) {
           onConfirmChange={setConfirm}
         />
         <PasswordStrength labels={labels} password={password} />
-        {error && <p className="text-sm text-danger" role="alert">{error}</p>}
+        {errorAlert}
         <button
           type="submit"
           aria-busy={loading}

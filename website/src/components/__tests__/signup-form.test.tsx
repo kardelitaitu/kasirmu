@@ -465,7 +465,7 @@ describe('SignupForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderSignupForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -480,7 +480,7 @@ describe('SignupForm — not-configured state', () => {
     window.__OZ_CONFIG__ = undefined;
     const { container, root } = await renderSignupForm('en');
     try {
-      assertText(container, 'The auth API is not configured on this deployment.');
+      assertText(container, 'This service is temporarily unavailable. Please try again later.');
 
       act(() => {
         window.__OZ_CONFIG__ = { licenseApiUrl: 'https://late.example' };
@@ -490,7 +490,7 @@ describe('SignupForm — not-configured state', () => {
         await new Promise((r) => setTimeout(r, 10));
       });
 
-      assertNoText(container, 'The auth API is not configured on this deployment.');
+      assertNoText(container, 'This service is temporarily unavailable. Please try again later.');
       expect(container.querySelector('input[type="email"]')).not.toBeNull();
     } finally {
       act(() => root.unmount());
@@ -713,6 +713,8 @@ describe('SignupForm — funnel leftovers', () => {
     setConfirmPassword(container, 'Str0ngP@ss');
     clickSubmit(container);
     await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    expect(container.textContent).toContain('sedang tidak tersedia');
+    expect(container.querySelector('a[href="/id/contact"]')).not.toBeNull();
     expect(container.textContent).not.toContain('tenant store melted qqq');
     expect(warn.mock.calls.flat().join(' ')).toContain('tenant store melted qqq');
     warn.mockRestore();
