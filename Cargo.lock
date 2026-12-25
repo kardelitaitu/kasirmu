@@ -3657,6 +3657,7 @@ dependencies = [
  "hex",
  "jni 0.21.1",
  "kasirmu-core",
+ "kasirmu-security",
  "rusb",
  "serde",
  "serde_json",
@@ -3899,6 +3900,7 @@ version = "0.0.43"
 dependencies = [
  "chrono",
  "hex",
+ "jni 0.21.1",
  "kasirmu-test-support",
  "rand 0.8.6",
  "security-framework",

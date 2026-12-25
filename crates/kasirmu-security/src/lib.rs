@@ -66,6 +66,7 @@ already 6 low before this change.
 
 #![deny(unsafe_code)]
 
+pub mod android;
 pub mod error;
 pub mod install_key;
 // Deliberately NOT platform-gated: the macOS backend that consumes this is
@@ -74,7 +75,7 @@ pub mod install_key;
 pub mod keychain_status;
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;
 #[cfg(test)]
@@ -235,7 +236,8 @@ pub trait Keyring {
 ///
 /// - Windows → `WindowsCredentialManager`
 /// - Linux → `LibSecretKeyring`
-/// - macOS → `MacOsKeychain`
+/// - macOS/iOS → `MacOsKeychain` (generic-password Keychain API)
+/// - Android → `AndroidKeyring` (Keystore-wrapped, app-private blobs)
 /// - Other → `InMemoryKeyring` (dev fallback)
 pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
     #[cfg(target_os = "windows")]
@@ -246,11 +248,21 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
     {
         Ok(Box::new(linux::LibSecretKeyring::new()?))
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         Ok(Box::new(macos::MacOsKeychain::new()?))
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        Ok(Box::new(android::AndroidKeyring::new()?))
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    )))]
     {
         Ok(Box::new(InMemoryKeyring::new()))
     }

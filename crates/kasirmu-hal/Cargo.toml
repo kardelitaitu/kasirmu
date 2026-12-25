@@ -44,6 +44,7 @@ serialport = { workspace = true }
 # byte-identical.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
+kasirmu-security = { workspace = true }
 hex = { workspace = true }
 sha2 = { workspace = true }
 
