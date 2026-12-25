@@ -34,6 +34,10 @@ next: none | perf: push_batch multi-row fast path collapses N round trips into ~
 //! same 0/1 convention SQLite uses.
 
 pub(crate) mod conflicts;
+// ARCH-01 slices 0+1: payload contract + re-derive validator, not yet
+// wired into the push path (slice 3 dispatch is post-freeze).
+#[allow(dead_code)]
+pub(crate) mod materialize;
 mod pg;
 mod plan_cache;
 mod sqlite;
