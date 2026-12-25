@@ -67,8 +67,10 @@ const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 /// Mirrors `kasirmu-core`'s TAX-04 `MAX_TAX_RATE_BPS` bound on authored
 /// tax rates. Duplicated here rather than imported because this crate
 /// must not depend on the core store; the parse site is the only door a
-/// plugin rate passes through, so the bound is enforced there.
-const MAX_TAX_RATE_BPS: i64 = 1_000_000;
+/// plugin rate passes through, so the bound is enforced there. Public
+/// so `kasirmu-plugin`'s cross-crate pin test can assert the mirror
+/// still equals the authoritative constant.
+pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
