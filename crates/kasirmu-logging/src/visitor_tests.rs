@@ -40,7 +40,7 @@ fn str_fields_use_name_equals_value() {
     let output = capture_event(|| {
         event!(Level::INFO, status = "ok");
     });
-    assert_eq!(output, " status=ok");
+    assert_eq!(output, " status=\"ok\"");
 }
 
 #[test]
@@ -96,4 +96,72 @@ fn debug_uses_debug_repr() {
         event!(Level::INFO, debug_info = ?("quoted"));
     });
     assert_eq!(output, " debug_info=\"quoted\"");
+}
+
+// ── Injection: field values must not forge log lines ────────────────
+//
+// String fields were appended unquoted/unescaped, so a value carrying
+// a newline (or ANSI escapes) forged extra log lines in any plain-text
+// channel using this visitor. Values are now quoted/escaped, control
+// characters in the message are escaped, and credential-shaped field
+// names are redacted rather than printed.
+
+#[test]
+fn str_field_with_newline_cannot_forge_a_line() {
+    let output = capture_event(|| {
+        event!(Level::INFO, note = "ok\n2026-01-01 INFO forged line");
+    });
+    assert!(
+        !output.contains('\n'),
+        "a field value must not inject a newline: {output:?}"
+    );
+    assert!(output.contains(r"note="), "{output:?}");
+    assert!(
+        output.contains(r"\n"),
+        "newline must be escaped: {output:?}"
+    );
+}
+
+#[test]
+fn str_field_with_ansi_and_quotes_is_escaped() {
+    let output = capture_event(|| {
+        event!(Level::INFO, note = "\u{1b}[31mred\u{1b}[0m \"quoted\"");
+    });
+    assert!(
+        !output.contains('\u{1b}'),
+        "ANSI escapes must not reach the output: {output:?}"
+    );
+    assert!(output.contains(r"\u{1b}"), "{output:?}");
+}
+
+#[test]
+fn message_with_newline_cannot_forge_a_line() {
+    let output = capture_event(|| {
+        event!(Level::INFO, message = "first\nsecond forged");
+    });
+    assert!(
+        !output.contains('\n'),
+        "the message must not inject a newline: {output:?}"
+    );
+    assert!(output.contains(r"first\nsecond forged"), "{output:?}");
+}
+
+#[test]
+fn credential_shaped_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            password = "hunter2",
+            api_token = "tok-123",
+            user = "cashier-1"
+        );
+    });
+    assert!(!output.contains("hunter2"), "{output:?}");
+    assert!(!output.contains("tok-123"), "{output:?}");
+    assert!(output.contains("password=[REDACTED]"), "{output:?}");
+    assert!(output.contains("api_token=[REDACTED]"), "{output:?}");
+    assert!(
+        output.contains("cashier-1"),
+        "ordinary fields stay: {output:?}"
+    );
 }

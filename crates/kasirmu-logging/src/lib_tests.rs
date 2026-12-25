@@ -230,7 +230,7 @@ fn message_visitor_records_other_fields_as_pairs() {
             sku = "ABC-123"
         );
     });
-    assert!(output.contains("sku=ABC-123"));
+    assert!(output.contains("sku=\"ABC-123\""));
 }
 
 #[test]
@@ -259,7 +259,7 @@ fn message_visitor_combines_fields() {
         );
     });
     assert!(output.contains("stock adjusted"));
-    assert!(output.contains("sku=XYZ"));
+    assert!(output.contains("sku=\"XYZ\""));
 }
 
 // ── L-1: WorkerGuard retention ────────────────────────────────────
