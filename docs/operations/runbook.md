@@ -1615,9 +1615,9 @@ The request is a file beside the live database:
   earlier process is never trusted — but the desktop boot path now
   **requires** the `candidate_sha256` pin: a request with no pin, or a
   candidate whose bytes changed since the restore was prepared, is
-  refused rather than promoted. The mobile boot path does not yet
-  verify the pin (mobile twin pending), so an unpinned request is
-  still accepted there.
+  refused rather than promoted. The mobile boot path verifies the
+  same pin since `1851df0bb`, so an unpinned request is refused on
+  both shells.
 
 ### 11.2 How a restore is requested
 
@@ -1824,7 +1824,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
 `BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:290`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:231`). The lock lives as long as the boot's open handle:
+`apps/mobile-tauri/src/recovery.rs:295`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
@@ -1858,7 +1858,7 @@ cases, and they are not the same:
 A refusal changes **not one byte** of the live database or its sidecars — the module's stated
 invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20-21` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
 (`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:108-146`,
-`apps/mobile-tauri/src/recovery_tests.rs:79-121`).
+`apps/mobile-tauri/src/recovery_tests.rs:89-134`).
 
 1. **Read the request** — plain JSON beside the database, naming what was asked for and under
    which verdict:
@@ -1877,7 +1877,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin keeps the `read_candidate_path` name at `apps/mobile-tauri/src/recovery.rs:166`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
 4. **Abandon the request** if you are not going to retry — delete it. Nothing has happened yet,

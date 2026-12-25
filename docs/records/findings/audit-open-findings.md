@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 22 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=22 h2-closed=524 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 12 open + 21 partial H2, 4 open + 20 partial H3; 0 H2 / 8 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=12 h2-partial=21 h2-closed=525 h2-other=36 h2-unmarked=0 h3-open=4 h3-partial=20 h3-closed=81 h3-other=11 h3-unmarked=8 -->
 
 ---
 
@@ -23,14 +23,15 @@
   crafted backup cannot smuggle executable schema objects into the
   promoted store. Sibling of `RESTORE-EMPTY-CANDIDATE-01` below.
 
-## `RESTORE-CANDIDATE-SHA-PIN-01` — PARTIAL (2026-12-26, mobile twin pending)
+## `RESTORE-CANDIDATE-SHA-PIN-01` — CLOSED (2026-12-26, mobile twin landed same day)
 
-- **PARTIAL 2026-12-26** (`5429f7083`): the restore request pins the
-  candidate hash and store name from prepare to boot, and the desktop
-  boot path refuses an unpinned or changed candidate — a hand-written
-  request carrying `candidate_path` alone is refused on desktop. The
-  mobile boot path does not yet verify the pin, so the same request is
-  still accepted there; that twin is the open half of this entry.
+- **CLOSED 2026-12-26** (`5429f7083` desktop, `1851df0bb` mobile): the
+  restore request pins the candidate hash and store name from prepare
+  to boot, and both boot paths refuse an unpinned or changed candidate
+  — a hand-written request carrying `candidate_path` alone is refused
+  on both shells. Recorded PARTIAL earlier the same day while the
+  mobile twin was in flight; it landed before this register entry was
+  graded, so the entry closes rather than carrying a stale open half.
 
 ## `LUA-INVOCATION-BUDGET-01` — CLOSED (2026-12-26)
 
@@ -15564,9 +15565,9 @@ starts SENDING it must send this subtraction, not `floor(s * p / 100)`.
 
 **Annotation 2026-12-26:** the candidate gate this entry hardened now
 also audits candidate schema and refuses planted triggers/views
-(`03b727087`), and the desktop boot path requires the
-`candidate_sha256` pin recorded at prepare time (`5429f7083`); the
-mobile boot path does not yet verify the pin — see
+(`03b727087`), and both boot paths require the
+`candidate_sha256` pin recorded at prepare time (`5429f7083`
+desktop, `1851df0bb` mobile) — see
 `RESTORE-CANDIDATE-SHA-PIN-01` at the head of this register.
 
 **Defect.** `kasirmu_core::db::validate_candidate` treats a candidate with no
