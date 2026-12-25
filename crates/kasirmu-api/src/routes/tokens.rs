@@ -99,7 +99,7 @@ const ADMIN_KEY_HEADER: &str = "x-admin-key";
 /// here: the admin key is not attacker-chosen secret input to the MAC, the
 /// hashing exists only to make the equality check data-independent.
 pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bool {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let Some(key) = configured else {

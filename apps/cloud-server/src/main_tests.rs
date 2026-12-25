@@ -1109,7 +1109,7 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
 /// freshness window (CS-2 fix), so a fixed historical timestamp would be
 /// rejected as stale.
 fn lifecycle_stripe_signature(payload: &[u8], secret: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

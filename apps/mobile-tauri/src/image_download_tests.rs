@@ -432,7 +432,7 @@ fn pull_knobs_are_bounded_and_inverted_jitter_does_not_panic() {
     assert_eq!(parse_bounded_knob(None, 40, 1, 1024), 40);
     assert_eq!(parse_bounded_knob(Some("forty"), 40, 1, 1024), 40);
     // A misconfigured MIN > MAX pair must not panic the scheduler task
-    // (gen_range on an empty range panics); the pair is swapped.
+    // (random_range on an empty range panics); the pair is swapped.
     let d = rand_jitter(300, 60);
     assert!((60..=300).contains(&d.as_secs()), "got {d:?}");
 }

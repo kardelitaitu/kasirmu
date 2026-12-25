@@ -822,14 +822,14 @@ async fn get_gcp_access_token(key_json: &str) -> Result<String, String> {
 /// GCP service-account keys are always PKCS#8 format, so only
 /// PKCS#8 PEM parsing is needed.
 fn sign_rsa256(message: &str, private_key_pem: &str) -> Result<Vec<u8>, String> {
-    use rsa::RsaPrivateKey;
+    use rsa::PrivateKey;
     use rsa::pkcs1v15::SigningKey;
     use rsa::pkcs8::DecodePrivateKey;
     use rsa::signature::{SignatureEncoding, Signer};
     use sha2::Sha256;
 
     // Parse the PEM-encoded private key directly via rsa's PEM feature.
-    let private_key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
+    let private_key = PrivateKey::from_pkcs8_pem(private_key_pem)
         .map_err(|e| format!("RSA key parse from PEM: {e}"))?;
 
     // PKCS#1 v1.5 sign using the established pattern from license_verification.rs.

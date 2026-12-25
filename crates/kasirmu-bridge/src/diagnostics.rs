@@ -294,7 +294,8 @@ pub async fn export_diagnostics(
         // as "0 events, no last event" — an archive that says a device has no
         // audit trail when the table is broken is worse than no archive.
         // `.optional()` distinguishes "no rows" from a failed read.
-        let total_events: u64 = db.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+        let total_events: i64 = db.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+        let total_events = u64::try_from(total_events).unwrap_or(0);
         let last_event_at: Option<String> = db
             .query_row(
                 "SELECT created_at FROM audit_log ORDER BY id DESC LIMIT 1",

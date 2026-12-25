@@ -609,7 +609,7 @@ impl Store<'_> {
         offset: u64,
     ) -> Result<(Vec<Sale>, u64), CoreError> {
         let bounded = limit.clamp(1, 100);
-        let total: u64 = self.conn.query_row(
+        let total: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM sales WHERE customer_id = ?1",
             params![customer_id],
             |row| row.get(0),
@@ -632,13 +632,17 @@ impl Store<'_> {
              ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3",
         )?;
         let rows = stmt.query_map(
-            params![customer_id, bounded, offset],
+            params![
+                customer_id,
+                i64::try_from(bounded).unwrap_or(i64::MAX),
+                i64::try_from(offset).unwrap_or(i64::MAX)
+            ],
             Self::row_to_sale_header,
         )?;
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
-        Ok((items, total))
+        Ok((items, u64::try_from(total).unwrap_or(0)))
     }
 
     /// Look up a single sale by id, including all line items.

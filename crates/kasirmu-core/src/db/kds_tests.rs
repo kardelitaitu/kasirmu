@@ -341,7 +341,7 @@ fn update_kds_status_race_cannot_overwrite_a_competing_transition() {
 
     // A: pre-read `preparing` -> wants `cancelled`. Its UPDATE blocks until B
     // commits `ready`, then must REFUSE rather than overwrite.
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "0").unwrap();
     conn_a.busy_handler(Some(note_blocked)).unwrap();
     let result = store(&conn_a).update_kds_status(&order_id, "cancelled");

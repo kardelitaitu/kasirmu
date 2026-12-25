@@ -151,7 +151,7 @@ impl Store<'_> {
         // match beyond intent.
         let filter = "(name LIKE ?1 ESCAPE '\\' OR COALESCE(email, '') LIKE ?1 ESCAPE '\\' OR COALESCE(phone, '') LIKE ?1 ESCAPE '\\')";
 
-        let total: u64 = self.conn.query_row(
+        let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM customers WHERE {filter}"),
             params![pattern],
             |row| row.get(0),
@@ -164,11 +164,18 @@ impl Store<'_> {
              -- on one page and skip another. `id` makes the order total.
              FROM customers WHERE {filter} ORDER BY name, id LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = stmt.query_map(params![pattern, bounded, offset], row_to_customer)?;
+        let rows = stmt.query_map(
+            params![
+                pattern,
+                i64::try_from(bounded).unwrap_or(i64::MAX),
+                i64::try_from(offset).unwrap_or(i64::MAX)
+            ],
+            row_to_customer,
+        )?;
         let items = rows
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
-        Ok((items, total))
+        Ok((items, u64::try_from(total).unwrap_or(0)))
     }
 
     /// Look up a single customer by id.

@@ -176,7 +176,7 @@ impl PluginDb {
         // `serde_json::Map` key exactly once, on the first row, into this
         // buffer; every later row clones from the buffer. That is one
         // allocation per distinct name per query instead of one per cell.
-        let column_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let mut owned_keys: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
 
         let mut rows: Vec<serde_json::Value> = Vec::with_capacity(MAX_QUERY_ROWS.min(256));

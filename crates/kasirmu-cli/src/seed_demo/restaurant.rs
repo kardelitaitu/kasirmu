@@ -25,7 +25,7 @@ pub(crate) fn restaurant_payment_method(roll: u32) -> &'static str {
 /// slice. A split sale carries several tenders that sum to the total, which
 /// is exactly how checkout records one.
 pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let now = chrono::Utc::now().to_rfc3339();
 
     // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
@@ -148,18 +148,18 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
         let date = base - chrono::Duration::days(day_offset as i64);
         let is_weekend = date.format("%u").to_string().parse::<u32>().unwrap_or(1) >= 6;
         let daily_base = if is_weekend { 50u32 } else { 40u32 };
-        let daily_orders: u32 = rng.gen_range(daily_base.saturating_sub(5)..daily_base + 5);
+        let daily_orders: u32 = rng.random_range(daily_base.saturating_sub(5)..daily_base + 5);
 
         for _ in 0..daily_orders {
             // Peak hours: lunch 11-14, dinner 18-21
-            let hour = if rng.gen_bool(0.6) {
-                if rng.gen_bool(0.5) {
-                    rng.gen_range(11u32..14)
+            let hour = if rng.random_bool(0.6) {
+                if rng.random_bool(0.5) {
+                    rng.random_range(11u32..14)
                 } else {
-                    rng.gen_range(18u32..21)
+                    rng.random_range(18u32..21)
                 }
             } else {
-                rng.gen_range(10u32..22)
+                rng.random_range(10u32..22)
             };
             // SAFETY: `hour` is bounded to 10..=21 and minutes to 0..59
             // above, so from_hms_opt is always Some; with_time on a valid
@@ -167,7 +167,7 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             let order_time = date
                 .with_time(
                     // SAFETY: bounded ranges above always form a valid time.
-                    chrono::NaiveTime::from_hms_opt(hour, rng.gen_range(0u32..60), 0).unwrap(),
+                    chrono::NaiveTime::from_hms_opt(hour, rng.random_range(0u32..60), 0).unwrap(),
                 )
                 // SAFETY: valid date + valid time is always Some.
                 .unwrap()
@@ -175,13 +175,13 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
                 .to_rfc3339();
 
             let order_id = uuid::Uuid::now_v7().to_string();
-            let line_count: usize = rng.gen_range(2usize..7);
+            let line_count: usize = rng.random_range(2usize..7);
             let mut total_minor: i64 = 0;
 
             // At least 1 drink
-            let drink_idx = rng.gen_range(10usize..17.min(num_menu));
+            let drink_idx = rng.random_range(10usize..17.min(num_menu));
             let (drink_sku, _, drink_price, _) = menu[drink_idx];
-            let drink_qty = rng.gen_range(1i64..3);
+            let drink_qty = rng.random_range(1i64..3);
             total_minor += drink_price * drink_qty;
             let dlid = uuid::Uuid::now_v7().to_string();
             tx.execute(
@@ -190,24 +190,24 @@ pub(crate) fn seed_restaurant(conn: &Connection, days: u32) -> Result<()> {
             )?;
 
             for i in 0..(line_count - 1) {
-                let idx = rng.gen_range(0usize..num_menu);
+                let idx = rng.random_range(0usize..num_menu);
                 let (sku, _, price, _) = menu[idx];
-                let qty = rng.gen_range(1i64..3);
+                let qty = rng.random_range(1i64..3);
                 total_minor += price * qty;
                 let lid = uuid::Uuid::now_v7().to_string();
                 tx.execute(
                     "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES (?1,?2,?3,?4,?5,?6,'IDR',?7)",
-                    params![lid, order_id, sku, qty, price, price * qty, i + 2],
+                    params![lid, order_id, sku, qty, price, price * qty, i64::try_from(i + 2).unwrap_or(i64::MAX)],
                 )?;
             }
 
-            let status = if rng.gen_bool(0.95) {
+            let status = if rng.random_bool(0.95) {
                 "completed"
             } else {
                 "pending"
             };
-            let payment_method = restaurant_payment_method(rng.gen_range(0u32..100));
-            let _table = format!("table-{:02}", rng.gen_range(1u32..13));
+            let payment_method = restaurant_payment_method(rng.random_range(0u32..100));
+            let _table = format!("table-{:02}", rng.random_range(1u32..13));
             let _cashier = &staff_ids[0];
 
             tx.execute(

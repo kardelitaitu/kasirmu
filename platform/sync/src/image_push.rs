@@ -498,11 +498,11 @@ fn outcome_is_success(outcomes: &std::collections::HashMap<String, String>, hash
 
 /// Generate a uniform random delay in [min, max] seconds.
 fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
-    use rand::Rng;
-    // Clamp inverted bounds: gen_range panics on an empty range, and a
+    use rand::RngExt;
+    // Clamp inverted bounds: random_range panics on an empty range, and a
     // misconfigured OZ_IMG_PUSH_JITTER_MIN/MAX pair must not kill the daemon.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::thread_rng().gen_range(lo..=hi);
+    let secs = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 

@@ -14,7 +14,7 @@ next: none | perf: one transaction for ~10k demo rows (faster than autocommit, a
 //! than the classifier names (`debit` -> `card_debit`, `split` -> two rows).
 
 use anyhow::{Context, Result};
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::cli::SeedDemoArgs;

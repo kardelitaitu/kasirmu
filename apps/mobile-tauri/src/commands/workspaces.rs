@@ -6,7 +6,7 @@
 //! resolves the caller's REAL user + role from the global identity
 //! database — caller-supplied `role_id` / `user_id` are never trusted.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use sha2::Sha256;
 use tauri::State;

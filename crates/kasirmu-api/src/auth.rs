@@ -334,7 +334,7 @@ pub fn create_token_full(
     };
 
     let secret = signing_secret(secret);
-    let encoding_key = EncodingKey::from_secret(secret.as_bytes());
+    let encoding_key = EncodingKey::from_secret(secret.as_bytes())?;
     let token = encode(&Header::default(), &claims, &encoding_key)?;
 
     Ok(TokenResponse {
@@ -403,9 +403,11 @@ pub async fn validate_token_with_secret(
     }
 
     // Cache miss or expired — validate the token cryptographically.
-    let decoding_key = DecodingKey::from_secret(secret_str.as_bytes());
-    let mut validation = Validation::default();
-    validation.validate_exp = true;
+    let decoding_key = DecodingKey::from_secret(secret_str.as_bytes())?;
+    let validation = Validation {
+        validate_exp: true,
+        ..Validation::default()
+    };
     let claims =
         decode::<ApiTokenClaims>(token_str, &decoding_key, &validation).map(|data| data.claims)?;
 

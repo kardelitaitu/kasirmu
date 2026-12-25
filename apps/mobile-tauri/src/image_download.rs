@@ -68,12 +68,12 @@ fn default_budget_bytes() -> u64 {
 /// Generate a uniform random delay in [min, max] seconds.
 #[allow(dead_code)]
 pub(crate) fn rand_jitter(min: u64, max: u64) -> std::time::Duration {
-    use rand::Rng;
+    use rand::RngExt;
     // A misconfigured MIN > MAX pair must not panic the scheduler
-    // task (gen_range on an empty range panics); swap, as image-push
+    // task (random_range on an empty range panics); swap, as image-push
     // does.
     let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
-    let secs = rand::thread_rng().gen_range(lo..=hi);
+    let secs = rand::rng().random_range(lo..=hi);
     std::time::Duration::from_secs(secs)
 }
 

@@ -303,7 +303,7 @@ pub(crate) fn verify_webhook_hmac(
     payload: &[u8],
     signature_header: &str,
 ) -> NotificationResult<bool> {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     let app_secret = app_secret.ok_or_else(|| {
         NotificationError::Config(
             "WHATSAPP_APP_SECRET not configured — cannot verify webhook signatures".into(),

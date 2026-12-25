@@ -885,7 +885,7 @@ fn freeze_gift_card_race_cannot_overwrite_a_competing_transition() {
     };
     locked_rx.recv().unwrap();
 
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
@@ -980,7 +980,7 @@ fn unfreeze_gift_card_race_cannot_overwrite_a_competing_transition() {
     };
     locked_rx.recv().unwrap();
 
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();
@@ -1210,7 +1210,7 @@ fn redeem_gift_card_race_cannot_double_spend_the_same_balance() {
 
     // A read 50000 before B committed, and asks for 30000 of it. B leaves 20000,
     // which is below A's request -- so the predicate must refuse A.
-    let conn_a = Connection::open(&db_path).unwrap();
+    let mut conn_a = Connection::open(&db_path).unwrap();
     conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
     A_WAITING_TX.lock().unwrap().replace(a_waiting_tx);
     conn_a.busy_handler(Some(note_a_is_waiting)).unwrap();

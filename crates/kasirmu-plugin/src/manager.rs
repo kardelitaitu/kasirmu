@@ -517,8 +517,8 @@ impl PluginManager {
             env_mt
                 .set("__index", lua.globals())
                 .map_err(|e| PluginError::Lua(e.to_string()))?;
-            // mlua 0.9.9's Table::set_metatable is infallible (returns `()`).
-            env.set_metatable(Some(env_mt));
+            env.set_metatable(Some(env_mt))
+                .map_err(|e| PluginError::Lua(e.to_string()))?;
             // Harden the boundary: point `_G` at the plugin's own env so a
             // plugin writing `_G.foo = ...` cannot leak into the shared global
             // table that every other plugin sees through `__index` (PLG-04).
@@ -871,7 +871,7 @@ impl PluginManager {
                     continue;
                 }
             };
-            func.call::<_, ()>(args.clone()).map_err(|e| {
+            func.call::<()>(args.clone()).map_err(|e| {
                 LuaError::Script(format!(
                     "hook {event}/{}/{}: {e}",
                     hook.plugin_id, hook.func_name

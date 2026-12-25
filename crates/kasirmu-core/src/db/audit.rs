@@ -926,14 +926,14 @@ impl Store<'_> {
 
         // Total matching rows (before the cursor) — powers the server-side
         // "X of Y" count and the unreviewed badge.
-        let total: u64 = self.conn.query_row(
+        let total: i64 = self.conn.query_row(
             &format!("SELECT COUNT(*) FROM audit_log{where_sql}"),
             rusqlite::params_from_iter(params.iter().map(std::convert::AsRef::as_ref)),
             |row| row.get(0),
         )?;
 
         // Fetch one extra row to determine whether another page exists.
-        params.push(Box::new(bounded + 1));
+        params.push(Box::new(i64::try_from(bounded + 1).unwrap_or(i64::MAX)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
@@ -961,7 +961,7 @@ impl Store<'_> {
         if has_more {
             items.truncate(bounded as usize);
         }
-        Ok((items, total, has_more))
+        Ok((items, u64::try_from(total).unwrap_or(0), has_more))
     }
 
     /// List audit entries with the operator filters and explicit offset paging.
@@ -1046,7 +1046,9 @@ impl Store<'_> {
         let (where_sql, mut params, idx) =
             build_audit_where(outcome, query, None, None, None, None, None);
 
-        params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
+        params.push(Box::new(
+            i64::try_from(MAX_AUDIT_EXPORT_ROWS).unwrap_or(i64::MAX),
+        ));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
@@ -1100,7 +1102,9 @@ impl Store<'_> {
             None,
         );
 
-        params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
+        params.push(Box::new(
+            i64::try_from(MAX_AUDIT_EXPORT_ROWS).unwrap_or(i64::MAX),
+        ));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"

@@ -331,7 +331,7 @@ async fn drain_once_oversized_head_does_not_block_queue() {
 }
 
 /// Misconfigured jitter bounds (OZ_IMG_PUSH_JITTER_MIN > MAX) must not
-/// panic the daemon: gen_range on an empty range panics, killing the
+/// panic the daemon: random_range on an empty range panics, killing the
 /// scheduler task silently. Bounds are clamped instead.
 #[test]
 fn rand_jitter_tolerates_inverted_bounds() {

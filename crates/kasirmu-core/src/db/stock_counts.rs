@@ -772,7 +772,7 @@ impl Store<'_> {
             .conn
             .query_row(
                 "SELECT COALESCE(MAX(CAST(SUBSTR(count_number, ?2) AS INTEGER)), 0) FROM stock_counts WHERE count_number LIKE ?1",
-                params![format!("{prefix}%"), prefix.len() + 1],
+                params![format!("{prefix}%"), i64::try_from(prefix.len() + 1).unwrap_or(i64::MAX)],
                 |row| row.get(0),
             )?;
         Ok(format!("{}{:03}", prefix, max_seq + 1))

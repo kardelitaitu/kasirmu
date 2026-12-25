@@ -158,8 +158,10 @@ fn autocheckpoint(conn: &Connection) -> i64 {
 /// Read the page size in bytes, needed to convert pages to file bytes.
 fn page_size(conn: &Connection) -> u64 {
     // SAFETY: `page_size` always returns exactly one row.
-    conn.query_row("PRAGMA page_size", [], |r| r.get(0))
-        .expect("read page_size")
+    let size: i64 = conn
+        .query_row("PRAGMA page_size", [], |r| r.get(0))
+        .expect("read page_size");
+    u64::try_from(size).unwrap_or(0)
 }
 
 fn main() {

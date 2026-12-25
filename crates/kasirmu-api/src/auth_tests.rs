@@ -322,18 +322,10 @@ fn signing_secret_falls_back_only_when_no_secret_is_supplied() {
 /// The decode is deliberately unverified: this asserts what was MINTED, not
 /// whether validation happens to pass, and every input here is ours.
 fn exp_hours_from_now(token: &str) -> i64 {
-    use jsonwebtoken::{DecodingKey, Validation, decode};
-    let mut validation = Validation::default();
-    validation.insecure_disable_signature_validation();
-    validation.validate_exp = false;
-    let data = decode::<ApiTokenClaims>(
-        token,
-        &DecodingKey::from_secret(signing_secret(None).as_bytes()),
-        &validation,
-    )
-    .expect("the minted token must decode");
-    let iat = data.claims.iat as i64;
-    let exp = data.claims.exp as i64;
+    let claims = jsonwebtoken::dangerous::insecure_decode_claims::<ApiTokenClaims>(token)
+        .expect("the minted token must decode");
+    let iat = claims.iat as i64;
+    let exp = claims.exp as i64;
     (exp - iat) / 3600
 }
 

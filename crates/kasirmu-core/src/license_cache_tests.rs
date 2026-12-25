@@ -1,20 +1,20 @@
 use super::*;
 use base64::Engine;
 use kasirmu_license::CrlEntry;
-use rsa::RsaPublicKey;
+use rsa::PublicKey;
 use rsa::pkcs1v15::VerifyingKey;
 use rsa::signature::Verifier;
 use sha2::Sha256;
 
 use crate::error::CoreError;
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
 use rsa::signature::SignatureEncoding;
 
 /// Generate a test RSA key pair and return (private, public_pem).
-fn generate_test_keypair() -> (RsaPrivateKey, String) {
-    let mut rng = rand::thread_rng();
-    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
+fn generate_test_keypair() -> (PrivateKey, String) {
+    let mut rng = rand::rng();
+    let private_key = PrivateKey::new(&mut rng, 2048).expect("failed to generate test RSA key");
     let public_pem = private_key
         .to_public_key()
         .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
@@ -23,7 +23,7 @@ fn generate_test_keypair() -> (RsaPrivateKey, String) {
 }
 
 /// Sign a payload using a test RSA key (matching the license server Go code).
-fn sign_test_payload(key: &RsaPrivateKey, payload: &str) -> String {
+fn sign_test_payload(key: &PrivateKey, payload: &str) -> String {
     use rsa::pkcs1v15::SigningKey;
     use rsa::signature::Signer;
 
@@ -675,7 +675,7 @@ fn offline_rsa_license_renewal_and_token_verification_against_cloud_spec() {
     assert_eq!(sub.max_pos_instances, 5);
 
     // Cryptographic verification with server's public key
-    let public_key = RsaPublicKey::from_public_key_pem(&server_public_pem).unwrap();
+    let public_key = PublicKey::from_public_key_pem(&server_public_pem).unwrap();
     let sig_bytes = base64::engine::general_purpose::STANDARD
         .decode(&sub.signature)
         .unwrap();

@@ -17,7 +17,7 @@ next: none | perf: N/A
 
 use async_trait::async_trait;
 #[cfg(test)]
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 #[cfg(test)]
 use sha2::Sha256;
 

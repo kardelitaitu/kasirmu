@@ -452,7 +452,7 @@ fn payout_refused_when_shift_closes_between_read_and_write() {
     // i.e. inside the window and BEFORE its pre-read: committing B releases the
     // lock, A's pre-read then sees the closed shift, and the fast-path rejection
     // refuses the payout (see the doc comment for which arm that is and is not).
-    let writer_conn = Connection::open(&db_path).unwrap();
+    let mut writer_conn = Connection::open(&db_path).unwrap();
     writer_conn
         .pragma_update(None, "busy_timeout", "5000")
         .unwrap();

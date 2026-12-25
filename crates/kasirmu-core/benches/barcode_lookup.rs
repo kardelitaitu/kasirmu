@@ -4,9 +4,10 @@
 // the workspace-wide `missing_docs` warning cannot be satisfied here.
 #![allow(missing_docs)]
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use kasirmu_core::Money;
 use kasirmu_core::db::Store;
+use std::hint::black_box;
 
 fn currency_usd() -> kasirmu_core::Currency {
     "USD".parse().unwrap()

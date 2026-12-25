@@ -52,10 +52,11 @@
     clippy::cast_sign_loss
 )]
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group, criterion_main};
 use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use rusqlite::Connection;
+use std::hint::black_box;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

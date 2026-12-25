@@ -184,9 +184,9 @@ impl LuaRuntime {
             let safe_os = lua
                 .create_table()
                 .map_err(|e| LuaError::Init(e.to_string()))?;
-            if let Ok(real_os) = globals.get::<_, mlua::Table>("os") {
+            if let Ok(real_os) = globals.get::<mlua::Table>("os") {
                 for safe_key in &["date", "time", "clock"] {
-                    if let Ok(val) = real_os.get::<_, mlua::Value>(*safe_key) {
+                    if let Ok(val) = real_os.get::<mlua::Value>(*safe_key) {
                         safe_os
                             .set(*safe_key, val)
                             .map_err(|e| LuaError::Init(e.to_string()))?;
@@ -257,12 +257,13 @@ impl LuaRuntime {
         // Instruction limit hook: interrupts scripts after INSTRUCTION_LIMIT operations
         lua.set_hook(
             mlua::HookTriggers::new().every_nth_instruction(INSTRUCTION_LIMIT as u32),
-            |_: &mlua::Lua, _: mlua::Debug| {
+            |_, _| {
                 Err(mlua::Error::RuntimeError(
                     "script aborted: instruction limit exceeded (100K)".into(),
                 ))
             },
-        );
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
 
         Ok(Self { lua })
     }
@@ -330,7 +331,7 @@ impl LuaRuntime {
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
         env.set("_G", env.clone())
             .map_err(|e| LuaError::Script(e.to_string()))?;
-        if let Some(env_mt) = env.get_metatable() {
+        if let Some(env_mt) = env.metatable() {
             env_mt
                 .set("__metatable", "protected")
                 .map_err(|e| LuaError::Script(e.to_string()))?;
@@ -602,7 +603,7 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
 /// strings, booleans, non-integral floats, and absence are `None`,
 /// dropping the whole pricing result fail-safe.
 fn strict_i64_field(tbl: &mlua::Table, key: &str) -> Option<i64> {
-    match tbl.get::<_, mlua::Value>(key).ok()? {
+    match tbl.get::<mlua::Value>(key).ok()? {
         mlua::Value::Integer(i) => Some(i),
         mlua::Value::Number(f)
             if f.is_finite()
@@ -642,7 +643,7 @@ fn parse_discount_result(val: mlua::Value) -> Option<DiscountResult> {
             // (measured), so `.ok()?` silently yields the wrong answer. A required
             // bool must be tested with `Table::contains_key` — see
             // `parse_tax_override`.
-            let label: Option<String> = match tbl.get::<_, mlua::Value>("label").ok()? {
+            let label: Option<String> = match tbl.get::<mlua::Value>("label").ok()? {
                 mlua::Value::Nil => None,
                 mlua::Value::String(s) => Some(s.to_str().ok()?.to_string()),
                 _ => return None,
@@ -698,7 +699,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // divisor to the opposite of what the plugin stated. The
             // explicit Value match also subsumes the presence test
             // above: absent reads as nil, which is not a boolean.
-            let is_inclusive: bool = match tbl.get::<_, mlua::Value>("is_inclusive").ok()? {
+            let is_inclusive: bool = match tbl.get::<mlua::Value>("is_inclusive").ok()? {
                 mlua::Value::Boolean(b) => b,
                 _ => return None,
             };
@@ -714,10 +715,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
 // ── Helpers ──────────────────────────────────────────────────────────────
 
 /// Build an mlua table from CartLineData.
-fn build_lines_table<'lua>(
-    lua: &'lua mlua::Lua,
-    lines: &[CartLineData],
-) -> Result<mlua::Table<'lua>, LuaError> {
+fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {
     let table = lua
         .create_table()
         .map_err(|e| LuaError::Script(e.to_string()))?;
@@ -755,12 +753,12 @@ fn build_lines_table<'lua>(
 /// leave every hook resolving globals/helpers in the staging table
 /// instead of the real env/globals. Running in the real target and
 /// restoring its top level on error keeps `_ENV` identity intact.
-struct TopLevelSnapshot<'lua> {
-    entries: Vec<(mlua::Value<'lua>, mlua::Value<'lua>)>,
-    metatable: Option<mlua::Table<'lua>>,
+struct TopLevelSnapshot {
+    entries: Vec<(mlua::Value, mlua::Value)>,
+    metatable: Option<mlua::Table>,
 }
 
-fn snapshot_top_level<'lua>(table: &mlua::Table<'lua>) -> Result<TopLevelSnapshot<'lua>, LuaError> {
+fn snapshot_top_level(table: &mlua::Table) -> Result<TopLevelSnapshot, LuaError> {
     let mut entries = Vec::new();
     // `for_each` is raw `lua_next`: own keys only, never the
     // `__index` chain a plugin env resolves libraries through.
@@ -772,11 +770,11 @@ fn snapshot_top_level<'lua>(table: &mlua::Table<'lua>) -> Result<TopLevelSnapsho
         .map_err(|e| LuaError::Script(e.to_string()))?;
     Ok(TopLevelSnapshot {
         entries,
-        metatable: table.get_metatable(),
+        metatable: table.metatable(),
     })
 }
 
-fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot<'_>) {
+fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot) {
     // Remove keys added since the snapshot. Collect first: mutating
     // a table while iterating it is undefined in Lua.
     let mut current_keys = Vec::new();
@@ -795,7 +793,7 @@ fn restore_top_level(table: &mlua::Table, snapshot: TopLevelSnapshot<'_>) {
     for (key, value) in snapshot.entries {
         let _ = table.raw_set(key, value);
     }
-    table.set_metatable(snapshot.metatable);
+    let _ = table.set_metatable(snapshot.metatable);
 }
 
 /// Run `load` against `target`, restoring its top level on error.

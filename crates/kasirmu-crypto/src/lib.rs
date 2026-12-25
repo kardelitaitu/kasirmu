@@ -56,10 +56,10 @@ next: none — crate is stable and well-tested | perf: N/A
 
 use aes_gcm::{
     Aes256Gcm, KeyInit,
-    aead::{Aead, Payload, generic_array::GenericArray},
+    aead::{Aead, Payload, array::Array},
 };
 use hmac::{Hmac, Mac};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
@@ -161,7 +161,7 @@ fn master_key_from_env() -> Option<[u8; 32]> {
 
 /// HMAC-SHA256(master, domain) — the master-key portable derivation.
 fn hmac_key(master: &[u8; 32], domain: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(master)
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(master)
         // INVARIANT: HMAC accepts keys of any length (RFC 2104), so deriving
         // from the 32-byte master key cannot fail.
         .expect("HMAC accepts any key length");
@@ -1218,16 +1218,16 @@ fn key_id_for(key: &[u8; 32]) -> String {
 
 /// Internal: encrypt plaintext with a pre-derived key, as envelope v2.
 fn encrypt(plaintext: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
-    let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
+    let cipher = Aes256Gcm::new(&Array::from(*key));
 
     let mut nonce_bytes = [0u8; 12];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = GenericArray::from_slice(&nonce_bytes);
+    rand::rng().fill_bytes(&mut nonce_bytes);
+    let nonce = Array::from(nonce_bytes);
 
     let header = format!("kasirmu.v2.{}", key_id_for(key));
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext.as_bytes(),
                 aad: header.as_bytes(),
@@ -1269,7 +1269,7 @@ fn decrypt(encrypted: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
         EnvelopeParse::NotEnvelope => (encrypted, b""),
     };
 
-    let cipher = Aes256Gcm::new(GenericArray::from_slice(key));
+    let cipher = Aes256Gcm::new(&Array::from(*key));
     let combined = base64_decode(payload)?;
 
     if combined.len() < 12 + 16 {
@@ -1278,12 +1278,14 @@ fn decrypt(encrypted: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
         ));
     }
 
-    let nonce = GenericArray::from_slice(&combined[..12]);
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&combined[..12]);
+    let nonce = Array::from(nonce_bytes);
     let ciphertext = &combined[12..];
 
     let plaintext = cipher
         .decrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: ciphertext,
                 aad,

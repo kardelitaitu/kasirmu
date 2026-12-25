@@ -13,7 +13,7 @@ use crate::auth::now_unix_secs;
 
 use serde::Serialize;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use kasirmu_core::db::Store;

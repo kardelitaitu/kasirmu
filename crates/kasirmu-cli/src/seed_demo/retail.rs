@@ -19,7 +19,7 @@ pub(crate) fn retail_payment_method(roll: u32) -> &'static str {
 /// Mirrors the distribution seeded by `seed_restaurant`: 40% cash, 30%
 /// QRIS, 20% debit, 10% split.
 pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let now = chrono::Utc::now().to_rfc3339();
 
     // One transaction for the whole slice (AGENTS.md: SQLite writes live inside a
@@ -211,13 +211,13 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
         let date = base - chrono::Duration::days(day_offset as i64);
         let is_weekend = date.format("%u").to_string().parse::<u32>().unwrap_or(1) >= 6;
         let daily_base = if is_weekend { 42u32 } else { 30u32 };
-        let daily_sales: u32 = rng.gen_range(daily_base.saturating_sub(5)..daily_base + 5);
+        let daily_sales: u32 = rng.random_range(daily_base.saturating_sub(5)..daily_base + 5);
 
         for _ in 0..daily_sales {
-            let hour = if rng.gen_bool(0.7) {
-                rng.gen_range(10u32..20)
+            let hour = if rng.random_bool(0.7) {
+                rng.random_range(10u32..20)
             } else {
-                rng.gen_range(8u32..22)
+                rng.random_range(8u32..22)
             };
             // SAFETY: `hour` is bounded to 8..=21 and minutes/seconds to
             // 0..59 above, so from_hms_opt is always Some; with_time on a
@@ -226,8 +226,8 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
                 .with_time(
                     chrono::NaiveTime::from_hms_opt(
                         hour,
-                        rng.gen_range(0u32..60),
-                        rng.gen_range(0u32..60),
+                        rng.random_range(0u32..60),
+                        rng.random_range(0u32..60),
                     )
                     // SAFETY: ranges above always form a valid time.
                     .unwrap(),
@@ -238,17 +238,17 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
                 .to_rfc3339();
 
             let sale_id = uuid::Uuid::now_v7().to_string();
-            let line_count: usize = rng.gen_range(1usize..6);
+            let line_count: usize = rng.random_range(1usize..6);
             let mut total_minor: i64 = 0;
 
             for line_idx in 0..line_count {
-                let idx = if rng.gen_bool(0.8) {
-                    rng.gen_range(0usize..12.min(num_products))
+                let idx = if rng.random_bool(0.8) {
+                    rng.random_range(0usize..12.min(num_products))
                 } else {
-                    rng.gen_range(0usize..num_products)
+                    rng.random_range(0usize..num_products)
                 };
                 let (sku, _, price_minor, _, _) = products[idx];
-                let qty = rng.gen_range(1i64..4);
+                let qty = rng.random_range(1i64..4);
                 let line_total = price_minor * qty;
                 total_minor += line_total;
 
@@ -256,18 +256,18 @@ pub(crate) fn seed_retail(conn: &Connection, days: u32) -> Result<()> {
                 let _pid = &product_ids[idx];
                 tx.execute(
                     "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES (?1,?2,?3,?4,?5,?6,'IDR',?7)",
-                    params![line_id, sale_id, sku, qty, price_minor, line_total, line_idx + 1],
+                    params![line_id, sale_id, sku, qty, price_minor, line_total, i64::try_from(line_idx + 1).unwrap_or(i64::MAX)],
                 )?;
             }
 
-            let status = if rng.gen_bool(0.9) {
+            let status = if rng.random_bool(0.9) {
                 "completed"
             } else {
                 "pending"
             };
-            let payment_method = retail_payment_method(rng.gen_range(0u32..100));
-            let customer_id = if rng.gen_bool(0.4) {
-                Some(&customer_ids[rng.gen_range(0usize..customer_ids.len())])
+            let payment_method = retail_payment_method(rng.random_range(0u32..100));
+            let customer_id = if rng.random_bool(0.4) {
+                Some(&customer_ids[rng.random_range(0usize..customer_ids.len())])
             } else {
                 None
             };

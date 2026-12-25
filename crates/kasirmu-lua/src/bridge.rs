@@ -147,7 +147,7 @@ impl LuaEventBridge {
                 }
             };
 
-            match callback.call::<_, ()>(args.clone()) {
+            match callback.call::<()>(args.clone()) {
                 Ok(()) => success_count += 1,
                 Err(e) => errors.push(format!("callback for '{event}' failed: {e}")),
             }

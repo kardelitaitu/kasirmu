@@ -49,7 +49,7 @@ mod midtrans;
 use axum::{
     Router, extract::State, http::StatusCode, middleware, response::Response, routing::post,
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension as _, params};
 use sha2::Sha256;
 
