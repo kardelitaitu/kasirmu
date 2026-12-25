@@ -4,10 +4,10 @@ crate: kasirmu-cli | status: SAFE | lint: CLEAN
 findings: clean — clap definitions / error taxonomy / deny(unsafe_code) crate root
 next: none | perf: N/A
 */
-//! `oz` command-line binary entry point.
+//! `kasir` command-line binary entry point.
 //!
 //! Delegates to `kasirmu_cli::run`, which parses the clap command tree and
-//! dispatches to the migration, backup, export, and smoke-test subcommands.
+//! dispatches to the migration, backup, export, and store-maintenance subcommands.
 //! Errors propagate as `anyhow::Result` so the process exit code reflects
 //! failure without a manual `std::process::exit`.
 

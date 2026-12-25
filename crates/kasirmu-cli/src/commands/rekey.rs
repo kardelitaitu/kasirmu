@@ -1,10 +1,10 @@
-//! Per-install at-rest key rotation — `oz rekey` (C1 slice S2c).
+//! Per-install at-rest key rotation — `kasir rekey` (C1 slice S2c).
 //!
 //! Every settings and profile credential in this build is sealed under a key
 //! derived from the **per-install at-rest key** held in the OS keychain
 //! (`oz-pos/at-rest-key.v1`). Rotating that key is therefore not a keychain-only
 //! operation: the moment the old key is gone, every row still sealed under it is
-//! unreadable. `oz rekey` is the command that re-encrypts those rows.
+//! unreadable. `kasir rekey` is the command that re-encrypts those rows.
 //!
 //! # The ordering, and why it is the whole design
 //!
@@ -29,7 +29,7 @@
 //!
 //! An interruption anywhere before step 5 leaves **both** keys durably present,
 //! so any boot reads every row whether it is still under the old key or already
-//! re-encrypted. Re-running `oz rekey --confirm` resumes rather than restarting.
+//! re-encrypted. Re-running `kasir rekey --confirm` resumes rather than restarting.
 //!
 //! # The sweep is TOTAL, over five row SHAPES
 //!
@@ -746,7 +746,7 @@ pub(crate) fn require_rekey_database(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// `oz rekey` — report what is in scope, or rotate it with `--confirm`.
+/// `kasir rekey` — report what is in scope, or rotate it with `--confirm`.
 pub(crate) fn run_rekey(conn: &Connection, args: &RekeyArgs) -> Result<()> {
     require_rekey_database(conn)?;
 

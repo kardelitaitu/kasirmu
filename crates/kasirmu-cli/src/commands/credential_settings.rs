@@ -1,4 +1,4 @@
-//! The LIVE-`settings` half of `oz credential-deltas` — read only, never a write.
+//! The LIVE-`settings` half of `kasir credential-deltas` — read only, never a write.
 //!
 //! Split out of `credential_deltas.rs` at the seam the command's own report
 //! already draws: `---- 1 of 2: LEDGER ----` is DELETABLE history, `---- 2 of 2:

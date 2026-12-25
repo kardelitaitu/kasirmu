@@ -8,7 +8,7 @@ next: none | perf: N/A
 
 use thiserror::Error;
 
-/// Errors that can originate in the `oz` command-line tool.
+/// Errors that can originate in the `kasir` command-line tool.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CliError {

@@ -1,4 +1,4 @@
-//! Credential delta-ledger hygiene — `oz credential-deltas`.
+//! Credential delta-ledger hygiene — `kasir credential-deltas`.
 //!
 //! Deletes rows from the settings delta ledger (`setting_updated`) whose
 //! `key` is on the shared credential deny list, prints one row-count per
@@ -458,7 +458,7 @@ pub(crate) fn total_rows(counts: &DeltaCounts) -> usize {
     counts.iter().map(|(_, count)| *count).sum()
 }
 
-/// `oz credential-deltas` — report both populations, delete from the ledger only.
+/// `kasir credential-deltas` — report both populations, delete from the ledger only.
 pub(crate) fn run_credential_deltas(conn: &Connection, args: &CredentialDeltasArgs) -> Result<()> {
     require_store_database(conn)?;
     let found = scan_credential_deltas(conn)?;
