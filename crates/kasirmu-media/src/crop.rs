@@ -86,34 +86,29 @@ pub fn auto_crop_img(
     // MED-B: the doc above promises InvalidDimensions for a degenerate TARGET
     // too, but only the SOURCE was checked — a zero-width target returned a
     // 0xN image (reproduced: Some(ImageDimensions::new(0, 100)) -> Ok 0x300).
-    // The target only matters for the modes that use it.
-    if matches!(mode, CropMode::CenterCrop | CropMode::Smart) {
-        match target {
-            None => {
-                return Err(MediaError::InvalidDimensions(
-                    "CenterCrop/Smart require a target".into(),
-                ));
-            }
-            Some(t) if t.width == 0 || t.height == 0 => {
-                return Err(MediaError::InvalidDimensions(
-                    "crop target dimensions must be positive".into(),
-                ));
-            }
-            Some(_) => {}
-        }
+    // The target only matters for the modes that use it. A missing target is
+    // refused by the CenterCrop/Smart arms below, so those arms stay
+    // reachable rather than dead behind this guard.
+    if matches!(mode, CropMode::CenterCrop | CropMode::Smart)
+        && let Some(t) = target
+        && (t.width == 0 || t.height == 0)
+    {
+        return Err(MediaError::InvalidDimensions(
+            "crop target dimensions must be positive".into(),
+        ));
     }
 
     let cropped = match mode {
         CropMode::TrimBorders => trim_borders(&img, w, h),
         CropMode::CenterCrop => {
             let t = target.ok_or_else(|| {
-                MediaError::InvalidDimensions("CenterCrop requires a target".into())
+                MediaError::InvalidDimensions("CenterCrop/Smart require a target".into())
             })?;
             center_crop(&img, w, h, t, 0.5)
         }
         CropMode::Smart => {
             let t = target.ok_or_else(|| {
-                MediaError::InvalidDimensions("Smart crop requires a target".into())
+                MediaError::InvalidDimensions("CenterCrop/Smart require a target".into())
             })?;
             // Bias the crop window upward (0.35 of the source height above
             // the window, not 0.5) to keep the subject — typically near the
@@ -134,12 +129,9 @@ fn center_crop(
     target: ImageDimensions,
     vertical_bias: f32,
 ) -> image::DynamicImage {
-    // Target aspect ratio (w/h), guarding against a zero target height.
-    let target_ratio = if target.height == 0 {
-        1.0
-    } else {
-        target.width as f32 / target.height as f32
-    };
+    // Target aspect ratio (w/h). Callers refuse a zero target side
+    // before reaching here, so the division cannot divide by zero.
+    let target_ratio = target.width as f32 / target.height as f32;
     let source_ratio = w as f32 / h as f32;
 
     // Compute the largest crop window with the target ratio that fits
@@ -151,6 +143,12 @@ fn center_crop(
         // Source is taller (or equal): crop the height.
         (w, (w as f32 / target_ratio).round() as u32)
     };
+
+    // An extreme target ratio rounds the short window side to 0
+    // (u32::MAX:1 on a square source gave a 100x0 frame); saturate
+    // each side into 1..=source so the crop is always a real frame.
+    let cw = cw.clamp(1, w);
+    let ch = ch.clamp(1, h);
 
     let x = (w.saturating_sub(cw)) / 2;
     // Vertical position = bias fraction of the slack.

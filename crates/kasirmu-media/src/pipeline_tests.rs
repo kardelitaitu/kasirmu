@@ -11,7 +11,7 @@ use crate::compress::Quality;
 use crate::crop::CropMode;
 use crate::storage::LocalStorage;
 use crate::thumbnail::ThumbnailPreset;
-use crate::{ImageDimensions, ImageFormat};
+use crate::{ImageDimensions, ImageFormat, MediaError};
 
 /// Build a 400×300 RGB source image.
 fn source_image() -> Vec<u8> {
@@ -235,5 +235,224 @@ fn transform_rejects_pixel_count_over_max_pixels() {
     assert!(
         err.to_string().contains("max_pixels"),
         "unexpected error: {err}"
+    );
+}
+
+// ── M2: preset coverage, format arms, limit boundaries ─────────────
+
+#[test]
+fn transform_all_presets_suffixes_and_dimensions() {
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let variants = pipeline
+        .transform(
+            "photo.png",
+            &source_image(),
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[
+                ThumbnailPreset::Icon,
+                ThumbnailPreset::Small,
+                ThumbnailPreset::Medium,
+                ThumbnailPreset::Large,
+            ],
+        )
+        .unwrap();
+
+    // Solid 400x300 source trims to itself; each preset then fits
+    // the 4:3 frame into its square box.
+    let expected = [
+        ("photo.png", ImageDimensions::new(400, 300)),
+        ("photo.png_icon", ImageDimensions::new(64, 48)),
+        ("photo.png_small", ImageDimensions::new(128, 96)),
+        ("photo.png_medium", ImageDimensions::new(256, 192)),
+        ("photo.png_large", ImageDimensions::new(512, 384)),
+    ];
+    assert_eq!(variants.len(), expected.len());
+    for (variant, (key, dims)) in variants.iter().zip(expected) {
+        assert_eq!(variant.key, key);
+        assert_eq!(variant.dimensions, dims, "{key}");
+        assert_eq!(variant.format, ImageFormat::Jpeg, "{key}");
+    }
+}
+
+#[test]
+fn transform_webp_and_png_target_formats() {
+    // WebP through the pipeline exercises the real WebP encoder arm
+    // (the byte-level compress API passes WebP through untouched).
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    for format in [ImageFormat::WebP, ImageFormat::Png] {
+        let variants = pipeline
+            .transform(
+                "photo",
+                &source_image(),
+                CropMode::TrimBorders,
+                None,
+                format,
+                Quality::High,
+                &[ThumbnailPreset::Icon],
+            )
+            .unwrap();
+        assert_eq!(variants.len(), 2, "{format:?}");
+        assert_eq!(variants[0].dimensions, ImageDimensions::new(400, 300));
+        assert_eq!(variants[1].dimensions, ImageDimensions::new(64, 48));
+        assert!(variants.iter().all(|v| v.format == format), "{format:?}");
+    }
+}
+
+#[test]
+fn transform_refuses_empty_and_corrupt_input() {
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    for input in [&b""[..], &b"not-an-image"[..]] {
+        let result = pipeline.transform(
+            "photo.png",
+            input,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        );
+        assert!(
+            matches!(result, Err(MediaError::InvalidImage(_))),
+            "{} input bytes must be refused as InvalidImage",
+            input.len()
+        );
+    }
+}
+
+#[test]
+fn transform_refuses_truncated_png() {
+    // Signature + IHDR + a stub of the next chunk: the header probe
+    // can read dimensions, but the full decode must still refuse.
+    let src = source_image();
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    let result = pipeline.transform(
+        "photo.png",
+        &src[..40],
+        CropMode::TrimBorders,
+        None,
+        ImageFormat::Jpeg,
+        Quality::Medium,
+        &[],
+    );
+    assert!(matches!(result, Err(MediaError::InvalidImage(_))));
+}
+
+#[test]
+fn transform_limit_boundaries_are_inclusive() {
+    // Exactly at each limit is accepted; one unit past it is refused
+    // as InvalidDimensions. Source is 400x300 = 120_000 pixels.
+    let src = source_image();
+    let at_limits = MediaLimits {
+        max_pixels: 120_000,
+        max_input_bytes: src.len() as u64,
+        max_side: 400,
+    };
+    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), at_limits);
+    let variants = pipeline
+        .transform(
+            "photo.png",
+            &src,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(variants.len(), 1);
+    assert_eq!(variants[0].dimensions, ImageDimensions::new(400, 300));
+
+    for limits in [
+        MediaLimits {
+            max_pixels: 119_999,
+            ..at_limits
+        },
+        MediaLimits {
+            max_input_bytes: src.len() as u64 - 1,
+            ..at_limits
+        },
+        MediaLimits {
+            max_side: 399,
+            ..at_limits
+        },
+        MediaLimits {
+            max_side: 0,
+            ..at_limits
+        },
+        MediaLimits {
+            max_pixels: 0,
+            ..at_limits
+        },
+        MediaLimits {
+            max_input_bytes: 0,
+            ..at_limits
+        },
+    ] {
+        let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), limits);
+        let result = pipeline.transform(
+            "photo.png",
+            &src,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        );
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "limits {limits:?} must refuse the 400x300 source"
+        );
+    }
+}
+
+#[test]
+fn pipeline_reports_configured_and_default_limits() {
+    let custom = MediaLimits {
+        max_pixels: 1_000,
+        max_input_bytes: 2_000,
+        max_side: 300,
+    };
+    let pipeline = MediaPipeline::with_limits(LocalStorage::new("/tmp/media"), custom);
+    assert_eq!(pipeline.limits().max_pixels, 1_000);
+    assert_eq!(pipeline.limits().max_input_bytes, 2_000);
+    assert_eq!(pipeline.limits().max_side, 300);
+
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    assert_eq!(pipeline.limits().max_pixels, 40_000_000);
+    assert_eq!(pipeline.limits().max_input_bytes, 20 * 1024 * 1024);
+    assert_eq!(pipeline.limits().max_side, 8192);
+}
+
+#[test]
+fn transform_degenerate_crop_target_refused() {
+    let pipeline = MediaPipeline::new(LocalStorage::new("/tmp/media"));
+    for (mode, target) in [
+        (CropMode::CenterCrop, ImageDimensions::new(0, 100)),
+        (CropMode::Smart, ImageDimensions::new(100, 0)),
+    ] {
+        let result = pipeline.transform(
+            "photo.png",
+            &source_image(),
+            mode,
+            Some(target),
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        );
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "{mode:?} target {target:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn content_hash_empty_input_is_the_sha256_empty_vector() {
+    assert_eq!(
+        content_hash(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
 }
