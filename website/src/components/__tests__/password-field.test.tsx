@@ -215,4 +215,46 @@ describe('PasswordField', () => {
       h.container.remove();
     }
   });
+
+  it('uses 16px mobile text and a 44px height so iOS does not zoom on focus', async () => {
+    const h = await renderField({ showConfirm: true });
+    try {
+      for (const input of h.container.querySelectorAll('input')) {
+        expect(input.className).toContain('text-base');
+        expect(input.className).toContain('sm:text-sm');
+        expect(input.className).toContain('min-h-11');
+      }
+    } finally {
+      act(() => h.root.unmount());
+      h.container.remove();
+    }
+  });
+
+  it('eye toggle is keyboard-reachable, 44px, and reports pressed state', async () => {
+    const h = await renderField({ value: 'secret' });
+    try {
+      const toggle = h.container.querySelector('button[aria-label]') as HTMLButtonElement;
+      expect(toggle.tabIndex).not.toBe(-1);
+      expect(toggle.className).toContain('min-h-11');
+      expect(toggle.className).toContain('min-w-11');
+      expect(toggle.getAttribute('aria-pressed')).toBe('false');
+      await act(async () => { toggle.click(); });
+      expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      act(() => h.root.unmount());
+      h.container.remove();
+    }
+  });
+
+  it('mismatch hint uses the danger colour, like AuthForm errors', async () => {
+    const h = await renderField({ showConfirm: true, value: 'abc12345', confirmValue: 'xyz99999' });
+    try {
+      const alert = h.container.querySelector('[role="alert"]') as HTMLElement;
+      expect(alert.className).toContain('text-danger');
+      expect(alert.className).not.toContain('text-link');
+    } finally {
+      act(() => h.root.unmount());
+      h.container.remove();
+    }
+  });
 });

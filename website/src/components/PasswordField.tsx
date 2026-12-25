@@ -19,7 +19,7 @@ import { t, type Labels } from '../i18n/labels';
  * password.* i18n keys or supply form-specific ones.
  */
 const inputClass =
-  'w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-sm text-ink transition';
+  'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
 
 /**
  * Keys this field reads. Owned here because this is the component that reads
@@ -85,14 +85,14 @@ export default function PasswordField({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             placeholder={placeholder}
-            className={`${inputClass} pr-10`}
+            className={`${inputClass} pr-12`}
           />
           <button
             type="button"
-            tabIndex={-1}
+            aria-pressed={visible}
             aria-label={visible ? t(labels, 'password.hide') : t(labels, 'password.show')}
             onClick={() => setVisible((v) => !v)}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-muted transition hover:text-ink"
+            className="absolute right-0 top-1/2 flex min-h-11 min-w-11 -translate-y-1/2 items-center justify-center rounded-md text-sm text-muted transition hover:text-ink"
           >
             {visible ? '🙈' : '👁'}
           </button>
@@ -114,7 +114,7 @@ export default function PasswordField({
               value={confirmValue}
               onChange={(e) => onConfirmChange?.(e.target.value)}
               placeholder={confirmPlaceholder ?? t(labels, 'password.confirmPlaceholder')}
-              className={`${inputClass} pr-10`}
+              className={`${inputClass} pr-12`}
             />
             {match && (
               <span className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500" aria-label={t(labels, 'password.matchStatusLabel')}>
@@ -127,7 +127,7 @@ export default function PasswordField({
         </label>
       )}
       {mismatch && (
-        <p className="text-sm text-link" role="alert">
+        <p className="text-sm text-danger" role="alert">
           {t(labels, 'password.mismatch')}
         </p>
       )}
