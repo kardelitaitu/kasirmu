@@ -1629,3 +1629,270 @@ fn write_assignment_scope_leaves_nothing_behind_when_a_later_step_fails() {
         "a failed replacement must not have cleared the previous workspaces"
     );
 }
+
+// ── H3: a caller's own reach covers a target assignment ─────────────
+//
+// The staff writes compare SCOPE now, not just the permission keys a role
+// carries: a caller may only act inside the branches/workspaces/resources it
+// already holds, and may only hand out a subset of them. These tests pin the
+// model helpers and the store-level coverage verdict the bridge policy reads.
+
+/// An organization-scoped request with explicit per-dimension `all`/list.
+fn reach_spec(
+    scope_mode: ScopeMode,
+    branches_all: bool,
+    branches: &[&str],
+    workspaces_all: bool,
+    workspaces: &[&str],
+) -> AssignmentSpec {
+    AssignmentSpec {
+        scope_mode,
+        branches_all,
+        branches: branches.iter().map(|id| (*id).to_string()).collect(),
+        workspaces_all,
+        workspaces: workspaces.iter().map(|id| (*id).to_string()).collect(),
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    }
+}
+
+/// A loaded assignment with the same shape, for the pure model tests.
+fn reach_assignment(
+    scope_mode: ScopeMode,
+    branches_all: bool,
+    branches: &[&str],
+    workspaces_all: bool,
+    workspaces: &[&str],
+) -> Assignment {
+    Assignment {
+        user_id: "u1".into(),
+        role_id: "role-staff".into(),
+        scope_mode,
+        branches_all,
+        branches: branches.iter().map(|id| (*id).to_string()).collect(),
+        workspaces_all,
+        workspaces: workspaces.iter().map(|id| (*id).to_string()).collect(),
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    }
+}
+
+fn seed_reach_users(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, permissions) VALUES
+             ('role-manager', 'manager', '[\"staff:update\"]'),
+             ('role-staff', 'staff', '[\"sales:view\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+             ('u1', 'u1', 'h', 'U1', 'role-manager', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+             ('u2', 'u2', 'h', 'U2', 'role-staff', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn covers_dimensions_reads_global_as_every_branch_and_workspace() {
+    let global = reach_assignment(ScopeMode::Global, false, &[], false, &[]);
+    assert_eq!(global.dimension_flags(), (true, true));
+    assert!(
+        global.covers_dimensions(&reach_assignment(
+            ScopeMode::Scoped,
+            true,
+            &[],
+            false,
+            &["retail-pos"],
+        )),
+        "a global row is every branch and workspace, even when its raw flags say list"
+    );
+    assert!(
+        !reach_assignment(ScopeMode::Scoped, false, &["store-a"], true, &[])
+            .covers_dimensions(&global),
+        "a scoped row must never cover the org-wide row"
+    );
+}
+
+#[test]
+fn covers_dimensions_is_a_subset_on_both_axes() {
+    let caller = reach_assignment(ScopeMode::Scoped, false, &["store-a"], true, &[]);
+    assert!(caller.covers_dimensions(&reach_assignment(
+        ScopeMode::Scoped,
+        false,
+        &["store-a"],
+        false,
+        &["retail-pos"],
+    )));
+    assert!(!caller.covers_dimensions(&reach_assignment(
+        ScopeMode::Scoped,
+        false,
+        &["store-b"],
+        true,
+        &[],
+    )));
+
+    let workspace = reach_assignment(ScopeMode::Scoped, true, &[], false, &["retail-pos"]);
+    assert!(workspace.covers_dimensions(&reach_assignment(
+        ScopeMode::Scoped,
+        true,
+        &[],
+        false,
+        &["retail-pos"],
+    )));
+    assert!(!workspace.covers_dimensions(&reach_assignment(
+        ScopeMode::Scoped,
+        true,
+        &[],
+        false,
+        &["back-office"],
+    )));
+}
+
+#[test]
+fn grants_reads_a_requested_global_row_as_all_all() {
+    let restricted = reach_assignment(ScopeMode::Scoped, false, &["store-a"], true, &[]);
+    assert!(restricted.grants(&reach_spec(
+        ScopeMode::Scoped,
+        false,
+        &["store-a"],
+        true,
+        &[],
+    )));
+    assert!(
+        !restricted.grants(&reach_spec(ScopeMode::Scoped, true, &[], true, &[])),
+        "branches_all is not a restricted caller's to hand out"
+    );
+    assert!(
+        !restricted.grants(&reach_spec(ScopeMode::Global, true, &[], true, &[])),
+        "the schema-default global row exceeds a restricted caller"
+    );
+    assert!(!restricted.grants(&reach_spec(
+        ScopeMode::Scoped,
+        false,
+        &["store-a", "store-b"],
+        true,
+        &[],
+    )));
+    // Only an unrestricted caller can grant the global row.
+    assert!(
+        reach_assignment(ScopeMode::Global, false, &[], false, &[]).grants(&reach_spec(
+            ScopeMode::Global,
+            true,
+            &[],
+            true,
+            &[],
+        ))
+    );
+}
+
+#[test]
+fn assignment_covers_assignment_compares_reach_and_the_resource_axis() {
+    let conn = migrations::fresh_db();
+    seed_reach_users(&conn);
+    let store = Store::new(&conn);
+    store
+        .set_assignment(
+            "u1",
+            "role-manager",
+            &reach_spec(ScopeMode::Scoped, false, &["store-a"], true, &[]),
+        )
+        .unwrap();
+    store
+        .set_assignment(
+            "u2",
+            "role-staff",
+            &reach_spec(ScopeMode::Scoped, false, &["store-a"], true, &[]),
+        )
+        .unwrap();
+    let caller = store.assignment_for_user("u1").unwrap().unwrap();
+    assert!(store.assignment_covers_assignment(&caller, "u2").unwrap());
+
+    // Another branch is outside the caller's reach.
+    store
+        .set_assignment(
+            "u2",
+            "role-staff",
+            &reach_spec(ScopeMode::Scoped, false, &["store-b"], true, &[]),
+        )
+        .unwrap();
+    assert!(!store.assignment_covers_assignment(&caller, "u2").unwrap());
+
+    // A target with NO row is the widest reach the schema can express, so only
+    // an org-wide caller covers it.
+    conn.execute("DELETE FROM assignments WHERE user_id = 'u2'", [])
+        .unwrap();
+    assert!(!store.assignment_covers_assignment(&caller, "u2").unwrap());
+    store
+        .set_assignment("u1", "role-manager", &AssignmentSpec::org_wide())
+        .unwrap();
+    let caller = store.assignment_for_user("u1").unwrap().unwrap();
+    assert!(store.assignment_covers_assignment(&caller, "u2").unwrap());
+
+    // An unreadable TARGET row is never covered, and an unreadable CALLER row is
+    // refused rather than read as "no assignment" (which would be permissive).
+    store
+        .set_assignment(
+            "u2",
+            "role-staff",
+            &reach_spec(ScopeMode::Scoped, false, &["store-a"], true, &[]),
+        )
+        .unwrap();
+    // The column is CHECKed, so a hand-edited DB is simulated the way the other
+    // unreadable-row tests do it.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'weird' WHERE user_id = 'u2'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    assert!(!store.assignment_covers_assignment(&caller, "u2").unwrap());
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'weird' WHERE user_id = 'u1'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    assert!(matches!(
+        store.assignment_for_scope_verdict("u1"),
+        Err(CoreError::PermissionDenied(_))
+    ));
+    assert!(
+        store
+            .assignment_for_scope_verdict("no-such-user")
+            .unwrap()
+            .is_none(),
+        "only a row that exists is refused; a missing row stays the permissive arm"
+    );
+}
+
+#[test]
+fn assignment_covers_assignment_walks_the_location_axis() {
+    let conn = migrations::fresh_db();
+    seed_reach_users(&conn);
+    let store = Store::new(&conn);
+    let mut location_a = reach_spec(ScopeMode::Global, true, &[], true, &[]);
+    location_a.scope_type = ScopeType::Location;
+    location_a.scope_id = Some("loc-a".into());
+    store
+        .set_assignment("u1", "role-manager", &location_a)
+        .unwrap();
+    store
+        .set_assignment("u2", "role-staff", &location_a)
+        .unwrap();
+    let caller = store.assignment_for_user("u1").unwrap().unwrap();
+    assert!(store.assignment_covers_assignment(&caller, "u2").unwrap());
+
+    let mut location_b = reach_spec(ScopeMode::Global, true, &[], true, &[]);
+    location_b.scope_type = ScopeType::Location;
+    location_b.scope_id = Some("loc-b".into());
+    store
+        .set_assignment("u2", "role-staff", &location_b)
+        .unwrap();
+    assert!(
+        !store.assignment_covers_assignment(&caller, "u2").unwrap(),
+        "a caller bound to one location must not cover a target bound to another"
+    );
+}

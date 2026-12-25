@@ -120,6 +120,14 @@ pub const SECURITY_REASON_ACCOUNT_DELETED: &str = "account_deleted";
 /// Administrative classifier: the account was taken back out of the trash.
 /// Separable from [`SECURITY_REASON_ACCOUNT_DELETED`] by this reason alone.
 pub const SECURITY_REASON_ACCOUNT_RESTORED: &str = "account_restored";
+/// Administrative classifier: the account's ROLE or assignment SCOPE changed
+/// (H3). Rides [`SECURITY_ACTION_USER_UPDATE`] rather than a new action, the
+/// same way a PIN rotation and a trash do: the audit catalog has no
+/// `user.role_change` key, and inventing one would render as "Unknown Action"
+/// until a Fluent label shipped. This row is the only `user.update` whose reason
+/// is `assignment_changed`, so the audience-scope decision stays separable from
+/// the profile edit that often ships with it.
+pub const SECURITY_REASON_ASSIGNMENT_CHANGED: &str = "assignment_changed";
 
 /// One authentication outcome to persist.
 ///

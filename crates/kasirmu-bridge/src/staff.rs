@@ -26,13 +26,14 @@ use kasirmu_core::db::Store;
 use kasirmu_core::db::assignments::{Assignment, AssignmentSpec, ScopeMode, ScopeType};
 use kasirmu_core::db::audit_security::{
     SECURITY_ACTION_USER_CREATE, SECURITY_ACTION_USER_UPDATE, SECURITY_REASON_ACCOUNT_CREATED,
-    SECURITY_REASON_PIN_ROTATED, SECURITY_REASON_PROFILE_CHANGED, SecurityEvent,
+    SECURITY_REASON_ASSIGNMENT_CHANGED, SECURITY_REASON_PIN_ROTATED,
+    SECURITY_REASON_PROFILE_CHANGED, SecurityEvent,
 };
 use kasirmu_core::db::profile::{SensitiveWritePolicy, UserProfile, mask_last4};
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
-use kasirmu_core::{Role, User};
+use kasirmu_core::{CoreError, Role, User};
 use kasirmu_security::mask::mask_token;
 use rusqlite::{Connection, OptionalExtension};
 
@@ -402,6 +403,161 @@ pub fn enforce_role_assignment_policy(
     Ok(())
 }
 
+/// The single refusal for "that account is outside your reach, or the reach
+/// you asked for exceeds your own" (H3).
+///
+/// ONE message covers three situations on purpose — the target is out of scope,
+/// the target does not exist, and the requested assignment is wider than the
+/// caller's own — so a refused caller cannot use the wording as an oracle for
+/// whether an out-of-scope account exists. It is also distinct from the gate's
+/// generic permission text, so a log reader can tell "wrong scope" from
+/// "missing `staff:update`" without the message naming the target.
+pub const STAFF_SCOPE_REFUSAL: &str =
+    "staff changes are limited to your own branch, store and permission scope";
+
+/// [`STAFF_SCOPE_REFUSAL`] as the error the staff writes return.
+fn staff_scope_refusal() -> BridgeError {
+    BridgeError::PermissionDenied(STAFF_SCOPE_REFUSAL.to_string())
+}
+
+/// Whether the caller administers staff org-wide: their effective role is the
+/// builtin Owner or Admin preset.
+///
+/// Derived from the presets rather than invented: Owner holds `*`, and Admin's
+/// own description is "Global scope — everything except ownership transfer,
+/// billing, and irreversible org actions" (its grant list carries
+/// `staff:manage_roles`). MANAGER is deliberately NOT here even though
+/// `role_bypasses_workspace_assignment` lists it: that helper is documented as
+/// "sees every workspace IN ITS STORE" (MSL-21) — a store-level bypass, which
+/// is exactly the caller H3 must hold inside its own store and branch list.
+fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, BridgeError> {
+    let Some(user) = store.get_user(user_id)? else {
+        return Ok(false);
+    };
+    let role_id = effective_role_id(store, &user)?;
+    Ok(role_id == kasirmu_core::builtin_roles::OWNER
+        || role_id == kasirmu_core::builtin_roles::ADMIN)
+}
+
+/// Enforce staff-change reach (H3): the caller's own assignment must COVER the
+/// target's current assignment, and every assignment the caller asks for must be
+/// a SUBSET of the caller's own reach.
+///
+/// This is the half [`enforce_role_assignment_policy`] cannot answer. That
+/// function compares GRANT SETS — which permission keys a role carries — and
+/// never the caller's REACH: which branches, workspaces, store and resources the
+/// caller is scoped to. Without this check a branch manager holding
+/// `staff:update` could rewrite a user in another branch, hand out
+/// `branches_all`, or author a scope wider than their own.
+///
+/// Arms, in order:
+/// - **org-global caller** (Owner/Admin, [`is_org_global_caller`]) → allowed;
+///   this is the path every existing legit flow takes.
+/// - **caller with no assignment row** → allowed: spec 0048 ruling 5 keeps a
+///   row-less legacy user outside the scope contest (a corrupt row is refused,
+///   never read as "no assignment").
+/// - **`target_user_id` given** → the target's assignment must be covered
+///   ([`Store::assignment_covers_assignment`]). A target row that is missing or
+///   unreadable is not covered, and a NONEXISTENT target returns the same
+///   refusal as an out-of-scope one — existence is never disclosed.
+/// - **`requested` given** → [`Assignment::grants`] for the branch/workspace
+///   dimensions plus the ADR #47 resource axis through
+///   [`Store::assignment_covers_resource`]. A requested `global` mode reads as
+///   all/all, so only a caller who already holds it can grant it.
+/// - **`requested` absent on a create** (`target_user_id` also absent) → refused
+///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
+///   supplied is the schema default `global`/all/all, wider than every
+///   restricted caller. On an update the absent spec means "leave the scope",
+///   and the target's current scope was just proven to be within reach.
+///
+/// # Errors
+///
+/// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`] for every
+/// refusal above, and [`BridgeError::Core`] on store errors.
+pub fn enforce_staff_scope_policy(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    requested: Option<&AssignmentSpec>,
+) -> Result<(), BridgeError> {
+    if is_org_global_caller(store, caller_user_id)? {
+        return Ok(());
+    }
+    let caller = match store.assignment_for_scope_verdict(caller_user_id) {
+        Ok(Some(caller)) => caller,
+        // No assignment row: not scope-restricted (spec 0048 ruling 5).
+        Ok(None) => return Ok(()),
+        // A row that exists but cannot be read is a refusal, never "no row".
+        Err(CoreError::PermissionDenied(_)) => return Err(staff_scope_refusal()),
+        Err(other) => return Err(other.into()),
+    };
+    if let Some(target_id) = target_user_id
+        && !store.assignment_covers_assignment(&caller, target_id)?
+    {
+        return Err(staff_scope_refusal());
+    }
+    let Some(spec) = requested else {
+        return if target_user_id.is_some() {
+            Ok(())
+        } else {
+            Err(staff_scope_refusal())
+        };
+    };
+    if !caller.grants(spec) {
+        return Err(staff_scope_refusal());
+    }
+    let resource_covered = store.assignment_covers_resource(
+        caller_user_id,
+        spec.scope_type,
+        spec.scope_id.as_deref().unwrap_or_default(),
+    )?;
+    if resource_covered != Some(true) {
+        return Err(staff_scope_refusal());
+    }
+    Ok(())
+}
+
+/// Whether `requested`'s scope differs from `current` on any field the write
+/// actually persists.
+///
+/// Compared on the EFFECTIVE dimension flags, with the id lists sorted and only
+/// where that dimension is a list, because `write_assignment_scope_on` DELETEs
+/// and re-INSERTs the dimension rows: the row order is not part of the grant, so
+/// `[a, b]` and `[b, a]` are the same scope and must not manufacture an audit
+/// event. Re-saving an unchanged scope therefore adds no row.
+fn assignment_changed(current: Option<&Assignment>, requested: &AssignmentSpec) -> bool {
+    let Some(current) = current else {
+        // No row to compare against: writing one IS a change.
+        return true;
+    };
+    if current.scope_mode != requested.scope_mode
+        || current.scope_type != Some(requested.scope_type)
+        || current.scope_id != requested.scope_id
+    {
+        return true;
+    }
+    let (current_branches_all, current_workspaces_all) = current.dimension_flags();
+    let (requested_branches_all, requested_workspaces_all) = match requested.scope_mode {
+        ScopeMode::Global => (true, true),
+        ScopeMode::Scoped => (requested.branches_all, requested.workspaces_all),
+    };
+    if current_branches_all != requested_branches_all
+        || current_workspaces_all != requested_workspaces_all
+    {
+        return true;
+    }
+    let sorted = |ids: &[String]| {
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids
+    };
+    let branches_changed =
+        !current_branches_all && sorted(&current.branches) != sorted(&requested.branches);
+    let workspaces_changed =
+        !current_workspaces_all && sorted(&current.workspaces) != sorted(&requested.workspaces);
+    branches_changed || workspaces_changed
+}
+
 /// Sweep every session belonging to `user_id` except `keep_token` (STAFF-03),
 /// logging `reason` so a PIN rotation and an account deletion share one path.
 ///
@@ -733,6 +889,10 @@ pub async fn list_role_holders_scoped(
 /// STAFF-02: enforces the role-assignment hierarchy (assigning a role
 /// above the caller's own grants requires `staff:manage_roles`).
 ///
+/// H3: the caller's own assignment must cover the account being changed and
+/// every branch/workspace/resource the requested assignment grants; a caller
+/// outside that reach is refused with [`STAFF_SCOPE_REFUSAL`].
+///
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
@@ -762,8 +922,15 @@ pub async fn create_staff_scoped(
 
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
+    // Parsed once, BEFORE the gates: the reach check needs the requested scope
+    // and the create below reuses this value instead of parsing it again.
+    let assignment = args.assignment.as_ref().map(assignment_spec).transpose()?;
     require_permission_for_user(&store, &session.user_id, permissions::STAFF_CREATE)?;
     enforce_role_assignment_policy(&store, &session.user_id, None, &args.role_id, true)?;
+    // H3: the GRANT-SET policy above answers "may this caller hand out this
+    // role"; this answers "may this caller act on this account, and hand out
+    // this SCOPE" — the branch/store/resource reach the role policy never sees.
+    enforce_staff_scope_policy(&store, &session.user_id, None, assignment.as_ref())?;
     // C1.1: enforce the subscription tier staff-user limit (Free 1 / Plus 5 /
     // Pro 20) before creating — the count runs against the global identity DB
     // that also holds the tenant_subscription row.
@@ -777,7 +944,6 @@ pub async fn create_staff_scoped(
         &Entitlements::from_subscription_for_connection(&sub, &db, UsageCounts::default()).tier,
     )?;
     let profile = args.profile.clone().into_profile();
-    let assignment = args.assignment.as_ref().map(assignment_spec).transpose()?;
     let user = store.create_user_with_profile(
         &username,
         &pin_hash,
@@ -819,6 +985,9 @@ pub async fn create_staff_scoped(
 /// STAFF-02: enforces the role-assignment hierarchy (promotion above
 /// the caller's grants and editing an account already above them both
 /// require `staff:manage_roles`; no self-promotion; last-owner protection).
+/// H3: editing, PIN resetting or re-scoping an account the caller cannot
+/// reach is refused with [`STAFF_SCOPE_REFUSAL`], and a requested assignment
+/// must be a subset of the caller's own — `branches_all` included.
 /// STAFF-03: optionally rotates the PIN when `args.pin` is a non-empty value.
 /// STAFF-05: the profile update, PIN rotation, and (optional) assignment
 /// scope run as one command inside a single global-DB transaction — any
@@ -841,6 +1010,9 @@ pub async fn update_staff_scoped(
 ) -> Result<StaffMemberDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
     let db = ctx.lock_global().await;
+    // Parsed once: the reach gate below judges the requested scope and the
+    // transaction reuses this value instead of parsing it a second time.
+    let requested = args.assignment.as_ref().map(assignment_spec).transpose()?;
 
     // Permission + role-hierarchy checks run against the global identity DB.
     // The `Store` borrows the (non-Sync) `Connection`, so it must be scoped in
@@ -856,24 +1028,37 @@ pub async fn update_staff_scoped(
             &args.role_id,
             args.is_active,
         )?;
+        // H3: reach, not just grants — the target's current assignment must be
+        // within the caller's own, and a requested scope must be a subset of it
+        // (`branches_all` and any wider binding included).
+        enforce_staff_scope_policy(&store, &session.user_id, Some(&args.id), requested.as_ref())?;
     }
 
     // STAFF-05 compensation: snapshot the profile BEFORE the update so we can
     // restore it if the store-scoped workspace write fails afterwards.
-    let previous_profile = {
+    // H3: the role/scope audit event below reports what MOVED, so both the
+    // previous role and the previous assignment are captured before the
+    // transaction writes over them.
+    let (previous_profile, previous_role_id, previous_assignment) = {
         let store = Store::new(&db);
         let user = store.get_user(&args.id)?;
         let profile = store.get_user_profile(&args.id)?;
-        user.map(|u| {
-            (
-                u.username,
-                u.display_name,
-                u.role_id,
-                u.is_active,
-                u.pin_hash,
-                profile,
-            )
-        })
+        let assignment = store.assignment_for_user(&args.id)?;
+        let role_id = user.as_ref().map(|u| u.role_id.clone());
+        (
+            user.map(|u| {
+                (
+                    u.username,
+                    u.display_name,
+                    u.role_id,
+                    u.is_active,
+                    u.pin_hash,
+                    profile,
+                )
+            }),
+            role_id,
+            assignment,
+        )
     };
 
     // STAFF-03: profile + PIN rotate atomically inside one transaction so a
@@ -951,9 +1136,8 @@ pub async fn update_staff_scoped(
         // ADR #35 D5 (spec 0048): the assignment scope rides the same
         // transaction — in-tx writer, no nested BEGIN. `update_user` above
         // already synced the assignment role; this replaces only the scope.
-        if let Some(spec) = &args.assignment {
-            let spec = assignment_spec(spec)?;
-            store.write_assignment_scope(&args.id, &args.role_id, &spec)?;
+        if let Some(spec) = &requested {
+            store.write_assignment_scope(&args.id, &args.role_id, spec)?;
         }
 
         // Hash server-side; never accept plaintext beyond the command boundary.
@@ -988,6 +1172,29 @@ pub async fn update_staff_scoped(
             ),
             ctx.debug_upgrade,
         );
+        // H3: a ROLE or SCOPE change is its own fact, recorded only when
+        // something really moved — a display-name edit must not add a row,
+        // because the pinned counts in `staff_security_events_tests.rs` assert
+        // exactly one event for that edit. It reuses the catalogued
+        // `user.update` action with its own classifier, the way `pin_rotated`
+        // does, so no new action (and no stranded Fluent label) is needed.
+        let role_changed = previous_role_id.as_deref() != Some(user.role_id.as_str());
+        let scope_changed = requested
+            .as_ref()
+            .is_some_and(|spec| assignment_changed(previous_assignment.as_ref(), spec));
+        if role_changed || scope_changed {
+            record_security_event(
+                &store,
+                &SecurityEvent::staff_change(
+                    &session.user_id,
+                    &args.id,
+                    &user.username,
+                    SECURITY_ACTION_USER_UPDATE,
+                    SECURITY_REASON_ASSIGNMENT_CHANGED,
+                ),
+                ctx.debug_upgrade,
+            );
+        }
         // A PIN rotation is a SECOND, distinct fact — it dropped every other
         // session for the account (STAFF-03). It reuses the catalogued
         // `user.update` action with its own classifier rather than inventing
@@ -1153,3 +1360,7 @@ mod security_events_tests;
 #[cfg(test)]
 #[path = "staff_role_holders_tests.rs"]
 mod role_holders_tests;
+
+#[cfg(test)]
+#[path = "staff_scope_tests.rs"]
+mod scope_tests;
