@@ -18,6 +18,7 @@ use kasirmu_hal::types::DeviceInfo;
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// A builder for [`MockPaymentProcessor`].
@@ -166,6 +167,9 @@ impl Default for MockPaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for MockPaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        // Preflight before the programmable behaviours: the mock must
+        // refuse what a real driver refuses, or tests mask it.
+        require_positive_amount(&request.amount, "charge")?;
         self.authorize_calls.fetch_add(1, Ordering::Relaxed);
         self.check_unsupported()?;
         self.check_timeout()?;
@@ -199,6 +203,7 @@ impl PaymentProcessor for MockPaymentProcessor {
         // Sale uses the default trait implementation which calls
         // authorize + capture. We override here for atomic mock
         // behaviour (decline/timeout checked once, not twice).
+        require_positive_amount(&request.amount, "sale")?;
         self.authorize_calls.fetch_add(1, Ordering::Relaxed);
         self.check_timeout()?;
         self.check_decline()?;
@@ -218,9 +223,12 @@ impl PaymentProcessor for MockPaymentProcessor {
     async fn refund(
         &self,
         _transaction_id: &str,
-        _amount: Option<foundation::Money>,
+        amount: Option<foundation::Money>,
         _idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        if let Some(ref a) = amount {
+            require_positive_amount(a, "refund")?;
+        }
         self.refund_calls.fetch_add(1, Ordering::Relaxed);
 
         Ok(PaymentResult {
@@ -228,7 +236,9 @@ impl PaymentProcessor for MockPaymentProcessor {
             phase: crate::types::PaymentPhase::Confirmed,
             transaction_id: Some("mock_refund_001".into()),
             auth_code: None,
-            amount_charged: Money::zero(Currency(*b"USD")),
+            // Report the refunded amount when one was stated; a full
+            // refund (None) has no amount the mock can know.
+            amount_charged: amount.unwrap_or_else(|| Money::zero(Currency(*b"USD"))),
             message: Some("refunded".into()),
         })
     }

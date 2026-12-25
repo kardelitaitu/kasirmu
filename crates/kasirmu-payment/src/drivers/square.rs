@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Default base URL for the Square API.
@@ -406,6 +407,7 @@ impl SquarePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for SquarePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        require_positive_amount(&request.amount, "charge")?;
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let body = CreatePaymentRequest {
             idempotency_key: Self::idempotency_key_for(request),
@@ -465,20 +467,41 @@ impl PaymentProcessor for SquarePaymentProcessor {
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        if let Some(ref a) = amount {
+            require_positive_amount(a, "refund")?;
+        }
         // PAY-3: Square's Refund API requires an amount_money, so a full
         // refund (None) must resolve the original charge amount from the
-        // payment record instead of sending a zero-amount refund.
+        // payment record instead of sending a zero-amount refund. The
+        // original is now fetched for partial refunds too: the refund
+        // amount is bare minor units, so a currency differing from the
+        // charge would refund the wrong value — refuse the mismatch
+        // before submitting.
+        let (status, body_text) = self.get(&format!("/payments/{transaction_id}")).await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::parse_error(status, &body_text));
+        }
+        let payment = Self::parse_payment(&body_text)?;
+        if payment.id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund lookup returned payment {} for {transaction_id}",
+                payment.id
+            )));
+        }
+        let original = Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?;
         let charged_amount = match amount {
-            Some(a) => a,
-            None => {
-                let (status, body_text) = self.get(&format!("/payments/{transaction_id}")).await?;
-                if !(200..300).contains(&status) {
-                    return Err(Self::parse_error(status, &body_text));
+            Some(a) => {
+                if a.currency != original.currency {
+                    return Err(PaymentError::InvalidAmount(format!(
+                        "refund currency {} differs from the original charge currency {}",
+                        a.currency, original.currency
+                    )));
                 }
-                let payment = Self::parse_payment(&body_text)?;
-                Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?
+                a
             }
+            None => original,
         };
+        require_positive_amount(&charged_amount, "refund")?;
         let currency_str = String::from_utf8_lossy(&charged_amount.currency.0).into_owned();
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Square refund instead of refunding

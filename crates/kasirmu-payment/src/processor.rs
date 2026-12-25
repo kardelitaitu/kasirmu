@@ -35,6 +35,28 @@ use crate::error::PaymentError;
 use crate::types::{PaymentReceipt, PaymentRequest, PaymentResult};
 use kasirmu_hal::types::DeviceInfo;
 
+/// Refuse a zero/negative amount before any gateway call.
+///
+/// A gateway charge/refund of zero or less is never legitimate — a free
+/// sale does not go through a processor at all (the one production
+/// caller, the cloud QRIS endpoint, already rejects `amount_minor <= 0`
+/// at its own boundary). Leaving the gateway as the only guard meant a
+/// sign error upstream became a gateway round-trip at best and a
+/// reinterpreted amount at worst. Every driver runs this first, mock
+/// included, so tests cannot mask what production refuses.
+pub(crate) fn require_positive_amount(
+    amount: &foundation::Money,
+    operation: &str,
+) -> Result<(), PaymentError> {
+    if amount.minor_units <= 0 {
+        return Err(PaymentError::InvalidAmount(format!(
+            "{operation} amount must be positive, got {} {} minor units",
+            amount.minor_units, amount.currency
+        )));
+    }
+    Ok(())
+}
+
 /// A processor that can authorize, capture, refund, and void payments.
 ///
 /// Every method is async so that network calls or hardware I/O never
@@ -44,6 +66,8 @@ pub trait PaymentProcessor: Send + Sync {
     /// Authorize a payment (hold funds without capturing them yet).
     ///
     /// Returns a [`PaymentResult`] with a `transaction_id` on success.
+    /// A zero/negative `request.amount` is refused locally with
+    /// [`PaymentError::InvalidAmount`] before any gateway call.
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError>;
 
     /// Capture an authorized payment that was previously held.
@@ -93,6 +117,7 @@ pub trait PaymentProcessor: Send + Sync {
     /// The default implementation calls [`authorize`](Self::authorize) followed
     /// by [`capture`](Self::capture) with the returned transaction ID.
     async fn sale(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        require_positive_amount(&request.amount, "sale")?;
         let auth = self.authorize(request).await?;
         if !auth.success {
             return Ok(auth);
@@ -106,7 +131,12 @@ pub trait PaymentProcessor: Send + Sync {
 
     /// Refund a previously captured payment.
     ///
-    /// If `amount` is `None` the full amount is refunded.
+    /// If `amount` is `None` the full amount is refunded. A
+    /// zero/negative amount, or one whose currency differs from the
+    /// original charge, is refused with [`PaymentError::InvalidAmount`]
+    /// before the refund is submitted — gateways interpret the bare
+    /// minor units in the charge currency, so a mismatched currency
+    /// would refund the wrong value.
     ///
     /// When `idempotency_key` is `Some`, the gateway uses it to deduplicate
     /// retries — the same key with the same body produces the same result

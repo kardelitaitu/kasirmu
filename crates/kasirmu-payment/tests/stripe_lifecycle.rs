@@ -283,7 +283,21 @@ async fn partial_refund_after_capture() {
     let sale = proc.sale(&request(50, None)).await.unwrap();
     let txn_id = sale.transaction_id.unwrap();
 
-    // Partial refund of $10 (1000 minor units)
+    // Partial refund of $10 (1000 minor units). A stated amount first
+    // fetches the original intent to verify the refund currency matches
+    // the charge currency.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_e2e_partial_001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_e2e_partial_001",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

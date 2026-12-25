@@ -398,6 +398,20 @@ async fn refund_sends_correct_form_body() {
 async fn refund_partial_amount() {
     let mock_server = MockServer::start().await;
 
+    // A stated amount first fetches the original intent to verify the
+    // refund currency matches the charge currency.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_partial"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_partial",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
+
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

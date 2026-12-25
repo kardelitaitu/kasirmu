@@ -23,6 +23,15 @@ async fn stripe_refund_omits_a_blank_idempotency_key() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
+    // A stated refund amount first fetches the original intent to verify
+    // the refund currency matches the charge currency.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_1","amount":1000,"amount_received":1000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -39,12 +48,19 @@ async fn stripe_refund_omits_a_blank_idempotency_key() {
     let _ = proc.refund("pi_1", Some(amount), Some("   ")).await;
     let reqs = server.received_requests().await.unwrap();
     assert!(
-        reqs[0].headers.get("idempotency-key").is_none(),
+        reqs[1].headers.get("idempotency-key").is_none(),
         "a blank key must not be sent as an Idempotency-Key header"
     );
 
     // A real key is still forwarded verbatim.
     let server2 = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_1","amount":1000,"amount_received":1000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server2)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -58,7 +74,7 @@ async fn stripe_refund_omits_a_blank_idempotency_key() {
         .await;
     let reqs2 = server2.received_requests().await.unwrap();
     assert_eq!(
-        reqs2[0]
+        reqs2[1]
             .headers
             .get("idempotency-key")
             .map(|v| v.to_str().unwrap()),
@@ -412,4 +428,93 @@ async fn stripe_capture_succeeded_is_success_and_void_succeeded_is_not() {
         !stripe_intent_op("cancel", "succeeded").await.success,
         "voiding an already-succeeded intent did not void anything"
     );
+}
+
+// ── Amount preflight ──────────────────────────────────────────
+// No driver refused a zero/negative charge or refund locally: the
+// gateway was the only guard, and a refund amount in a different
+// currency than the charge was sent as bare minor units to be
+// reinterpreted in the charge currency.
+
+fn stripe_request(minor_units: i64) -> PaymentRequest {
+    PaymentRequest {
+        amount: Money {
+            minor_units,
+            currency: "USD".parse().unwrap(),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: None,
+    }
+}
+
+#[tokio::test]
+async fn stripe_zero_and_negative_charges_are_refused_before_any_request() {
+    use wiremock::MockServer;
+    for minor in [0, -100] {
+        let server = MockServer::start().await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc.authorize(&stripe_request(minor)).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "minor={minor}: got {err:?}"
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "minor={minor}: no gateway request may be sent"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stripe_zero_refund_is_refused_before_any_request() {
+    use wiremock::MockServer;
+    let server = MockServer::start().await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let err = proc
+        .refund("pi_1", Some(stripe_request(0).amount), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stripe_refund_in_another_currency_than_the_charge_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_usd"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_usd","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"re_1","amount":1000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let eur = Money {
+        minor_units: 1000,
+        currency: "EUR".parse().unwrap(),
+    };
+    let err = proc.refund("pi_usd", Some(eur), None).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the original-charge lookup may run");
+    assert_eq!(reqs[0].method.as_str(), "GET");
+
+    // Same-currency partial refund still goes through.
+    let usd = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("pi_usd", Some(usd), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 1000);
 }

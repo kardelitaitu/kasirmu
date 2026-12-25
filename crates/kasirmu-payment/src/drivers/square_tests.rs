@@ -340,3 +340,79 @@ async fn square_capture_completed_is_success_and_void_completed_is_not() {
         "voiding a COMPLETED payment did not void anything"
     );
 }
+
+// ── Amount preflight ──────────────────────────────────────────
+
+#[tokio::test]
+async fn square_zero_and_negative_charges_are_refused_before_any_request() {
+    use wiremock::MockServer;
+    for minor in [0, -100] {
+        let server = MockServer::start().await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let mut request = charge_request(None);
+        request.amount = Money {
+            minor_units: minor,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "minor={minor}: got {err:?}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn square_refund_in_another_currency_than_the_charge_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_usd"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_usd","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"refund":{"id":"sq_re_1","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let eur = Money {
+        minor_units: 1000,
+        currency: "EUR".parse().unwrap(),
+    };
+    let err = proc.refund("sq_usd", Some(eur), None).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the original-charge lookup may run");
+    assert_eq!(reqs[0].method.as_str(), "GET");
+
+    // Zero refund refused locally; same-currency partial still goes through.
+    let zero = Money {
+        minor_units: 0,
+        currency: "USD".parse().unwrap(),
+    };
+    let err = proc.refund("sq_usd", Some(zero), None).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let usd = Money {
+        minor_units: 1000,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.refund("sq_usd", Some(usd), None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 1000);
+}

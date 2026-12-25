@@ -58,6 +58,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Base URL for the Midtrans API (production).
@@ -482,6 +483,7 @@ impl QrisPaymentProcessor {
         // value in rupiah (USD 50.00 -> a 5,000-rupiah QR, ~160x undercharge) and
         // reported back as IDR. `refund` already refuses this; the charge path did
         // not (asymmetric guard). Refuse before any request is built.
+        require_positive_amount(&request.amount, "charge")?;
         if request.amount.currency != Currency(*b"IDR") {
             return Err(PaymentError::Unsupported(format!(
                 "QRIS charges support IDR only, got {}",
@@ -828,6 +830,7 @@ impl PaymentProcessor for QrisPaymentProcessor {
         let refund_amount = match amount {
             None => serde_json::json!(null),
             Some(m) => {
+                require_positive_amount(&m, "refund")?;
                 if m.currency != Currency(*b"IDR") {
                     return Err(PaymentError::Unsupported(format!(
                         "QRIS refunds support IDR only, got {}",

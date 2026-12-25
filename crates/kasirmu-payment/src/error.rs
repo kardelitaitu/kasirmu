@@ -56,6 +56,14 @@ pub enum PaymentError {
     #[error("duplicate transaction: {0}")]
     Duplicate(String),
 
+    /// The amount itself is invalid for the operation (zero/negative
+    /// charge or refund, refund currency differs from the original
+    /// charge). Refused locally, before any gateway call: retrying with
+    /// the same amount can never succeed, and trying the next processor
+    /// in a fallback chain would only repeat the refusal.
+    #[error("invalid amount: {0}")]
+    InvalidAmount(String),
+
     /// The operation is not implemented by this driver yet (planned feature
     /// or gateway capability that has not been built).
     #[error("not implemented by this driver: {0}")]
@@ -74,6 +82,7 @@ impl PaymentError {
             | Self::InvalidResponse(_)
             | Self::InvalidCard(_)
             | Self::Duplicate(_)
+            | Self::InvalidAmount(_)
             | Self::Unsupported(_) => ErrorClass::Terminal,
         }
     }

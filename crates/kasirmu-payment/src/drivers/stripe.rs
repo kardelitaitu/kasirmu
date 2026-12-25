@@ -30,6 +30,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use crate::PaymentProcessor;
 use crate::error::PaymentError;
+use crate::processor::require_positive_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
 /// Default base URL for the Stripe API.
@@ -405,6 +406,7 @@ impl StripePaymentProcessor {
 #[async_trait]
 impl PaymentProcessor for StripePaymentProcessor {
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        require_positive_amount(&request.amount, "charge")?;
         let amount_str = Self::to_stripe_amount(&request.amount).to_string();
         let currency_str = String::from_utf8_lossy(&request.amount.currency.0).into_owned();
         let mut form = vec![
@@ -471,6 +473,34 @@ impl PaymentProcessor for StripePaymentProcessor {
         amount: Option<Money>,
         idempotency_key: Option<&str>,
     ) -> Result<PaymentResult, PaymentError> {
+        if let Some(ref a) = amount {
+            require_positive_amount(a, "refund")?;
+            // The refund form carries bare minor units, which Stripe
+            // interprets in the CHARGE currency — a refund stated in
+            // another currency would move the wrong value. The original
+            // currency is only known from the intent, so fetch it and
+            // refuse a mismatch before submitting anything.
+            let (status, body) = self
+                .get(&format!("/payment_intents/{transaction_id}"))
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(Self::parse_error(status, &body));
+            }
+            let intent = Self::parse_intent(&body)?;
+            if intent.id != transaction_id {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "refund lookup returned intent {} for {transaction_id}",
+                    intent.id
+                )));
+            }
+            let original_currency = Self::to_currency(&intent.currency)?;
+            if original_currency != a.currency {
+                return Err(PaymentError::InvalidAmount(format!(
+                    "refund currency {} differs from the original charge currency {}",
+                    a.currency, original_currency
+                )));
+            }
+        }
         let mut form: Vec<(&str, String)> = vec![("payment_intent", transaction_id.to_string())];
         if let Some(ref a) = amount {
             // PAY-3: honor a partial refund amount. Stripe accepts an

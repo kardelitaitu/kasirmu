@@ -489,3 +489,35 @@ async fn a_duplicate_sale_for_a_different_amount_stays_a_duplicate() {
         .expect_err("amount-mismatched duplicate must not resolve as success");
     assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
 }
+
+// ── Amount preflight ──────────────────────────────────────────
+
+#[tokio::test]
+async fn qris_zero_and_negative_amounts_are_refused_before_any_request() {
+    // Unreachable endpoint: a Network error would prove the guard did not run.
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", "http://127.0.0.1:1/", true);
+    for minor in [0, -50_000] {
+        let mut request = sale_request("qr-amount-guard");
+        request.amount.minor_units = minor;
+        let err = processor.sale(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "sale minor={minor}: got {err:?}"
+        );
+        let err = processor.authorize(&request).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidAmount(_)),
+            "authorize minor={minor}: got {err:?}"
+        );
+    }
+    let zero_idr = Money {
+        minor_units: 0,
+        currency: Currency(*b"IDR"),
+    };
+    let err = processor
+        .refund("order-1", Some(zero_idr), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+}
