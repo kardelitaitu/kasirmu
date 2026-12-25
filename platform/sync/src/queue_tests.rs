@@ -1492,6 +1492,57 @@ fn apply_remote_consumes_crdt_merge_stock_adjusted() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 57);
 }
 
+/// ADR-78 / G3.4: a merged stock delta is deduped by its payload, not by
+/// its winner id. `resolve_stock_crdt` mints a FRESH id for every merge
+/// (the deliberate pin `crdt_merge_mints_a_fresh_winner_id_each_call`), so
+/// the same union redelivered under a new id — the originator receiving
+/// its own deltas back — must be recognised by the receipt's payload-hash
+/// effect key and skipped, while a genuinely different union still
+/// applies. Disabling the payload key doubles the second delivery
+/// (57 -> 64) and fails the middle assertion.
+#[test]
+fn merged_stock_delta_redelivered_under_fresh_id_dedupes_by_payload() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let merged = serde_json::json!({
+        "local": {"sku": "COFFEE", "delta": 10},
+        "remote": {"sku": "COFFEE", "delta": -3},
+        "merge_type": "crdt_delta"
+    })
+    .to_string();
+    let first = OfflineQueueItem::new("stock.adjusted", &merged);
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 57, "50 + 10 - 3");
+
+    // Same union, fresh winner id, sides swapped and keys reordered:
+    // serialisation and slot order are not identity.
+    let redelivered = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","remote":{"delta":10,"sku":"COFFEE"},"local":{"delta":-3,"sku":"COFFEE"}}"#,
+    );
+    assert_ne!(redelivered.id, first.id, "the merge winner id is fresh");
+    assert!(
+        !queue.apply_remote_atomic(&store, &redelivered).unwrap(),
+        "a redelivered merge must dedupe by payload hash, not re-apply"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        57,
+        "redelivery must not double-count the merged deltas"
+    );
+
+    // A different union is a different effect and still applies.
+    let distinct = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":10},"remote":{"sku":"COFFEE","delta":-2}}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &distinct).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 65, "57 + 10 - 2");
+}
+
 #[test]
 fn apply_remote_consumes_crdt_merge_stock_movement() {
     let store_conn = migrations::fresh_db();
@@ -7075,4 +7126,96 @@ fn legacy_stock_movement_envelope_rolls_back_when_a_later_delta_refuses() {
         !movements.iter().any(|m| m.id == "sm-atomic-1"),
         "the valid first movement must roll back with the envelope"
     );
+}
+
+/// Refund mid-arm rollback: the sale-present arm writes the refunds row,
+/// its lines, and the receivable adjustment BEFORE crediting stock line
+/// by line. A failure during the credit (here the second line names a
+/// SKU this terminal does not have) must roll back every earlier write —
+/// no refunds row, no lines, no stock credit, no receipt — so the same
+/// refund id can land once the payload is corrected, instead of the
+/// partial state suppressing or double-applying the retry.
+#[test]
+fn refund_mid_arm_failure_rolls_back_every_write_and_retry_lands() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-midarm-1", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 49);
+    let queue = SyncQueue::new();
+
+    let line = |id: &str, sale_line: &str, sku: &str| {
+        serde_json::json!({
+            "id": id, "sale_line_id": sale_line, "sku": sku, "qty": 1,
+            "unit_minor": 350, "line_minor": 350, "currency": "USD",
+            "created_at": "2026-01-02T00:00:00.000Z"
+        })
+    };
+    let payload = |total: i64, lines: serde_json::Value| {
+        serde_json::json!({
+            "id": "refund-midarm-1", "sale_id": "sale-midarm-1",
+            "total_minor": total, "currency": "USD", "reason": "damaged",
+            "note": "", "processed_by": "user-1",
+            "created_at": "2026-01-02T00:00:00.000Z", "lines": lines
+        })
+        .to_string()
+    };
+
+    // First line credits COFFEE; second names an unknown SKU and refuses
+    // mid-arm, after the refunds/refund_lines rows were written.
+    let bad = OfflineQueueItem::new(
+        "refund_sale",
+        payload(
+            700,
+            serde_json::json!([line("rl-1", "sl-1", "COFFEE"), line("rl-2", "sl-2", "NOPE")]),
+        ),
+    );
+    assert!(
+        queue.apply_remote_atomic_full(&store, &bad).is_err(),
+        "a refund line naming an unknown SKU must refuse"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "the first line's stock credit must roll back with the arm"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-midarm-1"),
+        0,
+        "no refunds row may survive a mid-arm failure"
+    );
+    let refund_lines: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = 'refund-midarm-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(refund_lines, 0, "no refund lines may survive either");
+    let receipts: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM sync_applied_items WHERE item_id = ?1",
+            [&bad.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(receipts, 0, "a refused refund must not be receipted");
+
+    // The corrected refund under the SAME id lands whole: the rollback
+    // left nothing behind to suppress or double-apply it.
+    let good = OfflineQueueItem::new(
+        "refund_sale",
+        payload(350, serde_json::json!([line("rl-1", "sl-1", "COFFEE")])),
+    );
+    assert!(
+        queue
+            .apply_remote_atomic_full(&store, &good)
+            .expect("corrected refund must apply")
+            .applied
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "credited exactly once");
+    assert_eq!(refunds_row_count(&store, "refund-midarm-1"), 1);
 }
