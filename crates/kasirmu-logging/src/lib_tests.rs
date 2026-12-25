@@ -80,7 +80,7 @@ fn cleanup_retention_removes_old_files() {
     let (_scratch, dir) = scratch("kasirmu-logging-cleanup");
 
     // Create an old file (modification time in the past).
-    let old_file = dir.join("oz-pos-old.log");
+    let old_file = dir.join("oz-pos.2020-01-01-00");
     std::fs::write(&old_file, "old data").unwrap();
 
     // Set modification time to 30 days ago.
@@ -89,7 +89,7 @@ fn cleanup_retention_removes_old_files() {
     filetime::set_file_mtime(&old_file, old_time).unwrap();
 
     // Create a recent file (should NOT be removed).
-    let new_file = dir.join("oz-pos-new.log");
+    let new_file = dir.join("oz-pos.2026-01-01-00");
     std::fs::write(&new_file, "new data").unwrap();
 
     let retainer = crate::retention_retainer_for_test(
@@ -506,4 +506,39 @@ fn try_init_json_with_file_fails_fast_on_unusable_dir() {
         matches!(result, Err(LoggingError::LogDirUnusable(_))),
         "try_init_json_with_file must fail with LogDirUnusable on invalid dir path: {result:?}"
     );
+}
+
+// ── File prefix validation ──────────────────────────────────────────
+//
+// The prefix becomes a filename component in the appender and the
+// sweep's match key. An empty prefix made the sweep match every file
+// in the directory; a prefix with separators or `..` made the
+// appender write outside the log directory, where the sweep could
+// never prune it. Both are refused before anything is installed.
+
+#[test]
+fn an_empty_file_prefix_is_refused() {
+    let (_scratch, dir) = scratch("kasirmu-logging-empty-prefix");
+    let result = crate::try_init_with_file(dir.to_str().unwrap(), "", 30);
+    assert!(
+        matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+        "an empty prefix must be refused as InvalidFilePrefix: {result:?}"
+    );
+}
+
+#[test]
+fn a_file_prefix_with_separators_or_dotdot_is_refused() {
+    let (_scratch, dir) = scratch("kasirmu-logging-bad-prefix");
+    for prefix in ["../evil", "..", "a/b", "a\\b", "."] {
+        let result = crate::try_init_with_file(dir.to_str().unwrap(), prefix, 30);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+            "prefix {prefix:?} must be refused as InvalidFilePrefix: {result:?}"
+        );
+        let result = crate::try_init_json_with_file(dir.to_str().unwrap(), prefix, 30);
+        assert!(
+            matches!(result, Err(LoggingError::InvalidFilePrefix(_))),
+            "JSON prefix {prefix:?} must be refused as InvalidFilePrefix: {result:?}"
+        );
+    }
 }

@@ -27,6 +27,15 @@ pub enum LoggingError {
     #[error("could not prepare log directory: {0}")]
     LogDirUnusable(#[from] std::io::Error),
 
+    /// The log file prefix cannot be used as a filename component.
+    ///
+    /// An empty prefix made the retention sweep match every file in the
+    /// log directory, and a prefix containing a path separator or `..`
+    /// made the rolling appender write outside that directory, where the
+    /// sweep could never prune it. Refused before anything is installed.
+    #[error("invalid log file prefix: {0}")]
+    InvalidFilePrefix(String),
+
     /// The global tracing subscriber has already been set.
     #[error("logging already initialised: {0}")]
     InitFailed(String),

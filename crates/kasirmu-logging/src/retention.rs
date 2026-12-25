@@ -27,9 +27,15 @@
 //!   lone NUL can never be real output is recorded on the constant itself.
 //!
 //! - **Sweep** -- [`Retainer::run_due`], which walks the directory once,
-//!   removes `<prefix>*` files whose modification time is older than
-//!   `retention_days`, and **reports** what it could not remove. O-M60: the
-//!   pre-fix code discarded `remove_file`'s error with `let _ =`.
+//!   removes regular files named exactly `<prefix>.YYYY-MM-DD-HH` (the
+//!   hourly appender's naming, no suffix configured) whose modification
+//!   time is older than `retention_days`, and **reports** what it could
+//!   not remove. O-M60: the pre-fix code discarded `remove_file`'s error
+//!   with `let _ =`. The exact-shape rule matters: the sweep used to
+//!   match by bare prefix, so prefix `kasirmu` also deleted
+//!   `kasirmu-backup.db`, and an empty prefix matched everything in the
+//!   directory. Prefixes are validated at init ([`validate_file_prefix`])
+//!   and the shape check here is the second line of defence.
 //!
 //! # Cost
 //!
@@ -279,7 +285,8 @@ impl Retainer {
         self.due.store(nanos_to_isize(next), Ordering::Relaxed);
     }
 
-    /// One directory walk: remove `<prefix>*` files older than the cutoff.
+    /// One directory walk: remove `<prefix>.YYYY-MM-DD-HH` regular files
+    /// older than the cutoff, and nothing else.
     fn sweep(&self) -> SweepReport {
         let mut report = SweepReport::default();
         let Some(cutoff) = (self.now)().checked_sub(self.retention) else {
@@ -302,10 +309,18 @@ impl Retainer {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !name.starts_with(self.file_prefix.as_str()) {
+            if !is_log_file_name(name, &self.file_prefix) {
                 continue;
             }
-            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                // A directory (or device, fifo, ...) wearing a log-shaped
+                // name is not ours to remove.
+                continue;
+            }
+            let Ok(modified) = metadata.modified() else {
                 continue;
             };
             if modified >= cutoff {
@@ -330,6 +345,56 @@ impl Retainer {
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
     }
+}
+
+/// Check that `file_prefix` can only ever name files inside the log
+/// directory.
+///
+/// The prefix is a filename component for the rolling appender and the
+/// sweep's match key, so it must be non-empty and contain no path
+/// separator (`/` or `\`, either platform's), no `..`, and no NUL. An
+/// empty prefix once made the sweep match every file in the directory;
+/// `../evil` made the appender write outside it, where no sweep could
+/// prune the result.
+pub(crate) fn validate_file_prefix(file_prefix: &str) -> Result<(), String> {
+    if file_prefix.trim().is_empty() {
+        return Err("prefix must not be empty".to_owned());
+    }
+    if file_prefix == "." || file_prefix.contains("..") {
+        return Err(format!("prefix {file_prefix:?} must not contain `..`"));
+    }
+    if file_prefix.contains(['/', '\\', '\0']) {
+        return Err(format!(
+            "prefix {file_prefix:?} must not contain a path separator"
+        ));
+    }
+    Ok(())
+}
+
+/// `true` when `name` is exactly `<prefix>.YYYY-MM-DD-HH` -- the hourly
+/// rolling appender's naming (tracing-appender `Rotation::HOURLY`, no
+/// filename suffix configured in this crate) -- with plausible field
+/// ranges. Anything else in the directory is not a log file this crate
+/// wrote, however similar its name.
+fn is_log_file_name(name: &str, file_prefix: &str) -> bool {
+    let Some(stamp) = name
+        .strip_prefix(file_prefix)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let bytes = stamp.as_bytes();
+    // YYYY-MM-DD-HH is 13 bytes: digits with '-' at 4, 7, 10.
+    if bytes.len() != 13 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'-' {
+        return false;
+    }
+    let field = |range: std::ops::Range<usize>| -> Option<u32> { stamp.get(range)?.parse().ok() };
+    let (Some(_year), Some(month), Some(day), Some(hour)) =
+        (field(0..4), field(5..7), field(8..10), field(11..13))
+    else {
+        return false;
+    };
+    (1..=12).contains(&month) && (1..=31).contains(&day) && hour <= 23
 }
 
 /// A writer that runs the retention sweep whenever the deadline is due.

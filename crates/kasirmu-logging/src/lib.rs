@@ -360,6 +360,11 @@ pub fn try_init_with_file(
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
+    // The prefix names files inside `log_dir` and keys the retention
+    // sweep; refuse one that could match or write outside it before
+    // anything is created.
+    retention::validate_file_prefix(file_prefix).map_err(LoggingError::InvalidFilePrefix)?;
+
     let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
@@ -439,6 +444,8 @@ pub fn try_init_json_with_file(
     file_prefix: &str,
     retention_days: u32,
 ) -> Result<(), LoggingError> {
+    retention::validate_file_prefix(file_prefix).map_err(LoggingError::InvalidFilePrefix)?;
+
     let (filter, filter_warning) = filter_for(std::env::var("RUST_LOG").ok().as_deref());
     if let Some(warning) = filter_warning {
         eprintln!("{warning}");
