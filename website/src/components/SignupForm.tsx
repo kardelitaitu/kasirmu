@@ -8,6 +8,7 @@ import OtpInput, { OTP_LABELS } from './OtpInput';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
 import { EMAIL_STORAGE_KEY, SESSION_STORAGE_KEY } from '../lib/session';
+import { sameOriginPath } from '../lib/safe-next';
 
 /**
  * Signup form (website-plan.md §5) — the password-first registration path
@@ -149,10 +150,11 @@ export default function SignupForm({ locale, labels }: Props) {
 
   const redirectAfterAuth = () => {
     // Honor ?next= (e.g. back to pricing after the sign-up gate) but
-    // only for same-site paths — never a protocol-relative or external
-    // URL (open-redirect guard).
+    // only for same-site paths — sameOriginPath rejects protocol-relative
+    // URLs and the backslash/tab shapes the URL parser normalizes into
+    // them (open-redirect guard; see lib/safe-next.ts).
     const next = new URLSearchParams(window.location.search).get('next');
-    const target = next && next.startsWith('/') && !next.startsWith('//') ? next : `/${locale}/account`;
+    const target = sameOriginPath(next, `/${locale}/account`);
     window.location.href = target;
   };
 

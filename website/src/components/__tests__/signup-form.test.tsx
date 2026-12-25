@@ -531,3 +531,67 @@ describe('SignupForm — input field styling regression', () => {
     }
   });
 });
+
+// ── Open redirect guard ───────────────────────────────────────────────
+// redirectAfterAuth honors ?next= only for same-site paths. The old
+// prefix guard (!startsWith('//')) returned /\evil.com and /<tab>/evil.com
+// verbatim, and the URL parser resolves both to //evil.com — the bypass
+// lib/safe-next.ts documents. AuthForm already routes through
+// sameOriginPath; these tests pin SignupForm to the same behavior.
+
+describe('SignupForm — open redirect guard', () => {
+  async function signupWithNext(search: string): Promise<string> {
+    mockFetch((url) => {
+      if (url.includes('verify-otp')) return okJson({ token: 'tok-next-001' });
+      return okJson({ ok: true });
+    });
+    let capturedHref = '';
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      value: {
+        get href() { return capturedHref; },
+        set href(v: string) { capturedHref = v; },
+        search,
+        pathname: '/en/signup',
+        origin: 'https://kasir.mu',
+      },
+      writable: true,
+    });
+    const { container, root } = await renderSignupForm('en');
+    try {
+      setEmail(container, 'alice@example.com');
+      setPassword(container, 'Str0ngP@ss');
+      setConfirmPassword(container, 'Str0ngP@ss');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      setCode(container, '123456');
+      clickSubmit(container);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      return capturedHref;
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      Object.defineProperty(window, 'location', { value: originalLocation, writable: true });
+    }
+  }
+
+  it('blocks the backslash shape /\\evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=/\\evil.com')).toBe('/en/account');
+  });
+
+  it('blocks the tab shape /<tab>/evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=/\t/evil.com')).toBe('/en/account');
+  });
+
+  it('blocks protocol-relative //evil.com and defaults to account page', async () => {
+    expect(await signupWithNext('?next=//evil.com')).toBe('/en/account');
+  });
+
+  it('allows same-site paths in ?next=, preserving the query string', async () => {
+    expect(await signupWithNext('?next=/en/pricing%3Ftier%3Dpro')).toBe('/en/pricing?tier=pro');
+  });
+});
