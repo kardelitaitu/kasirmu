@@ -4,7 +4,6 @@ import { labelMap, t } from '../i18n';
 import type { SearchDoc } from '../lib/search-index';
 import LocaleSwitcher from './LocaleSwitcher.astro';
 import ThemeToggle from './ThemeToggle.astro';
-import SearchTrigger from './SearchTrigger';
 import { SEARCH_LABELS } from './SearchModal';
 
 interface Props {
@@ -312,17 +311,39 @@ const login = getRelativeLocaleUrl(locale, 'login');
          payload, but its slot is always rendered: without the spacer the whole
          cluster (theme toggle, locale switcher, login button) visibly shifts
          sideways when you navigate between docs and the rest of the site.
-         h-11 w-11 matches ThemeToggle's and SearchTrigger's 44px boxes.
-         SearchModal portals to
-         document.body and returns null while closed, so the trigger's only
-         layout footprint is its button square. client:visible (the header is
-         always in view) hydrates as soon as the trigger paints instead of
-         waiting for an idle callback, so the search shortcut is live
-         earlier; the download itself is unchanged. -->
+         h-11 w-11 matches ThemeToggle's 44px box.
+
+         The trigger is plain HTML, not an island: as a client:visible React
+         island it cost every docs page ~75 KB JS gzip (React runtime +
+         trigger chunk) for a button most visitors never press. The payload
+         rides in a JSON block (it already shipped in the island props) and
+         the delegated script at the foot of this component dynamic-imports
+         search-mount (React + SearchModal) on first intent — click or
+         Cmd/Ctrl-K. The button is icon-only, so aria-label IS its name and
+         the tooltip is all a sighted visitor has: both read the same
+         localized string. Without JS the button is inert but harmless. -->
     <div class="flex items-center gap-2.5">
       {
         searchDocs ? (
-          <SearchTrigger client:visible locale={locale} labels={searchLabels} docs={searchDocs} />
+          <>
+            <button
+              type="button"
+              data-search-trigger
+              aria-label={searchLabels['search.quickSearch']}
+              title={`${searchLabels['search.quickSearch']} (⌘K)`}
+              class="flex h-11 w-11 items-center justify-center rounded-md text-muted transition hover:text-ink"
+            >
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </button>
+            <script
+              type="application/json"
+              data-search-payload
+              set:html={JSON.stringify({ locale, labels: searchLabels, docs: searchDocs }).replace(/</g, '\\u003c')}
+            />
+          </>
         ) : (
           <span class="h-11 w-11" aria-hidden="true" />
         )
@@ -506,3 +527,39 @@ const login = getRelativeLocaleUrl(locale, 'login');
   import { initHeaderNav } from '../lib/header-nav';
   initHeaderNav();
 </script>
+
+{
+  searchDocs && (
+    <script>
+      // Delegated search intent: one document-level click/keydown pair,
+      // bound once per session, survives ClientRouter swaps because it
+      // reads the payload from the CURRENT document at intent time (a
+      // swap to another locale searches that locale; a swap to a
+      // non-docs page has no payload and Cmd/Ctrl-K is a no-op, exactly
+      // as when the island unmounted). React + SearchModal load via
+      // dynamic import on first intent only.
+      const w = window as unknown as { __kasirmuSearchBound?: boolean };
+      if (!w.__kasirmuSearchBound) {
+        w.__kasirmuSearchBound = true;
+        let loading: Promise<typeof import('./search-mount')> | null = null;
+        const intent = (mode: 'open' | 'toggle') => {
+          const block = document.querySelector('[data-search-payload]');
+          if (!block?.textContent) return;
+          const payload = JSON.parse(block.textContent);
+          loading ??= import('./search-mount');
+          void loading.then((m) => m.toggleSearch(payload, mode));
+        };
+        document.addEventListener('click', (e) => {
+          if ((e.target as Element).closest('[data-search-trigger]')) intent('open');
+        });
+        window.addEventListener('keydown', (e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            if (!document.querySelector('[data-search-payload]')) return;
+            e.preventDefault();
+            intent('toggle');
+          }
+        });
+      }
+    </script>
+  )
+}

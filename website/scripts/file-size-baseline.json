@@ -15,7 +15,7 @@
     "src/components/__tests__/pricing-content-invariants.test.ts": 30945,
     "src/components/AccountView.tsx": 32713,
     "src/components/AuthForm.tsx": 27326,
-    "src/components/Header.astro": 27770,
+    "src/components/Header.astro": 30355,
     "worker.ts": 62153
   }
 }

@@ -57,7 +57,11 @@ describe('search index wiring', () => {
     // The docs-ness rule must not come back as a pathname test here.
     expect(header).not.toContain('pathname.includes');
     expect(header).toContain('searchDocs?: SearchDoc[]');
-    expect(header).toContain('docs={searchDocs}');
+    expect(header).toContain('data-search-trigger');
+    expect(header).toContain('data-search-payload');
+    // No island: React must not ship until first search intent.
+    expect(header).not.toMatch(/<SearchTrigger\s+client:/);
+    expect(header).toContain("import('./search-mount')");
   });
 
   it('the docs routes are the only builders of the payload', () => {
@@ -90,10 +94,10 @@ describe('search index wiring', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('SearchTrigger forwards docs to the modal', () => {
-    const trigger = read('components/SearchTrigger.tsx');
-    expect(trigger).toContain('docs: SearchDoc[]');
-    expect(trigger).toContain('docs={docs}');
+  it('search-mount forwards the payload docs to the modal', () => {
+    const mount = read('components/search-mount.tsx');
+    expect(mount).toContain('docs: SearchDoc[]');
+    expect(mount).toContain('docs={payload.docs}');
   });
 
   it('SearchModal holds no hardcoded doc entries', () => {

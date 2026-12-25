@@ -44,7 +44,7 @@ const ISLANDS: Island[] = [
   {
     name: 'search (Header.astro → docs)',
     list: SEARCH_LABELS,
-    files: ['../components/SearchModal.tsx', '../components/SearchTrigger.tsx'],
+    files: ['../components/SearchModal.tsx', '../components/search-mount.tsx'],
   },
   {
     name: 'login (login.astro)',
