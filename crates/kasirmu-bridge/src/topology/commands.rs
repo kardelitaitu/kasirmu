@@ -231,7 +231,7 @@ pub async fn load_topology(
 /// not an exception. Collapsing `deflated` into `not-found` would make a
 /// recorded deploy read as though it never happened — silently rewriting
 /// history at the moment someone is reconstructing an incident (ADR #46 §4).
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TopologyRevisionGraphResult {
     /// `"restorable"` | `"deflated"` | `"not-found"`.
@@ -422,7 +422,7 @@ pub async fn load_topology_revision(
 }
 
 /// Result returned after a topology Apply commits.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct TopologyApplyResult {
     /// Revision assigned to the committed branch topology.
     pub revision: u64,

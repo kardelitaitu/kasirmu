@@ -20,10 +20,10 @@ import argparse, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GEN = ROOT / "ui/src/api/generated"
-DESKTOP_COMMANDS = ["currency_info","currency_info_scoped","list_currencies_scoped","get_default_currency","get_default_currency_scoped","set_default_currency_scoped","list_exchange_rates_scoped","list_latest_exchange_rates_scoped","create_exchange_rate_scoped","delete_exchange_rate_scoped","get_latest_exchange_rate_scoped","list_categories_scoped","create_category_scoped","update_category_scoped","delete_category_scoped","list_audit_log_scoped","list_security_events_scoped","get_audit_review_status_scoped","mark_audit_reviewed_scoped","export_audit_log_scoped","export_security_events_scoped","list_customers_scoped","get_customer_scoped","create_customer_scoped","update_customer_scoped","delete_customer_scoped","search_customers_scoped","get_customer_history_scoped","adjust_stock_scoped","list_products_scoped","list_warehouse_products_at_location","lookup_by_barcode_scoped","lookup_product_by_sku_scoped","create_product_scoped","update_product_scoped","get_product_track_serial_scoped","get_product_track_serial_batch_scoped","record_product_search_scoped","delete_product_scoped","get_recipe_scoped","set_recipe_scoped","delete_recipe_scoped","get_staff_analytics_scoped","get_staff_analytics_daily_scoped","create_inventory_location","list_inventory_locations","update_inventory_location","deactivate_inventory_location","get_workspace_locations_scoped","invalidate_location_cache_scoped","set_workspace_inventory_locations","get_workspace_inventory_locations","start_inventory_shift","end_inventory_shift","get_active_inventory_shift","list_inventory_shifts","create_inventory_transaction","list_inventory_transactions","list_inventory_transactions_for_shift","get_inventory_transaction","set_stock_threshold","get_stock_thresholds","delete_stock_threshold","get_low_stock_alerts_at_location_scoped","active_stock_alerts_scoped","acknowledge_stock_alert_scoped","finalize_sale","void_pending_sale","get_menu_engineering_scoped","get_sale_line_margins_scoped","get_daily_revenue_scoped","get_weekly_revenue_scoped","get_monthly_revenue_scoped","get_top_products_scoped","get_category_popularity_scoped","get_category_popularity_trend_scoped","get_category_forecast_scoped","get_hourly_heatmap_scoped","get_low_stock_alerts_scoped","get_category_breakdown_scoped","get_piutang_collections_scoped","get_payment_method_breakdown_scoped","get_voided_sales_summary_scoped","get_voided_items_scoped","get_basket_size_scoped","get_basket_size_trend_scoped","get_customer_split_scoped","get_discounts_summary_scoped","get_inventory_turnover_scoped","get_inventory_trend_scoped","get_table_turnover_scoped","get_hourly_occupancy_scoped","build_custom_report_scoped","edc_terminal_status","edc_terminal_status_scoped","edc_sale","edc_refund","edc_void","edc_settle","edc_inquiry","list_edc_terminals_scoped","create_edc_terminal_scoped","update_edc_terminal_scoped","delete_edc_terminal_scoped","qris_auto_charge_scoped","qris_auto_status_scoped","get_qris_listener_status_scoped","open_qris_listener_settings_scoped","simulate_qris_notification_scoped","get_local_payment_methods_scoped","set_local_payment_methods_scoped","get_payment_gateway_config_scoped","list_payment_gateways_scoped","set_payment_gateway_config_scoped","delete_payment_gateway_scoped"]
+DESKTOP_COMMANDS = ["currency_info","currency_info_scoped","list_currencies_scoped","get_default_currency","get_default_currency_scoped","set_default_currency_scoped","list_exchange_rates_scoped","list_latest_exchange_rates_scoped","create_exchange_rate_scoped","delete_exchange_rate_scoped","get_latest_exchange_rate_scoped","list_categories_scoped","create_category_scoped","update_category_scoped","delete_category_scoped","list_audit_log_scoped","list_security_events_scoped","get_audit_review_status_scoped","mark_audit_reviewed_scoped","export_audit_log_scoped","export_security_events_scoped","list_customers_scoped","get_customer_scoped","create_customer_scoped","update_customer_scoped","delete_customer_scoped","search_customers_scoped","get_customer_history_scoped","adjust_stock_scoped","list_products_scoped","list_warehouse_products_at_location","lookup_by_barcode_scoped","lookup_product_by_sku_scoped","create_product_scoped","update_product_scoped","get_product_track_serial_scoped","get_product_track_serial_batch_scoped","record_product_search_scoped","delete_product_scoped","get_recipe_scoped","set_recipe_scoped","delete_recipe_scoped","get_staff_analytics_scoped","get_staff_analytics_daily_scoped","create_inventory_location","list_inventory_locations","update_inventory_location","deactivate_inventory_location","get_workspace_locations_scoped","invalidate_location_cache_scoped","set_workspace_inventory_locations","get_workspace_inventory_locations","start_inventory_shift","end_inventory_shift","get_active_inventory_shift","list_inventory_shifts","create_inventory_transaction","list_inventory_transactions","list_inventory_transactions_for_shift","get_inventory_transaction","set_stock_threshold","get_stock_thresholds","delete_stock_threshold","get_low_stock_alerts_at_location_scoped","active_stock_alerts_scoped","acknowledge_stock_alert_scoped","finalize_sale","void_pending_sale","get_menu_engineering_scoped","get_sale_line_margins_scoped","get_daily_revenue_scoped","get_weekly_revenue_scoped","get_monthly_revenue_scoped","get_top_products_scoped","get_category_popularity_scoped","get_category_popularity_trend_scoped","get_category_forecast_scoped","get_hourly_heatmap_scoped","get_low_stock_alerts_scoped","get_category_breakdown_scoped","get_piutang_collections_scoped","get_payment_method_breakdown_scoped","get_voided_sales_summary_scoped","get_voided_items_scoped","get_basket_size_scoped","get_basket_size_trend_scoped","get_customer_split_scoped","get_discounts_summary_scoped","get_inventory_turnover_scoped","get_inventory_trend_scoped","get_table_turnover_scoped","get_hourly_occupancy_scoped","build_custom_report_scoped","edc_terminal_status","edc_terminal_status_scoped","edc_sale","edc_refund","edc_void","edc_settle","edc_inquiry","list_edc_terminals_scoped","create_edc_terminal_scoped","update_edc_terminal_scoped","delete_edc_terminal_scoped","qris_auto_charge_scoped","qris_auto_status_scoped","get_qris_listener_status_scoped","open_qris_listener_settings_scoped","simulate_qris_notification_scoped","get_local_payment_methods_scoped","set_local_payment_methods_scoped","get_payment_gateway_config_scoped","list_payment_gateways_scoped","set_payment_gateway_config_scoped","delete_payment_gateway_scoped","can_save_topology","save_topology_template","load_topology_template","list_topology_templates","delete_topology_template","load_topology","pin_topology_revision","list_topology_revisions","load_topology_revision"]
 TABLET_COMMANDS = [c if c != "list_warehouse_products_at_location" else "list_warehouse_products_scoped"
                    for c in DESKTOP_COMMANDS
-                   if c not in ("currency_info_scoped", "edc_terminal_status")]
+                   if c not in ("currency_info_scoped", "edc_terminal_status", "can_save_topology", "save_topology_template", "load_topology_template", "list_topology_templates", "delete_topology_template", "load_topology", "pin_topology_revision", "list_topology_revisions", "load_topology_revision")]
 EVENTS = ["kds:orders-changed", "kds:course-fired"]
 SHELLS = {"desktop.ts": "apps/desktop-tauri/src/ipc_specta.rs",
           "tablet.ts": "apps/mobile-tauri/src/ipc_specta.rs"}
@@ -90,13 +90,28 @@ def check_dir(gen: pathlib.Path) -> list[str]:
         errs += check_text(name, text, cmds)
         errs += check_registry(name, text)
     tablet = gen / "tablet.ts"
+    desktop = gen / "desktop.ts"
     if tablet.exists() and '"currency_info_scoped"' in tablet.read_text():
         errs.append("tablet.ts: promises desktop-only currency_info_scoped")
     if tablet.exists() and '"list_warehouse_products_at_location"' in tablet.read_text():
         errs.append("tablet.ts: promises desktop-only list_warehouse_products_at_location")
     if tablet.exists() and '"edc_terminal_status"' in tablet.read_text():
         errs.append("tablet.ts: promises desktop-only edc_terminal_status")
-    desktop = gen / "desktop.ts"
+    # Topology is desktop-only (tablet registers no topology module);
+    # apply_topology_diff is in neither registry (specta arity cap).
+    if tablet.exists():
+        tablet_text = tablet.read_text()
+        for cmd in ["can_save_topology", "save_topology_template", "load_topology_template", "list_topology_templates", "delete_topology_template", "load_topology", "pin_topology_revision", "list_topology_revisions", "load_topology_revision", "apply_topology_diff"]:
+            if f'"{cmd}"' in tablet_text:
+                errs.append(f"tablet.ts: promises desktop-only {cmd}")
+    # apply_topology_diff DTOs ride Builder::typ exports (the command
+    # itself exceeds specta's ten-parameter cap); pin their presence.
+    if desktop.exists():
+        desktop_text = desktop.read_text()
+        for ty in ["TopologyApplyResult", "CreateInstanceRequest_Deserialize",
+                   "UpdateInstanceRequest_Deserialize"]:
+            if f"export type {ty}" not in desktop_text:
+                errs.append(f"desktop.ts: typ-exported topology type {ty} missing")
     if desktop.exists() and '"list_warehouse_products_scoped"' in desktop.read_text():
         errs.append("desktop.ts: promises tablet-only list_warehouse_products_scoped")
     return errs
@@ -113,6 +128,7 @@ def self_test() -> int:
         "dropped inventory command": base["desktop.ts"].replace('"void_pending_sale"', '"void_pending_gone"'),
         "dropped reports command": base["desktop.ts"].replace('"build_custom_report_scoped"', '"build_custom_report_gone"'),
         "dropped money command": base["desktop.ts"].replace('"delete_payment_gateway_scoped"', '"delete_payment_gateway_gone"'),
+        "dropped topology command": base["desktop.ts"].replace('"load_topology"', '"load_topology_gone"'),
         "raw invoke": base["desktop.ts"].replace("../../utils/logged-invoke", "@tauri-apps/api/core"),
         "bigint leak": base["desktop.ts"].replace("rate_millionths: number", "rate_millionths: bigint"),
         "dropped event": base["desktop.ts"].replace('"kds:course-fired"', '"kds:course-gone"'),
@@ -149,7 +165,7 @@ def main() -> int:
     if errs:
         for e in errs: print("ipc-bindings:", e)
         return 1
-    print("ipc-bindings: ok (desktop 115 + tablet 113 specta commands, loggedInvoke-routed, "
+    print("ipc-bindings: ok (desktop 124 + tablet 113 specta commands, loggedInvoke-routed, "
           "shared AppErrorDto, kds events, registry shape)")
     return 0
 

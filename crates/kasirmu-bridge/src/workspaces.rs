@@ -61,7 +61,7 @@ pub struct WorkspaceScreenDto {
 }
 
 /// Request body for creating a workspace instance.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct CreateInstanceRequest {
     /// Unique identifier.
     pub id: String,

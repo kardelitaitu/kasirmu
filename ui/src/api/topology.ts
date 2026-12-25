@@ -2,8 +2,34 @@
 // Save / load the node topology graph via Tauri IPC. The backend
 // serialises nodes + wires as JSON and stores each branch under a
 // branch-specific settings key derived from `oz-pos/topology`.
+//
+// Specta topology slice (2026-12-26): topology is a desktop-only
+// domain (the tablet shell registers no topology commands), so the
+// wrappers delegate to generated/desktop.ts and the DTO types are
+// generated from Rust. Two shapes stay local on purpose:
+//   - TopologyData / node / wire payloads: the backend treats the
+//     diagram as an opaque serde_json::Value envelope, so the canvas
+//     shape is a UI domain type, cast at this boundary.
+//   - applyTopologyDiff: the command takes twelve parameters and
+//     specta rc.28's SpectaFn impls stop at ten, so it cannot be
+//     collected without changing its flat wire payload. It keeps the
+//     hand loggedInvoke below; its DTO types are still generated
+//     (exported via Builder::typ in the desktop shell).
+// Generated calls route through loggedInvoke; omitted optionals cross
+// as explicit null (the generated `string | null` contract), which
+// the backend resolves exactly like an absent key.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
+import { commands } from './generated/desktop';
+import type {
+  CreateInstanceRequest_Deserialize,
+  TopologyApplyResult as GeneratedTopologyApplyResult,
+  TopologyRevisionGraphResult_Serialize,
+  TopologyRevisionPinResult as GeneratedTopologyRevisionPinResult,
+  TopologyRevisionSummary_Serialize,
+  UpdateInstanceRequest_Deserialize,
+  Value,
+} from './generated/desktop';
 
 /** A single node in the topology graph. */
 export interface TopologyNodePayload {
@@ -60,70 +86,38 @@ export const canSaveTopology = (
   sessionToken: string,
   branchId?: string,
 ): Promise<boolean> =>
-  loggedInvoke<boolean>('can_save_topology', { sessionToken, branchId });
+  commands.canSaveTopology(sessionToken, branchId ?? null);
 
 /** Load the persisted topology graph for a branch, or `null` if none saved yet.
  *  R1 (todo-topology-editor.md §5, ruled 2026-09-16): the read is sessioned
  *  like the template reads it mirrors — a diagram reveals a branch's
  *  configuration, which is exactly why those reads required a session. */
-export const loadTopology = (
+export const loadTopology = async (
   sessionToken: string,
   branchId?: string,
 ): Promise<TopologyData | null> =>
-  loggedInvoke<TopologyData | null>('load_topology', { sessionToken, branchId });
+  (await commands.loadTopology(sessionToken, branchId ?? null)) as TopologyData | null;
 
 // ── Deployed revision history (ADR #46) ─────────────────────────
 
-/** One row of a branch's deploy history. Metadata only — the diagram is not
- *  included, because a listing of up to 200 rows of ~5 KB envelopes is a
- *  megabyte-scale payload for a panel that renders one line each. Fetch the
- *  graph with {@link loadTopologyRevision}. */
-export interface TopologyRevisionSummary {
-  revision: number;
-  /** Merchant-authored "what changed and why"; empty when not given. */
-  changeNote: string;
-  publishedAt: string;
-  publishedBy: string;
-  /** Exempt from pruning and deflation. */
-  pinned: boolean;
-  nodeCount: number;
-  wireCount: number;
-  workspaceCreations: number;
-  workspaceUpdates: number;
-  workspaceArchives: number;
-  /** Contract axis the revision was authored under (ADR #46 §7). */
-  contractSchemaVersion: number;
-  /** False once the retention sweep pruned the snapshot (ADR #46 §4).
-   *  Render "record only — snapshot pruned"; do NOT offer a restore. */
-  restorable: boolean;
-  /** Organization scope (ADR-66 / SaaS-3). */
-  orgId?: string;
-  /** Author / actor identity. */
-  actor?: string;
-  /** Key ID for cryptographic verification (ADR-66 D4). */
-  keyId?: string;
-  /** Cryptographic signature of the revision (ADR-66 D4). */
-  signature?: string;
-  /** Base revision for optimistic concurrency arbitration. */
-  baseRevision?: number;
-}
+/** One row of a branch's deploy history (generated; metadata only). */
+export type TopologyRevisionSummary = TopologyRevisionSummary_Serialize;
 
-/** One revision's graph, for diffing or loading as a draft.
+/** One revision's graph, for diffing or loading as a draft. The
+ *  generated shape, with `status` narrowed to the three values the
+ *  backend emits and `diagram` read as the canvas envelope.
  *
  *  `"deflated"` and `"not-found"` are distinct deliberately: a pruned deploy
  *  still happened, and collapsing the two silently rewrites history at the
  *  moment someone is reconstructing an incident. */
-export interface TopologyRevisionGraph {
+export type TopologyRevisionGraph = Omit<
+  TopologyRevisionGraphResult_Serialize,
+  'status' | 'diagram'
+> & {
   status: 'restorable' | 'deflated' | 'not-found';
-  revision: number;
-  changeNote: string;
-  publishedAt: string;
-  publishedBy: string;
-  /** Absent for a deflated row — there is no graph to judge. */
-  contractSchemaVersion?: number;
   /** Present only when `status === 'restorable'`. */
   diagram?: TopologyData;
-}
+};
 
 /** Read a branch's deploy history, newest first. Gated on `audit:view`. */
 export const listTopologyRevisions = (
@@ -131,57 +125,46 @@ export const listTopologyRevisions = (
   branchId?: string,
   limit?: number,
 ): Promise<TopologyRevisionSummary[]> =>
-  loggedInvoke<TopologyRevisionSummary[]>('list_topology_revisions', {
-    sessionToken,
-    ...(branchId !== undefined ? { branchId } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-  });
+  commands.listTopologyRevisions(sessionToken, branchId ?? null, limit ?? null);
 
 /** Fetch one revision's graph. Never mutates — restore-to-draft is
  *  client-side, and re-Applying a past revision is out of scope for v1
  *  (ADR #46 §5). */
-export const loadTopologyRevision = (
+export const loadTopologyRevision = async (
   sessionToken: string,
   revision: number,
   branchId?: string,
 ): Promise<TopologyRevisionGraph> =>
-  loggedInvoke<TopologyRevisionGraph>('load_topology_revision', {
+  (await commands.loadTopologyRevision(
     sessionToken,
+    branchId ?? null,
     revision,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+  )) as unknown as TopologyRevisionGraph;
 
-/** Outcome of a pin/unpin (ADR #46 §4). */
-export interface TopologyRevisionPinResult {
+/** Outcome of a pin/unpin (ADR #46 §4); `status` narrowed from the
+ *  generated string to the two values the backend emits. */
+export type TopologyRevisionPinResult = Omit<
+  GeneratedTopologyRevisionPinResult,
+  'status'
+> & {
   status: 'updated' | 'not-found';
-  revision: number;
-  /** The state the row is now in. */
-  pinned: boolean;
-  /** False when the snapshot was ALREADY deflated. The pin succeeded and the
-   *  record is protected, but there is no graph to restore — do not offer a
-   *  restore on the strength of a successful pin. */
-  restorable: boolean;
-  /** True when unpinning leaves this row outside the retention budget, so the
-   *  next sweep (within 300s) will deflate it. Without this the UI says
-   *  "unpinned" and the snapshot silently disappears minutes later. */
-  prunedByNextSweep: boolean;
-}
+};
 
 /** Pin or unpin a revision, exempting it from deflation. Gated on
  *  `topology:write` — pinning decides which deploys stay restorable, which is
  *  the same authority Apply needs. */
-export const pinTopologyRevision = (
+export const pinTopologyRevision = async (
   sessionToken: string,
   revision: number,
   pinned: boolean,
   branchId?: string,
 ): Promise<TopologyRevisionPinResult> =>
-  loggedInvoke<TopologyRevisionPinResult>('pin_topology_revision', {
+  (await commands.pinTopologyRevision(
     sessionToken,
+    branchId ?? null,
     revision,
     pinned,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+  )) as TopologyRevisionPinResult;
 
 // ── Diagram templates (ADR #45 §4.2) ─────────────────────────────
 
@@ -189,40 +172,34 @@ export const pinTopologyRevision = (
  *  The payload is the serialized canvas; the backend stores it without running
  *  the Apply validation gates, because a template is a starting point rather
  *  than a claim about live configuration. */
-export const saveTopologyTemplate = (
+export const saveTopologyTemplate = async (
   sessionToken: string,
   name: string,
   payload: unknown,
   branchId?: string,
-): Promise<void> =>
-  loggedInvoke<void>('save_topology_template', {
+): Promise<void> => {
+  await commands.saveTopologyTemplate(
     sessionToken,
     name,
-    payload,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+    payload as Value,
+    branchId ?? null,
+  );
+};
 
 /** Load one diagram template, or `null` when it never existed or is unreadable. */
-export const loadTopologyTemplate = (
+export const loadTopologyTemplate = async (
   sessionToken: string,
   name: string,
   branchId?: string,
 ): Promise<unknown | null> =>
-  loggedInvoke<unknown | null>('load_topology_template', {
-    sessionToken,
-    name,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+  commands.loadTopologyTemplate(sessionToken, name, branchId ?? null);
 
 /** Names of a branch's saved templates, sorted for display. */
 export const listTopologyTemplates = (
   sessionToken: string,
   branchId?: string,
 ): Promise<string[]> =>
-  loggedInvoke<string[]>('list_topology_templates', {
-    sessionToken,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+  commands.listTopologyTemplates(sessionToken, branchId ?? null);
 
 /** Delete one template. Resolves `false` when there was nothing to delete. */
 export const deleteTopologyTemplate = (
@@ -230,43 +207,20 @@ export const deleteTopologyTemplate = (
   name: string,
   branchId?: string,
 ): Promise<boolean> =>
-  loggedInvoke<boolean>('delete_topology_template', {
-    sessionToken,
-    name,
-    ...(branchId !== undefined ? { branchId } : {}),
-  });
+  commands.deleteTopologyTemplate(sessionToken, name, branchId ?? null);
 
 // ── Atomic topology diff (Critical #4) ───────────────────────────
 
-/**
- * Request body for creating a workspace instance in a topology diff.
- *
- * Mirrors `CreateInstanceRequest` from `@/api/workspaces` — kept here
- * because the topology module is the canonical owner of the diff
- * contract. Both types must stay in sync.
- */
-export interface CreateInstanceRequest {
-  id: string;
-  type_key: string;
-  store_id: string;
-  name: string;
-  /** Controlled business purpose; independent from type and display label. */
-  purpose_key?: string;
-  description?: string;
-  colour?: string;
-}
+/** Request body for creating a workspace instance in a topology diff
+ *  (generated; snake_case fields are the wire shape). */
+export type CreateInstanceRequest = CreateInstanceRequest_Deserialize;
 
-/** Request body for updating a workspace instance in a topology diff. */
-export interface UpdateInstanceRequest {
-  id: string;
-  name: string;
-  purpose_key?: string;
-}
+/** Request body for updating a workspace instance in a topology diff
+ *  (generated). */
+export type UpdateInstanceRequest = UpdateInstanceRequest_Deserialize;
 
 /** Result returned after the backend commits a topology Apply. */
-export interface TopologyApplyResult {
-  revision: number;
-}
+export type TopologyApplyResult = GeneratedTopologyApplyResult;
 
 /**
  * Apply a full topology diff atomically.
@@ -278,6 +232,11 @@ export interface TopologyApplyResult {
  * `changeNote` (ADR #46 §6) is recorded on the immutable revision row and the
  * audit entry. Optional; the backend trims it and rejects it above 500
  * characters before touching anything.
+ *
+ * Hand-invoked, unlike the wrappers above: twelve command parameters
+ * exceed specta rc.28's ten-parameter SpectaFn cap, and bundling them
+ * into an args struct would change the flat wire payload every caller
+ * and the dev mock already speak.
  */
 export const applyTopologyDiff = (
   sessionToken: string,

@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/consistent-type-imports --
    tauri-specta emits its event-helper boilerplate with `any`; the file is generated, never edited. */
 // Specta: currency + categories + audit + customers + products + analytics + inventory + reports +
-// edc + qris + local-payment
+// edc + qris + local-payment + topology (desktop-only)
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -546,6 +546,37 @@ export const commands = {
 	setPaymentGatewayConfigScoped: (args: SetPaymentGatewayArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<PaymentGatewayConfig>("set_payment_gateway_config_scoped", { args, sessionToken }),
 	/**  Delete a payment gateway configuration for the session's store. */
 	deletePaymentGatewayScoped: (gatewayName: string, sessionToken: string) => __TAURI_INVOKE<boolean>("delete_payment_gateway_scoped", { gatewayName, sessionToken }),
+	/**
+	 *  Return whether the authenticated session can save topology changes.
+	 * 
+	 *  The frontend uses this capability probe for UI gating; the Apply command
+	 *  repeats the permission check server-side and remains authoritative.
+	 */
+	canSaveTopology: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<boolean>("can_save_topology", { sessionToken, branchId }),
+	/**  Save a diagram template under a branch, replacing any template of that name. */
+	saveTopologyTemplate: (sessionToken: string, name: string, payload: Value, branchId: string | null) => __TAURI_INVOKE<null>("save_topology_template", { sessionToken, name, payload, branchId }),
+	/**  Load one diagram template. `None` when it never existed or is unreadable. */
+	loadTopologyTemplate: (sessionToken: string, name: string, branchId: string | null) => __TAURI_INVOKE<Value | null>("load_topology_template", { sessionToken, name, branchId }),
+	/**  Names of a branch's saved templates, sorted for display. */
+	listTopologyTemplates: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<string[]>("list_topology_templates", { sessionToken, branchId }),
+	/**  Delete one template. Returns `false` when there was nothing to delete. */
+	deleteTopologyTemplate: (sessionToken: string, name: string, branchId: string | null) => __TAURI_INVOKE<boolean>("delete_topology_template", { sessionToken, name, branchId }),
+	/**
+	 *  Load the persisted topology graph.
+	 * 
+	 *  Returns `None` when no topology has been saved yet (the front-end
+	 *  should fall back to the built-in retail preset).
+	 */
+	loadTopology: (sessionToken: string, branchId: string | null) => __TAURI_INVOKE<Value | null>("load_topology", { sessionToken, branchId }),
+	/**  ADR #46 §4: pin or unpin one revision, exempting it from deflation. */
+	pinTopologyRevision: (sessionToken: string, branchId: string | null, revision: number, pinned: boolean) => __TAURI_INVOKE<TopologyRevisionPinResult>("pin_topology_revision", { sessionToken, branchId, revision, pinned }),
+	/**  ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. */
+	listTopologyRevisions: (sessionToken: string, branchId: string | null, limit: number | null) => __TAURI_INVOKE<TopologyRevisionSummary_Serialize[]>("list_topology_revisions", { sessionToken, branchId, limit }),
+	/**
+	 *  ADR #46 §5/§7: fetch one revision's graph, to diff it or load it as a
+	 *  draft.
+	 */
+	loadTopologyRevision: (sessionToken: string, branchId: string | null, revision: number) => __TAURI_INVOKE<TopologyRevisionGraphResult_Serialize>("load_topology_revision", { sessionToken, branchId, revision }),
 };
 
 /** Events */
@@ -1205,6 +1236,45 @@ export type CreateExchangeRateArgs_Serialize = {
 	source: string | null,
 	/**  Effective Date. */
 	effective_date: string | null,
+};
+
+/**  Request body for creating a workspace instance. */
+export type CreateInstanceRequest = CreateInstanceRequest_Serialize | CreateInstanceRequest_Deserialize;
+
+/**  Request body for creating a workspace instance. */
+export type CreateInstanceRequest_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Type Key. */
+	type_key: string,
+	/**  ID of the associated store. */
+	store_id: string,
+	/**  Display name. */
+	name: string,
+	/**  Controlled business purpose, independent from the technical type and label. */
+	purpose_key?: string | null,
+	/**  Human-readable description. */
+	description?: string | null,
+	/**  Colour. */
+	colour?: string | null,
+};
+
+/**  Request body for creating a workspace instance. */
+export type CreateInstanceRequest_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Type Key. */
+	type_key: string,
+	/**  ID of the associated store. */
+	store_id: string,
+	/**  Display name. */
+	name: string,
+	/**  Controlled business purpose, independent from the technical type and label. */
+	purpose_key: string | null,
+	/**  Human-readable description. */
+	description: string | null,
+	/**  Colour. */
+	colour: string | null,
 };
 
 /**  Result of creating a product. */
@@ -3281,6 +3351,234 @@ export type TopProductRow = {
 	gross_margin_percent: number | null,
 };
 
+/**  Result returned after a topology Apply commits. */
+export type TopologyApplyResult = {
+	/**  Revision assigned to the committed branch topology. */
+	revision: number,
+};
+
+/**
+ *  One revision's graph, as returned to the browser.
+ * 
+ *  `status` carries the three-way distinction rather than an error: a
+ *  merchant browsing history who asks for a pruned deploy expects an answer,
+ *  not an exception. Collapsing `deflated` into `not-found` would make a
+ *  recorded deploy read as though it never happened — silently rewriting
+ *  history at the moment someone is reconstructing an incident (ADR #46 §4).
+ */
+export type TopologyRevisionGraphResult = TopologyRevisionGraphResult_Serialize | TopologyRevisionGraphResult_Deserialize;
+
+/**
+ *  One revision's graph, as returned to the browser.
+ * 
+ *  `status` carries the three-way distinction rather than an error: a
+ *  merchant browsing history who asks for a pruned deploy expects an answer,
+ *  not an exception. Collapsing `deflated` into `not-found` would make a
+ *  recorded deploy read as though it never happened — silently rewriting
+ *  history at the moment someone is reconstructing an incident (ADR #46 §4).
+ */
+export type TopologyRevisionGraphResult_Deserialize = {
+	/**  `"restorable"` | `"deflated"` | `"not-found"`. */
+	status: string,
+	/**  The revision that was asked for, echoed back for keyed rendering. */
+	revision: number,
+	/**  Merchant-authored "what changed and why"; empty when not given. */
+	changeNote: string,
+	/**  ISO-8601 commit time. */
+	publishedAt: string,
+	/**  Session user who Applied it. */
+	publishedBy: string,
+	/**
+	 *  The contract the revision was authored under, so the browser can say
+	 *  WHY an old graph may not validate (ADR #46 §7) instead of failing
+	 *  opaquely. Absent for a deflated row, which has no graph to judge.
+	 */
+	contractSchemaVersion?: number | null,
+	/**  The stored envelope, present only when `status == "restorable"`. */
+	diagram?: Value | null,
+	/**  Organization scope (ADR-66 / SaaS-3). */
+	orgId?: string | null,
+	/**  Author / actor identity. */
+	actor?: string | null,
+	/**  Key ID for cryptographic verification (ADR-66 D4). */
+	keyId?: string | null,
+	/**  Cryptographic signature of the revision (ADR-66 D4). */
+	signature?: string | null,
+	/**  Base revision for optimistic concurrency arbitration. */
+	baseRevision?: number | null,
+};
+
+/**
+ *  One revision's graph, as returned to the browser.
+ * 
+ *  `status` carries the three-way distinction rather than an error: a
+ *  merchant browsing history who asks for a pruned deploy expects an answer,
+ *  not an exception. Collapsing `deflated` into `not-found` would make a
+ *  recorded deploy read as though it never happened — silently rewriting
+ *  history at the moment someone is reconstructing an incident (ADR #46 §4).
+ */
+export type TopologyRevisionGraphResult_Serialize = {
+	/**  `"restorable"` | `"deflated"` | `"not-found"`. */
+	status: string,
+	/**  The revision that was asked for, echoed back for keyed rendering. */
+	revision: number,
+	/**  Merchant-authored "what changed and why"; empty when not given. */
+	changeNote: string,
+	/**  ISO-8601 commit time. */
+	publishedAt: string,
+	/**  Session user who Applied it. */
+	publishedBy: string,
+	/**
+	 *  The contract the revision was authored under, so the browser can say
+	 *  WHY an old graph may not validate (ADR #46 §7) instead of failing
+	 *  opaquely. Absent for a deflated row, which has no graph to judge.
+	 */
+	contractSchemaVersion?: number,
+	/**  The stored envelope, present only when `status == "restorable"`. */
+	diagram?: Value,
+	/**  Organization scope (ADR-66 / SaaS-3). */
+	orgId?: string,
+	/**  Author / actor identity. */
+	actor?: string,
+	/**  Key ID for cryptographic verification (ADR-66 D4). */
+	keyId?: string,
+	/**  Cryptographic signature of the revision (ADR-66 D4). */
+	signature?: string,
+	/**  Base revision for optimistic concurrency arbitration. */
+	baseRevision?: number,
+};
+
+/**  Outcome of a pin/unpin request (ADR #46 §4). */
+export type TopologyRevisionPinResult = {
+	/**  `"updated"` | `"not-found"`. */
+	status: string,
+	/**  The revision the request named, echoed for keyed rendering. */
+	revision: number,
+	/**  The state the row is now in. */
+	pinned: boolean,
+	/**
+	 *  False when the snapshot was ALREADY deflated. Pinning preserves the
+	 *  record; it cannot resurrect a graph the sweep dropped. The UI must not
+	 *  promise a restore just because the pin succeeded.
+	 */
+	restorable: boolean,
+	/**
+	 *  True when unpinning leaves this row outside the retention budget, so
+	 *  the next sweep will deflate it. Without this the UI says "unpinned"
+	 *  and the row silently loses its snapshot minutes later.
+	 */
+	prunedByNextSweep: boolean,
+};
+
+/**
+ *  One row of revision history, metadata only.
+ * 
+ *  The envelope is deliberately absent: 200 rows of ~5 KB diagram is a
+ *  megabyte-scale payload for a panel that renders one line per revision.
+ *  `restorable` tells the browser whether asking for the graph can succeed.
+ */
+export type TopologyRevisionSummary = TopologyRevisionSummary_Serialize | TopologyRevisionSummary_Deserialize;
+
+/**
+ *  One row of revision history, metadata only.
+ * 
+ *  The envelope is deliberately absent: 200 rows of ~5 KB diagram is a
+ *  megabyte-scale payload for a panel that renders one line per revision.
+ *  `restorable` tells the browser whether asking for the graph can succeed.
+ */
+export type TopologyRevisionSummary_Deserialize = {
+	/**  Envelope revision this row records. */
+	revision: number,
+	/**  Merchant-authored "what changed and why"; empty when not given. */
+	changeNote: string,
+	/**  ISO-8601 commit time of the Apply. */
+	publishedAt: string,
+	/**  Session user who Applied it. */
+	publishedBy: string,
+	/**  Exempt from pruning and deflation (ADR #46 §4). */
+	pinned: boolean,
+	/**  Graph size at Apply time. */
+	nodeCount: number,
+	/**  Graph size at Apply time. */
+	wireCount: number,
+	/**  Workspace instances the Apply created. */
+	workspaceCreations: number,
+	/**  Workspace instances the Apply updated. */
+	workspaceUpdates: number,
+	/**  Workspace instances the Apply archived. */
+	workspaceArchives: number,
+	/**  Contract axis the revision was authored under (ADR #46 §7). */
+	contractSchemaVersion: number,
+	/**
+	 *  False once the retention sweep has deflated the snapshot (ADR #46 §4).
+	 *  The record survives; the graph does not. The browser MUST render
+	 *  "record only — snapshot pruned" rather than offer a restore it cannot
+	 *  fulfil, which is the one user-visible consequence of choosing to
+	 *  deflate instead of delete.
+	 */
+	restorable: boolean,
+	/**  Organization scope (ADR-66 / SaaS-3). */
+	orgId: string,
+	/**  Author / actor identity. */
+	actor: string,
+	/**  Key ID for cryptographic verification (ADR-66 D4). */
+	keyId?: string | null,
+	/**  Cryptographic signature of the revision (ADR-66 D4). */
+	signature?: string | null,
+	/**  Base revision for optimistic concurrency arbitration. */
+	baseRevision?: number | null,
+};
+
+/**
+ *  One row of revision history, metadata only.
+ * 
+ *  The envelope is deliberately absent: 200 rows of ~5 KB diagram is a
+ *  megabyte-scale payload for a panel that renders one line per revision.
+ *  `restorable` tells the browser whether asking for the graph can succeed.
+ */
+export type TopologyRevisionSummary_Serialize = {
+	/**  Envelope revision this row records. */
+	revision: number,
+	/**  Merchant-authored "what changed and why"; empty when not given. */
+	changeNote: string,
+	/**  ISO-8601 commit time of the Apply. */
+	publishedAt: string,
+	/**  Session user who Applied it. */
+	publishedBy: string,
+	/**  Exempt from pruning and deflation (ADR #46 §4). */
+	pinned: boolean,
+	/**  Graph size at Apply time. */
+	nodeCount: number,
+	/**  Graph size at Apply time. */
+	wireCount: number,
+	/**  Workspace instances the Apply created. */
+	workspaceCreations: number,
+	/**  Workspace instances the Apply updated. */
+	workspaceUpdates: number,
+	/**  Workspace instances the Apply archived. */
+	workspaceArchives: number,
+	/**  Contract axis the revision was authored under (ADR #46 §7). */
+	contractSchemaVersion: number,
+	/**
+	 *  False once the retention sweep has deflated the snapshot (ADR #46 §4).
+	 *  The record survives; the graph does not. The browser MUST render
+	 *  "record only — snapshot pruned" rather than offer a restore it cannot
+	 *  fulfil, which is the one user-visible consequence of choosing to
+	 *  deflate instead of delete.
+	 */
+	restorable: boolean,
+	/**  Organization scope (ADR-66 / SaaS-3). */
+	orgId: string,
+	/**  Author / actor identity. */
+	actor: string,
+	/**  Key ID for cryptographic verification (ADR-66 D4). */
+	keyId?: string,
+	/**  Cryptographic signature of the revision (ADR-66 D4). */
+	signature?: string,
+	/**  Base revision for optimistic concurrency arbitration. */
+	baseRevision?: number,
+};
+
 /**  Arguments for updating an existing category. */
 export type UpdateCategoryArgs = {
 	/**  Existing category id (immutable). */
@@ -3371,6 +3669,29 @@ export type UpdateEdcTerminalArgs_Serialize = {
 	model: string | null,
 	/**  Whether active. */
 	isActive: boolean,
+};
+
+/**  Request body for updating a workspace instance within a topology diff. */
+export type UpdateInstanceRequest = UpdateInstanceRequest_Serialize | UpdateInstanceRequest_Deserialize;
+
+/**  Request body for updating a workspace instance within a topology diff. */
+export type UpdateInstanceRequest_Deserialize = {
+	/**  Instance ID to update. */
+	id: string,
+	/**  New display name. */
+	name: string,
+	/**  New controlled business purpose, when changed. */
+	purpose_key?: string | null,
+};
+
+/**  Request body for updating a workspace instance within a topology diff. */
+export type UpdateInstanceRequest_Serialize = {
+	/**  Instance ID to update. */
+	id: string,
+	/**  New display name. */
+	name: string,
+	/**  New controlled business purpose, when changed. */
+	purpose_key: string | null,
 };
 
 /**  Result of updating a product. */
@@ -3490,6 +3811,8 @@ export type UpdateProductScopedArgs_Serialize = {
 	/**  Updated default supplier — `null` clears, string sets, absent keeps. */
 	defaultSupplierId: string | null,
 };
+
+export type Value = null | boolean | number | string | Value[] | { [key in string]: Value };
 
 /**  One product line found on voided sales. */
 export type VoidedItemRow = {

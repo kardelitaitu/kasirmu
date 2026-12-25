@@ -302,7 +302,7 @@ pub const TOPOLOGY_TEMPLATE_SEGMENT: &str = "template";
 pub const MAX_TEMPLATE_NAME_CHARS: usize = 64;
 
 /// Request body for updating a workspace instance within a topology diff.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct UpdateInstanceRequest {
     /// Instance ID to update.
     pub id: String,
