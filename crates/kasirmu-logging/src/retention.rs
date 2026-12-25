@@ -121,10 +121,14 @@ const HEARTBEAT: &[u8] = b"\x00";
 pub struct SweepReport {
     /// Files removed by this sweep.
     pub removed: usize,
-    /// Files matching the prefix that were past the cutoff but could not be
-    /// removed, with the reason. O-M60: the pre-fix code discarded this
-    /// error, so a permissions problem was indistinguishable from an empty
-    /// backlog.
+    /// What the sweep could not do, with the reason, kind-prefixed
+    /// (`read_dir:`, `entry:`, `metadata:`, `remove:`). A file past the
+    /// cutoff that could not be removed lands here (O-M60: the pre-fix
+    /// code discarded that error), and so do a directory that cannot be
+    /// read and entries whose metadata cannot be read -- a broken log
+    /// directory must be distinguishable from an empty backlog. The one
+    /// quiet case is a directory that no longer exists: there is nothing
+    /// to prune and the next sweep looks again.
     pub failed: Vec<(PathBuf, String)>,
 }
 
@@ -149,7 +153,19 @@ pub(crate) struct Retainer {
     due: AtomicIsize,
     arm: Mutex<()>,
     epoch: Instant,
+    /// Rate-limit state for continuous-sweep failure reporting:
+    /// `(last report instant, reports suppressed since)`.
+    continuous_report: Mutex<(Option<Instant>, usize)>,
 }
+
+/// Minimum spacing between continuous-sweep failure reports on stderr.
+///
+/// Sweeps already run at most once per [`RETENTION_SWEEP_INTERVAL`], so
+/// this only bites when the interval is shortened; it exists so the
+/// continuous path can never turn a persistent failure into one stderr
+/// line per log write. Suppressed reports are counted and named in the
+/// next line that does get through.
+const CONTINUOUS_REPORT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// A duration as an `isize` count of nanoseconds, saturating at `isize::MAX`.
 ///
@@ -210,6 +226,7 @@ impl Retainer {
             due: AtomicIsize::new(0),
             arm: Mutex::new(()),
             epoch,
+            continuous_report: Mutex::new((None, 0)),
         });
         // The first sweep is due at once: this preserves the init-time sweep
         // the pre-O-M60 code performed, so a process that starts and exits
@@ -249,6 +266,54 @@ impl Retainer {
         let report = self.sweep();
         self.rearm(Instant::now());
         report
+    }
+
+    /// The stderr line for a continuous (writer-triggered) sweep's
+    /// failures, or `None` when there is nothing to report or the last
+    /// report is still inside [`CONTINUOUS_REPORT_INTERVAL`].
+    ///
+    /// The continuous path used to discard the whole report with
+    /// `let _ =`, so a log directory that broke after init failed
+    /// silently for the life of the process. Reporting goes to stderr,
+    /// never through `tracing`: this runs on the non-blocking worker
+    /// thread, and routing it through the subscriber would feed the
+    /// very writer it is reporting about. The decision is split from
+    /// the printing so the rate limit is testable without capturing
+    /// stderr.
+    pub(crate) fn continuous_report_line(
+        &self,
+        report: &SweepReport,
+        now: Instant,
+    ) -> Option<String> {
+        if report.failed.is_empty() {
+            return None;
+        }
+        let mut state = self
+            .continuous_report
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (last, suppressed) = &mut *state;
+        if let Some(last) = *last {
+            if now.saturating_duration_since(last) < CONTINUOUS_REPORT_INTERVAL {
+                *suppressed += 1;
+                return None;
+            }
+        }
+        let (path, reason) = &report.failed[0];
+        let mut line = format!(
+            "[kasirmu-logging] retention sweep in {} failed {} time(s); first: {} ({reason})",
+            self.dir.display(),
+            report.failed.len(),
+            path.display(),
+        );
+        if *suppressed > 0 {
+            line.push_str(&format!(
+                "; {suppressed} earlier failure report(s) suppressed"
+            ));
+        }
+        *last = Some(now);
+        *suppressed = 0;
+        Some(line)
     }
 
     /// Monotonic `now` as nanoseconds after `epoch`, saturating.
@@ -299,12 +364,32 @@ impl Retainer {
             ));
             return report;
         };
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            // A directory that has gone away is not worth an error per file;
-            // the next sweep looks again.
-            return report;
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // A directory that has gone away is not a failure: there
+                // is nothing to prune and the next sweep looks again.
+                return report;
+            }
+            Err(error) => {
+                // Unreadable (permissions, remounted read-only, ...) is a
+                // failure, not an empty backlog.
+                report
+                    .failed
+                    .push((self.dir.clone(), format!("read_dir: {error}")));
+                return report;
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    report
+                        .failed
+                        .push((self.dir.clone(), format!("entry: {error}")));
+                    continue;
+                }
+            };
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
@@ -312,23 +397,31 @@ impl Retainer {
             if !is_log_file_name(name, &self.file_prefix) {
                 continue;
             }
-            let Ok(metadata) = entry.metadata() else {
-                continue;
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    report.failed.push((path, format!("metadata: {error}")));
+                    continue;
+                }
             };
             if !metadata.is_file() {
                 // A directory (or device, fifo, ...) wearing a log-shaped
                 // name is not ours to remove.
                 continue;
             }
-            let Ok(modified) = metadata.modified() else {
-                continue;
+            let modified = match metadata.modified() {
+                Ok(modified) => modified,
+                Err(error) => {
+                    report.failed.push((path, format!("metadata: {error}")));
+                    continue;
+                }
             };
             if modified >= cutoff {
                 continue;
             }
             match std::fs::remove_file(&path) {
                 Ok(()) => report.removed += 1,
-                Err(error) => report.failed.push((path, error.to_string())),
+                Err(error) => report.failed.push((path, format!("remove: {error}"))),
             }
         }
         report
@@ -424,22 +517,37 @@ impl<W> RetainerWriter<W> {
     }
 }
 
+impl<W> RetainerWriter<W> {
+    /// Run a due sweep and report its failures on stderr, rate-limited
+    /// by [`Retainer::continuous_report_line`]. Never discards a report.
+    fn sweep_if_due(&self) {
+        if let Some(report) = self.retainer.run_due(Instant::now()) {
+            if let Some(line) = self
+                .retainer
+                .continuous_report_line(&report, Instant::now())
+            {
+                eprintln!("{line}");
+            }
+        }
+    }
+}
+
 impl<W: std::io::Write> std::io::Write for RetainerWriter<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf == HEARTBEAT {
             // Heartbeat byte: run the deadline check, but never reach the log
             // file, so nothing is appended and no rotation is triggered.
-            let _ = self.retainer.run_due(Instant::now());
+            self.sweep_if_due();
             return Ok(buf.len());
         }
         let written = self.inner.write(buf)?;
-        let _ = self.retainer.run_due(Instant::now());
+        self.sweep_if_due();
         Ok(written)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         let flushed = self.inner.flush();
-        let _ = self.retainer.run_due(Instant::now());
+        self.sweep_if_due();
         flushed
     }
 }

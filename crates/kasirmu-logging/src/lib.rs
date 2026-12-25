@@ -320,7 +320,7 @@ fn install_retention(
 fn report_sweep_failures(log_dir: &str, report: &SweepReport) {
     for (path, reason) in &report.failed {
         eprintln!(
-            "[kasirmu-logging] could not remove log file {} ({reason}); log dir {log_dir}",
+            "[kasirmu-logging] retention sweep failed for {} ({reason}); log dir {log_dir}",
             path.display()
         );
     }

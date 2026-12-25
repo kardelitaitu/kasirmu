@@ -830,3 +830,95 @@ fn sweep_keeps_a_recent_log_and_sweeps_an_old_one() {
     assert!(recent.exists(), "a log inside the window is kept");
     assert!(!old.exists(), "a log past the window is swept");
 }
+
+// ── Sweep failures are reported, never discarded ────────────────────
+
+/// A directory that becomes unreadable after init (permissions changed,
+/// mount remounted read-only) must surface in the report. The sweep
+/// used to treat any `read_dir` error as "nothing to do", so a broken
+/// log directory was indistinguishable from an empty backlog -- and on
+/// the continuous path the whole report was discarded with `let _ =`.
+#[cfg(unix)]
+#[test]
+fn sweep_reports_a_directory_that_became_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, dir) = temp_dir("unreadable");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let _old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let report = retainer.run_now();
+    // Restore before asserting so the scratch guard can clean up.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(report.removed, 0);
+    assert_eq!(
+        report.failed.len(),
+        1,
+        "an unreadable log dir must be reported, not silent: {report:?}"
+    );
+    assert_eq!(report.failed[0].0, dir);
+    assert!(!report.failed[0].1.is_empty());
+}
+
+/// The continuous path reports the first failure, then rate-limits:
+/// further failures inside the window are counted, not printed, and
+/// the count is named in the next line that gets through. A clean
+/// sweep never reports.
+#[test]
+fn continuous_sweep_failures_report_once_then_rate_limit() {
+    let (_scratch, dir) = temp_dir("rate-limit");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let failed = SweepReport {
+        removed: 0,
+        failed: vec![(dir.clone(), "read_dir: permission denied".to_owned())],
+    };
+    let t0 = Instant::now();
+
+    assert!(
+        retainer
+            .continuous_report_line(&SweepReport::default(), t0)
+            .is_none(),
+        "a clean sweep must not report"
+    );
+    let first = retainer
+        .continuous_report_line(&failed, t0)
+        .expect("the first failure must report");
+    assert!(first.contains("failed 1 time(s)"), "{first}");
+    assert!(first.contains("read_dir: permission denied"), "{first}");
+
+    for offset in [Duration::from_secs(1), Duration::from_secs(60)] {
+        assert!(
+            retainer
+                .continuous_report_line(&failed, t0 + offset)
+                .is_none(),
+            "failures inside the window are suppressed, not printed per write"
+        );
+    }
+
+    let after = retainer
+        .continuous_report_line(&failed, t0 + CONTINUOUS_REPORT_INTERVAL)
+        .expect("a failure after the window must report again");
+    assert!(
+        after.contains("2 earlier failure report(s) suppressed"),
+        "{after}"
+    );
+}
