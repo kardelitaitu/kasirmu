@@ -2,7 +2,8 @@
 // Platform logo icons for the download page.
 //
 // Windows and Android use the real brand assets (logo-os-windows.svg,
-// logo-os-android.svg) rendered via CSS mask tinted with `currentColor` by
+// logo-os-android.webp, a 360px raster of the
+// 52 KB brand SVG — displayed at 120 CSS px, the vector gzipped to 32 KB) rendered via CSS mask tinted with `currentColor` by
 // default — the logo's silhouette is preserved but inherits the surrounding
 // text color.
 //
@@ -17,7 +18,7 @@
 // macOS renders the Apple silhouette filled with `currentColor`.
 // Linux renders Tux the penguin (monochrome by default, full color on hover).
 import windowsLogo from '../assets/logo-os-windows.svg?url';
-import androidLogo from '../assets/logo-os-android.svg?url';
+import androidLogo from '../assets/logo-os-android.webp?url';
 
 interface Props {
   platform: 'windows' | 'macos' | 'linux' | 'android';
