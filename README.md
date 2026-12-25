@@ -1,9 +1,11 @@
 <!-- Audited — full stamp history: docs/records/audits/root-README-audit-stamps.md -->
 
-<picture>
+<p align="center">
+  <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/branding/default/vector/logo-full-dark.svg">
   <img src="assets/branding/default/vector/logo-full.svg" alt="kasir.mu" width="280">
-</picture>
+  </picture>
+</p>
 
 # kasir.mu — the POS that keeps selling when the internet doesn't
 
@@ -85,11 +87,15 @@ sum deterministically on reconnection. If two isolated registers oversell
 the same SKU, the sale still completes at the counter and a reconciliation
 event is raised for a manager — checkout never blocks.
 
-![A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns](./assets/how-it-works.png)
+<p align="center">
+  <img src="./assets/how-it-works.png" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
+</p>
 
 ## Engineering
 
-![Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates](./assets/engineering-stack.png)
+<p align="center">
+  <img src="./assets/engineering-stack.png" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+</p>
 
 Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
 each terminal, PostgreSQL as the cloud sync receiver, and a Go licensing

@@ -1,7 +1,9 @@
-<picture>
+<p align="center">
+  <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/branding/default/vector/logo-full-dark.svg">
   <img src="assets/branding/default/vector/logo-full.svg" alt="kasir.mu" width="280">
-</picture>
+  </picture>
+</p>
 
 # kasir.mu — aplikasi kasir yang tetap bisa jualan saat internet mati
 
@@ -86,11 +88,15 @@ yang terisolasi menjual SKU yang sama hingga stok minus, penjualan tetap
 selesai di kasir dan peristiwa rekonsiliasi dibuat untuk manajer — kasir
 tidak pernah terhalang.
 
-![Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali](./assets/how-it-works.png)
+<p align="center">
+  <img src="./assets/how-it-works.png" alt="Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali">
+</p>
 
 ## Teknis
 
-![Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI](./assets/engineering-stack.png)
+<p align="center">
+  <img src="./assets/engineering-stack.png" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
+</p>
 
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
 setiap terminal, PostgreSQL sebagai penerima sinkronisasi cloud, dan server
