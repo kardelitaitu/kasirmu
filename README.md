@@ -7,28 +7,30 @@
   </picture>
 </p>
 
-# kasir.mu — the POS that keeps selling when the internet doesn't
+<h1 align="center">kasir.mu — the POS that keeps selling when the internet doesn't</h1>
 
-Offline-first point-of-sale for retail, cafés, and restaurants. kasir.mu runs
-entirely on the hardware you already own — every sale, stock movement, and
-receipt works with no connection at all, and syncs when one returns.
-Free forever for one store; paid plans start at $4.99/month (Rp 49.000).
-One flat price, never a cut of your sales.
+<p align="center">
+Offline-first point-of-sale for retail, cafés, and restaurants. kasir.mu runs entirely on the hardware you already own — every sale, stock movement, and receipt works with no connection at all, and syncs when one returns. Free forever for one store; paid plans start at $4.99/month (Rp 49.000). One flat price, never a cut of your sales.
+</p>
 
-*Bahasa Indonesia: [README-bahasa.md](./README-bahasa.md) ·
+<p align="center">
+  *Bahasa Indonesia: [README-bahasa.md](./README-bahasa.md) ·
 [kasir.mu/id](https://kasir.mu/id) — aplikasi kasir offline untuk toko,
 kafe, dan restoran.*
+</p>
 
-[**Download**](https://kasir.mu/en/download) ·
-[Pricing](https://kasir.mu/en/pricing) ·
-[Documentation](https://kasir.mu/en/docs) ·
-[Engineering README](./README-technical.md)
+<p align="center">
+  [**Download**](https://kasir.mu/en/download) · [Pricing](https://kasir.mu/en/pricing) · [Documentation](https://kasir.mu/en/docs) · [Engineering README](./README-technical.md)
+</p>
 
+<p align="center">
 [![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
 [![Lines of code](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F)](./stats.json)
 [![Release](https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB)](https://github.com/kardelitaitu/kasirmu/releases/latest)
 [![Built with Rust and Tauri v2](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F)](./README-technical.md)
 [![License: proprietary](https://img.shields.io/badge/license-proprietary-147EFB?style=flat&labelColor=24292F)](./LICENSE)
+</p>
+<br>
 
 ## What it does
 
@@ -104,13 +106,13 @@ the same SKU, the sale still completes at the counter and a reconciliation
 event is raised for a manager — checkout never blocks.
 
 <p align="center">
-  <img src="./assets/how-it-works.png" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
+  <img src="./assets/how-it-works.png" width="920" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
 </p>
 
 ## Engineering
 
 <p align="center">
-  <img src="./assets/engineering-stack.png" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+  <img src="./assets/engineering-stack.png" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
 </p>
 
 Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
@@ -200,3 +202,5 @@ software; see [LICENSE](./LICENSE) for formal terms.
 
 - **Website:** [https://kasir.mu](https://kasir.mu)
 - **Support and licensing:** support@kasir.mu
+</p>
+<br>

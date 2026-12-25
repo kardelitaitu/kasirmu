@@ -5,27 +5,28 @@
   </picture>
 </p>
 
-# kasir.mu — aplikasi kasir yang tetap bisa jualan saat internet mati
+<h1 align="center">kasir.mu — aplikasi kasir yang tetap bisa jualan saat internet mati</h1>
 
-Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan
-restoran. kasir.mu berjalan sepenuhnya di perangkat yang sudah Anda miliki —
-setiap penjualan, pergerakan stok, dan struk tetap berfungsi tanpa koneksi
-sama sekali, lalu tersinkronisasi saat koneksi kembali. Gratis selamanya
-untuk satu toko; paket berbayar mulai Rp 49.000/bulan. Satu harga tetap,
-tidak pernah memotong hasil penjualan Anda.
+<p align="center">
+Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restoran. kasir.mu berjalan sepenuhnya di perangkat yang sudah Anda miliki — setiap penjualan, pergerakan stok, dan struk tetap berfungsi tanpa koneksi sama sekali, lalu tersinkronisasi saat koneksi kembali. Gratis selamanya untuk satu toko; paket berbayar mulai Rp 49.000/bulan. Satu harga tetap, tidak pernah memotong hasil penjualan Anda.
+</p>
 
-*English: [README.md](./README.md) · [kasir.mu/en](https://kasir.mu/en)*
+<p align="center">
+  *English: [README.md](./README.md) · [kasir.mu/en](https://kasir.mu/en)*
+</p>
 
-[**Unduh**](https://kasir.mu/id/download) ·
-[Harga](https://kasir.mu/id/pricing) ·
-[Dokumentasi](https://kasir.mu/id/docs) ·
-[README teknis](./README-technical.md)
+<p align="center">
+  [**Unduh**](https://kasir.mu/id/download) · [Harga](https://kasir.mu/id/pricing) · [Dokumentasi](https://kasir.mu/id/docs) · [README teknis](./README-technical.md)
+</p>
 
+<p align="center">
 [![Dev CI](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml/badge.svg?branch=main)](https://github.com/kardelitaitu/kasirmu/actions/workflows/dev-ci.yml)
 [![Lines of code](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fkardelitaitu%2Fkasirmu%2Fmain%2Fstats.json&style=flat&labelColor=24292F)](./stats.json)
 [![Release](https://img.shields.io/github/v/release/kardelitaitu/kasirmu?style=flat&labelColor=24292F&color=147EFB)](https://github.com/kardelitaitu/kasirmu/releases/latest)
 [![Dibangun dengan Rust dan Tauri v2](https://img.shields.io/badge/dibangun%20dengan-Rust%20%2B%20Tauri%20v2-147EFB?style=flat&labelColor=24292F)](./README-technical.md)
 [![Lisensi: proprietary](https://img.shields.io/badge/lisensi-proprietary-147EFB?style=flat&labelColor=24292F)](./LICENSE)
+</p>
+<br>
 
 ## Fitur utama
 
@@ -106,13 +107,13 @@ selesai di kasir dan peristiwa rekonsiliasi dibuat untuk manajer — kasir
 tidak pernah terhalang.
 
 <p align="center">
-  <img src="./assets/how-it-works.png" alt="Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali">
+  <img src="./assets/how-it-works.png" width="920" alt="Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali">
 </p>
 
 ## Teknis
 
 <p align="center">
-  <img src="./assets/engineering-stack.png" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
+  <img src="./assets/engineering-stack.png" width="920" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
 </p>
 
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
@@ -166,3 +167,5 @@ Seluruh hak dilindungi.** Ini perangkat lunak komersial proprietary; lihat
 
 - **Situs web:** [https://kasir.mu](https://kasir.mu)
 - **Dukungan dan lisensi:** support@kasir.mu
+</p>
+<br>
