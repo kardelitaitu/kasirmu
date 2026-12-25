@@ -98,13 +98,13 @@ the same SKU, the sale still completes at the counter and a reconciliation
 event is raised for a manager — checkout never blocks.
 
 <p align="center">
-  <img src="./assets/how-it-works.png" width="920" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
+  <img src="./assets/how-it-works.svg" width="920" alt="A POS transaction online and offline: same checkout, same SQLite ledger, same receipt; sync happens now when online, or queues in the outbox until the connection returns">
 </p>
 
 ## Engineering
 
 <p align="center">
-  <img src="./assets/engineering-stack.png" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
 </p>
 
 Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on

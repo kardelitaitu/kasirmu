@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1888" height="640" viewBox="0 0 1888 640"><rect width="1888" height="640" fill="white"/><rect x="70" y="60" width="300" height="220" rx="28" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(172.0 94) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2" />
+  <path d="M14 4v4" />
+  <path d="M18 4v4" />
+  <path d="M2 8h20" /></g><text x="220.0" y="244" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="28" fill="#334155">Tauri v2 shell</text><rect x="440" y="60" width="300" height="220" rx="28" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(542.0 94) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1" />
+  <path d="M20.2 20.2c2.04-2.03.02-7.36-4.5-11.9-4.54-4.52-9.87-6.54-11.9-4.5-2.04 2.03-.02 7.36 4.5 11.9 4.54 4.52 9.87 6.54 11.9 4.5" />
+  <path d="M15.7 15.7c4.52-4.54 6.54-9.87 4.5-11.9-2.03-2.04-7.36-.02-11.9 4.5-4.52 4.54-6.54 9.87-4.5 11.9 2.03 2.04 7.36.02 11.9-4.5" /></g><text x="590.0" y="244" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="28" fill="#334155">React + TypeScript</text><rect x="810" y="60" width="300" height="220" rx="28" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(912.0 94) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v2" />
+  <path d="M12 2v2" />
+  <path d="M17 20v2" />
+  <path d="M17 2v2" />
+  <path d="M2 12h2" />
+  <path d="M2 17h2" />
+  <path d="M2 7h2" />
+  <path d="M20 12h2" />
+  <path d="M20 17h2" />
+  <path d="M20 7h2" />
+  <path d="M7 20v2" />
+  <path d="M7 2v2" />
+  <rect x="4" y="4" width="16" height="16" rx="2" />
+  <rect x="8" y="8" width="8" height="8" rx="1" /></g><text x="960.0" y="244" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="28" fill="#334155">Rust core</text><rect x="1180" y="60" width="300" height="220" rx="28" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(1282.0 94) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3" />
+  <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+  <path d="M3 12a9 3 0 0 0 18 0" /></g><text x="1330.0" y="244" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="28" fill="#334155">SQLite on device</text><rect x="1550" y="60" width="300" height="220" rx="28" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(1652.0 94) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 13v8" />
+  <path d="M5 16.75A7 7 0 1 1 15.71 9h1.79a4.5 4.5 0 0 1 1.5 8.742" />
+  <path d="m9 16 3-3 3 3" /></g><text x="1700.0" y="244" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="28" fill="#334155">PostgreSQL sync</text><line x1="370" y1="170" x2="426" y2="170" stroke="#334155" stroke-width="3"/><path d="M424 161 L440 170 L424 179 Z" fill="#147EFB"/><line x1="740" y1="170" x2="796" y2="170" stroke="#334155" stroke-width="3"/><path d="M794 161 L810 170 L794 179 Z" fill="#147EFB"/><line x1="1110" y1="170" x2="1166" y2="170" stroke="#334155" stroke-width="3"/><path d="M1164 161 L1180 170 L1164 179 Z" fill="#147EFB"/><line x1="1480" y1="170" x2="1536" y2="170" stroke="#334155" stroke-width="3"/><path d="M1534 161 L1550 170 L1534 179 Z" fill="#147EFB"/><rect x="292" y="420" width="1335" height="82" rx="24" fill="white" stroke="#334155" stroke-width="3"/><g transform="translate(640 461) scale(0.6) translate(-640 -461)"><g transform="translate(592 413) scale(4)" fill="none" stroke="#334155" stroke-width="0.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+  <path d="m9 12 2 2 4-4" /></g></g><text x="710" y="474" font-family="Helvetica,Arial,sans-serif" font-size="32" fill="#334155">13,000+ tests · coverage floors · CI gates</text></svg>

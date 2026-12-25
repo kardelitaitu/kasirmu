@@ -98,13 +98,13 @@ selesai di kasir dan peristiwa rekonsiliasi dibuat untuk manajer — kasir
 tidak pernah terhalang.
 
 <p align="center">
-  <img src="./assets/how-it-works.png" width="920" alt="Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali">
+  <img src="./assets/how-it-works.svg" width="920" alt="Transaksi POS online dan offline: kasir yang sama, ledger SQLite yang sama, struk yang sama; sinkronisasi langsung saat online, atau antre di outbox sampai koneksi kembali">
 </p>
 
 ## Teknis
 
 <p align="center">
-  <img src="./assets/engineering-stack.png" width="920" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
 </p>
 
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
