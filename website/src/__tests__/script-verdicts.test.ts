@@ -11,6 +11,7 @@ import {
 } from '../../scripts/check-budgets.mjs';
 import { classify, isMeasuredPath, ratchet } from '../../scripts/check-file-sizes.mjs';
 import {
+  applyCspHashes,
   classifyInlineBody,
   evaluateInlineBodies,
   extractInlineScripts,
@@ -243,5 +244,36 @@ describe('csp-hashes verdicts', () => {
     expect(once).toContain("script-src 'self' 'sha256-a=' 'sha256-b=' https://cdn.example");
     expect(injectReportOnlyHashes(once, ["'sha256-a='", "'sha256-b='"])).toBe(once);
     expect(() => injectReportOnlyHashes('/*\n  X: y', ["'sha256-a='"])).toThrow();
+  });
+
+  it('default mode leaves enforcing unsafe-inline and hash-free', () => {
+    const headers = [
+      "  Content-Security-Policy: script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
+      "  Content-Security-Policy-Report-Only: script-src 'self' https://cdn.example",
+    ].join('\n');
+    const out = applyCspHashes(headers, ["'sha256-a='"]);
+    expect(out).toContain("Content-Security-Policy: script-src 'self' 'unsafe-inline';");
+    expect(out).toContain("Report-Only: script-src 'self' 'sha256-a=' https://cdn.example");
+    expect(applyCspHashes(out, ["'sha256-a='"])).toBe(out);
+  });
+
+  it('promote mode hashes enforcing, drops only script unsafe-inline, idempotent and reversible', () => {
+    const headers = [
+      "  Content-Security-Policy: script-src 'self' 'unsafe-inline' https://cdn.example; style-src 'self' 'unsafe-inline'",
+      "  Content-Security-Policy-Report-Only: script-src 'self' https://cdn.example",
+    ].join('\n');
+    const promoted = applyCspHashes(headers, ["'sha256-a='"], { promote: true });
+    expect(promoted).toContain(
+      "Content-Security-Policy: script-src 'self' 'sha256-a=' https://cdn.example; style-src 'self' 'unsafe-inline'",
+    );
+    expect(applyCspHashes(promoted, ["'sha256-a='"], { promote: true })).toBe(promoted);
+    // Rollback is the same script without the flag on the same dist.
+    expect(applyCspHashes(promoted, ["'sha256-a='"])).toBe(
+      headers.replace(
+        "Report-Only: script-src 'self' https://cdn.example",
+        "Report-Only: script-src 'self' 'sha256-a=' https://cdn.example",
+      ),
+    );
+    expect(() => applyCspHashes("  Content-Security-Policy-Report-Only: script-src 'self'", ["'sha256-a='"], { promote: true })).toThrow();
   });
 });

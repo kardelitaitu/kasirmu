@@ -19,7 +19,8 @@
  * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy,
  * plus the CSP report-only trial pair (Content-Security-Policy-Report-Only +
  * Reporting-Endpoints, with the build-generated sha256 hash sources
- * scripts/csp-hashes.mjs injects at postbuild) so a stripped/renamed
+ * scripts/csp-hashes.mjs injects at postbuild; CSP_PROMOTE=1 makes
+ * the enforcing check mode-aware — see _headers runbook) so a stripped/renamed
  * trial header — or a deploy that skipped postbuild — is noticed —
  * because the 2026-12-25 audit found those lines at path-level indentation in
  * _headers with no gate able to tell whether the live response carried them
@@ -43,7 +44,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
-import { headerProblems } from './verify-deploy-headers.mjs';
+import { cspPromoteWiringCase, headerProblems } from './verify-deploy-headers.mjs';
 
 export { headerProblems };
 
@@ -53,6 +54,7 @@ const WRANGLER_TOML = path.join(HERE, '..', 'wrangler.toml');
 const RETRIES = Number(process.env.VERIFY_RETRIES ?? '6');
 const TIMEOUT_MS = Number(process.env.VERIFY_TIMEOUT_MS ?? '20000');
 const DELAY_MS = Number(process.env.VERIFY_DELAY_MS ?? '5000');
+const CSP_PROMOTE = process.env.CSP_PROMOTE === '1';
 
 /**
  * The route patterns declared in wrangler.toml's `routes` array.
@@ -184,28 +186,28 @@ export function reachable(status) {
  * in order; the last entry is what the origin finally answered. An empty list
  * is zero attempts — NOT reachable, because nothing was checked.
  */
-export function verdict(attemptStatuses) {
+export function verdict(attemptStatuses, { promote = CSP_PROMOTE } = {}) {
   const attempts = attemptStatuses.length;
   const last = attempts > 0 ? attemptStatuses[attempts - 1] : undefined;
   // An attempt is a probe object { status, headers }, or — from the older
   // fakes in the self-test — a bare status / error string, which carries no
   // header evidence and so raises no header problems.
   const status = last !== null && typeof last === 'object' ? last.status : last;
-  const problems = last !== null && typeof last === 'object' ? headerProblems(status, last.headers) : [];
+  const problems = last !== null && typeof last === 'object' ? headerProblems(status, last.headers, { promote }) : [];
   return { ok: reachable(status) && problems.length === 0, attempts, status, headerProblems: problems };
 }
 
-async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf } = {}) {
+async function verify(origin, { retries = RETRIES, delayMs = DELAY_MS, fetchStatus = probeOf, promote = CSP_PROMOTE } = {}) {
   const tried = [];
   for (let attempt = 1; attempt <= retries; attempt += 1) {
     tried.push(await fetchStatus(origin));
     // A reachable answer missing its security headers retries like a 5xx: a
     // deploy still propagating can serve the previous build's headers briefly.
-    if (verdict(tried).ok) return verdict(tried);
+    if (verdict(tried, { promote }).ok) return verdict(tried, { promote });
     // A fresh deploy can still be propagating; retry before calling it dead.
     if (attempt < retries) await new Promise((r) => setTimeout(r, delayMs));
   }
-  return verdict(tried);
+  return verdict(tried, { promote });
 }
 
 /**
@@ -293,6 +295,7 @@ async function main(extra = process.argv.slice(2), deps = {}) {
     fetchStatus: probeOf,
     retries: RETRIES,
     delayMs: DELAY_MS,
+    promote: CSP_PROMOTE,
     ...deps,
   };
   let plan;
@@ -310,7 +313,7 @@ async function main(extra = process.argv.slice(2), deps = {}) {
 
   const results = [];
   for (const origin of plan.origins) {
-    results.push({ origin, ...(await verify(origin, { ...io, fetchStatus: io.fetchStatus })) });
+    results.push({ origin, ...(await verify(origin, { ...io, fetchStatus: io.fetchStatus, promote: io.promote })) });
   }
 
   const outcome = report(results, plan);
@@ -365,7 +368,7 @@ function assert(cond, message) {
 }
 
 /** Runs the module's real main() with fs/fetch/console replaced; returns what it printed. */
-async function runMain({ toml, extra = [], fetchStatus }) {
+async function runMain({ toml, extra = [], fetchStatus, promote = false }) {
   const saved = { log: console.log, error: console.error };
   const out = [];
   const err = [];
@@ -377,6 +380,7 @@ async function runMain({ toml, extra = [], fetchStatus }) {
       fetchStatus: fetchStatus ?? (async () => 200),
       retries: 2,
       delayMs: 0,
+      promote,
     });
     return { exit, stdout: out.join('\n'), stderr: err.join('\n') };
   } finally {
@@ -769,7 +773,7 @@ const CASES = [
           status: 200,
           headers: {
             'content-type': 'text/html; charset=utf-8',
-            'content-security-policy': "default-src 'self'",
+            'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
             'x-content-type-options': 'nosniff',
             'referrer-policy': 'strict-origin-when-cross-origin',
             'content-security-policy-report-only': "default-src 'self'; script-src 'self' 'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='; report-to csp-endpoint",
@@ -789,7 +793,7 @@ const CASES = [
           status: 200,
           headers: {
             'content-type': 'text/html',
-            'content-security-policy': "default-src 'self'",
+            'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
             'x-content-type-options': 'nosniff',
             'referrer-policy': 'strict-origin-when-cross-origin',
           },
@@ -819,7 +823,7 @@ const CASES = [
           status: 200,
           headers: {
             'content-type': 'text/html',
-            'content-security-policy': "default-src 'self'",
+            'content-security-policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'",
             'x-content-type-options': 'sniff',
             'referrer-policy': 'strict-origin-when-cross-origin',
           },
@@ -829,6 +833,7 @@ const CASES = [
       assert(/x-content-type-options/.test(r.stderr), r.stderr);
     },
   },
+  cspPromoteWiringCase(runMain, tomlWith, assert),
   {
     name: 'WIRING: main() refuses a config probing zero origins even with no fetch (vacuous)',
     run: async () => {

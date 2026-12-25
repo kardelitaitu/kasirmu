@@ -17,12 +17,31 @@
  * is not the surface the rule exists for. `headers` is a plain object with
  * lower-cased names, as fetch's Headers entries produce.
  */
-export function headerProblems(status, headers) {
+function scriptSrcOf(policy) {
+  return String(policy ?? '')
+    .split(';')
+    .map((seg) => seg.trim())
+    .find((seg) => seg.startsWith('script-src')) ?? '';
+}
+
+export function headerProblems(status, headers, { promote = false } = {}) {
   if (status !== 200) return [];
   if (!String(headers?.['content-type'] ?? '').includes('text/html')) return [];
   const problems = [];
-  if (!String(headers['content-security-policy'] ?? '').trim()) {
+  const enforcing = String(headers['content-security-policy'] ?? '');
+  if (!enforcing.trim()) {
     problems.push('content-security-policy missing');
+  } else {
+    // Mode-aware (CSP_PROMOTE, see _headers runbook): the live policy
+    // must match the mode the operator says was deployed, so a
+    // promotion that silently did not take — or a rollback that did
+    // not — reddens instead of passing as the other mode.
+    const scriptSrc = scriptSrcOf(enforcing);
+    const hashed = /'sha256-[A-Za-z0-9+/=]+'/.test(scriptSrc);
+    const unsafe = scriptSrc.includes("'unsafe-inline'");
+    if (promote && !hashed) problems.push('content-security-policy script-src has no sha256 hash sources (CSP_PROMOTE=1 expected)');
+    if (promote && unsafe) problems.push("content-security-policy script-src still has 'unsafe-inline' (CSP_PROMOTE=1 expected)");
+    if (!promote && hashed && !unsafe) problems.push('content-security-policy is promoted but CSP_PROMOTE is not set for verify-deploy');
   }
   if (String(headers['x-content-type-options'] ?? '').trim().toLowerCase() !== 'nosniff') {
     problems.push('x-content-type-options is not nosniff');
@@ -44,4 +63,25 @@ export function headerProblems(status, headers) {
     problems.push('reporting-endpoints missing');
   }
   return problems;
+}
+
+/**
+ * The CSP_PROMOTE wiring case for verify-deploy's self-test, housed
+ * here with the header logic it grades (verify-deploy.mjs is at its
+ * file-size ratchet baseline). Fixtures injected by the caller.
+ */
+export function cspPromoteWiringCase(runMain, tomlWith, assert) {
+  return {
+    name: 'WIRING: CSP_PROMOTE=1 passes only a promoted enforcing policy',
+    run: async () => {
+      const h = "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='";
+      const base = { 'content-type': 'text/html', 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'content-security-policy-report-only': `script-src 'self' ${h}`, 'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"' };
+      const run = (csp, promote) => runMain({ toml: tomlWith('routes = ["a.example/*"]'), promote, fetchStatus: async () => ({ status: 200, headers: { ...base, 'content-security-policy': csp } }) });
+      assert((await run(`script-src 'self' ${h}; style-src 'self' 'unsafe-inline'`, true)).exit === 0, 'promoted+flag');
+      const bad = await run("script-src 'self' 'unsafe-inline'", true);
+      assert(bad.exit === 1 && /CSP_PROMOTE/.test(bad.stderr), bad.stderr);
+      const mis = await run(`script-src 'self' ${h}`, false);
+      assert(mis.exit === 1 && /promoted but CSP_PROMOTE/.test(mis.stderr), mis.stderr);
+    },
+  };
 }
