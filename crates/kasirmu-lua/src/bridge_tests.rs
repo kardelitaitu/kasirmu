@@ -354,7 +354,7 @@ fn clear_removes_all_callbacks() {
     assert_eq!(bridge.callback_count(), 0);
 }
 
-fn counting_callback(lua: &Lua) -> Function {
+fn counting_callback<'a>(lua: &'a Lua) -> Function<'a> {
     lua.create_function(|lua, ()| {
         let n: i64 = lua.globals().get("fire_count")?;
         lua.globals().set("fire_count", n + 1)?;
