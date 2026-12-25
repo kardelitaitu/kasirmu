@@ -650,3 +650,143 @@ fn garbage_created_at_refuses_and_producer_formats_apply() {
         assert_eq!(count(&conn, "stock_movements"), 1, "{legit}");
     }
 }
+
+#[test]
+fn replay_sweep_same_delivery_and_reminted_effect_never_double_apply() {
+    // Replay/idempotency audit: redelivery (same item id, cursor replay,
+    // duplicate page) must not double-apply stock, money, receipts, or
+    // settings events on ANY arm; and where the effect carries an
+    // originator identity, a re-minted delivery of the same effect must
+    // also be a no-op (the C3 effect receipt). stock.adjusted and
+    // settings carry no effect identity by design, so their pin is
+    // delivery-level only — two distinct deliveries ARE two effects.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-cola', 'COLA', 'Cola', 100, 'USD',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-cola', 50, '2026-01-01T00:00:00Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                            tendered_minor, discount_percent, discount_label, user_id,
+                            created_at, updated_at, subtotal_minor, tax_total_minor, version)
+         VALUES ('sale-1', 1000, 'USD', 1, 'completed', 'CARD', 1000, 0, NULL, 'user-1',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 1000, 0, 1);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let qty = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'prod-cola'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    // (action, payload, reminted_is_noop)
+    let cases: Vec<(&str, String, bool)> = vec![
+        (
+            "stock.adjusted",
+            r#"{"sku":"COLA","delta":5}"#.to_string(),
+            false,
+        ),
+        (
+            "settings.update",
+            r#"{"key":"store.name","value":"Replay Store","terminal_id":"t1"}"#.to_string(),
+            false,
+        ),
+        (
+            "payment.recorded",
+            r#"{"id":"pay-1","sale_id":"sale-1","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":null}"#.to_string(),
+            true,
+        ),
+        (
+            "refund_sale",
+            r#"{"id":"refund-1","sale_id":"sale-absent","total_minor":100,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","lines":[{"id":"rl-1","sale_line_id":"sl-1","sku":"COLA","qty":2,"unit_minor":50,"line_minor":100,"currency":"USD","created_at":"2026-01-02T00:00:00Z"}]}"#.to_string(),
+            true,
+        ),
+        ("product.created", product_payload("FANTA"), true),
+        (
+            "stock.movement",
+            r#"{"id":"mov-1","item_id":"prod-cola","delta":3,"store_id":"store-1","created_at":"2026-01-01T00:00:00Z"}"#.to_string(),
+            true,
+        ),
+        (
+            "finalize_sale",
+            r#"{"sale_id":"sale-1"}"#.to_string(),
+            true,
+        ),
+        (
+            "product.deleted",
+            r#"{"sku":"FANTA"}"#.to_string(),
+            true,
+        ),
+        (
+            "void_sale",
+            r#"{"sale_id":"sale-absent"}"#.to_string(),
+            true,
+        ),
+    ];
+
+    for (i, (action, payload, reminted_noop)) in cases.iter().enumerate() {
+        let first = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("replay-{i}")))
+            .unwrap_or_else(|e| panic!("{action} first apply failed: {e:?}"));
+        assert!(first.applied, "{action} first delivery must apply");
+        let qty_after_first = qty(&conn);
+        let receipts_after_first = count(&conn, "sync_applied_items");
+        let payments_after_first = count(&conn, "payments");
+
+        // Same delivery again: receipted skip, nothing moves, and a
+        // settings replay must not re-emit its change event.
+        let replay = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("replay-{i}")))
+            .unwrap_or_else(|e| panic!("{action} replay failed: {e:?}"));
+        assert!(!replay.applied, "{action} same-delivery replay re-applied");
+        assert!(
+            replay.settings_change.is_none(),
+            "{action} replay re-emitted a settings event"
+        );
+        assert_eq!(qty(&conn), qty_after_first, "{action} replay moved stock");
+        assert_eq!(
+            count(&conn, "payments"),
+            payments_after_first,
+            "{action} replay moved money"
+        );
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            receipts_after_first,
+            "{action} replay wrote a second receipt"
+        );
+
+        // Re-minted delivery (new item id, same effect).
+        let reminted = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("remint-{i}")))
+            .unwrap_or_else(|e| panic!("{action} reminted apply failed: {e:?}"));
+        if *reminted_noop {
+            assert!(
+                !reminted.applied,
+                "{action} re-minted delivery of the same effect re-applied"
+            );
+            assert_eq!(
+                qty(&conn),
+                qty_after_first,
+                "{action} re-minted delivery moved stock"
+            );
+            assert_eq!(
+                count(&conn, "payments"),
+                payments_after_first,
+                "{action} re-minted delivery moved money"
+            );
+        } else {
+            // No effect identity by design: a distinct delivery is a
+            // distinct effect (documented in remote_effect_key).
+            assert!(
+                reminted.applied,
+                "{action} distinct delivery must remain a distinct effect"
+            );
+        }
+    }
+}
