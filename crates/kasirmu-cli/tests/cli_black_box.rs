@@ -1331,6 +1331,43 @@ fn quiet_suppresses_progress_on_maintenance_lanes() {
     assert!(stderr(&seed).contains("Done."));
 }
 
+/// Package export/import printed progress with bare `eprintln!` too; the
+/// export outcome line stays visible so a scripted caller sees where the file
+/// went.
+#[test]
+fn quiet_suppresses_package_progress() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let package = std::path::Path::new(&store.db).with_file_name("quiet.kasirpkg");
+
+    let export = store.run(&[
+        "export",
+        "--output",
+        package.to_str().unwrap(),
+        "--password",
+        "pw12345678",
+        "--quiet",
+    ]);
+    assert_eq!(code(&export), 0, "stderr: {}", stderr(&export));
+    assert!(!stderr(&export).contains("exporting data..."));
+    assert!(!stderr(&export).contains("encrypting"));
+    assert!(stderr(&export).contains("exported to"));
+
+    let import = store.run(&[
+        "import",
+        "--input",
+        package.to_str().unwrap(),
+        "--password",
+        "pw12345678",
+        "--dry-run",
+        "--quiet",
+    ]);
+    assert_eq!(code(&import), 0, "stderr: {}", stderr(&import));
+    assert!(!stderr(&import).contains("reading"));
+    assert!(!stderr(&import).contains("decrypting"));
+}
+
 #[test]
 fn every_list_family_pages() {
     let store = Store::new();

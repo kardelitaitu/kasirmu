@@ -151,10 +151,10 @@ pub(crate) fn run_import_kasirpkg(
 ) -> Result<ImportSummary> {
     use kasirmu_core::kasirpkg::import_kasirpkg;
 
-    eprintln!("reading {input}...");
+    crate::output::status_line(format_args!("reading {input}..."));
     let data = std::fs::read(input).with_context(|| format!("reading {input}"))?;
 
-    eprintln!("  decrypting...");
+    crate::output::status_line(format_args!("  decrypting..."));
     let (header, payload) = import_kasirpkg(&data, password).context("decrypting import file")?;
     // Counts must be taken before the write arms consume the payload vectors.
     let summary_base = package_summary_json(&header, &payload, false);

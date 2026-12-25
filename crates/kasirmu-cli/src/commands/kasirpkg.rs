@@ -271,7 +271,7 @@ pub(crate) fn run_export_kasirpkg(
         }
     }
 
-    eprintln!("exporting data...");
+    crate::output::status_line(format_args!("exporting data..."));
 
     // Collect data from the database.
     let products = if wants("products") {
@@ -411,7 +411,7 @@ pub(crate) fn run_export_kasirpkg(
         .get_store_name()?
         .unwrap_or_else(|| "kasir.mu Store".into());
 
-    eprintln!("  encrypting with Argon2id + AES-256-GCM...");
+    crate::output::status_line(format_args!("  encrypting with Argon2id + AES-256-GCM..."));
     // `data_types` moves into the header inside `export_kasirpkg`; the JSON
     // result below still needs the same list.
     let exported_types = data_types.clone();
