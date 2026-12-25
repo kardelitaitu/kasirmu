@@ -109,7 +109,7 @@
     "modules-tax": 91.5,
     "modules-currency": 94.3,
     "kasirmu-notification": 48.9,
-    "kasirmu-plugin": 60.4,
+    "kasirmu-plugin": 90.1,
     "kasirmu-bridge": 71.1,
     "kasirmu-lua": 91.1
   },
@@ -156,6 +156,16 @@
       "kasirmu-payment": { "line_pct": 94.63, "floor": "57.9 -> 92.6" }
     },
     "repeatability": "Twice identical, phantom-clean, for all three crates.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_plugin_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise kasirmu-plugin floor 60.4 -> 90.1 at measured minus 2, rounded down. Platform/API target stays 85; measurement now sits above target, so the floor freezes that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential.",
+    "measured": {
+      "kasirmu-plugin": { "line_pct": 92.11, "floor": "60.4 -> 90.1" }
+    },
+    "repeatability": "Twice identical.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
