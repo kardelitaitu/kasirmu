@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, test } from 'playwright/test';
 import { seedStorage } from './helpers';
 
@@ -8,26 +11,43 @@ import { seedStorage } from './helpers';
  * spacing/colour/typography drift that keeps every DOM assertion
  * green (the 2026-12-25 measurement pass found several by eye).
  *
- * PLATFORM HONESTY: baselines are generated on macOS (darwin) and
- * this spec SKIPS in CI / off-darwin until Linux baselines exist.
- * Font rendering differs enough between darwin and Linux Chromium
- * on text-heavy pages that a maxDiffPixelRatio loose enough to pass
- * cross-platform would also pass real regressions — a flaky or
- * toothless gate is worse than an honestly local one. The local
- * gate still runs in every `npm run test:e2e` on the dev Mac.
+ * PLATFORM HONESTY: baselines are per-platform (Playwright names
+ * them *-chromium-<platform>.png). Font rendering differs enough
+ * between darwin and Linux Chromium on text-heavy pages that a
+ * maxDiffPixelRatio loose enough to pass cross-platform would also
+ * pass real regressions — a flaky or toothless gate is worse than
+ * an honestly scoped one. So this spec runs only where a complete
+ * baseline set for the current platform is committed, and SKIPS
+ * cleanly where it is not: merging this spec before the Linux
+ * baselines land does not redden CI, and once they are committed
+ * the same spec starts gating in CI with no code change.
  *
- * Deliberate-update workflow (after an intended visual change):
+ * Deliberate-update workflow, darwin (after an intended visual
+ * change):
  *   npm run build   # snapshots grade dist/, like the rest of e2e
  *   npx playwright test e2e/visual.spec.ts --update-snapshots
  *   git diff --stat e2e/visual.spec.ts-snapshots/  # eyeball the PNGs
  * Commit the changed baselines in the same pathspec commit as the
  * visual change, and say in the body that baselines moved.
  *
- * To promote to CI: generate Linux baselines once (Playwright docker
- * image or a CI job uploading *-linux.png artefacts), commit them
- * beside the darwin ones, then drop the platform skip below.
+ * Linux baselines (first generation, and after an intended visual
+ * change — the linux set must move in the same change as darwin):
+ *   1. Push the commit whose rendering the baselines should grade.
+ *   2. GitHub → Actions → "Website Visual Baselines (Linux)" →
+ *      Run workflow, on that branch. (Manual dispatch only; the
+ *      job builds the site and uploads *-linux.png as an artefact
+ *      named website-visual-baselines-linux-<sha>.)
+ *   3. Download the artefact, unzip the 12 PNGs into
+ *      website/e2e/visual.spec.ts-snapshots/ beside the darwin set.
+ *   4. Eyeball every PNG — generation blesses whatever rendered,
+ *      so this look is the actual gate on first generation.
+ *   5. Commit them (pathspec commit; body says baselines moved).
+ *      From that commit on, dev-ci/website e2e runs this spec on
+ *      Linux instead of skipping it.
+ * UPDATE_VISUAL_BASELINES=1 is the generation switch: it lifts the
+ * baselines-absent skip so --update-snapshots can create the set.
+ * The workflow sets it; locally it is only for a Linux checkout.
  */
-const LOCAL_ONLY = process.platform !== 'darwin' || !!process.env.CI;
 
 const PAGES = [
   { name: 'home-hero', path: '/en/' },
@@ -40,14 +60,39 @@ const VIEWPORTS = [
   { name: '1280', width: 1280, height: 800 },
 ] as const;
 
+const THEMES = ['light', 'dark'] as const;
+
+const SNAPSHOT_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  'visual.spec.ts-snapshots',
+);
+
+// Playwright's default snapshot name is
+// <arg>-<project>-<platform>.png; the project is chromium (see
+// playwright.config.ts). A platform gates only with its full set
+// committed — a partial set would fail the missing shots as
+// "new snapshot" instead of skipping, reddening CI for a
+// half-landed baseline commit.
+const BASELINES_PRESENT = PAGES.every(({ name }) =>
+  THEMES.every((theme) =>
+    VIEWPORTS.every(({ name: vp }) =>
+      existsSync(
+        join(SNAPSHOT_DIR, `${name}-${theme}-${vp}-chromium-${process.platform}.png`),
+      ),
+    ),
+  ),
+);
+
+const GENERATING = process.env.UPDATE_VISUAL_BASELINES === '1';
+
 test.describe('visual regression', () => {
   test.skip(
-    LOCAL_ONLY,
-    'darwin baselines only — see header for the Linux-baseline path to CI',
+    !GENERATING && !BASELINES_PRESENT,
+    `no ${process.platform} baselines committed — see header for the generation workflow`,
   );
 
   for (const { name, path } of PAGES) {
-    for (const theme of ['light', 'dark'] as const) {
+    for (const theme of THEMES) {
       for (const vp of VIEWPORTS) {
         test(`${name} ${theme} ${vp.name}px`, async ({ page }) => {
           await page.setViewportSize({ width: vp.width, height: vp.height });

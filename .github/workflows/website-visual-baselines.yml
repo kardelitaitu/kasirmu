@@ -1,0 +1,81 @@
+# ── Website Visual Baselines (Linux) ─────────────────────────────────────
+#
+# Manual-only generator for the Linux half of the visual-regression
+# baselines (website/e2e/visual.spec.ts). The darwin baselines are
+# generated on the dev Mac; font rendering differs enough on Linux
+# Chromium that the spec skips in CI until *-linux.png baselines are
+# committed beside them. This workflow is how those files are made:
+# dispatch it, download the artefact, eyeball the PNGs, commit them.
+# Operator steps live in the visual.spec.ts header.
+#
+# WHY workflow_dispatch ONLY. Baseline generation must be a deliberate
+# act by a human who will look at the images — an automatic job that
+# regenerated baselines on every push would bless whatever rendered,
+# which is the opposite of a regression gate. Nothing here runs on
+# push or PR, and the job never commits: it only uploads an artefact.
+#
+# The build mirrors dev-ci.yml#website (same Node, same npm ci, same
+# Playwright Chromium, no PUBLIC_* env) so the baselines grade the
+# same dist/ the PR gate grades.
+
+name: Website Visual Baselines (Linux)
+
+on:
+  workflow_dispatch:
+
+# Queue, never cancel: a cancelled generation run leaves the operator
+# unsure which commit the half-uploaded artefact came from.
+concurrency:
+  group: website-visual-baselines
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+# Least privilege: checkout + artefact upload need no write token.
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    name: Generate Linux visual baselines
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Same Python floor as dev-ci.yml#website: gate scripts need
+      # >= 3.12 and the runner image default is not guaranteed.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: 'website/package-lock.json'
+      - name: Install dependencies
+        run: cd website && npm ci --no-audit --no-fund
+      - name: Install Playwright Chromium
+        run: cd website && npx playwright install --with-deps chromium
+      - name: Build
+        run: cd website && npm run build
+      # UPDATE_VISUAL_BASELINES=1 lifts the spec's baselines-absent
+      # skip; without it --update-snapshots would skip every test and
+      # upload nothing. The step fails if the expected 12 PNGs were
+      # not produced, so a green run always means a full set.
+      - name: Generate Linux baselines
+        env:
+          UPDATE_VISUAL_BASELINES: '1'
+        run: |
+          cd website && npx playwright test e2e/visual.spec.ts --update-snapshots
+          count=$(ls e2e/visual.spec.ts-snapshots/*-linux.png | wc -l)
+          echo "linux baselines: ${count}"
+          test "${count}" -eq 12
+      - name: Upload Linux baselines
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: website-visual-baselines-linux-${{ github.sha }}
+          path: website/e2e/visual.spec.ts-snapshots/*-linux.png
+          if-no-files-found: error
+          retention-days: 14
