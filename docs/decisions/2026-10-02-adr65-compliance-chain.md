@@ -21,7 +21,7 @@ record takes ownership of).
 `audit_log` (`20260813_init.sql:38-47`) carries `user_id`, `action`, `target_type`, `target_id`,
 `details`, `outcome`, `created_at`, and the migration-`20260920` trigger
 `audit_log_immutable_delete` raises on `DELETE` in both engines
-(`docs/security/data-residency-and-retention.md:66`; trigger parity pinned at
+(`docs/security/data-residency-and-retention.md:65`; trigger parity pinned at
 `platform/core/src/database/migrations_tests.rs:930`, `:939`, `:954`, and the PG port at
 `apps/cloud-server/tests/pg_trigger_ports.rs:175`). **No hash, no chain, no link between rows.**
 The shape a chain needs is already present and used for something else:
@@ -127,7 +127,7 @@ rows above either green or explicitly waived with the reason written.
 - `platform/core/src/database/migrations_tests.rs:930`, `:939`, `:954` — the
   `audit_log_immutable_delete` trigger, both engines
 - `apps/cloud-server/tests/pg_trigger_ports.rs:175` — the PG port parity test
-- `docs/security/data-residency-and-retention.md:66` — both engines raise on DELETE
+- `docs/security/data-residency-and-retention.md:65` — both engines raise on DELETE
 - `crates/kasirmu-core/src/db/fiscal.rs` — the gap-free counter ADR-59 §2.3 cites
 - `foundation/src/contracts.rs` — the `Module` contract a certification crate implements
 - `shared-ui/locales/` — 54 `.ftl` files, `(default)` + `id` only

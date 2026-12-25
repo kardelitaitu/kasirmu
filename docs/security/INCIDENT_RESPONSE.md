@@ -117,7 +117,7 @@ Detection → Triage → Containment → Investigation → Remediation → Post-
 
 Incidents may be detected through:
 
-- **Automated alerts:** Intrusion detection, anomaly monitoring (rate limit breaches, unusual sync patterns), CI pipeline security checks. **`cargo audit` is NOT among them** — it runs in no live workflow (`docs/security/PCI-DSS_CHECKLIST.md:95`, `:142`), so dependency advisories are not a detection channel today.
+- **Automated alerts:** Intrusion detection, anomaly monitoring (rate limit breaches, unusual sync patterns), CI pipeline security checks. **`cargo audit` is NOT among them** — it runs in no live workflow (`docs/security/PCI-DSS_CHECKLIST.md:91`, `:142`), so dependency advisories are not a detection channel today.
 - **User reports:** Store staff report unusual behaviour via in-app feedback, support tickets, or direct contact
 - **Audit log review:** Daily audit log review (P12-3) flags suspicious events (`user.login` failures, `sale.void` spikes, permission escalation)
 - **External notification:** Payment-acquirer and Midtrans QRIS alerts (the shipped rails — `crates/kasirmu-payment/src/drivers/qris.rs`), Paddle billing webhooks, hosting provider (Northflank) security notices, CVE announcements. Stripe and Square exist as optional drivers in `kasirmu-payment` (`drivers/stripe.rs`, `drivers/square.rs`) but are **not** the deployed gateway, so they are not an alert source.
@@ -245,7 +245,7 @@ with the rest of the admin surface in `apps/license-server/main.go`.
 For any P1 or P2 incident, preserve the following:
 
 - **Logs:**
-  - Application logs (`kasirmu-logging` output — crate renamed from `oz-logging` in the rebrand) — **as retained by the configured `retention_days`** passed to `init_json_with_file`; there is no fixed 7-day horizon in the code, and the 12-month floor is still planned (`docs/security/PCI-DSS_CHECKLIST.md:117`)
+  - Application logs (`kasirmu-logging` output — crate renamed from `oz-logging` in the rebrand) — **as retained by the configured `retention_days`** passed to `init_json_with_file`; there is no fixed 7-day horizon in the code, and the 12-month floor is still planned (`docs/security/PCI-DSS_CHECKLIST.md:113`)
   - Audit log entries (`audit_log` table) — full export
   - System logs (syslog, Windows Event Log) — if accessible
 - **Database:**
@@ -278,7 +278,7 @@ Incident artefacts must be retained for **at least 12 months** (PCI-DSS §10.7.1
 > ⚠️ **This is policy, not an enforced control.** No code implements a 12-month artefact
 > floor: log retention is the caller-supplied `retention_days` parameter of
 > `kasirmu_logging::init_json_with_file` (`crates/kasirmu-logging/src/lib.rs:424`), and
-> `docs/security/PCI-DSS_CHECKLIST.md:117` records 10.7.1 as 📋 Planned. Treat the sentence above as a
+> `docs/security/PCI-DSS_CHECKLIST.md:113` records 10.7.1 as 📋 Planned. Treat the sentence above as a
 > requirement on operators, not a property of the system.
 
 ---

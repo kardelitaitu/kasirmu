@@ -1316,7 +1316,7 @@ revoked terminals is exactly the class of change that must be reconstructable.
 ### Q-D — Which region server answers the §2.4a.2 device check once ADR #59 lands? `[deferrable]` — DECIDED
 
 **The gap:** once ADR #59 makes tenant identity `(home_region, tenant_id)`
-(`docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md:113`, restated at `:195`), the §2.4a.2 check —
+(`docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md:105`, restated at `:195`), the §2.4a.2 check —
 `tenant_machines[terminal_id].revoked_at` — has to be answered by *some* server, and the answer
 depends on which region holds that device's rows. Calling it directly inside `create_session`
 would put a network round-trip on the session path, which **§2.7 forbids from being able to brick a

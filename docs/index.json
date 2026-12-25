@@ -1,36 +1,34 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 967,
+ "count": 1005,
  "docs": [
   {
    "path": "docs/README.md",
    "class": "claims",
    "title": "kasir.mu Documentation",
-   "lines": 229,
+   "lines": 226,
    "headings": [
     "kasir.mu Documentation",
     "Directory overview",
     "Quick links",
     "Conventions"
-   ],
-   "audited": "2026-10-19"
+   ]
   },
   {
    "path": "docs/architecture/ARCHITECTURE.md",
    "class": "claims",
    "title": "kasir.mu — Codebase Architecture (pointer)",
-   "lines": 27,
+   "lines": 28,
    "headings": [
     "kasir.mu — Codebase Architecture (pointer)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 193,
+   "lines": 192,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -39,7 +37,7 @@
     "4. Sync convergence is order-independent",
     "What this document is not"
    ],
-   "audited": "2026-10-19"
+   "audited": "2026-09-28"
   },
   {
    "path": "docs/architecture/UX_GUIDELINES.md",
@@ -181,7 +179,7 @@
    "path": "docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md",
    "class": "claims",
    "title": "ADR #6: CRDT Delta Ledger & Offline Sync",
-   "lines": 295,
+   "lines": 282,
    "headings": [
     "ADR #6: CRDT Delta Ledger & Offline Sync",
     "Context",
@@ -193,7 +191,7 @@
     "Adoption status of the CRDT primitives (appended 2026-10-04)",
     "The length validators count characters, not bytes (COR-36, fixed 2026-10-04)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/2026-07-10-data-scope-guard.md",
@@ -244,7 +242,7 @@
    "path": "docs/decisions/2026-07-10-workspace-type-instance-design.md",
    "class": "claims",
    "title": "ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture",
-   "lines": 897,
+   "lines": 884,
    "headings": [
     "ADR #4: Store-First Tenancy & Workspace Type/Instance Architecture",
     "Context",
@@ -264,7 +262,7 @@
     "Scaling Analysis",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/2026-07-13-sync-performance-compression-batching.md",
@@ -300,7 +298,7 @@
    "path": "docs/decisions/2026-07-15-whitelabel-branding-system.md",
    "class": "claims",
    "title": "ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming",
-   "lines": 470,
+   "lines": 457,
    "headings": [
     "ADR #12: Whitelabel Branding System — Manifest-Driven Asset Pipeline & Multi-Tenant Theming",
     "Context",
@@ -310,13 +308,13 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-07-24"
+   "audited": "2026-07-15"
   },
   {
    "path": "docs/decisions/2026-07-16-desktop-app-updater.md",
    "class": "claims",
    "title": "ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration",
-   "lines": 336,
+   "lines": 321,
    "headings": [
     "ADR #13: Desktop App Updater — Tauri Plugin + Settings Page Integration",
     "Context",
@@ -325,13 +323,13 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-16"
   },
   {
    "path": "docs/decisions/2026-07-16-release-automation.md",
    "class": "claims",
    "title": "ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline",
-   "lines": 396,
+   "lines": 382,
    "headings": [
     "ADR #14: Release Automation — GitHub Actions Build & Publish Pipeline",
     "Context",
@@ -340,7 +338,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-07-16"
   },
   {
    "path": "docs/decisions/2026-07-18-kds-multi-layout-system.md",
@@ -361,7 +359,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1701,
+   "lines": 1691,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -373,7 +371,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-18"
   },
   {
    "path": "docs/decisions/2026-07-18-shadow-banding-css-dither.md",
@@ -422,7 +420,7 @@
    "path": "docs/decisions/2026-07-19-sale-deduction-multi-location.md",
    "class": "claims",
    "title": "ADR #19: Sale-Deduction Flow for Multi-Location Inventory",
-   "lines": 653,
+   "lines": 643,
    "headings": [
     "ADR #19: Sale-Deduction Flow for Multi-Location Inventory",
     "Context",
@@ -436,7 +434,7 @@
     "§15 Acceptance Criteria",
     "COR-19 closed: stock transfers and stock counts write the canonical ledger (2026-10-04)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-19"
   },
   {
    "path": "docs/decisions/2026-07-19-sale-deduction-multi-location.status.md",
@@ -913,7 +911,7 @@
    "path": "docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md",
    "class": "claims",
    "title": "ADR #35: RBAC — Role Assignments with Branch/Workspace Scopes and User Profile Data",
-   "lines": 330,
+   "lines": 322,
    "headings": [
     "ADR #35: RBAC — Role Assignments with Branch/Workspace Scopes and User Profile Data",
     "Context",
@@ -924,7 +922,7 @@
     "Amendment (2026-10-04): a seal that no longer opens is reported, not read as empty (COR-24)",
     "Amendment (2026-10-04): a malformed required permission cannot be satisfied by its own wildcard"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-11"
   },
   {
    "path": "docs/decisions/2026-08-11-adr36-retail-product-attributes.md",
@@ -948,7 +946,7 @@
    "path": "docs/decisions/2026-08-11-adr37-product-popularity-index.md",
    "class": "claims",
    "title": "ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting",
-   "lines": 278,
+   "lines": 267,
    "headings": [
     "ADR #37: Product Popularity Index — Weighted Activity Score for Retail Sorting",
     "Context",
@@ -958,7 +956,7 @@
     "Verification",
     "Implementation Status"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-11"
   },
   {
    "path": "docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md",
@@ -1129,7 +1127,7 @@
    "path": "docs/decisions/2026-09-11-adr49-headless-command-bridge.md",
    "class": "claims",
    "title": "ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge",
-   "lines": 449,
+   "lines": 442,
    "headings": [
     "ADR #49: Headless Command Bridge — Moving Command Bodies into crates/oz-bridge",
     "Context",
@@ -1144,7 +1142,7 @@
     "Amendment 2026-10-04 (e) — the last four swallows, and what made them findable",
     "Amendment 2026-10-04 (f) — the divergence this decision exists to stop, found once more"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-11"
   },
   {
    "path": "docs/decisions/2026-09-11-adr50-sync-auth-hardening.md",
@@ -1215,7 +1213,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 921,
+   "lines": 910,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -1229,13 +1227,13 @@
     "9. Open questions",
     "10. References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-19"
   },
   {
    "path": "docs/decisions/2026-09-19-adr55-server-origin-model.md",
    "class": "claims",
    "title": "ADR #55: One Server Origin",
-   "lines": 307,
+   "lines": 296,
    "headings": [
     "ADR #55: One Server Origin",
     "1. Context",
@@ -1246,13 +1244,13 @@
     "6. Open questions",
     "7. References"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-19"
   },
   {
    "path": "docs/decisions/2026-09-21-adr56-first-run-provisioning.md",
    "class": "claims",
    "title": "ADR #56: First-Run Provisioning",
-   "lines": 1086,
+   "lines": 1075,
    "headings": [
     "ADR #56: First-Run Provisioning",
     "1. Context",
@@ -1262,13 +1260,13 @@
     "5. Decisions on the former Open Questions",
     "Amendment 2026-10-04 — an id whose uniqueness cannot be computed is not unique"
    ],
-   "audited": "2026-09-22"
+   "audited": "2026-09-21"
   },
   {
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1204,
+   "lines": 1193,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -1279,7 +1277,7 @@
     "5b. Decisions the Repairs Require",
     "6. Non-Goals"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-21"
   },
   {
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
@@ -1302,7 +1300,7 @@
    "path": "docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md",
    "class": "claims",
    "title": "ADR #59: Regional Topology and Modular Delivery",
-   "lines": 966,
+   "lines": 958,
    "headings": [
     "ADR #59: Regional Topology and Modular Delivery",
     "1. Context",
@@ -1312,7 +1310,7 @@
     "5. Decisions on the Former Open Questions",
     "A receipt's footer that cannot be read is not a receipt without a footer (appended 2026-10-04)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-21"
   },
   {
    "path": "docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md",
@@ -1636,7 +1634,7 @@
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 274,
+   "lines": 267,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -1645,7 +1643,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-08-08"
   },
   {
    "path": "docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md",
@@ -1681,7 +1679,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 581,
+   "lines": 560,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -1695,13 +1693,13 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 433,
+   "lines": 417,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -1717,7 +1715,7 @@
     "Troubleshooting",
     "Where to go next"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/developer/admin-guide.md",
@@ -1740,12 +1738,12 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1081,
+   "lines": 1074,
    "headings": [
     "API Reference — kasir.mu",
     "Names this page deliberately does not list"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/developer/dev-checklist.md",
@@ -1782,7 +1780,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 304,
+   "lines": 302,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -1796,8 +1794,7 @@
     "Creating a Plugin",
     "Testing Plugins",
     "Troubleshooting"
-   ],
-   "audited": "2026-07-31"
+   ]
   },
   {
    "path": "docs/guides/developer/server_performance_analysis.md",
@@ -1828,7 +1825,7 @@
    "path": "docs/guides/platform/android-install-test.md",
    "class": "claims",
    "title": "Android APK Install Test — kasir.mu",
-   "lines": 714,
+   "lines": 696,
    "headings": [
     "Android APK Install Test — kasir.mu",
     "Prerequisites",
@@ -1841,8 +1838,7 @@
     "Verification Checklist",
     "Reporting Results",
     "Related"
-   ],
-   "audited": "2026-12-08"
+   ]
   },
   {
    "path": "docs/guides/platform/android-keystore-guide.md",
@@ -1877,13 +1873,13 @@
     "6. TestFlight Distribution",
     "7. Troubleshooting"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/platform/ios-install-test.md",
    "class": "claims",
    "title": "iPad (iOS) Install Test — kasir.mu",
-   "lines": 734,
+   "lines": 728,
    "headings": [
     "iPad (iOS) Install Test — kasir.mu",
     "Prerequisites",
@@ -1897,13 +1893,13 @@
     "Reporting Results",
     "Related"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/platform/linux-launch-test.md",
    "class": "claims",
    "title": "Linux Desktop Launch Test — kasir.mu",
-   "lines": 564,
+   "lines": 550,
    "headings": [
     "Linux Desktop Launch Test — kasir.mu",
     "Prerequisites",
@@ -1916,13 +1912,13 @@
     "Reporting Results",
     "Related"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/platform/windows-launch-test.md",
    "class": "claims",
    "title": "Windows Desktop Launch Test — kasir.mu",
-   "lines": 470,
+   "lines": 457,
    "headings": [
     "Windows Desktop Launch Test — kasir.mu",
     "Prerequisites",
@@ -1935,7 +1931,7 @@
     "Reporting Results",
     "Related"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/product/APP_STORE_REGISTRATION_GUIDE.md",
@@ -1985,7 +1981,7 @@
    "path": "docs/guides/product/ROADMAP.md",
    "class": "claims",
    "title": "kasir.mu — Roadmap",
-   "lines": 851,
+   "lines": 844,
    "headings": [
     "kasir.mu — Roadmap",
     "Overview",
@@ -2011,8 +2007,7 @@
     "Phase 20 — Global Emerging Markets & Multi-Currency Mesh",
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/guides/product/SYSTEM_DESIGN_AND_INCUMBENT_ANALYSIS.md",
@@ -2052,7 +2047,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 952,
+   "lines": 940,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -2068,7 +2063,7 @@
     "11. Economics Review & Financial Analysis",
     "Appendix: Financial Formulas"
    ],
-   "audited": "2026-12-09"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/user/user-guide.md",
@@ -2114,7 +2109,7 @@
    "path": "docs/legal/id/checklist.md",
    "class": "claims",
    "title": "Master Legal & Regulatory Checklist (Daftar Periksa Eksekusi Legal)",
-   "lines": 169,
+   "lines": 167,
    "headings": [
     "Master Legal & Regulatory Checklist (Daftar Periksa Eksekusi Legal)",
     "Ringkasan Biaya Awal Minimum (Total Budget Capital Outlay)",
@@ -2126,8 +2121,7 @@
     "Fase 6 — Pengadaan Hardware & Rantai Pasok",
     "Fase 7 — Rutinitas Kepatuhan Pajak & Pembukuan Berkala",
     "Fase 8 — Inbreng Menyusul di Tahun ke-2: Peningkatan Modal Software (Rp3–4 Miliar)"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/legal/id/digital-compliance.md",
@@ -2238,7 +2232,7 @@
     "Template — Kebijakan Privasi Kasir.mu (Privacy Policy compliant with UU PDP 27/2022)",
     "KEBIJAKAN PRIVASI KASIR.MU"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-10-08"
   },
   {
    "path": "docs/legal/id/templates/software-license-agreement.md",
@@ -2265,7 +2259,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3581,
+   "lines": 3580,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -2291,8 +2285,7 @@
     "The question the gate cannot ask: can it run?",
     "Two reachability gates, two different questions",
     "A note that names a file that does not exist is worse than no note"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/operations/agent-lanes.md",
@@ -2314,7 +2307,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 395,
+   "lines": 389,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -2326,7 +2319,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "audited": "2026-12-20"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/operations/docker-deployment.md",
@@ -2480,7 +2473,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1921,
+   "lines": 1916,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -2495,20 +2488,19 @@
     "10. Desktop SQLite — pre-upgrade pre-flight (C11b)",
     "11. Restore and Safe Mode (C8 S7)"
    ],
-   "audited": "2026-12-17"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/operations/upgrade-and-rollback-procedure.md",
    "class": "claims",
    "title": "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
-   "lines": 206,
+   "lines": 204,
    "headings": [
     "Desktop and Mobile Upgrade Round-Trip & Rollback Procedure",
     "1. Cryptographic Signature & Manifest Verification",
     "2. Upgrade Procedure (v0.0.42 → Next Version)",
     "3. Rollback Procedure (Emergency Reversion to v0.0.42)"
-   ],
-   "audited": "2026-12-18"
+   ]
   },
   {
    "path": "docs/operations/vps-migration.md",
@@ -6910,6 +6902,16 @@
    ]
   },
   {
+   "path": "docs/records/audits/README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/README.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/README.md"
+   ],
+   "audited": "2026-10-19"
+  },
+  {
    "path": "docs/records/audits/TODO-shadow-audit.md",
    "class": "records",
    "title": "Shadow Banding Audit — Task List",
@@ -6980,6 +6982,26 @@
     "How this was found, and what it says about the sweep",
     "Related"
    ]
+  },
+  {
+   "path": "docs/records/audits/architecture-ARCHITECTURE-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/ARCHITECTURE.md",
+   "lines": 9,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/ARCHITECTURE.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/architecture-CRITICAL_PATH_INVARIANTS-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/CRITICALPATHINVARIANTS.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/CRITICALPATHINVARIANTS.md"
+   ],
+   "audited": "2026-10-19"
   },
   {
    "path": "docs/records/audits/architecture-UX_GUIDELINES-audit-stamps.md",
@@ -7661,6 +7683,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-10-crdt-delta-ledger-offline-sync-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-10-data-scope-guard-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-data-scope-guard.md",
@@ -7691,6 +7723,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-10-workspace-type-instance-design-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-10-workspace-type-instance-design.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-10-workspace-type-instance-design.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-13-sync-performance-compression-batching-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md",
@@ -7711,6 +7753,36 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-07-15-whitelabel-branding-system-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-15-whitelabel-branding-system.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-15-whitelabel-branding-system.md"
+   ],
+   "audited": "2026-07-24"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-16-desktop-app-updater-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-16-desktop-app-updater.md",
+   "lines": 24,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-16-desktop-app-updater.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-16-release-automation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-16-release-automation.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-16-release-automation.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-18-kds-multi-layout-system-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md",
@@ -7719,6 +7791,16 @@
     "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md"
    ],
    "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/decisions-2026-07-18-shadow-banding-css-dither-audit-stamps.md",
@@ -7737,6 +7819,16 @@
    "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-19-payment-capture-ordering.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-19-sale-deduction-multi-location-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-19-sale-deduction-multi-location.md",
+   "lines": 19,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-19-sale-deduction-multi-location.md"
    ],
    "audited": "2026-10-11"
   },
@@ -8042,12 +8134,32 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-11-adr35-rbac-role-assignments-user-profile-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-11-adr36-retail-product-attributes-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md",
    "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-11-adr37-product-popularity-index-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr37-product-popularity-index.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-11-adr37-product-popularity-index.md"
    ],
    "audited": "2026-10-11"
   },
@@ -8152,6 +8264,16 @@
    "audited": "2026-09-29"
   },
   {
+   "path": "docs/records/audits/decisions-2026-09-11-adr49-headless-command-bridge-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr49-headless-command-bridge.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-11-adr49-headless-command-bridge.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-11-adr50-sync-auth-hardening-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md",
@@ -8192,6 +8314,46 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-09-19-adr54-google-sign-in-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-19-adr54-google-sign-in.md",
+   "lines": 20,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-19-adr54-google-sign-in.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-19-adr55-server-origin-model-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-19-adr55-server-origin-model.md",
+   "lines": 20,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-19-adr55-server-origin-model.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-21-adr56-first-run-provisioning-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr56-first-run-provisioning.md",
+   "lines": 20,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-21-adr56-first-run-provisioning.md"
+   ],
+   "audited": "2026-09-22"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-21-adr57-client-tamper-resistance-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
+   "lines": 20,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-21-adr57-client-tamper-resistance.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-21-adr58-online-licence-heartbeat-and-revocation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
@@ -8200,6 +8362,16 @@
     "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md"
    ],
    "audited": "2026-09-22"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-21-adr59-regional-topology-and-modular-delivery-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/decisions-2026-09-21-adr60-orientation-and-adaptive-layout-strategy-audit-stamps.md",
@@ -8250,6 +8422,16 @@
     "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-README-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/README.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/README.md"
+   ],
+   "audited": "2026-12-08"
   },
   {
    "path": "docs/records/audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md",
@@ -8949,6 +9131,26 @@
    ]
   },
   {
+   "path": "docs/records/audits/guides-developer-EXTENDING-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/EXTENDING.md",
+   "lines": 31,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/EXTENDING.md"
+   ],
+   "audited": "2026-12-09"
+  },
+  {
+   "path": "docs/records/audits/guides-developer-QUICKSTART-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/QUICKSTART.md",
+   "lines": 26,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/QUICKSTART.md"
+   ],
+   "audited": "2026-12-09"
+  },
+  {
    "path": "docs/records/audits/guides-developer-admin-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/admin-guide.md",
@@ -8957,6 +9159,16 @@
     "Audit stamps relocated from docs/guides/developer/admin-guide.md"
    ],
    "audited": "2026-10-19"
+  },
+  {
+   "path": "docs/records/audits/guides-developer-api-reference-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/api-reference.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/api-reference.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/guides-developer-dev-checklist-audit-stamps.md",
@@ -8969,6 +9181,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/guides-developer-plugin-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/plugin-guide.md",
+   "lines": 12,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/plugin-guide.md"
+   ],
+   "audited": "2026-07-31"
+  },
+  {
    "path": "docs/records/audits/guides-developer-server_performance_analysis-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md",
@@ -8979,6 +9201,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/guides-platform-android-install-test-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/android-install-test.md",
+   "lines": 28,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/android-install-test.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
    "path": "docs/records/audits/guides-platform-android-keystore-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md",
@@ -8987,6 +9219,46 @@
     "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-platform-ios-build-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/ios-build-guide.md",
+   "lines": 10,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/ios-build-guide.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-platform-ios-install-test-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/ios-install-test.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/ios-install-test.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/guides-platform-linux-launch-test-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/linux-launch-test.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/linux-launch-test.md"
+   ],
+   "audited": "2026-12-09"
+  },
+  {
+   "path": "docs/records/audits/guides-platform-windows-launch-test-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/platform/windows-launch-test.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/guides/platform/windows-launch-test.md"
+   ],
+   "audited": "2026-12-09"
   },
   {
    "path": "docs/records/audits/guides-product-APP_STORE_REGISTRATION_GUIDE-audit-stamps.md",
@@ -9009,12 +9281,32 @@
    "audited": "2026-12-08"
   },
   {
+   "path": "docs/records/audits/guides-product-ROADMAP-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/product/ROADMAP.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/guides/product/ROADMAP.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/guides-product-WHITEPAPER-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/product/WHITEPAPER.md",
    "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/guides/product/WHITEPAPER.md"
+   ],
+   "audited": "2026-12-09"
+  },
+  {
+   "path": "docs/records/audits/guides-user-subscription-tiers-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/user/subscription-tiers.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/guides/user/subscription-tiers.md"
    ],
    "audited": "2026-12-09"
   },
@@ -9355,6 +9647,16 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/legal-id-checklist-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/checklist.md",
+   "lines": 12,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/checklist.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/legal-id-digital-compliance-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/digital-compliance.md",
@@ -9431,6 +9733,16 @@
    "lines": 9,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/pnbp-umk-statement.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/legal-id-templates-privacy-policy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/legal/id/templates/privacy-policy.md",
+   "lines": 10,
+   "headings": [
+    "Audit stamps relocated from docs/legal/id/templates/privacy-policy.md"
    ],
    "audited": "2026-10-11"
   },
@@ -10045,6 +10357,16 @@
    ]
   },
   {
+   "path": "docs/records/audits/operations-agent-gates-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/agent-gates.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/operations/agent-gates.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/operations-agent-lanes-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/agent-lanes.md",
@@ -10053,6 +10375,16 @@
     "Audit stamps relocated from docs/operations/agent-lanes.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/operations-ci-pipeline-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/ci-pipeline.md",
+   "lines": 16,
+   "headings": [
+    "Audit stamps relocated from docs/operations/ci-pipeline.md"
+   ],
+   "audited": "2026-12-20"
   },
   {
    "path": "docs/records/audits/operations-docker-deployment-audit-stamps.md",
@@ -10073,6 +10405,26 @@
     "Audit stamps relocated from docs/operations/go-live-checklist.md"
    ],
    "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/operations-runbook-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/runbook.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/operations/runbook.md"
+   ],
+   "audited": "2026-12-17"
+  },
+  {
+   "path": "docs/records/audits/operations-upgrade-and-rollback-procedure-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/upgrade-and-rollback-procedure.md",
+   "lines": 12,
+   "headings": [
+    "Audit stamps relocated from docs/operations/upgrade-and-rollback-procedure.md"
+   ],
+   "audited": "2026-12-18"
   },
   {
    "path": "docs/records/audits/operations-vps-migration-audit-stamps.md",
@@ -11462,6 +11814,26 @@
     "Audit stamps relocated from docs/security/INCIDENTRESPONSE.md"
    ],
    "audited": "2026-12-09"
+  },
+  {
+   "path": "docs/records/audits/security-PCI-DSS_CHECKLIST-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/security/PCI-DSSCHECKLIST.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/security/PCI-DSSCHECKLIST.md"
+   ],
+   "audited": "2026-10-19"
+  },
+  {
+   "path": "docs/records/audits/security-data-residency-and-retention-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/security/data-residency-and-retention.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/security/data-residency-and-retention.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/security/audit-2026-07-20.md",
@@ -14045,7 +14417,7 @@
    "path": "docs/security/PCI-DSS_CHECKLIST.md",
    "class": "claims",
    "title": "PCI-DSS Compliance Checklist",
-   "lines": 152,
+   "lines": 148,
    "headings": [
     "PCI-DSS Compliance Checklist",
     "Scope",
@@ -14056,14 +14428,13 @@
     "Regularly Monitor and Test Networks",
     "Maintain an Information Security Policy",
     "Quick Reference — kasir.mu PCI-DSS Features"
-   ],
-   "audited": "2026-10-19"
+   ]
   },
   {
    "path": "docs/security/data-residency-and-retention.md",
    "class": "claims",
    "title": "Data Residency & Retention Policy — kasir.mu",
-   "lines": 222,
+   "lines": 221,
    "headings": [
     "Data Residency & Retention Policy — kasir.mu",
     "1. Where data lives (deployment topology)",
@@ -14073,7 +14444,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/specs/2026-07-23-unified-2tier-workspace-settings-architecture.md",
