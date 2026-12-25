@@ -73,6 +73,8 @@ fn sample_receipt() -> SalesReceipt {
         credit_terms: None,
         faktur_pajak: None,
         document_kind: None,
+        reprint_stamp: None,
+        tenders_unavailable_note: None,
     }
 }
 
@@ -498,6 +500,8 @@ fn sales_receipt_prints_idr_without_trailing_decimal() {
         credit_terms: None,
         faktur_pajak: None,
         document_kind: None,
+        reprint_stamp: None,
+        tenders_unavailable_note: None,
     };
 
     let data = format_sales_receipt(&r, &default_config());
@@ -1075,6 +1079,52 @@ fn an_under_tot_tender_prints_a_balance_due_line() {
     r.balance_due = None;
     let settled = String::from_utf8_lossy(&format_sales_receipt(&r, &default_config())).to_string();
     assert!(!settled.contains("BALANCE DUE"));
+}
+
+#[test]
+fn a_reprint_stamp_and_unavailable_tenders_note_print_on_paper() {
+    // REPRINT-FABRICATES-TENDER-01 / ADR-74 D2: a reprint whose tender
+    // breakdown cannot be proved carries the stamp and the unavailable
+    // line instead of a fabricated tender row. The note wraps on narrow
+    // (58 mm / 32-cell) paper rather than overflowing or truncating.
+    let mut r = sample_receipt();
+    r.payments = Vec::new();
+    r.reprint_stamp = Some("CETAK ULANG".into());
+    r.tenders_unavailable_note = Some("Rincian pembayaran tidak tersedia pada salinan ini".into());
+
+    let narrow = ReceiptConfig {
+        paper_width: PaperWidth::Narrow,
+        ..default_config()
+    };
+    let text = String::from_utf8_lossy(&format_sales_receipt(&r, &narrow)).to_string();
+    assert!(text.contains("CETAK ULANG"), "stamp missing:\n{text}");
+    for word in ["Rincian", "pembayaran", "tidak", "tersedia", "salinan"] {
+        assert!(text.contains(word), "note word {word} missing:\n{text}");
+    }
+    // Visible width only: ESC/POS command bytes ride on the same lines.
+    for line in text.lines() {
+        let mut visible = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' || c == '\u{1d}' {
+                // Command byte plus its parameter byte(s) are not cells.
+                let _ = chars.next();
+                let _ = chars.next();
+            } else if !c.is_control() {
+                visible.push(c);
+            }
+        }
+        assert!(
+            cell_width(&visible) <= 32,
+            "line overflows narrow paper: {visible:?}"
+        );
+    }
+
+    // An original receipt (no stamp, no note) prints neither.
+    let original =
+        String::from_utf8_lossy(&format_sales_receipt(&sample_receipt(), &narrow)).to_string();
+    assert!(!original.contains("CETAK ULANG"));
+    assert!(!original.contains("Rincian pembayaran"));
 }
 
 #[test]

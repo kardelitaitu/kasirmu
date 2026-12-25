@@ -214,6 +214,14 @@ pub struct PrintSalesReceiptArgs {
     /// Printed as a `BALANCE DUE:` line; without it an under-total receipt
     /// reads as settled (`RECEIPT-UNVERIFIED-PAYMENTS-01`).
     pub balance_due: Option<MoneyDto>,
+    #[serde(default)]
+    /// Localized reprint stamp (`REPRINT` / `CETAK ULANG`), ADR-74 D2.
+    /// Absent on an original checkout receipt.
+    pub reprint_stamp: Option<String>,
+    #[serde(default)]
+    /// Localized line printed instead of tender rows when a reprint cannot
+    /// prove the recorded breakdown (ADR-74 D2); `payments` is empty then.
+    pub tenders_unavailable_note: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -625,6 +633,8 @@ pub async fn run_print_receipt_inner(
         // it also has to reach the formatter, which prints no money lines on a
         // kitchen/bar document.
         document_kind: args.document_kind,
+        reprint_stamp: args.reprint_stamp,
+        tenders_unavailable_note: args.tenders_unavailable_note,
     };
 
     let data = receipt::format_sales_receipt(&receipt, &config);

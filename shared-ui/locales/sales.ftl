@@ -356,6 +356,11 @@ sales-history-detail-total = Total
 sales-history-detail-tendered = Tendered:
 sales-history-detail-change = Change:
 sales-history-reprint-success = Receipt reprinted successfully
+# ADR-74 D2 interim paper: every reprint is stamped, and a copy whose tender
+# breakdown the detail cannot prove (split / pay_later / legacy null method)
+# omits the tender rows and carries this line instead of a fabricated tender.
+sales-history-reprint-stamp = REPRINT
+sales-history-reprint-tenders-unavailable = Payment details unavailable on this copy
 # e-Faktur / statutory-invoice outcomes. These were raw English literals in a flow
 # operated by Indonesian finance staff, which is the locale where they matter most.
 sales-history-nsfp-stamped = e-Faktur NSFP stamped successfully

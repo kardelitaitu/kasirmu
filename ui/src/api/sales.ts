@@ -1074,6 +1074,14 @@ export interface PrintSalesReceiptArgs {
    * the same field.
    */
   balanceDue?: MoneyDto | undefined;
+  /** ADR-74 D2 interim: localized stamp printed on every reprint copy
+   *  (`REPRINT` / `CETAK ULANG`). Absent on an original checkout receipt. */
+  reprintStamp?: string | undefined;
+  /** ADR-74 D2 interim: localized line printed INSTEAD of tender rows when
+   *  the reprint cannot prove the recorded breakdown (split / pay_later /
+   *  legacy null method) — `payments` is empty in that case, never one
+   *  fabricated full-total row. */
+  tendersUnavailableNote?: string | undefined;
   customerTaxId?: string | null | undefined;
   printerTarget?: string | null | undefined;
 }

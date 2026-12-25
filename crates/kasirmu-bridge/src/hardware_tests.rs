@@ -693,6 +693,41 @@ fn print_sales_receipt_args_carry_an_outstanding_balance_due() {
     assert!(args.balance_due.is_none());
 }
 
+/// ADR-74 D2: the reprint stamp and unavailable-tenders line must survive
+/// the wire, or the copy prints unstamped with no explanation. Omitted
+/// fields stay `None`, so original checkout receipts keep their old paper.
+#[test]
+fn print_sales_receipt_args_carry_the_reprint_stamp_and_note() {
+    let json = r#"{
+        "date": "2026-12-25",
+        "receiptNumber": "R-103",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": [],
+        "reprintStamp": "CETAK ULANG",
+        "tendersUnavailableNote": "Rincian pembayaran tidak tersedia pada salinan ini"
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.reprint_stamp.as_deref(), Some("CETAK ULANG"));
+    assert_eq!(
+        args.tenders_unavailable_note.as_deref(),
+        Some("Rincian pembayaran tidak tersedia pada salinan ini")
+    );
+
+    let plain = r#"{
+        "date": "2026-12-25",
+        "receiptNumber": "R-103",
+        "items": [],
+        "subtotal": { "minorUnits": 47000, "currency": "IDR" },
+        "total": { "minorUnits": 47000, "currency": "IDR" },
+        "payments": []
+    }"#;
+    let args: PrintSalesReceiptArgs = serde_json::from_str(plain).unwrap();
+    assert!(args.reprint_stamp.is_none());
+    assert!(args.tenders_unavailable_note.is_none());
+}
+
 /// EDC-SETTLEMENT-CURRENCY-01: the settlement slip formatted its total with the
 /// CALLER's currency, falling back to a hardcoded `IDR` when it was absent. The
 /// minor-unit exponent is what the printed number depends on: a USD settlement of

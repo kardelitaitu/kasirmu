@@ -1456,6 +1456,74 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(args.tip).toEqual({ minorUnits: 5000, currency: 'IDR' });
     expect(args.serviceCharge).toEqual({ minorUnits: 10000, currency: 'IDR' });
   });
+  // REPRINT-FABRICATES-TENDER-01 / ADR-74 D2 (interim, paper-only): the detail
+  // DTO carries one paymentMethod string and no tender rows, so a split or
+  // pay_later sale cannot prove its breakdown on a reprint. The copy must be
+  // stamped REPRINT, omit the fabricated full-total tender row, and say the
+  // payment details are unavailable on this copy. A single-tender sale keeps
+  // its one row (and its change) exactly as before, stamp aside.
+  it.each([
+    ['split', 'split'],
+    ['pay_later', 'pay_later'],
+    ['legacy null method', null],
+  ])('reprint of a %s sale omits the fabricated tender and stamps the copy', async (_label, paymentMethod) => {
+    const detail = {
+      ...sampleDetail,
+      total: { minor_units: 47000, currency: 'IDR' },
+      subtotal: { minor_units: 47000, currency: 'IDR' },
+      paymentMethod,
+      tenderedMinor: null,
+      discountPercent: 0,
+      tipMinor: 0,
+      serviceChargeMinor: 0,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(detail as unknown as typeof sampleDetail);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      payments: unknown[];
+      reprintStamp?: string;
+      tendersUnavailableNote?: string;
+    };
+    expect(args.payments).toEqual([]);
+    expect(args.reprintStamp).toBe('REPRINT');
+    expect(args.tendersUnavailableNote).toBe('Payment details unavailable on this copy');
+  });
+
+  it('reprint of a single-tender cash sale keeps its tender row and change, stamped', async () => {
+    const detail = {
+      ...sampleDetail,
+      discountPercent: 0,
+      tipMinor: 0,
+      serviceChargeMinor: 0,
+    };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(detail as unknown as typeof sampleDetail);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      payments: unknown[];
+      reprintStamp?: string;
+      tendersUnavailableNote?: string;
+    };
+    expect(args.payments).toEqual([
+      {
+        method: 'cash',
+        amount: { minorUnits: 50000, currency: 'IDR' },
+        change: { minorUnits: 50000, currency: 'IDR' },
+      },
+    ]);
+    expect(args.reprintStamp).toBe('REPRINT');
+    expect(args.tendersUnavailableNote).toBeUndefined();
+  });
+
   it('does not offer a refund once every unit has been refunded', async () => {
     // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
     // having answered, so a sale refunded in full still offered "Refund" and the

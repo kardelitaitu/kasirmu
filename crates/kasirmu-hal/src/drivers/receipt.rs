@@ -363,6 +363,18 @@ pub struct SalesReceipt {
     /// `SUBTOTAL: Rp 0` / `TOTAL: Rp 0`. A kitchen/bar document now prints
     /// quantities and notes only, with no money column and no totals.
     pub document_kind: Option<String>,
+    /// Localized stamp printed on a reprint copy (`REPRINT` / `CETAK ULANG`),
+    /// resolved by the caller — the formatter has no locale.
+    ///
+    /// REPRINT-FABRICATES-TENDER-01 / ADR-74 D2: every reprint carries the
+    /// stamp so a copy can never pass for the original. `None` on an
+    /// original checkout receipt.
+    pub reprint_stamp: Option<String>,
+    /// Localized line printed instead of tender rows when a reprint cannot
+    /// prove the recorded breakdown (split / pay_later / legacy null
+    /// method): `payments` is empty and this says why, rather than one
+    /// fabricated full-total tender. Word-wrapped to the paper width.
+    pub tenders_unavailable_note: Option<String>,
 }
 
 // ── Helpers ──────────────────────────────────────────────
@@ -518,6 +530,56 @@ fn truncate(s: &str, max: usize) -> String {
     } else {
         "…".to_owned()
     }
+}
+
+/// Word-wrap a statement line to at most `width` cells per line.
+///
+/// The tenders-unavailable note is a sentence, not a label: on 32-cell
+/// narrow paper both shipped locales exceed one line, and truncating it
+/// would cut the very words that make the copy honest. A single word
+/// longer than the page is hard-split by characters (UTF-8 safe, like
+/// [`truncate`]).
+fn wrap_text(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for word in s.split_whitespace() {
+        loop {
+            let candidate_len = if current.is_empty() {
+                cell_width(word)
+            } else {
+                cell_width(&current) + 1 + cell_width(word)
+            };
+            if candidate_len <= width {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(word);
+                break;
+            }
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                continue;
+            }
+            // One word wider than the page: emit a full-width chunk and
+            // re-enter with the remainder.
+            let chunk: String = word.chars().take(width).collect();
+            let rest: String = word.chars().skip(width).collect();
+            lines.push(chunk);
+            if rest.is_empty() {
+                break;
+            }
+            // Leak-free remainder handling: rebuild as owned via lines push
+            // on the next iteration is impossible with a borrowed slice, so
+            // recurse on the remainder.
+            lines.extend(wrap_text(&rest, width));
+            break;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 // ── Builder ──────────────────────────────────────────────
@@ -695,6 +757,17 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
     }
     b.blank();
     b.separator();
+
+    // ── Reprint stamp (ADR-74 D2) ─────────────────────
+    // Directly under the header separator, before the date line: a copy
+    // must identify itself before any figure on it is read as evidence.
+    if !ticket
+        && let Some(ref stamp) = r.reprint_stamp
+        && !stamp.trim().is_empty()
+    {
+        b.bold_center(&truncate(stamp.trim(), w));
+        b.separator();
+    }
 
     // ── Date / receipt number ─────────────────────────
     let right_text = format!("#{}", r.receipt_number);
@@ -896,6 +969,17 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
         }
         if let Some(ref chg) = pmt.change {
             b.text(&right_line("CHANGE:", &format_money(chg, config), w));
+        }
+    }
+
+    // ADR-74 D2: the tender rows were omitted because the reprint could not
+    // prove them; say so where the rows would have stood, wrapped to the
+    // paper width (the id line is longer than 32-cell narrow paper).
+    if let Some(ref note) = r.tenders_unavailable_note
+        && !note.trim().is_empty()
+    {
+        for line in wrap_text(note.trim(), w) {
+            b.center(&line);
         }
     }
 
