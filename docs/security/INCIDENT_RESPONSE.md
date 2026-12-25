@@ -98,7 +98,7 @@ Incidents are classified by severity level. The classification determines the re
 | **Internal Slack** | `#security-incidents` channel | All incidents |
 
 > **Domain note.** These addresses were `@ozpos.my.id` until 2026-10-11. That domain survives
-> only as a *server origin* (`crates/kasirmu-core/src/server_origin.rs:36`) and the app-link
+> only as a *server origin* (`crates/kasirmu-license/src/server_origin.rs:36`) and the app-link
 > origin (`ui/src/api/browser.ts:18`); no `@ozpos.my.id` mailbox is used by the product. The
 > shipped customer-facing addresses are `@kasir.mu` (see `website/src/layouts/Base.astro:109`).
 > The PagerDuty/Slack identities above remain unverified placeholders.

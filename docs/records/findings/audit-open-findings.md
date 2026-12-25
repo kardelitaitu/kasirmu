@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 13 partial H2, 2 open + 8 partial H3; 5 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=13 h2-closed=513 h2-other=36 h2-unmarked=5 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 14 open + 17 partial H2, 2 open + 8 partial H3; 1 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=14 h2-partial=17 h2-closed=515 h2-other=35 h2-unmarked=1 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -747,7 +747,7 @@ router is ever mounted elsewhere.
 
 ---
 
-## E2E acceptance (freeze window, 2026-12-23 → 12-24)
+## E2E acceptance (freeze window, 2026-12-23 → 12-24) — CLOSED
 
 ### `KDS-FETCH-RACE-01` — FIXED 2026-12-23 (`5b1e9a826`)
 
@@ -1419,7 +1419,7 @@ continuously.
   written record of the deletion sat in a file the same command deletes. `git grep -n "xdf"` over
   tracked files returns nothing (exit 1, 11:15 +07), which is why it is filed here.
 
-## Six gate-integrity findings this lane measured and cannot repair (`GI-1`–`GI-6`, added 2026-09-13 11:55 +07, tip `335dcc306`)
+## Six gate-integrity findings this lane measured — PARTIAL (GI-1/GI-3 closed, GI-2 mitigated, GI-5/GI-6 repaired; heading formerly read "cannot repair") (`GI-1`–`GI-6`, added 2026-09-13 11:55 +07, tip `335dcc306`)
 
 **Live status (re-read 2026-12-22 round 74):** `GI-1` CLOSED (gates.json notes carry their dated
 correction and the `ci` keys agree — see its bullet); `GI-3` CLOSED in rounds 13–14. `GI-2` MITIGATED
@@ -1924,7 +1924,7 @@ number that changes visibly when a record gains or loses its claim.
 `dev-ci.yml:332, 339`). GI-5 stays OPEN; this note records that its most checkable leg can no
 longer lie silently.
 
-## Bug-hunt round 1 — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
+## Bug-hunt round 1 — PARTIAL — full-repo sweep, areas 2–10 (added 2026-12-10, from `JOURNAL-part-9.md`, the sweep's section — appended there because part 8 passed the 2,000-line cap while a concurrent lane was splitting part 9)
 
 Status: **harvest + triage only.** The sweep charter (`docs/plans/_active/todo-bug-hunting-procedure.md` §10) forbids this round from repairing what it finds, so every entry below is OPEN or RE-CONFIRMED, and its fix is the owning round's work. The one Red-proved defect (KIOSK-IDLE-01) has its failing test committed with this section so the evidence lives in the tree; a concurrent lane picked up the repair the same day and has it in flight uncommitted, so that suite is currently **green** — the registered Red is there to fail again if the guard is ever reverted, and this entry does not close until the repair is committed. One row, SC-1, did not survive its own day: a concurrent lane independently found the same seeder defect, Red-proved and fixed it (`7332cd220`).
 
@@ -5381,7 +5381,7 @@ deferral, and the entry above carries the shape of the fix for whoever takes it.
 
 **Follow-up, same day**: the deferral is now recorded where the plan's own §6.1 requires it — the docs-budget plan's 2026-12-10 log entry, `docs/plans/_active/plan-docs-system-and-budget.md` (commit `c99cbe7a6`). That plan's §7 acceptance comment was corrected in the same commit: the raw find sees 4 oversized files and all four are allowlisted, so the expected line reads 0 non-allowlisted + 0 un-allowlisted, not 3 + 0.
 
-## 2026-12-10 — SPLIT-LIBRS-01: three desktop tests still read the registry and the window setup from lib.rs
+## 2026-12-10 — SPLIT-LIBRS-01 — PARTIAL (named finding repaired; appended findings below remain open): three desktop tests still read the registry and the window setup from lib.rs
 
 The 2026-12-10 shell split moves the Tauri command registry out of `apps/desktop-tauri/src/lib.rs` and `apps/mobile-tauri/src/lib.rs` into sibling modules, and nothing on the test side was moved with it. Measured against the split lane's working tree at 11:18 (its `src/` is dirty, so these are the shapes the committing lane will land, not HEAD):
 
@@ -7536,7 +7536,7 @@ let psk = platform_core::settings::Settings::get_lan_server_psk(&db)
 
 **Remaining risk — OBS-LAN-PSK-WHITESPACE-01.** The desktop side reads the same setting as `.filter(|s| !s.is_empty())` — **no trim**. A whitespace-only key is therefore "configured" to the server (the external-bind guard passes, `bind = 0.0.0.0` stays) and "unset" to the client (which now trims). The two readers disagree about the same bytes, and the server ends up protected by a blank key. Fixing it needs one shared classifier plus a pin on both readers; recorded here rather than half-fixed.
 
-## OBS-LAN-PSK-WHITESPACE-01 — the desktop's PSK guard has no trim, so a blank key counts as protection (`OBSERVATION 2026-12-22`, added 2026-12-22 round 82)
+## OBS-LAN-PSK-WHITESPACE-01 — CLOSED (2026-12-22, `220c2698a`; second layer `d825d0c03`) — the desktop's PSK guard had no trim, so a blank key counted as protection (added 2026-12-22 round 82)
 
 `apps/desktop-tauri/src/setup_lan.rs:47` filters the typed getter's value with `!s.is_empty()`, while the tablet's classifier (round 82) filters with `!s.trim().is_empty()`. For a stored value of `"   "` the server treats the LAN as keyed and keeps an external bind, and the client treats it as unkeyed and dials cleartext. Neither side is obviously right about a blank password, but they cannot both be; the safe reading is the client's (a blank key is no key), which makes the desktop's guard the one to change. Not started because it needs a shared helper and a pin on both readers — a one-line trim without a test would be an unverified change in a credential path.
 
@@ -9851,7 +9851,7 @@ the only match in the slice was prose.
 **Fix.** Comments are stripped from the slice before the probe. Proven by the suite going green with no change to the
 renderer, and by the pre-existing `:661` scoping rule (which already had to distinguish two formatters).
 
-## Restaurant receipt preview — findings recorded by the round-124 audit (OPEN, 2026-12-23)
+## Restaurant receipt preview — findings recorded by the round-124 audit (PARTIAL, 2026-12-23; 3/4 fixed, item 1 awaiting product ruling)
 
 Source: the read-only subagent audit of `RestaurantReceiptsScreen` + `receiptLogic.ts`, verified against
 `kasirmu-hal/src/drivers/receipt.rs` and `kasirmu-core/src/db/sales_tax.rs`. Ranked as the audit ranked them.

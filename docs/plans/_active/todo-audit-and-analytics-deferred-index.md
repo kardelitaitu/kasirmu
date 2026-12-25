@@ -1873,3 +1873,10 @@ not rulings, remain there.
 ## 47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record
 
 - Audit `0f6f20499`, customers `ecd8f0bee`, shared MoneyDto `91124d75a`, products `9d5de6665` landed after §46; registry is 42 desktop / 41 tablet commands across currency, categories, audit, customers, products. Hand interfaces deleted in `ui/src/api/{audit,customers,products}.ts`; product images hand-mirrored pending their domain. ts-rs not adopted; WO1 still not approved, `scripts/verify-dto-parity.py` absent. Read §25 R3/R7, the §41 summary, and §46 as dated dispositions; R3 = NO (Slint) stands, R7 superseded for migrated domains only.
+
+## 48. Specta registry after analytics/inventory/reports (2026-12-25) — correction forward; §47 stands as the earlier record
+
+- Analytics, inventory and reports domains landed after §47; registry is
+  93 desktop / 92 tablet commands (reports `af8693dd7`, band shims
+  `819916370`), plus finalize_sale/void_pending_sale. Read §46/§47 counts
+  as dated. Criterion-7 acceptance pass for the pilot plan still owed.

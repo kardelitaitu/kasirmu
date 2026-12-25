@@ -188,7 +188,7 @@ When implemented:
 
 ## Related
 
-- P15-4: Analytics export module (`crates/kasirmu-core/src/export/mod.rs`) — path corrected from the pre-rebrand `crates/oz-core/...`
+- P15-4: Analytics export module (`crates/kasirmu-export/src/lib.rs`) — path corrected from the pre-rebrand `crates/oz-core/...`
 - P17: Plugin marketplace & DX (model updates via plugin system)
 - `docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md`
 - `crates/kasirmu-core/src/db/reports.rs` (data sources) — path corrected from the pre-rebrand `crates/oz-core/...`

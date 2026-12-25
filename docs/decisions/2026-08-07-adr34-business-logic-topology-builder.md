@@ -604,7 +604,7 @@ label, while purpose and technical type are separate inspector fields.
 
 Two frontend slices of the typed-port contract are implemented and committed,
 extending the first ownership slice above. Both live in the React editor
-(`ui/src/features/stores/topologyCard.ts` + `NodeTopologyEditor.tsx`) with unit
+(`ui/src/features/locations/topologyCard.ts` + `NodeTopologyEditor.tsx`) with unit
 coverage in `topologyCard.test.ts` and `NodeTopologyEditor.test.tsx`.
 
 ### Slice 1 — typed connection gating

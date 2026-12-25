@@ -268,7 +268,7 @@ This convention ensures:
 
 ### 5. Whitelabel Wrapper (`whitelabel.ps1`)
 
-A thin alias script (`scripts/whitelabel.ps1`) wraps `sync-branding.ps1` with the same interface:
+A thin alias script (`scripts/release/whitelabel.ps1`) wraps `sync-branding.ps1` with the same interface:
 
 ```powershell
 powershell -File scripts\whitelabel.ps1                     # default brand
@@ -447,7 +447,7 @@ A Tauri build script that reads the manifest and patches configs at compile time
 ## Related
 
 - `scripts/release/sync-branding.ps1` — The canonical sync implementation
-- `scripts/whitelabel.ps1` — Discoverable alias wrapper
+- `scripts/release/whitelabel.ps1` — Discoverable alias wrapper
 - `scripts/sync-branding.Tests.ps1` — Unit tests for regex patterns (26 tests, 8 groups)
 - `scripts/sync-branding.Integration.Tests.ps1` — End-to-end integration tests (13 tests)
 - `assets/branding/default/manifest.json` — Canonical brand manifest (reference)

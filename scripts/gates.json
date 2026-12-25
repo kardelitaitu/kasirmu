@@ -257,6 +257,19 @@
       "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home/download ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
+      "id": "website-csp-dist-live",
+      "label": "CSP dist mode matches marker (live, post-build)",
+      "status": "required",
+      "ci": {
+        "workflow": "website.yml",
+        "job": "deploy",
+        "steps": [
+          "CSP dist mode matches marker"
+        ]
+      },
+      "_note": "Added 2026-12-25 (doc audit H1): csp-hashes.mjs --check-dist landed in website.yml deploy (714abfae5) with no gates.json row and no check.sh runner, so gate-roster was red and the CSP durability gate was invisible to gate-iterating checkers. No check.sh runner: it audits dist/, which is gitignored build output; wrangler-deploy.sh repeats it pre-deploy."
+    },
+    {
       "id": "website-size-live",
       "label": "Website file-size check (live, post-build)",
       "status": "required",

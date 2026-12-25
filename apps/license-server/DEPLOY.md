@@ -1,5 +1,5 @@
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (3 major, 1 minor) · Supersedes the 2026-10-11 stamp below, kept verbatim. Re-derived against the tree rather than re-read.
-     REPAIRED — §7.1, the Premium row of the Midtrans map: it carried the SUPERSEDED Premium amounts. The canonical IDR prices are Rp 399.000/mo and Rp 3.999.000/yr.
+     REPAIRED — §7.1, the Premium row of the Midtrans map: it carried the SUPERSEDED Premium amounts. The canonical IDR prices are Rp 399.000/mo and Rp 3.990.000/yr.
      REPAIRED — the same two amounts, second and third occurrence: the bundle variant block and the §11 go-live checklist each repeated the stale pair, so the checklist would have certified a wrong map.
      REPAIRED — §7.1, the Restaurant Starter bundle: the monthly amount was Rp 74.000 against a pricing page that ships Rp 75.000, and the Snap charge amount comes FROM this map, so the mismatch would have charged a figure the site does not display.
      REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.

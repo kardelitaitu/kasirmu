@@ -21,3 +21,11 @@ also migrated; registry is 42 desktop / 41 tablet commands across five domains
 required. Exit criteria 1-6 appear met; criterion 7 (existing gates green)
 needs the acceptance pass before this plan archives as earned. Expansion
 beyond the migrated domains still needs an owner ruling / ADR.
+
+## Status addendum 2026-12-25 (Doc Auditor, 12h plan H2)
+
+Registry is now 93 desktop / 92 tablet commands: analytics, inventory and
+reports domains landed after the addendum above (reports `af8693dd7`,
+band shims `819916370`), plus finalize_sale/void_pending_sale. The
+"expansion needs a ruling" line above is overtaken by those landings;
+criterion 7 acceptance pass still owed before archive-as-earned.

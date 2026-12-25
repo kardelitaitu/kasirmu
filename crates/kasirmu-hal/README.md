@@ -2,8 +2,8 @@
      Re-audit of the driver table against the tracked tree. The 2026-10-11 pass reported 0 findings
      and verified 26 paths — every one of which still resolves. What it could not see is a file
      that was not in the list: `drivers/bt_android_printer.rs` exists, is `Real` (ESC/POS over an
-     Android `BluetoothSocket`), is registered in production from `bootstrap.rs:354` through
-     `register_bt_android_printer` (`registry.rs:497`), and appeared in NO row, module description
+     Android `BluetoothSocket`), is registered in production from `bootstrap.rs:452` through
+     `register_bt_android_printer` (`registry.rs:487`), and appeared in NO row, module description
      or prose. Added to the driver table with its `cfg` scope named (it compiles only for Android —
      the OS gives apps no `/dev/rfcomm*`, which is why the SPP path needs JNI). The `transport`
      row now names `bt_android` and `apk_signature` instead of stopping at "USB/serial/BT/TCP".

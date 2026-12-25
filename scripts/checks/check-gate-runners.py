@@ -30,9 +30,9 @@ For every gate declaring runners, each declared step name must resolve:
     promise was unchecked. Measured before wiring: 63 declared steps across 18
     jobs in dev-ci.yml, zero misfiled -- but four of 171 distinct step names
     span 2-5 jobs (shared setup like "Install cargo-nextest"), so whole-file
-    matching had real ambiguity to misresolve. A row naming any workflow other
-    than dev-ci.yml is REFUSED rather than resolved against the wrong file (all
-    116 ci-bearing rows name dev-ci.yml today, so the refusal is latent).
+    matching had real ambiguity to misresolve. Rows resolve against the
+    workflow they name (2026-12-25: website.yml deploy gate rostered);
+    a row naming a workflow file that does not exist is REFUSED.
   - REVERSE direction on the ci axis: every CI step that RUNS a checker script
     must resolve to the roster or check.sh -- a step invoking scripts/<x> with
     no row naming it, no gates.json mention of <x>, and no check.sh presence is
@@ -336,17 +336,11 @@ def workflow_job_steps(text: str) -> dict[str, list[str]]:
             for job, steps in workflow_steps_with_runs(text).items()}
 
 
-def non_devci_workflows(gates) -> list[tuple[str, str]]:
-    """Rows declaring a workflow this checker does not parse.
-
-    CI resolution reads dev-ci.yml only; a row naming another workflow would
-    otherwise have its steps resolved against the WRONG file's names. Measured
-    2026-11-08: all 116 ci-bearing rows name dev-ci.yml, so the refusal in main()
-    is latent, not live."""
+def named_workflows(gates) -> list[tuple[str, str]]:
+    """(gate id, workflow) for every row naming a CI workflow file."""
     return [(g.get("id", "?"), g["ci"]["workflow"])
             for g in gates
-            if isinstance((g.get("ci") or {}).get("workflow"), str)
-            and g["ci"]["workflow"] != "dev-ci.yml"]
+            if isinstance((g.get("ci") or {}).get("workflow"), str)]
 
 
 # Deploy/build tooling that CI runs but which is not a gate. EXPLICIT and dated:
@@ -405,7 +399,9 @@ def gate_findings(gates, job_steps: dict[str, list[str]], sh_steps: list[str],
         ci = g.get("ci") or {}
         steps = ci.get("steps") or []
         if steps:
-            allowed = job_steps.get(ci.get("job"))
+            allowed = job_steps.get("%s#%s" % (ci.get("workflow"), ci.get("job")))
+            if allowed is None:
+                allowed = job_steps.get(ci.get("job"))
             if allowed is None:
                 out.append((gid, "ci-job", ci.get("job")))
             else:
@@ -487,11 +483,11 @@ def _self_test() -> int:
                             + chr(10) + "    name: NotAStep" + chr(10) + "  b:"
                             + chr(10) + "    runs-on: z" + chr(10)),
          {"a": ["X"], "b": []}),
-        ("a non-devci workflow is refused",
-         non_devci_workflows(
+        ("named workflows are collected for resolution",
+         named_workflows(
              [{"id": "a", "ci": {"workflow": "dev-ci.yml"}},
               {"id": "b", "ci": {"workflow": "website.yml"}}]),
-         [("b", "website.yml")]),
+         [("a", "dev-ci.yml"), ("b", "website.yml")]),
         ("workflow_steps_with_runs captures runs",
          workflow_steps_with_runs("jobs:" + chr(10) + "  a:" + chr(10)
                                   + "    steps:" + chr(10) + "      - name: One"
@@ -706,11 +702,11 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 4: starved corpus must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    # rung 5 -- non-dev-ci workflow refuses with rc 2
+    # rung 5 -- missing named workflow refuses with rc 2
     rungs += 1
-    rc, text = _shell_run([{"id": "a", "ci": {"workflow": "nightly.yml"}}])
+    rc, text = _shell_run([{"id": "a", "ci": {"workflow": "ghost.yml"}}])
     if rc != 2 or "REFUSED" not in text:
-        print(f"  x rung 5: non-devci workflow must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
+        print(f"  x rung 5: missing workflow must refuse rc 2 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
     # rung 6 -- nested --self-test passes through argv under re-entry guard
@@ -720,7 +716,7 @@ def _shell_ladder_body() -> int:
         print(f"  x rung 6: nested --self-test must exit 0 (rc={rc} text={text[-100:]!r})", file=sys.stderr)
         return 1
 
-    print(f"LADDER OK ({rungs} rungs: unresolved-kill, clean-pass, duplicate-fail, starved-refusal, non-devci-refusal, nested-selftest)")
+    print(f"LADDER OK ({rungs} rungs: unresolved-kill, clean-pass, duplicate-fail, starved-refusal, missing-workflow-refusal, nested-selftest)")
     return 0
 
 
@@ -752,15 +748,18 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     ci_text = workflow.read_text(encoding="utf-8", errors="replace")
     sh_text = check_sh.read_text(encoding="utf-8", errors="replace")
 
-    wrong_wf = non_devci_workflows(gates)
-    if wrong_wf:
-        for gid, wf in wrong_wf:
-            print("REFUSED: gate '%s' names workflow '%s'; this checker resolves"
-                  " CI claims against dev-ci.yml only -- extend the reader before"
-                  " trusting any resolution here." % (gid, wf), file=sys.stderr)
-        return 2
-
     job_steps = workflow_job_steps(ci_text)
+    for gid, wf in named_workflows(gates):
+        wf_path = root / ".github/workflows" / wf
+        if not wf_path.is_file():
+            print("REFUSED: gate '%s' names workflow '%s' which does not exist;"
+                  " refusing to resolve its steps against another file."
+                  % (gid, wf), file=sys.stderr)
+            return 2
+        if wf != "dev-ci.yml":
+            for job, steps in workflow_job_steps(
+                    wf_path.read_text(encoding="utf-8", errors="replace")).items():
+                job_steps["%s#%s" % (wf, job)] = steps
     sh_steps = SH_STEP_RE.findall(sh_text)
 
     findings = gate_findings(gates, job_steps, sh_steps, inline_markers=sh_text)

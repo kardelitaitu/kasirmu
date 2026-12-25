@@ -77,6 +77,13 @@ function makeTree() {
     '# Synonymed', '', 'The licence licence and refund refund paths.', '',
   ].join('\n'));
   // Footer-only audit evidence.
+  // Must-index probe: curated domain terms at tf=1 / below K, version token.
+  writeFileSync(join(root, 'docs/guides/mustindexed.md'), [
+    '# Mustindexed', '',
+    'Pause the subscription. The envelope v2 format. Specta dispatch.',
+    'Filler filler filler filler filler filler filler filler.',
+    '',
+  ].join('\n'));
   writeFileSync(join(root, 'docs/guides/footered.md'),
     '# Footered\n\n> last audited 29-09-26 by docs-auditor\n');
   return root;
@@ -168,6 +175,18 @@ describe('generate-docs-index', () => {
       const terms = kw.split(' ');
       assert.ok(terms.length > 32, 'long doc K>32: ' + terms.length);
       assert.ok(terms.includes('kwtermbn'), 'rank-40 term present: ' + kw);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('must-indexes curated domain terms below K/tf and version tokens', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const kw = idx.docs.find((d) => d.path.endsWith('mustindexed.md')).keywords;
+      const terms = kw.split(' ');
+      for (const term of ['pause', 'jeda', 'envelope', 'amplop', 'v2', 'specta']) {
+        assert.ok(terms.includes(term), term + ' missing: ' + kw);
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

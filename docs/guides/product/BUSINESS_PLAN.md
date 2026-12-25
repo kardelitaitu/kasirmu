@@ -63,7 +63,7 @@ graph TD
 | **Payments & Gateways** | | | | | |
 | **Cash & Manual Split Billing** | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Integrated Midtrans QRIS** | ✓ | ✓ | ✓ | ✓ | ✓ |
-| **Stripe Credit / Debit Cards** | — | — | ✓ | ✓ | ✓ |
+| **Stripe Credit / Debit Cards (WIP)** | — | — | ✓ | ✓ | ✓ |
 | **Rules & Business Logic** | | | | | |
 | **Standard Tax & Discount Setup** | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Daily Sales Dashboard (Laporan Harian)** | ✗ (blurred teaser) | ✓ (Plus hero) | ✓ | ✓ | ✓ |
@@ -111,7 +111,7 @@ screen lists exactly what the user loses, with a one-click upgrade path.
 #### Pro Tier ⭐ (Most Popular)
 *   **Pricing:** **$9.99/mo · $99.90/yr** (IDR **Rp 99.000/mo · Rp 990.000/yr**; yearly = 2 months free; A/B variant at $7.99 / Rp 79.000 not live — display suppressed until plumbed end-to-end)
 *   **Target Market:** Cafes, toko, growing businesses ready for full analytics, KDS, and multi-terminal setups
-*   **Core Offerings:** 2 stores / 5 registers per store / **0 warehouses** / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
+*   **Core Offerings:** 2 stores / 5 registers per store / **0 warehouses** / 20 staff, 5-year sales history, **reports & analytics**, **Kitchen Display (2 per store)**, Stripe cards (WIP) + QRIS, multi-store dashboard, multi-warehouse routing, 8h support SLA.
 
 #### Premium Tier (Loyalty & Automation)
 *   **Pricing:** **$39.99/mo · $399.90/yr** (IDR **Rp 399.000/mo · Rp 3.990.000/yr**; yearly = 2 months free)
