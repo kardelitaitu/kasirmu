@@ -1976,20 +1976,17 @@ async fn daemon_migration_redirect_accepts_plain_http_target_pin() {
     wait_for_stopped(&daemon).await;
 }
 
-/// PIN OF A KNOWN HAZARD, NOT AN ENDORSEMENT. FLIP THIS ASSERTION, DO NOT DELETE IT.
-///
-/// No shape check at all. `new_url` is stored verbatim whatever it is — here a relative
-/// path, which is not a server address in any reading, and which is persisted because
-/// `parse_server_migrated` returns `Some(String::from)` for any JSON string under the
-/// `new_url` key with no validation of scheme, host, or length.
-///
-/// The persistence happens BEFORE anything tries to use the value, so the visible damage
-/// is not a failed request: the sync target now holds a string no config screen could
-/// have produced, with no delta row and no audit row (pin one, second bullet). The
-/// control below proves the row was reachable and the daemon was running, so the change
-/// cannot be explained by an unrelated setup failure.
+/// FLIPPED 2026-12-25: this pin recorded the hazard that `new_url` was
+/// stored verbatim whatever it was — here a relative path, persisted
+/// because `parse_server_migrated` returned any JSON string under the
+/// `new_url` key with no validation of scheme or host. The parser now
+/// requires an absolute http(s) base URL (`validated_base_url`), so an
+/// unshaped target falls through to the ordinary transport error and
+/// the configured server is kept. The control below proves the row was
+/// reachable and the daemon was running, so keeping the old URL cannot
+/// be explained by an unrelated setup failure.
 #[tokio::test]
-async fn daemon_migration_redirect_persists_an_unshaped_target_pin() {
+async fn daemon_migration_redirect_refuses_an_unshaped_target() {
     let new_url = "/not-a-server";
     let old_url = spawn_redirect_server(new_url).await;
     let db = setup_db();
@@ -2025,8 +2022,8 @@ async fn daemon_migration_redirect_persists_an_unshaped_target_pin() {
 
     assert_eq!(
         updated_url.as_deref(),
-        Some(new_url),
-        "GREEN TODAY AND THAT IS THE FINDING: the literal string /not-a-server is now this install's sync server. Flip to Some(old_url) when new_url is validated; do not delete this test."
+        Some(old_url.as_str()),
+        "an unshaped migration target ({new_url}) must not overwrite the configured server"
     );
     assert!(
         still_enabled,
