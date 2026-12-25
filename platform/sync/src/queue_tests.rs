@@ -7366,3 +7366,127 @@ fn refund_mid_arm_failure_rolls_back_every_write_and_retry_lands() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 50, "credited exactly once");
     assert_eq!(refunds_row_count(&store, "refund-midarm-1"), 1);
 }
+
+/// A refused hazard key is warn-and-consume, never quarantine — the
+/// value gate already honours that, but the origin-stamp gate did
+/// not: `normalised_stamp` ran before the policy funnel, so a
+/// `machine_id` item carrying a garbage or far-future `created_at`
+/// dead-lettered instead of being consumed, holding the pull anchor
+/// behind an item this build would never apply anyway. The stamp is
+/// only load-bearing for a key the policy admits; for a refused key
+/// it is never stored, so it must not be validated either. An
+/// admitted key with the same garbage stamp still refuses.
+#[test]
+fn refused_settings_key_with_unusable_stamp_is_consumed_not_quarantined() {
+    for (id, created_at) in [
+        ("hazard-garbage-stamp", "not-a-timestamp"),
+        ("hazard-future-stamp", "9999-12-31T23:59:59.999Z"),
+    ] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        Settings::set(store.conn(), "machine_id", "own-machine").unwrap();
+        let mut item = remote_settings_kv(id, "machine_id", "PLANTED");
+        item.created_at = created_at.into();
+
+        let outcome = queue
+            .apply_remote_atomic_full(&store, &item)
+            .unwrap_or_else(|e| {
+                panic!("{created_at}: a refused key must be consumed, not refused: {e:?}")
+            });
+        assert!(
+            outcome.settings_change.is_none(),
+            "{created_at}: a refused key reports no change"
+        );
+        assert_eq!(
+            Settings::get(store.conn(), "machine_id")
+                .unwrap()
+                .as_deref(),
+            Some("own-machine"),
+            "{created_at}: the hazard value must not land"
+        );
+        assert!(
+            !store.is_remote_failure_dead_lettered(id).unwrap(),
+            "{created_at}: a refused key must not quarantine"
+        );
+        let replay = queue.apply_remote_atomic_full(&store, &item).unwrap();
+        assert!(!replay.applied, "{created_at}: the consume is receipted");
+    }
+
+    // The stamp gate still guards admitted keys: garbage refuses
+    // permanently and quarantines, value untouched.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut item = remote_settings_kv("admitted-garbage-stamp", "store.name", "Nope");
+    item.created_at = "not-a-timestamp".into();
+    let err = queue
+        .apply_remote_atomic_full(&store, &item)
+        .expect_err("an admitted key with a garbage stamp must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "created_at"),
+        "expected Validation on created_at, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("admitted-garbage-stamp")
+            .unwrap(),
+        "the admitted garbage stamp quarantines on first failure"
+    );
+    assert_eq!(
+        Settings::get(store.conn(), "store.name").unwrap(),
+        None,
+        "a refused stamp writes no value"
+    );
+}
+
+/// G3.3 ordering across producer stamp shapes: an RFC 3339 stamp
+/// with a numeric offset and the SQLite naive shape must compare by
+/// the instant they name, not lexicographically as written. The
+/// +07:00 winner is 2026-01-03T00:00Z; a naive 23:30 the previous
+/// evening is stale and consumed without overwriting or reporting,
+/// and a naive one second after the winner lands.
+#[test]
+fn settings_stamp_normalises_offset_and_naive_producer_shapes() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let mut winner = remote_settings_kv("stamp-winner", "store.name", "Winner");
+    winner.created_at = "2026-01-03T07:00:00+07:00".into();
+    let outcome = queue.apply_remote_atomic_full(&store, &winner).unwrap();
+    assert_eq!(
+        outcome.settings_change,
+        Some(("store.name".to_string(), "term-remote".to_string())),
+        "the offset-stamped write lands and reports"
+    );
+
+    let mut stale = remote_settings_kv("stamp-stale", "store.name", "Stale");
+    stale.created_at = "2026-01-02 23:30:00.500".into();
+    let outcome = queue.apply_remote_atomic_full(&store, &stale).unwrap();
+    assert!(
+        outcome.settings_change.is_none(),
+        "a stale naive-stamped write reports no change"
+    );
+    assert_eq!(
+        Settings::get(store.conn(), "store.name")
+            .unwrap()
+            .as_deref(),
+        Some("Winner"),
+        "the earlier instant must not overwrite, whatever its spelling"
+    );
+
+    let mut newer = remote_settings_kv("stamp-newer", "store.name", "Newer");
+    newer.created_at = "2026-01-03 00:00:01".into();
+    let outcome = queue.apply_remote_atomic_full(&store, &newer).unwrap();
+    assert!(
+        outcome.settings_change.is_some(),
+        "a naive stamp one second after the winner lands and reports"
+    );
+    assert_eq!(
+        Settings::get(store.conn(), "store.name")
+            .unwrap()
+            .as_deref(),
+        Some("Newer")
+    );
+}

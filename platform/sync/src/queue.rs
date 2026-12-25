@@ -906,7 +906,7 @@ impl SyncQueue {
                     &payload.key,
                     &value,
                     IngestPolicy::RemoteSync,
-                    &normalised_stamp(&item.created_at)?,
+                    &settings_stamp_for(item, &payload.key)?,
                     &payload.terminal_id,
                 )? && let Err(e) =
                     Settings::write_delta(tx, &payload.key, &value, &payload.terminal_id)
@@ -1281,7 +1281,7 @@ impl SyncQueue {
                     &payload.key,
                     &value,
                     IngestPolicy::RemoteSync,
-                    &normalised_stamp(&item.created_at)?,
+                    &settings_stamp_for(item, &payload.key)?,
                     &payload.terminal_id,
                 )? {
                     return Ok(());
@@ -1434,8 +1434,8 @@ fn refuse_future_envelope(item: &OfflineQueueItem) -> Result<(), CoreError> {
 /// stamp beyond the future clock-skew tolerance refuses here too:
 /// this stamp IS the settings LWW comparison, so a far-future one
 /// would win against every legitimate later write forever. Both
-/// dispatchers stamp through this fn, so the gate cannot drift
-/// between them.
+/// dispatchers stamp through `settings_stamp_for`, so the gate
+/// cannot drift between them.
 fn normalised_stamp(created_at: &str) -> Result<String, CoreError> {
     refuse_far_future_created_at(created_at)?;
     let trimmed = created_at.trim();
@@ -1454,6 +1454,26 @@ fn normalised_stamp(created_at: &str) -> Result<String, CoreError> {
         field: "created_at",
         message: format!("created_at is not a producer timestamp: {created_at:?}"),
     })
+}
+
+/// The origin stamp to present for a settings item, by key class.
+///
+/// An admitted key stamps through [`normalised_stamp`] — garbage and
+/// far-future stamps refuse there, as they must. A REFUSED hazard
+/// key is warn-and-consume: the policy funnel returns before any
+/// write, so the stamp is never stored and must not be validated
+/// either — validating it quarantined hazard items carrying a
+/// garbage or far-future `created_at` behind the pull anchor,
+/// instead of consuming them like every other refused key (the
+/// value gate above already splits exactly this way). The empty
+/// stamp is unreachable in storage: `remote_sync_admits` is the
+/// same predicate the funnel asks.
+fn settings_stamp_for(item: &OfflineQueueItem, key: &str) -> Result<String, CoreError> {
+    if remote_sync_admits(key) {
+        normalised_stamp(&item.created_at)
+    } else {
+        Ok(String::new())
+    }
 }
 
 fn settings_change_of(
