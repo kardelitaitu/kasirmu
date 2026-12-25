@@ -727,6 +727,16 @@ jobs:
         run: cargo nextest run --workspace --all-features --partition hash:${{ matrix.shard }}/3
       - name: Check Nextest flake receipt
         run: python3 scripts/verify/verify-pg-tests-ran.py --nextest-junit target/nextest/default/junit.xml
+      # platform-sync pg_integration is #[ignore]d (needs disposable PG), so
+      # nextest never runs it and its schema drifted silently until measured
+      # 2026-12-25. Run it explicitly against this job's Postgres service,
+      # shard 1 only, after nextest so its DROP TABLEs cannot race other
+      # PG tests. Plan: docs/plans/_active/todo-docs-agent-retrieval.md
+      - name: PG sync integration (ignored suite)
+        if: matrix.shard == 1
+        env:
+          PG_SYNC_TEST_URL: postgresql://oz_test:oz_test_password@localhost:5432/oz_test_db
+        run: cargo test -p platform-sync --test pg_integration -- --ignored
 
   # ── 3c. RLS cutover acceptance ──────────────────────────────────────
   #
@@ -1157,6 +1167,8 @@ jobs:
       # Gate: scripts/gates.json -> "records-index".
       - name: Records index freshness check
         run: node scripts/dev/generate-records-index.mjs --check
+      - name: Docs index freshness
+        run: node scripts/dev/generate-docs-index.mjs --check
       # Advisory (gates.json ci.advisory_at: step) while the findings sit in
       # docs/plans/_active/manager-codebase-review-checklist.md, which a concurrent session was
       # actively writing during the audit (count grew 2 -> 7 mid-session as the
