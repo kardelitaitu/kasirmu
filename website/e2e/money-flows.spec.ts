@@ -437,6 +437,17 @@ test.describe('signup OTP flow', () => {
     });
 
     await page.goto('/en/signup/');
+    // Hydration gate before filling: the inputs are React-controlled
+    // with empty initial state, so a fill that lands before the
+    // island hydrates is wiped by hydration and the create button
+    // stays disabled forever (proven with a delayed SignupForm
+    // chunk; under full parallel load the chunk loses the race).
+    // The Google link is mounted-gated, so its appearance proves
+    // hydration + runtime-config arrival — SSR renders only the
+    // CLS reserve placeholder.
+    await expect(
+      page.getByRole('link', { name: /continue with google/i }),
+    ).toBeVisible();
     await page.locator('input[type="email"]').fill('Owner@Example.com');
     await page.locator('#signup-password').fill('Str0ng!pass');
     await page.locator('#signup-password-confirm').fill('Str0ng!pass');
