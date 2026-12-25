@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 879,
+ "count": 889,
  "docs": [
   {
    "path": "docs/README.md",
@@ -150,7 +150,7 @@
    "path": "docs/decisions/2026-02-01-event-bus-design.md",
    "class": "claims",
    "title": "ADR #2: Event Bus Design",
-   "lines": 208,
+   "lines": 194,
    "headings": [
     "ADR #2: Event Bus Design",
     "Context",
@@ -159,7 +159,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-02-01"
   },
   {
    "path": "docs/decisions/2026-03-01-frontend-restructure.md",
@@ -347,7 +347,7 @@
    "path": "docs/decisions/2026-07-18-kds-multi-layout-system.md",
    "class": "claims",
    "title": "ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences",
-   "lines": 335,
+   "lines": 323,
    "headings": [
     "ADR #17: KDS Multi-Layout System — Switchable Kitchen Display Layouts with Per-User Preferences",
     "Context",
@@ -356,7 +356,7 @@
     "Consequences",
     "Related"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-07-18"
   },
   {
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
@@ -615,7 +615,7 @@
    "path": "docs/decisions/2026-07-25-db-extraction-and-platform-split.md",
    "class": "claims",
    "title": "ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)",
-   "lines": 299,
+   "lines": 249,
    "headings": [
     "ADR #32: DB Layer Extraction (R2) & Platform File Split (R5)",
     "Context",
@@ -623,7 +623,7 @@
     "Consequences",
     "Related Documents"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-07-25"
   },
   {
    "path": "docs/decisions/2026-08-03-panic-policy.md",
@@ -642,7 +642,7 @@
    "path": "docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
    "class": "claims",
    "title": "ADR #34: Topology Editor as the Business Logic Builder",
-   "lines": 672,
+   "lines": 667,
    "headings": [
     "ADR #34: Topology Editor as the Business Logic Builder",
     "Context",
@@ -660,7 +660,7 @@
     "Slice 1+2 (DONE)",
     "Related decisions"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-07"
   },
   {
    "path": "docs/decisions/2026-08-08-adr44-typed-connection-gating.md",
@@ -1166,7 +1166,7 @@
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
    "class": "claims",
    "title": "ADR #51: Sealed Settings Ingest Policy",
-   "lines": 162,
+   "lines": 154,
    "headings": [
     "ADR #51: Sealed Settings Ingest Policy",
     "Context",
@@ -1175,7 +1175,7 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-11"
   },
   {
    "path": "docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md",
@@ -1198,7 +1198,7 @@
    "path": "docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md",
    "class": "claims",
    "title": "ADR #53: The UI Vocabulary Boundary",
-   "lines": 271,
+   "lines": 264,
    "headings": [
     "ADR #53: The UI Vocabulary Boundary",
     "Context",
@@ -1210,7 +1210,7 @@
     "Not decided here",
     "Verification commands"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-15"
   },
   {
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
@@ -1319,7 +1319,7 @@
    "path": "docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md",
    "class": "claims",
    "title": "ADR-60: Orientation & Adaptive Layout Strategy",
-   "lines": 284,
+   "lines": 276,
    "headings": [
     "ADR-60: Orientation & Adaptive Layout Strategy",
     "Context",
@@ -1329,7 +1329,7 @@
     "Migration slices",
     "Verification commands"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-21"
   },
   {
    "path": "docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md",
@@ -1724,7 +1724,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 130,
+   "lines": 129,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -1735,7 +1735,7 @@
     "Backup & Restore",
     "Offline Mode"
    ],
-   "audited": "2026-10-19"
+   "audited": "2026-09-08"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
@@ -2397,7 +2397,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 196,
+   "lines": 191,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
@@ -2408,7 +2408,7 @@
     "4. Post-deploy verification",
     "5. Remaining go-live items outside Northflank (pointers)"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/operations/how-to-tell-a-gate-can-fail.md",
@@ -2525,7 +2525,7 @@
    "path": "docs/operations/vps-migration.md",
    "class": "claims",
    "title": "VPS Migration Guide — Zero-Downtime Server Migration",
-   "lines": 1201,
+   "lines": 1195,
    "headings": [
     "VPS Migration Guide — Zero-Downtime Server Migration",
     "Quick Reference: The 3-Layer Strategy",
@@ -2542,8 +2542,7 @@
     "Troubleshooting Common Issues",
     "Verification Checklist",
     "Related"
-   ],
-   "audited": "2026-10-11"
+   ]
   },
   {
    "path": "docs/operations/website-auth-nav-deploy.md",
@@ -7623,6 +7622,76 @@
    ]
   },
   {
+   "path": "docs/records/audits/decisions-2026-02-01-event-bus-design-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-02-01-event-bus-design.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-02-01-event-bus-design.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-18-kds-multi-layout-system-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-25-db-extraction-and-platform-split-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md",
+   "lines": 59,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-07-adr34-business-logic-topology-builder-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-11-adr51-sealed-settings-ingest-policy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-15-adr53-ui-vocabulary-boundary-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-21-adr60-orientation-and-adaptive-layout-strategy-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/deduction-badge-trace.md",
    "class": "records",
    "title": "The deduction badge: reachable, and why it costs a price override (round 242)",
@@ -8298,6 +8367,16 @@
     "What this round did NOT do",
     "The state of the objective"
    ]
+  },
+  {
+   "path": "docs/records/audits/guides-developer-admin-guide-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/developer/admin-guide.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/guides/developer/admin-guide.md"
+   ],
+   "audited": "2026-10-19"
   },
   {
    "path": "docs/records/audits/guides-product-WHITEPAPER-audit-stamps.md",
@@ -9212,6 +9291,26 @@
    "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/operations/docker-deployment.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/operations-go-live-checklist-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/go-live-checklist.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/operations/go-live-checklist.md"
+   ],
+   "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/records/audits/operations-vps-migration-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/operations/vps-migration.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/operations/vps-migration.md"
    ],
    "audited": "2026-10-11"
   },
