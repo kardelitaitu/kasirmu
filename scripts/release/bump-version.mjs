@@ -257,8 +257,8 @@ function buildOps({ cur, next, root }) {
   // ── README ───────────────────────────────────────────────────────────────
   add(
     'README.md',
-    `| **Current release** | **v${cur}**`,
-    `| **Current release** | **v${next}**`,
+    `**Current release** | **v${cur}**`,
+    `**Current release** | **v${next}**`,
   );
   add(
     'README.md',
@@ -315,7 +315,7 @@ function stillStale(rel, text, oldVersion) {
     [
       `^\\s*\\|\\s*\\*\\*Version Lock\\*\\*\\s*\\|\\s*\\*\\*Version is locked at \`?${escaped}\`?\\.`,
       `\\bLatest release:\\s*\\*\\*v${escaped}\\*\\*`,
-      `\\|\\s*\\*\\*Current release\\*\\*\\s*\\|\\s*\\*\\*v${escaped}\\*\\*`,
+      `\\*\\*Current release\\*\\*\\s*\\|\\s*\\*\\*v${escaped}\\*\\*`,
       `- \\*\\*Version is locked at the current release \\(\`?${escaped}\`?\\)`,
     ].join('|'),
     'm',

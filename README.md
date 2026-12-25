@@ -55,14 +55,14 @@ kafe, dan restoran.*
 
 ## Platforms
 
-| Platform | Status |
-|---|---|
-| **Windows 10/11** | Production-ready engine; **no Windows installer is attached to v0.0.43** |
-| **macOS** | Pilot (Apple Silicon) — v0.0.43 DMG published **unsigned and not notarized**; Gatekeeper will warn on first launch |
-| **Android tablet** | Pilot — signed APK via sideload/closed track only, still in testing; **not attached to the v0.0.43 release** |
-| **Linux** | Developer/operator build only; **no Linux package in v0.0.43**, no merchant-support promise |
-| **iOS / iPad** | Out for beta |
-| **Current release** | **v0.0.43** |
+**Windows 10/11** production-ready · **macOS** pilot (Apple Silicon) ·
+**Android tablet** pilot, still in testing · **Linux** developer/operator
+only · **iOS / iPad** out for beta.
+
+v0.0.43 publishes only the unsigned macOS arm64 DMG — no Windows, Android,
+or Linux build is attached, and Gatekeeper will warn on first launch.
+**Current release** | **v0.0.43**
+
 
 ## Pricing
 

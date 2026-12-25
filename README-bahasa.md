@@ -54,14 +54,14 @@ Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restor
 
 ## Platform
 
-| Platform | Status |
-|---|---|
-| **Windows 10/11** | Mesin siap produksi; **tidak ada installer Windows pada v0.0.43** |
-| **macOS** | Pilot (Apple Silicon) — DMG v0.0.43 diterbitkan **tanpa tanda tangan dan tanpa notarisasi**; Gatekeeper akan memberi peringatan saat pertama dibuka |
-| **Tablet Android** | Pilot — APK bertanda tangan (sideload / closed track), sudah dikembangkan dan masih dalam pengujian |
-| **Linux** | Dibangun untuk developer dan operator; tanpa janji dukungan merchant |
-| **iOS / iPad** | Di luar beta |
-| **Versi saat ini** | **v0.0.43** |
+**Windows 10/11** siap produksi · **macOS** pilot (Apple Silicon) ·
+**Tablet Android** pilot, masih dalam pengujian · **Linux** untuk
+developer/operator · **iOS / iPad** di luar beta.
+
+v0.0.43 hanya menerbitkan DMG macOS arm64 tanpa tanda tangan — tidak ada
+build Windows, Android, atau Linux, dan Gatekeeper akan memberi
+peringatan saat pertama dibuka. **Versi saat ini** | **v0.0.43**
+
 
 ## Harga
 
