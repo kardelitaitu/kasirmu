@@ -26,10 +26,17 @@ pub async fn run_scheduler_loop(db: Arc<tokio::sync::Mutex<rusqlite::Connection>
 
     loop {
         tokio::time::sleep(poll_interval).await;
+        poll_once(&db).await;
+    }
+}
 
-        if let Err(e) = try_send_scheduled(&db).await {
-            error!("Email report scheduler error: {e}");
-        }
+/// One scheduler poll: attempt the scheduled send, logging and
+/// swallowing any error so a failed poll never kills the loop — the
+/// next poll retries, and the delivery ledger makes that retry send
+/// only to recipients still missing the report.
+async fn poll_once(db: &Arc<tokio::sync::Mutex<rusqlite::Connection>>) {
+    if let Err(e) = try_send_scheduled(db).await {
+        error!("Email report scheduler error: {e}");
     }
 }
 

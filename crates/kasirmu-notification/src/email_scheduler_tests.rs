@@ -407,3 +407,821 @@ async fn all_delivered_repoll_records_timestamp_without_smtp() {
         "the re-poll records the sent-timestamp it previously failed to write"
     );
 }
+
+// ── Loopback SMTP stub + end-to-end scheduler pins ───────────────────
+//
+// `send_email_via_smtp` and the happy path of `try_send_scheduled` were
+// previously unexercised: every test stopped at a gate before SMTP, or
+// drove `deliver_recipients` with a closure. The stub below is a plain
+// (unauthenticated, no-TLS) SMTP server on 127.0.0.1 with an ephemeral
+// port — the one plaintext shape `build_smtp_transport` permits — so
+// the real lettre transport, message builder, per-recipient ledger
+// recording, and sent-timestamp close-out all run end to end with no
+// external network and no credentials. Captures are recorded BEFORE
+// the stub answers `250` to DATA, and RCPT attempts before it answers
+// at all, so assertions after a send returns never race the stub
+// thread and never need a sleep.
+
+#[derive(Debug, Clone, Default)]
+struct CapturedMail {
+    mail_from: String,
+    rcpt_to: Vec<String>,
+    data: String,
+}
+
+#[derive(Clone)]
+struct SmtpStub {
+    port: u16,
+    captured: Arc<std::sync::Mutex<Vec<CapturedMail>>>,
+    rcpt_attempts: Arc<std::sync::Mutex<Vec<String>>>,
+    rejected: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+impl SmtpStub {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback SMTP stub");
+        let port = listener.local_addr().expect("stub addr").port();
+        let stub = Self {
+            port,
+            captured: Arc::new(std::sync::Mutex::new(Vec::new())),
+            rcpt_attempts: Arc::new(std::sync::Mutex::new(Vec::new())),
+            rejected: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        };
+        let captured = stub.captured.clone();
+        let rcpt_attempts = stub.rcpt_attempts.clone();
+        let rejected = stub.rejected.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let captured = captured.clone();
+                let rcpt_attempts = rcpt_attempts.clone();
+                let rejected = rejected.clone();
+                std::thread::spawn(move || {
+                    serve_smtp_conn(stream, &captured, &rcpt_attempts, &rejected);
+                });
+            }
+        });
+        stub
+    }
+
+    fn config(&self) -> kasirmu_core::export::email_report::SmtpConfig {
+        smtp_config(self.port)
+    }
+
+    fn captured(&self) -> Vec<CapturedMail> {
+        self.captured.lock().unwrap().clone()
+    }
+
+    fn rcpt_attempts(&self) -> Vec<String> {
+        self.rcpt_attempts.lock().unwrap().clone()
+    }
+
+    fn reject(&self, address: &str) {
+        self.rejected.lock().unwrap().insert(address.to_string());
+    }
+
+    fn accept_all(&self) {
+        self.rejected.lock().unwrap().clear();
+    }
+}
+
+fn smtp_config(port: u16) -> kasirmu_core::export::email_report::SmtpConfig {
+    kasirmu_core::export::email_report::SmtpConfig {
+        host: "127.0.0.1".into(),
+        port,
+        username: None,
+        password: None,
+        from: "pos@example.com".into(),
+        use_tls: false,
+    }
+}
+
+/// Extract the address inside `<...>` from a MAIL FROM / RCPT TO line.
+fn angle_address(line: &str) -> String {
+    match (line.find('<'), line.find('>')) {
+        (Some(open), Some(close)) if close > open => line[open + 1..close].to_string(),
+        _ => line.trim().to_string(),
+    }
+}
+
+fn serve_smtp_conn(
+    stream: std::net::TcpStream,
+    captured: &Arc<std::sync::Mutex<Vec<CapturedMail>>>,
+    rcpt_attempts: &Arc<std::sync::Mutex<Vec<String>>>,
+    rejected: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+
+    // A protocol mismatch must fail the test, not hang it.
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(15)));
+    let Ok(read_half) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(read_half);
+    let mut writer = stream;
+    let reply = |writer: &mut std::net::TcpStream, text: &str| -> bool {
+        writer.write_all(text.as_bytes()).is_ok() && writer.flush().is_ok()
+    };
+    if !reply(&mut writer, "220 stub ESMTP\r\n") {
+        return;
+    }
+    let mut current = CapturedMail::default();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let upper = line.to_ascii_uppercase();
+        let ok = if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+            // Single-line greeting: no STARTTLS/AUTH extensions offered.
+            reply(&mut writer, "250 stub\r\n")
+        } else if upper.starts_with("MAIL FROM:") {
+            current = CapturedMail {
+                mail_from: angle_address(&line),
+                ..CapturedMail::default()
+            };
+            reply(&mut writer, "250 OK\r\n")
+        } else if upper.starts_with("RCPT TO:") {
+            let address = angle_address(&line);
+            rcpt_attempts.lock().unwrap().push(address.clone());
+            if rejected.lock().unwrap().contains(&address) {
+                reply(&mut writer, "550 5.1.1 recipient rejected\r\n")
+            } else {
+                current.rcpt_to.push(address);
+                reply(&mut writer, "250 OK\r\n")
+            }
+        } else if upper.starts_with("DATA") {
+            if !reply(&mut writer, "354 End data with <CR><LF>.<CR><LF>\r\n") {
+                return;
+            }
+            let mut data = String::new();
+            loop {
+                let mut data_line = String::new();
+                match reader.read_line(&mut data_line) {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                if data_line == ".\r\n" || data_line == ".\n" {
+                    break;
+                }
+                // Undo SMTP dot-stuffing.
+                data.push_str(data_line.strip_prefix('.').unwrap_or(&data_line));
+            }
+            current.data = data;
+            // Record BEFORE the 250: the sender unblocks on our reply,
+            // so the capture must already be visible when it returns.
+            captured.lock().unwrap().push(current.clone());
+            current = CapturedMail::default();
+            reply(&mut writer, "250 OK queued\r\n")
+        } else if upper.starts_with("RSET") {
+            current = CapturedMail::default();
+            reply(&mut writer, "250 OK\r\n")
+        } else if upper.starts_with("QUIT") {
+            reply(&mut writer, "221 Bye\r\n");
+            return;
+        } else if upper.starts_with("NOOP") {
+            reply(&mut writer, "250 OK\r\n")
+        } else {
+            reply(&mut writer, "502 command not implemented\r\n")
+        };
+        if !ok {
+            return;
+        }
+    }
+}
+
+fn due_schedule(recipients: Vec<&str>) -> kasirmu_core::export::ReportScheduleConfig {
+    kasirmu_core::export::ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".into(),
+        report_types: vec!["daily_revenue".into()],
+        recipients: recipients.into_iter().map(str::to_string).collect(),
+        send_at_time: email_sender::resolve_now_in_timezone("UTC")
+            .format("%H:%M")
+            .to_string(),
+        timezone: "UTC".into(),
+        lookback_days: 7,
+    }
+}
+
+async fn seed_scheduler(
+    db: &Arc<tokio::sync::Mutex<Connection>>,
+    config: &kasirmu_core::export::email_report::SmtpConfig,
+    schedule: &kasirmu_core::export::ReportScheduleConfig,
+) {
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    store.save_smtp_config(config).expect("seed smtp config");
+    store.save_report_schedule(schedule).expect("seed schedule");
+}
+
+async fn exec_sql(db: &Arc<tokio::sync::Mutex<Connection>>, sql: &str) {
+    let conn = db.lock().await;
+    conn.execute_batch(sql).expect("exec test sql");
+}
+
+async fn last_sent_at(db: &Arc<tokio::sync::Mutex<Connection>>) -> Option<String> {
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    store
+        .get_setting(email_sender::LAST_SENT_KEY)
+        .expect("read last sent")
+}
+
+async fn delivered_in_period(
+    db: &Arc<tokio::sync::Mutex<Connection>>,
+    period: &str,
+    email: &str,
+) -> bool {
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    email_sender::recipient_delivered(&store, period, email).expect("ledger lookup")
+}
+
+async fn delivered_now(
+    db: &Arc<tokio::sync::Mutex<Connection>>,
+    schedule: &kasirmu_core::export::ReportScheduleConfig,
+    email: &str,
+) -> bool {
+    delivered_in_period(db, &email_sender::delivery_period(schedule), email).await
+}
+
+/// Replace `settings` with a view whose `value` projection raises a
+/// SQLite integer-overflow error for rows matching `failing_condition`,
+/// so one chosen settings read fails while the config reads before it
+/// still succeed — the selective DB failure the scheduler's error
+/// propagation must survive without guessing.
+async fn replace_settings_with_failing_view(
+    db: &Arc<tokio::sync::Mutex<Connection>>,
+    failing_condition: &str,
+) {
+    exec_sql(
+        db,
+        &format!(
+            "ALTER TABLE settings RENAME TO settings_real; \
+             CREATE VIEW settings AS SELECT key, \
+             CASE WHEN {failing_condition} \
+             THEN abs(-9223372036854775807 - 1) ELSE value END AS value, \
+             updated_at, origin_created_at, origin_terminal_id \
+             FROM settings_real;"
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn happy_path_sends_to_each_recipient_and_records_ledger_and_timestamp() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com", "manager@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    // A stale ledger row from an old period must be pruned by the poll.
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        email_sender::record_recipient_delivered(&store, "2000-01-01", "owner@example.com")
+            .unwrap();
+    }
+
+    try_send_scheduled(&db)
+        .await
+        .expect("due schedule with a reachable stub sends");
+
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 2, "one message per recipient");
+    assert_eq!(captured[0].mail_from, "pos@example.com");
+    assert_eq!(captured[0].rcpt_to, ["owner@example.com"]);
+    assert_eq!(captured[1].rcpt_to, ["manager@example.com"]);
+    for mail in &captured {
+        assert!(
+            mail.data.contains("multipart/alternative"),
+            "report mail carries text+html alternatives: {}",
+            mail.data
+        );
+        assert!(mail.data.contains("text/plain"), "{}", mail.data);
+        assert!(mail.data.contains("text/html"), "{}", mail.data);
+    }
+    assert!(delivered_now(&db, &schedule, "owner@example.com").await);
+    assert!(delivered_now(&db, &schedule, "manager@example.com").await);
+    assert!(
+        !delivered_in_period(&db, "2000-01-01", "owner@example.com").await,
+        "the poll prunes stale-period ledger rows"
+    );
+    assert!(last_sent_at(&db).await.is_some(), "period is closed");
+
+    // A second poll inside the send window must not re-send: the
+    // recorded timestamp deduplicates the period.
+    try_send_scheduled(&db).await.expect("re-poll is a no-op");
+    assert_eq!(stub.captured().len(), 2, "no duplicate report");
+}
+
+#[tokio::test]
+async fn smtp_failure_mid_list_records_only_delivered_then_repoll_completes() {
+    let stub = SmtpStub::start();
+    stub.reject("manager@example.com");
+    let db = test_db();
+    let schedule = due_schedule(vec![
+        "owner@example.com",
+        "manager@example.com",
+        "auditor@example.com",
+    ]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("recipient #2"), "{err}");
+    assert!(
+        !err.contains("manager@example.com"),
+        "errors must not carry addresses: {err}"
+    );
+    assert_eq!(
+        stub.rcpt_attempts(),
+        ["owner@example.com", "manager@example.com"],
+        "the failure aborts before the auditor is attempted"
+    );
+    assert_eq!(stub.captured().len(), 1);
+    assert!(delivered_now(&db, &schedule, "owner@example.com").await);
+    assert!(!delivered_now(&db, &schedule, "manager@example.com").await);
+    assert!(!delivered_now(&db, &schedule, "auditor@example.com").await);
+    assert!(
+        last_sent_at(&db).await.is_none(),
+        "a partial send must not close the period"
+    );
+
+    // The relay recovers: the next poll sends only the remainder.
+    stub.accept_all();
+    try_send_scheduled(&db)
+        .await
+        .expect("re-poll completes the remainder");
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 3);
+    assert_eq!(captured[1].rcpt_to, ["manager@example.com"]);
+    assert_eq!(captured[2].rcpt_to, ["auditor@example.com"]);
+    assert!(delivered_now(&db, &schedule, "manager@example.com").await);
+    assert!(delivered_now(&db, &schedule, "auditor@example.com").await);
+    assert!(last_sent_at(&db).await.is_some());
+}
+
+#[tokio::test]
+async fn timestamp_record_failure_after_send_repoll_closes_without_resend() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com", "manager@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    exec_sql(
+        &db,
+        "CREATE TRIGGER block_last_sent BEFORE INSERT ON settings \
+         WHEN NEW.key = 'last_report_sent_at' \
+         BEGIN SELECT RAISE(ABORT, 'timestamp blocked'); END;",
+    )
+    .await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Record timestamp"), "{err}");
+    assert_eq!(stub.captured().len(), 2, "both reports were delivered");
+    assert!(delivered_now(&db, &schedule, "owner@example.com").await);
+    assert!(delivered_now(&db, &schedule, "manager@example.com").await);
+    assert!(last_sent_at(&db).await.is_none());
+
+    // Once the write works again, the re-poll finds an empty remainder
+    // and only records the timestamp — nobody gets a second copy.
+    exec_sql(&db, "DROP TRIGGER block_last_sent;").await;
+    try_send_scheduled(&db)
+        .await
+        .expect("re-poll closes the period");
+    assert_eq!(stub.captured().len(), 2, "no re-send after recovery");
+    assert!(last_sent_at(&db).await.is_some());
+}
+
+#[tokio::test]
+async fn all_delivered_timestamp_failure_errors_without_smtp() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let period = email_sender::delivery_period(&schedule);
+        email_sender::record_recipient_delivered(&store, &period, "owner@example.com").unwrap();
+    }
+    exec_sql(
+        &db,
+        "CREATE TRIGGER block_last_sent BEFORE INSERT ON settings \
+         WHEN NEW.key = 'last_report_sent_at' \
+         BEGIN SELECT RAISE(ABORT, 'timestamp blocked'); END;",
+    )
+    .await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Record timestamp"), "{err}");
+    assert!(
+        stub.captured().is_empty() && stub.rcpt_attempts().is_empty(),
+        "closing a delivered period must not touch SMTP"
+    );
+}
+
+#[tokio::test]
+async fn prune_failure_does_not_block_the_send() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        email_sender::record_recipient_delivered(&store, "2000-01-01", "owner@example.com")
+            .unwrap();
+    }
+    exec_sql(
+        &db,
+        "CREATE TRIGGER block_prune BEFORE DELETE ON settings \
+         BEGIN SELECT RAISE(ABORT, 'prune blocked'); END;",
+    )
+    .await;
+
+    try_send_scheduled(&db)
+        .await
+        .expect("housekeeping failure must not block the report");
+    assert_eq!(stub.captured().len(), 1);
+    assert!(delivered_now(&db, &schedule, "owner@example.com").await);
+    assert!(
+        delivered_in_period(&db, "2000-01-01", "owner@example.com").await,
+        "the stale row survives the failed prune"
+    );
+    assert!(last_sent_at(&db).await.is_some());
+}
+
+#[tokio::test]
+async fn ledger_lookup_failure_refuses_to_send() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let period = email_sender::delivery_period(&schedule);
+        email_sender::record_recipient_delivered(&store, &period, "owner@example.com").unwrap();
+    }
+    replace_settings_with_failing_view(&db, "key LIKE 'report_delivery:%'").await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Delivery ledger lookup"), "{err}");
+    assert!(
+        stub.captured().is_empty() && stub.rcpt_attempts().is_empty(),
+        "an unreadable ledger must never be guessed as undelivered"
+    );
+}
+
+#[tokio::test]
+async fn schedule_check_failure_is_propagated() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        store
+            .set_setting(email_sender::LAST_SENT_KEY, "2000-01-01T00:00:00Z")
+            .expect("seed last sent");
+    }
+    replace_settings_with_failing_view(&db, "key = 'last_report_sent_at'").await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Schedule check"), "{err}");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+}
+
+#[tokio::test]
+async fn report_load_failure_is_propagated_without_sending() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+    // The analytics bundle reads `sales` first; renaming it makes the
+    // load fail after every settings gate has already passed.
+    exec_sql(&db, "ALTER TABLE sales RENAME TO sales_gone;").await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Report gen"), "{err}");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+    assert!(
+        !delivered_now(&db, &schedule, "owner@example.com").await,
+        "nothing is recorded as delivered when generation fails"
+    );
+    assert!(last_sent_at(&db).await.is_none());
+}
+
+#[tokio::test]
+async fn skips_when_schedule_present_but_disabled() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let mut schedule = due_schedule(vec!["owner@example.com"]);
+    schedule.enabled = false;
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+
+    try_send_scheduled(&db)
+        .await
+        .expect("a disabled schedule is a quiet skip");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+    assert!(last_sent_at(&db).await.is_none());
+}
+
+#[tokio::test]
+async fn skips_when_not_due_yet() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let mut schedule = due_schedule(vec!["owner@example.com"]);
+    // Six hours from now is outside the two-minute send window at any
+    // wall-clock time this test can run.
+    let now = email_sender::resolve_now_in_timezone("UTC");
+    let hour: u32 = now.format("%H").to_string().parse().unwrap();
+    schedule.send_at_time = format!("{:02}:{}", (hour + 6) % 24, now.format("%M"));
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+
+    try_send_scheduled(&db)
+        .await
+        .expect("not due is a quiet skip");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+    assert!(last_sent_at(&db).await.is_none());
+}
+
+#[tokio::test]
+async fn empty_recipients_skips_without_closing_the_period() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec![]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+
+    try_send_scheduled(&db)
+        .await
+        .expect("no recipients is a quiet skip");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+    assert!(
+        last_sent_at(&db).await.is_none(),
+        "skipping for empty recipients must not mark the period sent"
+    );
+}
+
+#[tokio::test]
+async fn invalid_recipient_end_to_end_refuses_before_smtp() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    let schedule = due_schedule(vec!["owner@example.com", "not-an-email"]);
+    seed_scheduler(&db, &stub.config(), &schedule).await;
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("Invalid recipient #2"), "{err}");
+    assert!(!err.contains("owner@example.com"), "{err}");
+    assert!(
+        stub.captured().is_empty() && stub.rcpt_attempts().is_empty(),
+        "validation of the whole list precedes any send"
+    );
+    assert!(!delivered_now(&db, &schedule, "owner@example.com").await);
+    assert!(last_sent_at(&db).await.is_none());
+}
+
+#[tokio::test]
+async fn corrupt_schedule_is_a_db_error() {
+    let stub = SmtpStub::start();
+    let db = test_db();
+    {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        store.save_smtp_config(&stub.config()).expect("seed smtp");
+        store
+            .set_setting("report_schedule", "{not json")
+            .expect("seed corrupt schedule");
+    }
+
+    let err = try_send_scheduled(&db).await.unwrap_err();
+    assert!(err.contains("DB error"), "{err}");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+}
+
+fn report_email() -> kasirmu_core::export::email_report::ReportEmail {
+    kasirmu_core::export::email_report::ReportEmail {
+        subject: "Scheduled report subject".into(),
+        html_body: "<p>html body</p>".into(),
+        text_body: "plain body line".into(),
+    }
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_delivers_multipart_and_records_each_recipient() {
+    let stub = SmtpStub::start();
+    let recipients = parse_recipients(&[
+        "owner@example.com".to_string(),
+        "manager@example.com".to_string(),
+    ])
+    .unwrap();
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded_sink = recorded.clone();
+
+    let sent = send_email_via_smtp(&stub.config(), &report_email(), recipients, move |email| {
+        let recorded = recorded_sink.clone();
+        async move {
+            recorded.lock().unwrap().push(email);
+            Ok(())
+        }
+    })
+    .await
+    .expect("stub accepts both recipients");
+
+    assert_eq!(sent, 2);
+    assert_eq!(
+        recorded.lock().unwrap().as_slice(),
+        ["owner@example.com", "manager@example.com"],
+        "each delivery is recorded, in send order"
+    );
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 2);
+    for mail in &captured {
+        assert_eq!(mail.mail_from, "pos@example.com");
+        assert!(
+            mail.data.contains("Subject: Scheduled report subject"),
+            "{}",
+            mail.data
+        );
+        assert!(mail.data.contains("plain body line"), "{}", mail.data);
+        assert!(mail.data.contains("<p>html body</p>"), "{}", mail.data);
+        assert!(mail.data.contains("multipart/alternative"), "{}", mail.data);
+    }
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_with_no_recipients_sends_nothing() {
+    let stub = SmtpStub::start();
+    let sent = send_email_via_smtp(
+        &stub.config(),
+        &report_email(),
+        Vec::new(),
+        |_email| async { Err("must not record".to_string()) },
+    )
+    .await
+    .expect("zero recipients is a zero send");
+    assert_eq!(sent, 0);
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_invalid_from_refuses_before_transport() {
+    let stub = SmtpStub::start();
+    let mut config = stub.config();
+    config.from = "not-an-address".into();
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let err = send_email_via_smtp(&config, &report_email(), recipients, |_email| async {
+        Err("must not record".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert!(err.contains("Invalid from address"), "{err}");
+    assert!(stub.captured().is_empty() && stub.rcpt_attempts().is_empty());
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_credentialed_plaintext_refuses() {
+    let stub = SmtpStub::start();
+    let mut config = stub.config();
+    config.username = Some("smtp-user".into());
+    config.password = Some("smtp-secret".into());
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let err = send_email_via_smtp(&config, &report_email(), recipients, |_email| async {
+        Err("must not record".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("plaintext SMTP cannot be used with credentials"),
+        "{err}"
+    );
+    assert!(
+        stub.captured().is_empty() && stub.rcpt_attempts().is_empty(),
+        "credentials must never reach a plaintext relay"
+    );
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_record_failure_aborts_before_next_recipient() {
+    let stub = SmtpStub::start();
+    let recipients = parse_recipients(&[
+        "owner@example.com".to_string(),
+        "manager@example.com".to_string(),
+    ])
+    .unwrap();
+
+    let err = send_email_via_smtp(
+        &stub.config(),
+        &report_email(),
+        recipients,
+        |_email| async { Err("ledger write failed".to_string()) },
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Record delivery for recipient #1"), "{err}");
+    assert_eq!(stub.captured().len(), 1);
+    assert_eq!(
+        stub.rcpt_attempts(),
+        ["owner@example.com"],
+        "continuing would deliver reports the ledger cannot prove"
+    );
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_unreachable_server_errors_without_recording() {
+    // Port 1 on loopback: nothing listens there (binding it needs
+    // privilege), so the connect is refused deterministically.
+    let config = smtp_config(1);
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded_sink = recorded.clone();
+
+    let err = send_email_via_smtp(&config, &report_email(), recipients, move |email| {
+        let recorded = recorded_sink.clone();
+        async move {
+            recorded.lock().unwrap().push(email);
+            Ok(())
+        }
+    })
+    .await
+    .unwrap_err();
+    assert!(err.contains("SMTP send to recipient #1"), "{err}");
+    assert!(!err.contains("owner@example.com"), "{err}");
+    assert!(recorded.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn send_email_via_smtp_newline_subject_cannot_inject_headers() {
+    // The subject embeds the store name, which is operator-controlled.
+    // lettre RFC 2047-encodes the newline-bearing segment instead of
+    // emitting it raw, so no injected header line reaches the wire;
+    // pin that, since a lettre upgrade must not silently change it.
+    let stub = SmtpStub::start();
+    let mut email = report_email();
+    email.subject = "Report\nBcc: injected@example.com".into();
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let sent = send_email_via_smtp(&stub.config(), &email, recipients, |_email| async {
+        Ok(())
+    })
+    .await
+    .expect("encoded subject still sends");
+    assert_eq!(sent, 1);
+    let captured = stub.captured();
+    assert_eq!(captured.len(), 1);
+    assert!(
+        !captured[0].data.contains("\r\nBcc:"),
+        "no injected Bcc header line: {}",
+        captured[0].data
+    );
+    assert!(
+        captured[0].data.contains("Subject: =?utf-8?"),
+        "the newline segment is encoded, not raw: {}",
+        captured[0].data
+    );
+}
+
+#[test]
+fn parse_recipients_dedupes_case_insensitively_and_keeps_display_names() {
+    let parsed = parse_recipients(&[
+        "Owner@Example.com".to_string(),
+        "owner@example.com".to_string(),
+        "Manager <manager@example.com>".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[1].email.to_string(), "manager@example.com");
+}
+
+#[test]
+fn filter_undelivered_ledger_error_is_not_treated_as_undelivered() {
+    let db = test_db();
+    let conn = db.try_lock().expect("test db lock is free");
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    let store = Store::new(&conn);
+    let recipients = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+
+    let err = filter_undelivered(&store, "2026-12-26", recipients).unwrap_err();
+    assert!(err.contains("Delivery ledger lookup"), "{err}");
+}
+
+#[tokio::test]
+async fn poll_once_swallows_scheduler_errors() {
+    // A failed poll (here: the settings table is gone, so the very
+    // first config read errors) must be logged and swallowed — if it
+    // propagated or panicked, the scheduler loop would die on its
+    // first transient DB error and no report would ever send again.
+    let db = test_db();
+    exec_sql(&db, "DROP TABLE settings;").await;
+    poll_once(&db).await;
+
+    // The healthy no-config poll is likewise a quiet no-op.
+    let db = test_db();
+    poll_once(&db).await;
+}
