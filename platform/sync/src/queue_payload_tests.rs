@@ -385,3 +385,51 @@ fn empty_sale_id_finalize_and_void_refuse_instead_of_silent_success() {
         }
     }
 }
+
+#[test]
+fn empty_refund_and_payment_identity_refuse_instead_of_silent_success() {
+    // Empty-identity audit (follow-up to empty sale_id finalize/void): a
+    // refund naming no refund/sale fell into the absent-sale branch and
+    // still credited stock; a payment naming no payment/sale fell into
+    // the no-sale branch and receipted as applied. Malformed, not
+    // satisfied — permanent Validation naming the field, no receipt.
+    let refund = |id: &str, sale_id: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","total_minor":350,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00Z","lines":[]}}"#
+        )
+    };
+    let payment = |id: &str, sale_id: &str, key: &str| {
+        format!(
+            r#"{{"id":"{id}","sale_id":"{sale_id}","method":"CARD","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z","idempotency_key":{key}}}"#
+        )
+    };
+    let cases: Vec<(&str, String, &str)> = vec![
+        ("refund_sale", refund("", "sale-absent"), "id"),
+        ("refund_sale", refund("  ", "sale-absent"), "id"),
+        ("refund_sale", refund("refund-1", ""), "sale_id"),
+        ("payment.recorded", payment("", "sale-absent", "null"), "id"),
+        ("payment.recorded", payment("pay-1", " ", "null"), "sale_id"),
+        (
+            "payment.recorded",
+            payment("pay-1", "sale-absent", r#""""#),
+            "idempotency_key",
+        ),
+    ];
+    for (i, (action, payload, want_field)) in cases.iter().enumerate() {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let err = queue
+            .apply_remote_atomic_full(&store, &item(action, payload, &format!("i{i}")))
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, *want_field, "{action}"),
+            other => panic!("{action} empty {want_field}: expected Validation, got {other:?}"),
+        }
+        assert_eq!(
+            count(&conn, "sync_applied_items"),
+            0,
+            "no receipt for a refusal"
+        );
+    }
+}

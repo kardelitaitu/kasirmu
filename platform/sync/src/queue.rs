@@ -52,8 +52,9 @@ use appliers::{
     apply_sale_line_deduction_in_tx, apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx,
     credit_refund_effect_without_sale, envelope_deltas, insert_payment_in_tx,
     payment_already_applied, record_refund_effect, refund_already_applied,
-    refund_effect_already_applied, refuse_empty_sale_id, refuse_empty_stock_movement_identity,
-    remote_effect_key, remote_sync_admits, sale_completed_here_in_tx,
+    refund_effect_already_applied, refuse_empty_payment_identity, refuse_empty_refund_identity,
+    refuse_empty_sale_id, refuse_empty_stock_movement_identity, remote_effect_key,
+    remote_sync_admits, sale_completed_here_in_tx,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -652,6 +653,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_refund_identity(&payload)?;
                 if refund_already_applied(tx, &payload.id)? {
                     return Ok(());
                 }
@@ -705,6 +707,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_payment_identity(&payload)?;
                 if payment_already_applied(tx, &payload)? {
                     return Ok(());
                 }
@@ -985,6 +988,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_refund_identity(&payload)?;
                 let already: i64 = store.conn().query_row(
                     "SELECT EXISTS(SELECT 1 FROM refunds WHERE id = ?1)",
                     rusqlite::params![payload.id],
@@ -1033,6 +1037,7 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
+                refuse_empty_payment_identity(&payload)?;
                 if payment_already_applied(store.conn(), &payload)? {
                     return Ok(());
                 }
