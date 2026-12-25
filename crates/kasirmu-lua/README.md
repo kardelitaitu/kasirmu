@@ -55,6 +55,10 @@ end
   proxies and the string/plugin-env metatables are protected, so one plugin cannot rewrite
   another plugin's standard library or hooks through shared tables (PLG-04);
   `getmetatable`/`setmetatable` remain available for plugin-local tables.
+- Loads are atomic w.r.t. top-level definitions: a script (or `load_dir` batch) that errors
+  leaves globals / the plugin env exactly as before — hooks defined before the error do not
+  stay live and a failed reload restores prior definitions. Mutating pre-existing nested
+  tables or external registrations during a failed load is not rolled back.
 
 ## Tests
 
