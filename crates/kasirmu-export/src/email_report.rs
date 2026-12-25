@@ -1,12 +1,12 @@
 //! Email report delivery — SMTP configuration and report email generation.
 /*
-findings: HTML path escapes all user-controlled cells properly; SMTP password encrypted at rest via crate::crypto with transparent decrypt and documented legacy-plaintext fallback (test-pinned).
+findings: HTML path escapes all user-controlled cells properly; SMTP password encrypted at rest via kasirmu_crypto with transparent decrypt and documented legacy-plaintext fallback (test-pinned).
 next: none | perf: N/A
 */
 //!
 //! [`SmtpConfig`] holds the SMTP server connection parameters and is
 //! persisted in the `settings` table under key `smtp_config` as JSON
-//! (same pattern as [`ReportScheduleConfig`](super::ReportScheduleConfig)).
+//! (same pattern as [`ReportScheduleConfig`](crate::ReportScheduleConfig)).
 //!
 //! [`ReportEmailBuilder`] consumes an [`AnalyticsBundle`]
 //! and produces a structured email with HTML and plain-text alternatives
@@ -14,10 +14,9 @@ next: none | perf: N/A
 
 use serde::{Deserialize, Serialize};
 
-use super::AnalyticsBundle;
-use crate::db::Store;
-use crate::error::CoreError;
-use crate::{Currency, format_minor};
+use foundation::{Currency, format_minor};
+
+use crate::{AnalyticsBundle, ExportError, SettingsStore};
 
 // ── SMTP Configuration ─────────────────────────────────────────────
 
@@ -47,8 +46,8 @@ pub struct SmtpConfig {
     pub username: Option<String>,
     /// Optional SMTP password (for authenticated relays).
     ///
-    /// Encrypted at rest by [`Store::save_smtp_config`] and decrypted
-    /// transparently by [`Store::get_smtp_config`]. `None` on a save does
+    /// Encrypted at rest by `Store::save_smtp_config` (kasirmu-core) and decrypted
+    /// transparently by `Store::get_smtp_config` (kasirmu-core). `None` on a save does
     /// NOT mean "clear it" — it means the masked front-end field was not
     /// modified, so the stored secret is carried over. See
     /// [`merge_smtp_password_json`].
@@ -76,28 +75,28 @@ impl Default for SmtpConfig {
 impl SmtpConfig {
     /// Validate the configuration — returns an error message for the
     /// first field that fails validation.
-    pub fn validate(&self) -> Result<(), CoreError> {
+    pub fn validate(&self) -> Result<(), ExportError> {
         if self.host.trim().is_empty() {
-            return Err(CoreError::Validation {
+            return Err(ExportError::Validation {
                 field: "smtp_host",
                 message: "SMTP host must not be empty".into(),
             });
         }
         if self.port == 0 {
-            return Err(CoreError::Validation {
+            return Err(ExportError::Validation {
                 field: "smtp_port",
                 message: "SMTP port must be between 1 and 65535".into(),
             });
         }
         if self.from.trim().is_empty() {
-            return Err(CoreError::Validation {
+            return Err(ExportError::Validation {
                 field: "smtp_from",
                 message: "From-address must not be empty".into(),
             });
         }
         // Basic email format check
         if !self.from.contains('@') || !self.from.contains('.') {
-            return Err(CoreError::Validation {
+            return Err(ExportError::Validation {
                 field: "smtp_from",
                 message: "From-address must be a valid email".into(),
             });
@@ -148,22 +147,25 @@ pub const SMTP_CONFIG_SETTINGS_KEY: &str = "smtp_config";
 /// currently in the settings table. An unparseable `incoming` is an error; an
 /// unparseable `stored` is treated as nothing to preserve, since a blob that
 /// cannot be read holds no recoverable secret.
-pub fn merge_smtp_password_json(incoming: &str, stored: Option<&str>) -> Result<String, CoreError> {
+pub fn merge_smtp_password_json(
+    incoming: &str,
+    stored: Option<&str>,
+) -> Result<String, ExportError> {
     let config: SmtpConfig = serde_json::from_str(incoming)
-        .map_err(|e| CoreError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
+        .map_err(|e| ExportError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
     // The same bytes read a second time as what the caller SUPPLIED, which is
     // not the same question as what the struct holds after deserialising:
     // an absent key and a `null` key both become `None` in `config`, and only
     // the raw view can tell "not sent" from "sent as empty".
     let requested: serde_json::Value = serde_json::from_str(incoming)
-        .map_err(|e| CoreError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
+        .map_err(|e| ExportError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
     let stored_blob: Option<serde_json::Value> =
         stored.and_then(|raw| serde_json::from_str(raw).ok());
 
     let mut merged = serde_json::to_value(&config)
-        .map_err(|e| CoreError::Internal(format!("failed to serialize SMTP config: {e}")))?;
+        .map_err(|e| ExportError::Internal(format!("failed to serialize SMTP config: {e}")))?;
     let Some(fields) = merged.as_object_mut() else {
-        return Err(CoreError::Internal(
+        return Err(ExportError::Internal(
             "SMTP config did not serialize to an object".to_string(),
         ));
     };
@@ -202,13 +204,13 @@ pub fn merge_smtp_password_json(incoming: &str, stored: Option<&str>) -> Result<
     if let Some(serde_json::Value::String(pwd)) = requested.get("password")
         && !pwd.is_empty()
     {
-        let encrypted = crate::crypto::encrypt_smtp_at_rest(pwd)
-            .map_err(|e| CoreError::Internal(format!("failed to encrypt SMTP password: {e}")))?;
+        let encrypted = kasirmu_crypto::encrypt_smtp_at_rest(pwd)
+            .map_err(|e| ExportError::Internal(format!("failed to encrypt SMTP password: {e}")))?;
         fields.insert("password".to_string(), serde_json::Value::String(encrypted));
     }
 
     serde_json::to_string(&merged)
-        .map_err(|e| CoreError::Internal(format!("failed to serialize SMTP config: {e}")))
+        .map_err(|e| ExportError::Internal(format!("failed to serialize SMTP config: {e}")))
 }
 
 /// The optional fields of [`SmtpConfig`], read off the struct instead of
@@ -250,7 +252,7 @@ fn carriable_value(value: &serde_json::Value) -> Option<&serde_json::Value> {
 /// The raw `password` field of a stored `smtp_config` blob, exactly as stored.
 ///
 /// Deliberately NOT decrypted: [`merge_smtp_password_json`] carries the value
-/// forward untouched, and [`Store::smtp_password_configured`] reduces it to a
+/// forward untouched, and `Store::smtp_password_configured` (kasirmu-core) reduces it to a
 /// boolean so the secret itself never leaves the backend.
 fn stored_password_field(raw: &str) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(raw)
@@ -263,174 +265,104 @@ fn stored_password_field(raw: &str) -> Option<String> {
         .filter(|p| !p.is_empty())
 }
 
-impl Store<'_> {
-    /// Save the SMTP config to the settings table.
-    ///
-    /// The password field is encrypted at rest before serialization
-    /// so that casual database inspection does not reveal it.
-    /// Decryption happens transparently in [`Self::get_smtp_config`].
-    ///
-    /// F-029: encryption fails closed — an encrypt failure returns an
-    /// error instead of storing the plaintext password.
-    ///
-    /// Keep-on-blank: a `None` password on a save means "the masked field was
-    /// not modified", so the stored secret is carried over rather than
-    /// overwritten with null. See [`merge_smtp_password_json`].
-    pub fn save_smtp_config(&self, config: &SmtpConfig) -> Result<(), CoreError> {
-        let incoming = serde_json::to_string(config)
-            .map_err(|e| CoreError::Internal(format!("failed to serialize SMTP config: {e}")))?;
-        self.save_smtp_config_json(&incoming)
-    }
-
-    /// Save an SMTP config given as raw JSON, applying the keep-on-blank
-    /// merge against whatever is stored under [`SMTP_CONFIG_SETTINGS_KEY`].
-    ///
-    /// This is the entry point for callers that hold the serialized blob rather
-    /// than a [`SmtpConfig`] — notably any generic settings-write surface the
-    /// email-report card posts through. Routing those writes here instead of
-    /// straight into `set_setting` is what stops a save that omits the
-    /// password from destroying it.
-    pub fn save_smtp_config_json(&self, incoming: &str) -> Result<(), CoreError> {
-        let stored = self.get_setting(SMTP_CONFIG_SETTINGS_KEY)?;
-        let json = merge_smtp_password_json(incoming, stored.as_deref())?;
-        self.set_setting(SMTP_CONFIG_SETTINGS_KEY, &json)
-    }
-
-    /// Merge an incoming `smtp_config` blob with the stored one and return the
-    /// JSON that should actually be persisted, WITHOUT writing it.
-    ///
-    /// This is the seam the generic settings-write surface needs. Both shells
-    /// own that write through `Settings::set_tracked`, which also records the
-    /// ADR #22 delta, so neither can call [`Store::save_smtp_config_json`]
-    /// without losing the delta. Asking here and writing themselves keeps both
-    /// halves: the keep-on-blank merge AND the tracked write.
-    ///
-    /// Lenient by design, unlike [`Self::save_smtp_config_json`]: a value that
-    /// is not a [`SmtpConfig`] blob at all is passed through unchanged rather
-    /// than rejected. The generic setter has never required this key to hold
-    /// parseable JSON, and making it do so would turn a data-loss fix into a
-    /// write-path contract change for every other caller of the key. The warn
-    /// names the shape, never the value.
-    pub fn merged_smtp_password_json(&self, incoming: &str) -> Result<String, CoreError> {
-        if serde_json::from_str::<SmtpConfig>(incoming).is_err() {
-            tracing::warn!(
-                "smtp_config write is not a SmtpConfig blob — stored verbatim, no keep-on-blank merge"
-            );
-            return Ok(incoming.to_string());
-        }
-        let stored = self.get_setting(SMTP_CONFIG_SETTINGS_KEY)?;
-        merge_smtp_password_json(incoming, stored.as_deref())
-    }
-
-    /// Whether an SMTP password is stored — a boolean, never the secret.
-    ///
-    /// The email-report card cannot answer this by reading the key back:
-    /// `smtp_config` is deny-listed against the raw `get_setting` IPC surface,
-    /// so the read refuses the whole blob. This is the read-back such a surface
-    /// may expose instead, the same shape `gateway_status` uses for
-    /// `stripe.api_key` (`crates/kasirmu-bridge/src/settings.rs:480-488`) and
-    /// `SyncSettingsDto` uses for `has_api_key` (`crates/kasirmu-bridge/src/sync.rs:96`).
-    pub fn smtp_password_configured(&self) -> Result<bool, CoreError> {
-        Ok(self
-            .get_setting(SMTP_CONFIG_SETTINGS_KEY)?
-            .as_deref()
-            .and_then(stored_password_field)
-            .is_some())
-    }
-
-    /// Load the SMTP config from the settings table.
-    ///
-    /// The password field is transparently decrypted if it was
-    /// encrypted at rest. Legacy plaintext passwords are returned
-    /// as-is (backward compatible); tampered ciphertext fails closed
-    /// with an error (F-029).
-    /// Returns `None` if no config has been saved yet.
-    pub fn get_smtp_config(&self) -> Result<Option<SmtpConfig>, CoreError> {
-        let Some(raw) = self.get_setting(SMTP_CONFIG_SETTINGS_KEY)? else {
-            return Ok(None);
-        };
-        let mut config: SmtpConfig = serde_json::from_str(&raw)
-            .map_err(|e| CoreError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
-        if let Some(ref pwd) = config.password
-            && !pwd.is_empty()
-        {
-            config.password = Some(crate::crypto::decrypt_smtp_at_rest(pwd).map_err(|e| {
-                CoreError::Internal(format!("stored SMTP password failed authentication: {e}"))
-            })?);
-        }
-        Ok(Some(config))
-    }
+/// Save the SMTP config to the settings table.
+///
+/// The password field is encrypted at rest before serialization
+/// so that casual database inspection does not reveal it.
+/// Decryption happens transparently in [`get_smtp_config`].
+///
+/// F-029: encryption fails closed — an encrypt failure returns an
+/// error instead of storing the plaintext password.
+///
+/// Keep-on-blank: a `None` password on a save means "the masked field was
+/// not modified", so the stored secret is carried over rather than
+/// overwritten with null. See [`merge_smtp_password_json`].
+pub fn save_smtp_config<S: SettingsStore>(store: &S, config: &SmtpConfig) -> Result<(), S::Error> {
+    let incoming = serde_json::to_string(config)
+        .map_err(|e| ExportError::Internal(format!("failed to serialize SMTP config: {e}")))?;
+    save_smtp_config_json(store, &incoming)
 }
 
-#[cfg(test)]
-mod store_tests {
-    use super::*;
-    use crate::db::Store;
-    use crate::migrations;
+/// Save an SMTP config given as raw JSON, applying the keep-on-blank
+/// merge against whatever is stored under [`SMTP_CONFIG_SETTINGS_KEY`].
+///
+/// This is the entry point for callers that hold the serialized blob rather
+/// than a [`SmtpConfig`] — notably any generic settings-write surface the
+/// email-report card posts through. Routing those writes here instead of
+/// straight into `set_setting` is what stops a save that omits the
+/// password from destroying it.
+pub fn save_smtp_config_json<S: SettingsStore>(store: &S, incoming: &str) -> Result<(), S::Error> {
+    let stored = store.get_setting(SMTP_CONFIG_SETTINGS_KEY)?;
+    let json = merge_smtp_password_json(incoming, stored.as_deref())?;
+    store.set_setting(SMTP_CONFIG_SETTINGS_KEY, &json)
+}
 
-    #[test]
-    fn smtp_password_encrypted_at_rest() {
-        let conn = migrations::fresh_db();
-        let s = Store::new(&conn);
-
-        let cfg = SmtpConfig {
-            host: "smtp.test.com".into(),
-            port: 587,
-            username: Some("user".into()),
-            password: Some("my-secret-password".into()),
-            from: "test@test.com".into(),
-            use_tls: true,
-        };
-        s.save_smtp_config(&cfg).unwrap();
-
-        // Read the raw JSON from settings — password should be encrypted
-        let raw = s.get_setting(SMTP_CONFIG_SETTINGS_KEY).unwrap().unwrap();
-        assert!(
-            !raw.contains("my-secret-password"),
-            "password should be encrypted at rest, got: {raw}"
+/// Merge an incoming `smtp_config` blob with the stored one and return the
+/// JSON that should actually be persisted, WITHOUT writing it.
+///
+/// This is the seam the generic settings-write surface needs. Both shells
+/// own that write through `Settings::set_tracked`, which also records the
+/// ADR #22 delta, so neither can call [`save_smtp_config_json`]
+/// without losing the delta. Asking here and writing themselves keeps both
+/// halves: the keep-on-blank merge AND the tracked write.
+///
+/// Lenient by design, unlike [`save_smtp_config_json`]: a value that
+/// is not a [`SmtpConfig`] blob at all is passed through unchanged rather
+/// than rejected. The generic setter has never required this key to hold
+/// parseable JSON, and making it do so would turn a data-loss fix into a
+/// write-path contract change for every other caller of the key. The warn
+/// names the shape, never the value.
+pub fn merged_smtp_password_json<S: SettingsStore>(
+    store: &S,
+    incoming: &str,
+) -> Result<String, S::Error> {
+    if serde_json::from_str::<SmtpConfig>(incoming).is_err() {
+        tracing::warn!(
+            "smtp_config write is not a SmtpConfig blob — stored verbatim, no keep-on-blank merge"
         );
-
-        // But get_smtp_config should decrypt transparently
-        let loaded = s.get_smtp_config().unwrap().unwrap();
-        assert_eq!(loaded.password, Some("my-secret-password".into()));
+        return Ok(incoming.to_string());
     }
+    let stored = store.get_setting(SMTP_CONFIG_SETTINGS_KEY)?;
+    Ok(merge_smtp_password_json(incoming, stored.as_deref())?)
+}
 
-    #[test]
-    fn smtp_legacy_plaintext_password_still_readable() {
-        let conn = migrations::fresh_db();
-        let s = Store::new(&conn);
+/// Whether an SMTP password is stored — a boolean, never the secret.
+///
+/// The email-report card cannot answer this by reading the key back:
+/// `smtp_config` is deny-listed against the raw `get_setting` IPC surface,
+/// so the read refuses the whole blob. This is the read-back such a surface
+/// may expose instead, the same shape `gateway_status` uses for
+/// `stripe.api_key` (`crates/kasirmu-bridge/src/settings.rs:480-488`) and
+/// `SyncSettingsDto` uses for `has_api_key` (`crates/kasirmu-bridge/src/sync.rs:96`).
+pub fn smtp_password_configured<S: SettingsStore>(store: &S) -> Result<bool, S::Error> {
+    Ok(store
+        .get_setting(SMTP_CONFIG_SETTINGS_KEY)?
+        .as_deref()
+        .and_then(stored_password_field)
+        .is_some())
+}
 
-        // Simulate legacy plaintext storage by writing directly
-        let legacy_json = r#"{"host":"old.smtp.com","port":25,"username":null,"password":"legacy-pass","from":"old@old.com","use_tls":false}"#;
-        s.set_setting(SMTP_CONFIG_SETTINGS_KEY, legacy_json)
-            .unwrap();
-
-        let loaded = s.get_smtp_config().unwrap().unwrap();
-        assert_eq!(
-            loaded.password,
-            Some("legacy-pass".into()),
-            "legacy plaintext passwords should be readable"
-        );
+/// Load the SMTP config from the settings table.
+///
+/// The password field is transparently decrypted if it was
+/// encrypted at rest. Legacy plaintext passwords are returned
+/// as-is (backward compatible); tampered ciphertext fails closed
+/// with an error (F-029).
+/// Returns `None` if no config has been saved yet.
+pub fn get_smtp_config<S: SettingsStore>(store: &S) -> Result<Option<SmtpConfig>, S::Error> {
+    let Some(raw) = store.get_setting(SMTP_CONFIG_SETTINGS_KEY)? else {
+        return Ok(None);
+    };
+    let mut config: SmtpConfig = serde_json::from_str(&raw)
+        .map_err(|e| ExportError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
+    if let Some(ref pwd) = config.password
+        && !pwd.is_empty()
+    {
+        config.password = Some(kasirmu_crypto::decrypt_smtp_at_rest(pwd).map_err(|e| {
+            ExportError::Internal(format!("stored SMTP password failed authentication: {e}"))
+        })?);
     }
-
-    #[test]
-    fn smtp_null_password_unchanged() {
-        let conn = migrations::fresh_db();
-        let s = Store::new(&conn);
-
-        let cfg = SmtpConfig {
-            host: "smtp.test.com".into(),
-            port: 587,
-            username: None,
-            password: None,
-            from: "test@test.com".into(),
-            use_tls: false,
-        };
-        s.save_smtp_config(&cfg).unwrap();
-
-        let loaded = s.get_smtp_config().unwrap().unwrap();
-        assert!(loaded.password.is_none());
-    }
+    Ok(Some(config))
 }
 
 // ── Report Email Builder ────────────────────────────────────────────

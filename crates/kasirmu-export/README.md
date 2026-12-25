@@ -1,0 +1,56 @@
+# kasirmu-export
+
+Analytics export cluster: the `AnalyticsBundle` types and report row
+shapes, the CSV bundle writer, SMTP configuration with keep-on-blank
+merge and at-rest sealing, the report email builder, cadence/timezone
+scheduling with the per-recipient delivery ledger, and the BigQuery /
+Snowflake cloud warehouse destinations.
+
+- **Package:** `kasirmu-export` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
+- **Depends on:** `foundation` (money formatting) and `kasirmu-crypto`
+  (at-rest sealing) — both leaves; `kasirmu-core` re-exports this crate
+  as `kasirmu_core::export` so call sites are unchanged.
+
+## Purpose
+
+Extracted from `kasirmu-core` on 2026-12-25 under core-ceiling policy E
+(the export cluster was a named non-db extraction, following the licence
+cluster). Pure + HTTP + SMTP code lives here; the SQLite-bound halves
+stay in core: bundle assembly from the report queries, the
+custom-report SQL builder, and the `Store` inherent methods.
+
+## Public surface
+
+| Item | What it does |
+|---|---|
+| `AnalyticsBundle` / `ExportConfig` / `ReportScheduleConfig` | Bundle and configuration types; row shapes in `rows`. |
+| `write_analytics_bundle_csv` | One CSV per report type plus `metadata.json`. |
+| `email_report` | `SmtpConfig`, keep-on-blank merge, `ReportEmailBuilder` (HTML + text). |
+| `email_sender` | Cadence/timezone scheduling, delivery ledger, SMTP transport, send pipeline. |
+| `cloud_destination` | BigQuery / Snowflake exporters; credential sealing pair. |
+| `SettingsStore` / `AnalyticsBundleSource` / `OffsetResolver` | The seams core implements: settings persistence, bundle assembly, timezone table. |
+| `ExportError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants. |
+
+## Invariants
+
+- SMTP and cloud-export secrets are sealed at rest via `kasirmu-crypto`;
+  a supplied secret is never stored in the clear and an encrypt failure
+  fails closed (F-029).
+- Warehouse identifiers are allow-listed before interpolation; values
+  travel as bind variables / JSON, never SQL text (COR-35).
+- Every warehouse HTTP client is timeout-bounded through the one
+  `http_client()` constructor (COR-31).
+- `sync-http` feature mirrors core's: the cloud destinations need
+  reqwest.
+
+## How to test
+
+```bash
+cargo test -p kasirmu-export --all-features
+```
+
+## Related
+
+- `crates/kasirmu-core/src/export.rs` — the core shim (SQLite halves +
+  `CoreError`-surface wrappers).
+- ADR-67 (core-size ratchet).

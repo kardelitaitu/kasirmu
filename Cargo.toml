@@ -50,6 +50,7 @@ kasirmu-api = { path = "crates/kasirmu-api" }
 kasirmu-core = { path = "crates/kasirmu-core" }
 kasirmu-bridge = { path = "crates/kasirmu-bridge" }
 kasirmu-crypto = { path = "crates/kasirmu-crypto" }
+kasirmu-export = { path = "crates/kasirmu-export", default-features = false }
 kasirmu-lan = { path = "crates/kasirmu-lan" }
 kasirmu-license = { path = "crates/kasirmu-license", default-features = false }
 kasirmu-local-api = { path = "crates/kasirmu-local-api" }

@@ -34,6 +34,9 @@ use crate::popularity::{DayCount, compute_score, decayed_sum, total_events};
 
 use super::Store;
 use super::reports::{check_date_bound, parse_utc_offset};
+/// Report row types live in `kasirmu-export` since the 2026-12-25
+/// policy-E extraction; re-exported so `db::reports::…` paths are unchanged.
+pub use kasirmu_export::rows::{CategoryForecastRow, CategoryPopularityRow, CategoryTopProduct};
 
 /// Settings keys caching the catalog means computed by the last full pass.
 const MEAN_SALES: &str = "popularity.mean.sales";
@@ -54,37 +57,6 @@ type ProductSignals = (String, Option<String>, f64, f64, f64, f64, f64, f64);
 
 /// A category's forecast input: name + chronological (period date, units).
 type ForecastSeries = (Option<String>, Vec<(chrono::NaiveDate, f64)>);
-
-/// One product inside a category's popularity leaderboard.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct CategoryTopProduct {
-    /// Product SKU.
-    pub sku: String,
-    /// Product display name.
-    pub name: String,
-    /// Materialized popularity score (category-smoothed, ADR #37 D6).
-    pub popularity_score: f64,
-    /// 1-based rank within the category by score (descending, SKU tiebreak).
-    pub rank: i64,
-    /// Category-relative standing: 1.0 = most popular in the category,
-    /// 0.0 = least, evenly spaced; 1.0 for single-product categories.
-    pub percentile: f64,
-}
-
-/// A per-category next-period demand forecast derived from the trend series.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct CategoryForecastRow {
-    /// Category id; empty string for uncategorized products.
-    pub category_id: String,
-    /// Category name; `None` for uncategorized (the UI localizes the label).
-    pub category_name: Option<String>,
-    /// Predicted units sold in the next period (never negative).
-    pub forecast_units: i64,
-    /// Fitted trend — units per period; 0 when fewer than 2 points.
-    pub trend_per_period: f64,
-    /// Baseline — mean units per period over the recent series.
-    pub recent_avg_units: f64,
-}
 
 /// One (period, category) point of the popularity trend series.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -107,26 +79,6 @@ pub struct CategoryTrendPoint {
     pub searches: i64,
     /// Edit events in the period.
     pub edits: i64,
-}
-
-/// Per-category popularity summary (ADR #37 — the per-category evolution:
-/// the smoothing means are used for scoring, and this query surfaces the
-/// resulting category standings for the reporting layer).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct CategoryPopularityRow {
-    /// Category id; empty string for uncategorized products.
-    pub category_id: String,
-    /// Category name; `None` for uncategorized (the UI localizes the label).
-    pub category_name: Option<String>,
-    /// Number of products in the category.
-    pub product_count: i64,
-    /// Mean popularity score across the category's products.
-    pub mean_score: f64,
-    /// `mean_score` relative to the catalog-wide mean (1.0 = average,
-    /// 2.0 = twice as popular as the catalog average; 0.0 when no scores).
-    pub catalog_ratio: f64,
-    /// The category's most popular products, ranked by score.
-    pub top_products: Vec<CategoryTopProduct>,
 }
 
 /// Days between an ISO date and today; out-of-range becomes `i64::MAX` so the

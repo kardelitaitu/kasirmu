@@ -30,10 +30,11 @@ next: none | perf: N/A
 use chrono::{Datelike, NaiveTime, Timelike, Utc};
 use tracing::{info, warn};
 
-use super::email_report::{ReportEmailBuilder, SmtpConfig};
-use super::{AnalyticsBundle, ExportConfig, ReportScheduleConfig};
-use crate::db::Store;
-use crate::error::CoreError;
+use crate::email_report::{ReportEmailBuilder, SmtpConfig};
+use crate::{
+    AnalyticsBundle, AnalyticsBundleSource, ExportConfig, ExportError, OffsetResolver,
+    ReportScheduleConfig, SettingsStore,
+};
 
 /// Settings key for deduplication tracking.
 pub const LAST_SENT_KEY: &str = "last_report_sent_at";
@@ -120,12 +121,17 @@ pub fn build_smtp_transport(
 /// from the UTC day at send time (Asia/Jakarta before 07:00,
 /// America/New_York after 19:00), once per scheduler poll inside the
 /// two-minute window.
-pub fn should_send_scheduled(
-    store: &Store<'_>,
+pub fn should_send_scheduled<S: SettingsStore>(
+    store: &S,
     schedule: &ReportScheduleConfig,
-) -> Result<bool, CoreError> {
+    resolve_offset: OffsetResolver,
+) -> Result<bool, S::Error> {
     let last_sent = store.get_setting(LAST_SENT_KEY)?;
-    should_send_scheduled_with_last_sent(schedule, last_sent)
+    Ok(should_send_scheduled_with_last_sent(
+        schedule,
+        last_sent,
+        resolve_offset,
+    )?)
 }
 
 /// Store-free variant of [`should_send_scheduled`] — same cadence +
@@ -135,8 +141,9 @@ pub fn should_send_scheduled(
 pub fn should_send_scheduled_with_last_sent(
     schedule: &ReportScheduleConfig,
     last_sent: Option<String>,
-) -> Result<bool, CoreError> {
-    should_send_scheduled_at(schedule, last_sent, Utc::now())
+    resolve_offset: OffsetResolver,
+) -> Result<bool, ExportError> {
+    should_send_scheduled_at(schedule, last_sent, Utc::now(), resolve_offset)
 }
 
 /// Deterministic core of [`should_send_scheduled_with_last_sent`].
@@ -148,7 +155,8 @@ fn should_send_scheduled_at(
     schedule: &ReportScheduleConfig,
     last_sent: Option<String>,
     now: chrono::DateTime<Utc>,
-) -> Result<bool, CoreError> {
+    resolve_offset: OffsetResolver,
+) -> Result<bool, ExportError> {
     // Parse send time (HH:MM)
     let send_time =
         NaiveTime::parse_from_str(&schedule.send_at_time, "%H:%M").unwrap_or_else(|_| {
@@ -159,7 +167,7 @@ fn should_send_scheduled_at(
 
     // Resolve current time in the configured timezone.
     // Fall back to UTC if the timezone name is unknown.
-    let now_tz = resolve_time_in_timezone(&schedule.timezone, now);
+    let now_tz = resolve_time_in_timezone(&schedule.timezone, now, resolve_offset);
     // SAFETY: chrono guarantees hour() in 0..24 and minute() in 0..60, so
     // from_hms_opt cannot fail here.
     let current_time = NaiveTime::from_hms_opt(now_tz.hour(), now_tz.minute(), 0).unwrap();
@@ -237,7 +245,7 @@ fn schedule_period(
 }
 
 /// Record a successful send timestamp to prevent duplicate sends.
-pub fn record_sent_timestamp(store: &Store<'_>) -> Result<(), CoreError> {
+pub fn record_sent_timestamp<S: SettingsStore>(store: &S) -> Result<(), S::Error> {
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     store.set_setting(LAST_SENT_KEY, &now)
 }
@@ -278,13 +286,20 @@ pub const DELIVERY_KEY_PREFIX: &str = "report_delivery:";
 /// deduplicates on, so the ledger and the sent-timestamp always agree
 /// about which period a send covers.
 #[must_use]
-pub fn delivery_period(schedule: &ReportScheduleConfig) -> String {
-    delivery_period_at(schedule, Utc::now())
+pub fn delivery_period(schedule: &ReportScheduleConfig, resolve_offset: OffsetResolver) -> String {
+    delivery_period_at(schedule, Utc::now(), resolve_offset)
 }
 
 /// Deterministic core of [`delivery_period`], split out for tests.
-fn delivery_period_at(schedule: &ReportScheduleConfig, now: chrono::DateTime<Utc>) -> String {
-    schedule_period(schedule, resolve_time_in_timezone(&schedule.timezone, now))
+fn delivery_period_at(
+    schedule: &ReportScheduleConfig,
+    now: chrono::DateTime<Utc>,
+    resolve_offset: OffsetResolver,
+) -> String {
+    schedule_period(
+        schedule,
+        resolve_time_in_timezone(&schedule.timezone, now, resolve_offset),
+    )
 }
 
 /// Ledger key for one recipient in one period. The address is hashed,
@@ -306,14 +321,14 @@ pub fn delivery_key(period: &str, recipient: &str) -> String {
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] if the settings lookup fails. Callers must
+/// Returns the store's error if the settings lookup fails. Callers must
 /// treat an error as "unknown", not "undelivered": sending on a failed
 /// lookup would reintroduce the duplicate this ledger exists to stop.
-pub fn recipient_delivered(
-    store: &Store<'_>,
+pub fn recipient_delivered<S: SettingsStore>(
+    store: &S,
     period: &str,
     recipient: &str,
-) -> Result<bool, CoreError> {
+) -> Result<bool, S::Error> {
     Ok(store
         .get_setting(&delivery_key(period, recipient))?
         .is_some())
@@ -328,14 +343,14 @@ pub fn recipient_delivered(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] if the settings write fails. The caller should
+/// Returns the store's error if the settings write fails. The caller should
 /// stop sending further recipients in that case: continuing would
 /// deliver reports the ledger cannot prove were delivered.
-pub fn record_recipient_delivered(
-    store: &Store<'_>,
+pub fn record_recipient_delivered<S: SettingsStore>(
+    store: &S,
     period: &str,
     recipient: &str,
-) -> Result<(), CoreError> {
+) -> Result<(), S::Error> {
     let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     store.set_setting(&delivery_key(period, recipient), &now)
 }
@@ -348,19 +363,19 @@ pub fn record_recipient_delivered(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::Db`] if the delete fails. Housekeeping failure
+/// Returns the store's error if the delete fails. Housekeeping failure
 /// must not block a report send; callers log and continue.
-pub fn prune_stale_deliveries(store: &Store<'_>, current_period: &str) -> Result<usize, CoreError> {
+pub fn prune_stale_deliveries<S: SettingsStore>(
+    store: &S,
+    current_period: &str,
+) -> Result<usize, S::Error> {
     // Period strings are generated by `schedule_period` (digits, '-',
-    // 'W'), so neither pattern can contain a LIKE wildcard of its own.
-    let deleted = store.conn().execute(
-        "DELETE FROM settings WHERE key LIKE ?1 AND key NOT LIKE ?2",
-        rusqlite::params![
-            format!("{DELIVERY_KEY_PREFIX}%"),
-            format!("{DELIVERY_KEY_PREFIX}{current_period}:%"),
-        ],
-    )?;
-    Ok(deleted)
+    // 'W'), so neither prefix can contain a LIKE wildcard of its own;
+    // the production impl's SQL relies on that.
+    store.delete_settings_with_prefix_except(
+        DELIVERY_KEY_PREFIX,
+        &format!("{DELIVERY_KEY_PREFIX}{current_period}:"),
+    )
 }
 
 /// Filter an analytics bundle to only include the report types listed
@@ -398,7 +413,7 @@ pub fn filter_analytics_bundle(bundle: &mut AnalyticsBundle, report_types: &[Str
 /// Load the analytics bundle for a schedule's lookback window.
 ///
 /// This is the **database phase only** — the ten sequential aggregates in
-/// [`Store::export_analytics_bundle`], and nothing else. It is split out
+/// `Store::export_analytics_bundle` (kasirmu-core), and nothing else. It is split out
 /// from [`generate_filtered_report_email`] so a caller holding a shared
 /// connection mutex (O-H23: the scheduled email report) can release the
 /// lock before rendering, instead of holding it across HTML and text
@@ -410,12 +425,12 @@ pub fn filter_analytics_bundle(bundle: &mut AnalyticsBundle, report_types: &[Str
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::Internal`] if any aggregate query fails.
-pub fn load_analytics_bundle(
-    store: &Store<'_>,
+/// Returns an internal error if any aggregate query fails.
+pub fn load_analytics_bundle<S: AnalyticsBundleSource>(
+    store: &S,
     schedule: &ReportScheduleConfig,
     store_name: &str,
-) -> Result<AnalyticsBundle, CoreError> {
+) -> Result<AnalyticsBundle, S::Error> {
     let lookback_start = Utc::now()
         .checked_sub_signed(chrono::Duration::days(i64::from(schedule.lookback_days)))
         .unwrap_or(Utc::now())
@@ -423,7 +438,7 @@ pub fn load_analytics_bundle(
         .to_string();
     let end = Utc::now().format("%Y-%m-%d").to_string();
 
-    store
+    Ok(store
         .export_analytics_bundle(
             ExportConfig {
                 start_date: lookback_start,
@@ -433,7 +448,7 @@ pub fn load_analytics_bundle(
             "",
             store_name,
         )
-        .map_err(|e| CoreError::Internal(format!("Failed to export analytics: {e}")))
+        .map_err(|e| ExportError::Internal(format!("Failed to export analytics: {e}")))?)
 }
 
 /// Filter and render an already-loaded bundle into a report email.
@@ -449,7 +464,7 @@ pub fn render_report_email(
     mut bundle: AnalyticsBundle,
     schedule: &ReportScheduleConfig,
     store_name: &str,
-) -> super::email_report::ReportEmail {
+) -> crate::email_report::ReportEmail {
     filter_analytics_bundle(&mut bundle, &schedule.report_types);
 
     let lookback_start = Utc::now()
@@ -473,11 +488,11 @@ pub fn render_report_email(
 /// UI commands (the scheduled sender) should instead call
 /// [`load_analytics_bundle`], drop its lock, then [`render_report_email`]
 /// — see O-H23.
-pub fn generate_filtered_report_email(
-    store: &Store<'_>,
+pub fn generate_filtered_report_email<S: AnalyticsBundleSource>(
+    store: &S,
     schedule: &ReportScheduleConfig,
     store_name: &str,
-) -> Result<super::email_report::ReportEmail, CoreError> {
+) -> Result<crate::email_report::ReportEmail, S::Error> {
     let bundle = load_analytics_bundle(store, schedule, store_name)?;
     Ok(render_report_email(bundle, schedule, store_name))
 }
@@ -487,8 +502,11 @@ pub fn generate_filtered_report_email(
 /// Falls back to UTC if the timezone name is unrecognised or parsing fails.
 /// Resolve the current instant in a named IANA timezone (falling back to
 /// UTC when the name is unknown).
-pub fn resolve_now_in_timezone(tz_name: &str) -> chrono::DateTime<chrono::FixedOffset> {
-    resolve_time_in_timezone(tz_name, Utc::now())
+pub fn resolve_now_in_timezone(
+    tz_name: &str,
+    resolve_offset: OffsetResolver,
+) -> chrono::DateTime<chrono::FixedOffset> {
+    resolve_time_in_timezone(tz_name, Utc::now(), resolve_offset)
 }
 
 /// Resolve a supplied instant in a named IANA timezone.
@@ -498,16 +516,18 @@ pub fn resolve_now_in_timezone(tz_name: &str) -> chrono::DateTime<chrono::FixedO
 fn resolve_time_in_timezone(
     tz_name: &str,
     now: chrono::DateTime<Utc>,
+    resolve_offset: OffsetResolver,
 ) -> chrono::DateTime<chrono::FixedOffset> {
     // REPORT-SCHEDULE-ZONE-FALLBACK-01: this used to carry its own zone table,
     // so one saved string could mean +07:00 to the report bucketing query
-    // (`db::reports::datetime::parse_utc_offset`, via `crate::timezone`) and
+    // (`db::reports::datetime::parse_utc_offset`, via kasirmu-core's `timezone`) and
     // +00:00 here. A +07 merchant ticking at their own midnight then computed
     // the PREVIOUS month and claimed a slot that had already shipped, silently:
     // the mismatch surfaced as a warn line, not as a refusal. Both engines now
-    // resolve through `crate::timezone`, so every spelling either side accepts
+    // resolve through the one core table (passed in as `resolve_offset`),
+    // so every spelling either side accepts
     // means the same offset to both.
-    if let Some(offset) = crate::timezone::resolve_offset(tz_name) {
+    if let Some(offset) = resolve_offset(tz_name) {
         now.with_timezone(&offset)
     } else {
         warn!("Unrecognised timezone '{tz_name}', falling back to UTC");

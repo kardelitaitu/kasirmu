@@ -1,6 +1,6 @@
 use super::*;
-use crate::export::AnalyticsBundle;
-use crate::export::ExportMetadata;
+use crate::AnalyticsBundle;
+use crate::ExportMetadata;
 
 fn sample_bundle() -> AnalyticsBundle {
     AnalyticsBundle {

@@ -27,6 +27,9 @@ use crate::db::Store;
 use crate::error::CoreError;
 
 use super::check_date_bound;
+/// Report row types live in `kasirmu-export` since the 2026-12-25
+/// policy-E extraction; re-exported so `db::reports::…` paths are unchanged.
+pub use kasirmu_export::rows::HourlyHeatmapRow;
 
 /// The table-activity source shared by both turnover rollups: completed sales
 /// that carry a table number, counted per SALE.
@@ -200,21 +203,6 @@ pub const VOIDED_ITEMS_SQL: &str = "SELECT COALESCE(sl.product_name, p.name, sl.
              GROUP BY sl.sku, COALESCE(sl.product_name, p.name, sl.sku)
              ORDER BY qty DESC
              LIMIT ?3";
-
-/// Hourly sales heatmap entry.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct HourlyHeatmapRow {
-    /// ISO-4217 currency code (REP-06: one row per cell AND currency).
-    pub currency: String,
-    /// Day of week (0=Sunday, 1=Monday, ...).
-    pub day_of_week: i64,
-    /// Hour of day (0–23).
-    pub hour: i64,
-    /// Total revenue in minor units.
-    pub total_minor: i64,
-    /// Number of completed sales in this time slot.
-    pub sale_count: i64,
-}
 
 /// Sales revenue split by payment method for a date range.
 #[derive(Debug, Clone, serde::Serialize)]

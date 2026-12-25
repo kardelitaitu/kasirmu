@@ -1,0 +1,35 @@
+[package]
+name = "kasirmu-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Analytics export for kasir.mu: bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations."
+
+[lints]
+workspace = true
+
+[dependencies]
+foundation = { workspace = true }
+kasirmu-crypto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+lettre = { workspace = true }
+base64 = { workspace = true }
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[features]
+default = ["sync-http"]
+sync-http = ["reqwest"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { workspace = true, optional = true }
+
+[dev-dependencies]
+kasirmu-test-support = { path = "../kasirmu-test-support" }

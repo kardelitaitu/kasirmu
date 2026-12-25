@@ -8,15 +8,8 @@
 //! round-trip must return it unchanged.
 
 use super::*;
-use crate::db::Store;
-use crate::export::cloud_destination::{
-    BigQueryConfig, CloudExportConfig, ExportDestination, SnowflakeConfig,
-};
-use crate::migrations;
-
-fn store(conn: &rusqlite::Connection) -> Store<'_> {
-    Store::new(conn)
-}
+use crate::SettingsStore;
+use crate::test_support::FakeSettings;
 
 fn bigquery_config(key: &str) -> CloudExportConfig {
     CloudExportConfig {
@@ -48,11 +41,9 @@ fn snowflake_config(password: &str) -> CloudExportConfig {
 
 #[test]
 fn bigquery_service_account_key_is_never_stored_in_the_clear() {
-    let conn = migrations::fresh_db();
-    let s = store(&conn);
+    let s = FakeSettings::default();
     let secret = "{\"private_key\":\"-----BEGIN PRIVATE KEY-----SUPERSECRET";
-    s.save_cloud_export_config(&bigquery_config(secret))
-        .unwrap();
+    save_cloud_export_config(&s, &bigquery_config(secret)).unwrap();
 
     let raw = s.get_setting(CLOUD_EXPORT_SETTINGS_KEY).unwrap().unwrap();
     assert!(
@@ -65,7 +56,7 @@ fn bigquery_service_account_key_is_never_stored_in_the_clear() {
     );
 
     // The round-trip returns the plaintext unchanged.
-    let loaded = s.get_cloud_export_config().unwrap().unwrap();
+    let loaded = get_cloud_export_config(&s).unwrap().unwrap();
     match loaded.destination {
         ExportDestination::BigQuery(cfg) => assert_eq!(cfg.service_account_key_b64, secret),
         _ => panic!("expected BigQuery"),
@@ -74,11 +65,9 @@ fn bigquery_service_account_key_is_never_stored_in_the_clear() {
 
 #[test]
 fn snowflake_password_is_never_stored_in_the_clear() {
-    let conn = migrations::fresh_db();
-    let s = store(&conn);
+    let s = FakeSettings::default();
     let secret = "hunter2-SUPERSECRET";
-    s.save_cloud_export_config(&snowflake_config(secret))
-        .unwrap();
+    save_cloud_export_config(&s, &snowflake_config(secret)).unwrap();
 
     let raw = s.get_setting(CLOUD_EXPORT_SETTINGS_KEY).unwrap().unwrap();
     assert!(
@@ -86,7 +75,7 @@ fn snowflake_password_is_never_stored_in_the_clear() {
         "the Snowflake password must not appear in the stored settings row"
     );
 
-    let loaded = s.get_cloud_export_config().unwrap().unwrap();
+    let loaded = get_cloud_export_config(&s).unwrap().unwrap();
     match loaded.destination {
         ExportDestination::Snowflake(cfg) => assert_eq!(cfg.password, secret),
         _ => panic!("expected Snowflake"),
@@ -97,12 +86,11 @@ fn snowflake_password_is_never_stored_in_the_clear() {
 fn a_pre_sealing_plaintext_row_is_still_readable_as_legacy() {
     // An install that stored a config before sealing existed must keep working:
     // the loader passes a non-ciphertext value through unchanged.
-    let conn = migrations::fresh_db();
-    let s = store(&conn);
+    let s = FakeSettings::default();
     let legacy = serde_json::to_string(&snowflake_config("legacy-plain-password")).unwrap();
     s.set_setting(CLOUD_EXPORT_SETTINGS_KEY, &legacy).unwrap();
 
-    let loaded = s.get_cloud_export_config().unwrap().unwrap();
+    let loaded = get_cloud_export_config(&s).unwrap().unwrap();
     match loaded.destination {
         ExportDestination::Snowflake(cfg) => assert_eq!(cfg.password, "legacy-plain-password"),
         _ => panic!("expected Snowflake"),

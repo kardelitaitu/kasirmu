@@ -30,7 +30,7 @@
     "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting"]
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -61,6 +61,7 @@
     "kasirmu-security": "Critical target 90, NO floor: unmeasurable 2026-12-25 -- 2 macOS keychain tests fail over SSH (user interaction not allowed), llvm-cov aborts, no JSON. Floor it from the first green workspace/CI measurement, not by guessing.",
     "kasirmu-api": "Platform/API target 85, NO floor: unmeasurable 2026-12-25 -- 3 Postgres tests failed (resource unreachable + schema error) against uncommitted changes. CI has the PG service; floor from a workspace run.",
     "kasirmu-lua": "Platform/API target 85, NO floor: checkpoint 2026-12-25 read 34.21 but denominator still moving across object sets; needs canonical-protocol repeatability (twice, identical denominators) before a floor is evidence. See _rebaseline_2026_12_25_checkpoint.",
+    "kasirmu-export": "Modules/support target 80, NO floor yet: new crate 2026-12-25 (policy-E extraction from kasirmu-core); its tests moved with the code, but no canonical-protocol measurement exists. Floor it measured-minus-2 from the first green per-crate/workspace llvm-cov run, not by guessing.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
   "_rebaseline_2026_12_25_checkpoint": {

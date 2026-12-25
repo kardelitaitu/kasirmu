@@ -619,7 +619,7 @@ fn report_sales_projection_stays_removed() {
         let norm = p.replace('\\', "/");
         (p.contains("modules") && p.contains("reporting"))
             || norm.ends_with("platform/startup/src/startup_tests.rs")
-            || norm.ends_with("kasirmu-core/src/export/mod_tests.rs")
+            || norm.ends_with("kasirmu-core/src/export_tests.rs")
     };
     let offenders: Vec<String> = hits.into_iter().filter(|p| !permitted(p)).collect();
     assert!(

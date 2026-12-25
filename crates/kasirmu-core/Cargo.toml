@@ -23,6 +23,7 @@ chrono = { workspace = true }
 tracing = { workspace = true }
 argon2 = { workspace = true }
 kasirmu-crypto = { workspace = true }
+kasirmu-export = { workspace = true }
 kasirmu-license = { workspace = true }
 aes-gcm = { workspace = true }
 zstd = { workspace = true }
@@ -39,7 +40,7 @@ mdns-sd = { workspace = true, optional = true }
 
 [features]
 default = ["sync-http"]
-sync-http = ["reqwest", "kasirmu-license/sync-http"]
+sync-http = ["reqwest", "kasirmu-license/sync-http", "kasirmu-export/sync-http"]
 cache-redis = ["dep:redis"]
 lan-mdns = ["dep:mdns-sd"]
 

@@ -1,8 +1,9 @@
 use super::*;
-use crate::db::Store;
-use crate::db::reports::{CategoryBreakdownRow, HourlyHeatmapRow, LowStockAlert, TopProductRow};
-use crate::export::{AnalyticsBundle, ExportConfig, ExportMetadata};
-use crate::migrations;
+use crate::rows::{
+    CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, TopProductRow,
+};
+use crate::test_support::FakeSettings;
+use crate::{AnalyticsBundle, ExportMetadata, SettingsStore};
 
 // ── Helper: build a minimal AnalyticsBundle without DB ───────────────────────
 
@@ -102,9 +103,8 @@ fn smtp_config_from_with_at_only_fails() {
 
 #[test]
 fn smtp_config_save_and_load() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    let loaded = s.get_smtp_config().unwrap();
+    let s = FakeSettings::default();
+    let loaded = get_smtp_config(&s).unwrap();
     assert!(loaded.is_none());
 
     let cfg = SmtpConfig {
@@ -115,8 +115,8 @@ fn smtp_config_save_and_load() {
         from: "pos@mystore.com".into(),
         use_tls: true,
     };
-    s.save_smtp_config(&cfg).unwrap();
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    save_smtp_config(&s, &cfg).unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.host, "smtp.example.com");
     assert_eq!(loaded.port, 587);
     assert_eq!(loaded.username, Some("apikey".into()));
@@ -127,8 +127,7 @@ fn smtp_config_save_and_load() {
 
 #[test]
 fn smtp_config_roundtrip_none_values() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
+    let s = FakeSettings::default();
     let cfg = SmtpConfig {
         host: "mail.server.com".into(),
         port: 25,
@@ -137,8 +136,8 @@ fn smtp_config_roundtrip_none_values() {
         from: "noreply@server.com".into(),
         use_tls: false,
     };
-    s.save_smtp_config(&cfg).unwrap();
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    save_smtp_config(&s, &cfg).unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.host, "mail.server.com");
     assert!(loaded.username.is_none());
     assert!(loaded.password.is_none());
@@ -153,31 +152,36 @@ fn smtp_config_roundtrip_none_values() {
 /// sending; now the stored password survives and every other field updates.
 #[test]
 fn save_smtp_config_null_password_preserves_stored_password() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.old.com".into(),
-        port: 465,
-        username: Some("ops@mystore.com".into()),
-        password: Some("stored-secret".into()),
-        from: "reports@mystore.com".into(),
-        use_tls: true,
-    })
+    let s = FakeSettings::default();
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.old.com".into(),
+            port: 465,
+            username: Some("ops@mystore.com".into()),
+            password: Some("stored-secret".into()),
+            from: "reports@mystore.com".into(),
+            use_tls: true,
+        },
+    )
     .unwrap();
 
     // What the card posts when the operator edits host/from and never
     // touches the (unreadable) password field.
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.new.com".into(),
-        port: 587,
-        username: Some("new-user@mystore.com".into()),
-        password: None,
-        from: "changed@mystore.com".into(),
-        use_tls: false,
-    })
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.new.com".into(),
+            port: 587,
+            username: Some("new-user@mystore.com".into()),
+            password: None,
+            from: "changed@mystore.com".into(),
+            use_tls: false,
+        },
+    )
     .unwrap();
 
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(
         loaded.password.as_deref(),
         Some("stored-secret"),
@@ -195,22 +199,24 @@ fn save_smtp_config_null_password_preserves_stored_password() {
 /// surface uses: a blob with an explicit `"password":null` keeps the secret.
 #[test]
 fn save_smtp_config_json_null_password_preserves_stored_password() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.old.com".into(),
-        from: "reports@mystore.com".into(),
-        password: Some("stored-secret".into()),
-        ..SmtpConfig::default()
-    })
+    let s = FakeSettings::default();
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.old.com".into(),
+            from: "reports@mystore.com".into(),
+            password: Some("stored-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
 
-    s.save_smtp_config_json(
+    save_smtp_config_json(&s,
         r#"{"host":"smtp.new.com","port":2525,"username":null,"password":null,"from":"x@mystore.com","use_tls":false}"#,
     )
     .unwrap();
 
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.password.as_deref(), Some("stored-secret"));
     assert_eq!(loaded.host, "smtp.new.com");
     assert_eq!(loaded.port, 2525);
@@ -221,25 +227,30 @@ fn save_smtp_config_json_null_password_preserves_stored_password() {
 /// still overwrites the stored one, and it is still encrypted at rest.
 #[test]
 fn save_smtp_config_supplied_password_still_overwrites() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.old.com".into(),
-        from: "reports@mystore.com".into(),
-        password: Some("old-secret".into()),
-        ..SmtpConfig::default()
-    })
+    let s = FakeSettings::default();
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.old.com".into(),
+            from: "reports@mystore.com".into(),
+            password: Some("old-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
 
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.old.com".into(),
-        from: "reports@mystore.com".into(),
-        password: Some("rotated-secret".into()),
-        ..SmtpConfig::default()
-    })
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.old.com".into(),
+            from: "reports@mystore.com".into(),
+            password: Some("rotated-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
 
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.password.as_deref(), Some("rotated-secret"));
     let raw = s.get_setting(SMTP_CONFIG_SETTINGS_KEY).unwrap().unwrap();
     assert!(
@@ -248,11 +259,11 @@ fn save_smtp_config_supplied_password_still_overwrites() {
     );
 
     // An explicit empty string is the one shape that means clear.
-    s.save_smtp_config_json(
+    save_smtp_config_json(&s,
         r#"{"host":"smtp.old.com","port":587,"username":null,"password":"","from":"reports@mystore.com","use_tls":true}"#,
     )
     .unwrap();
-    let cleared = s.get_smtp_config().unwrap().unwrap();
+    let cleared = get_smtp_config(&s).unwrap().unwrap();
     assert!(
         cleared.password.is_none(),
         "an explicit empty password is a clear, not a keep"
@@ -336,7 +347,7 @@ fn merge_supplied_username_overwrites_and_empty_username_clears() {
         "a supplied password must be encrypted at rest, never written as cleartext: {cleared}"
     );
     assert_eq!(
-        crate::crypto::decrypt_smtp_at_rest(supplied).unwrap(),
+        kasirmu_crypto::decrypt_smtp_at_rest(supplied).unwrap(),
         "stored-secret",
         "the ciphertext must decode to the password the caller supplied"
     );
@@ -353,8 +364,7 @@ fn merge_supplied_username_overwrites_and_empty_username_clears() {
 /// CONTRACT of the routed path, not the behaviour of the shipped card.
 #[test]
 fn plaintext_blob_from_the_generic_path_is_readable_then_encrypted_on_save() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
+    let s = FakeSettings::default();
 
     // Exactly what set_setting_scoped leaves in the settings row: the card
     // posts a blob, the generic setter writes it verbatim, no encryption.
@@ -371,16 +381,16 @@ fn plaintext_blob_from_the_generic_path_is_readable_then_encrypted_on_save() {
 
     // Still readable: decrypt_smtp_at_rest passes non-ciphertext through, so a
     // cleartext legacy value is not a parse failure.
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.password.as_deref(), Some("plaintext-pass"));
 
     // Keep-on-blank over a cleartext blob carries it forward verbatim rather
     // than nulling it — the merge never decrypts what it is only preserving.
-    s.save_smtp_config_json(
+    save_smtp_config_json(&s,
         r#"{"host":"smtp.changed.com","port":465,"username":"ops","password":null,"from":"a@b.com","use_tls":true}"#,
     )
     .unwrap();
-    let kept = s.get_smtp_config().unwrap().unwrap();
+    let kept = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(
         kept.password.as_deref(),
         Some("plaintext-pass"),
@@ -389,7 +399,7 @@ fn plaintext_blob_from_the_generic_path_is_readable_then_encrypted_on_save() {
     assert_eq!(kept.host, "smtp.changed.com");
 
     // The next save that DOES supply a password closes the cleartext hole.
-    s.save_smtp_config_json(
+    save_smtp_config_json(&s,
         r#"{"host":"smtp.changed.com","port":465,"username":"ops","password":"rotated-pass","from":"a@b.com","use_tls":true}"#,
     )
     .unwrap();
@@ -402,7 +412,7 @@ fn plaintext_blob_from_the_generic_path_is_readable_then_encrypted_on_save() {
         !raw.contains("plaintext-pass"),
         "cleartext must be replaced: {raw}"
     );
-    let upgraded = s.get_smtp_config().unwrap().unwrap();
+    let upgraded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(upgraded.password.as_deref(), Some("rotated-pass"));
 }
 
@@ -412,18 +422,19 @@ fn plaintext_blob_from_the_generic_path_is_readable_then_encrypted_on_save() {
 /// own tracked write.
 #[test]
 fn merged_smtp_password_json_keeps_the_secret_for_a_passwordless_blob() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.old.com".into(),
-        from: "a@b.com".into(),
-        password: Some("stored-secret".into()),
-        ..SmtpConfig::default()
-    })
+    let s = FakeSettings::default();
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.old.com".into(),
+            from: "a@b.com".into(),
+            password: Some("stored-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
 
-    let merged = s
-        .merged_smtp_password_json(
+    let merged = merged_smtp_password_json(&s,
             r#"{"host":"smtp.new.com","port":25,"username":null,"password":null,"from":"b@c.com","use_tls":false}"#,
         )
         .unwrap();
@@ -453,7 +464,7 @@ fn merged_smtp_password_json_keeps_the_secret_for_a_passwordless_blob() {
     // The point of the whole exercise: what the generic writer persists with
     // this value still reads back as the operator's password.
     s.set_setting(SMTP_CONFIG_SETTINGS_KEY, &merged).unwrap();
-    let loaded = s.get_smtp_config().unwrap().unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(
         loaded.password.as_deref(),
         Some("stored-secret"),
@@ -469,93 +480,88 @@ fn merged_smtp_password_json_keeps_the_secret_for_a_passwordless_blob() {
 /// "smtp-secret" under this key — green.
 #[test]
 fn merged_smtp_password_json_passes_a_non_blob_value_through_unchanged() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
+    let s = FakeSettings::default();
     assert_eq!(
-        s.merged_smtp_password_json("smtp-secret").unwrap(),
+        merged_smtp_password_json(&s, "smtp-secret").unwrap(),
         "smtp-secret"
     );
-    assert_eq!(s.merged_smtp_password_json("").unwrap(), "");
+    assert_eq!(merged_smtp_password_json(&s, "").unwrap(), "");
 }
 
 /// The masked read-back ships a boolean and nothing else — the deny list
 /// stays intact, so no surface returns the password itself.
 #[test]
 fn smtp_password_configured_reports_boolean_only() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    assert!(!s.smtp_password_configured().unwrap());
+    let s = FakeSettings::default();
+    assert!(!smtp_password_configured(&s).unwrap());
 
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.test.com".into(),
-        from: "t@t.com".into(),
-        password: Some("a-secret".into()),
-        ..SmtpConfig::default()
-    })
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.test.com".into(),
+            from: "t@t.com".into(),
+            password: Some("a-secret".into()),
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
-    assert!(s.smtp_password_configured().unwrap());
+    assert!(smtp_password_configured(&s).unwrap());
 
     // A save that omits the password leaves the indicator true.
-    s.save_smtp_config(&SmtpConfig {
-        host: "smtp.other.com".into(),
-        from: "t@t.com".into(),
-        password: None,
-        ..SmtpConfig::default()
-    })
+    save_smtp_config(
+        &s,
+        &SmtpConfig {
+            host: "smtp.other.com".into(),
+            from: "t@t.com".into(),
+            password: None,
+            ..SmtpConfig::default()
+        },
+    )
     .unwrap();
-    assert!(s.smtp_password_configured().unwrap());
+    assert!(smtp_password_configured(&s).unwrap());
 }
 
 fn sample_bundle() -> AnalyticsBundle {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.create_product(
-        "COFFEE",
-        "Coffee",
-        crate::Money::from_major(3_50, "USD".parse().unwrap()).unwrap(),
-        None,
-        None,
-        100,
-        None,
-    )
-    .unwrap();
-    s.create_product(
-        "BAGEL",
-        "Bagel",
-        crate::Money::from_major(4_50, "USD".parse().unwrap()).unwrap(),
-        None,
-        None,
-        50,
-        None,
-    )
-    .unwrap();
-
-    let mut cart = crate::Cart::new("USD".parse().unwrap());
-    cart.add_line(crate::CartLine::new(
-        crate::Sku::new("COFFEE"),
-        2,
-        crate::Money::from_major(3_50, "USD".parse().unwrap()).unwrap(),
-    ))
-    .unwrap();
-    cart.add_line(crate::CartLine::new(
-        crate::Sku::new("BAGEL"),
-        1,
-        crate::Money::from_major(4_50, "USD".parse().unwrap()).unwrap(),
-    ))
-    .unwrap();
-
-    let mut sale = crate::Sale::from_cart(&cart).unwrap();
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
-    sale.updated_at = now;
-    s.create_sale(&sale).unwrap();
-    s.update_sale_status(&sale.id, crate::SaleStatus::Active)
-        .unwrap();
-    s.update_sale_status(&sale.id, crate::SaleStatus::Completed)
-        .unwrap();
-
-    s.export_analytics_bundle(ExportConfig::default(), "t1", "Test Store")
-        .unwrap()
+    // Hand-built rows: the DB assembly that used to produce this bundle
+    // is pinned in kasirmu-core's export tests; the builder only reads
+    // the rows.
+    let mut bundle = minimal_bundle();
+    bundle.daily_revenue = vec![DailyRevenueRow {
+        date: "2026-07-20".into(),
+        total_minor: 15_000,
+        currency: "USD".into(),
+        sale_count: 2,
+        cogs_minor: 8_000,
+        gross_profit_minor: 7_000,
+        gross_margin_percent: 46.7,
+        refund_minor: 0,
+        net_revenue_minor: 15_000,
+    }];
+    bundle.top_products = vec![
+        TopProductRow {
+            currency: "USD".into(),
+            product_id: "p-coffee".into(),
+            sku: "COFFEE".into(),
+            name: "Coffee".into(),
+            total_qty: 2,
+            total_minor: 7_000,
+            cogs_minor: 4_000,
+            gross_profit_minor: 3_000,
+            gross_margin_percent: 42.9,
+        },
+        TopProductRow {
+            currency: "USD".into(),
+            product_id: "p-bagel".into(),
+            sku: "BAGEL".into(),
+            name: "Bagel".into(),
+            total_qty: 1,
+            total_minor: 8_000,
+            cogs_minor: 4_000,
+            gross_profit_minor: 4_000,
+            gross_margin_percent: 50.0,
+        },
+    ];
+    bundle
 }
 
 #[test]
@@ -593,42 +599,20 @@ fn report_email_text_contains_sections() {
 
 #[test]
 fn report_email_top_products_show_gross_profit_and_margin() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    s.create_product_with_attributes(
-        "COFFEE",
-        "Coffee",
-        crate::Money::from_major(3_50, "USD".parse().unwrap()).unwrap(),
-        None,
-        None,
-        100,
-        None,
-        &crate::db::products::CreateProductAttributes {
-            cost_minor: 20000,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut cart = crate::Cart::new("USD".parse().unwrap());
-    cart.add_line(crate::CartLine::new(
-        crate::Sku::new("COFFEE"),
-        2,
-        crate::Money::from_major(3_50, "USD".parse().unwrap()).unwrap(),
-    ))
-    .unwrap();
-    let mut sale = crate::Sale::from_cart(&cart).unwrap();
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    sale.created_at = now.clone();
-    sale.updated_at = now;
-    s.create_sale(&sale).unwrap();
-    s.update_sale_status(&sale.id, crate::SaleStatus::Active)
-        .unwrap();
-    s.update_sale_status(&sale.id, crate::SaleStatus::Completed)
-        .unwrap();
-
-    let bundle = s
-        .export_analytics_bundle(ExportConfig::default(), "t1", "Store")
-        .unwrap();
+    // The row the DB assembly produced for 2 x COFFEE at 350.00 with a
+    // 200.00 unit cost: revenue 700.00, gross profit 300.00, margin 42.9%.
+    let mut bundle = minimal_bundle();
+    bundle.top_products = vec![TopProductRow {
+        currency: "USD".into(),
+        product_id: "p-coffee".into(),
+        sku: "COFFEE".into(),
+        name: "Coffee".into(),
+        total_qty: 2,
+        total_minor: 70_000,
+        cogs_minor: 40_000,
+        gross_profit_minor: 30_000,
+        gross_margin_percent: 42.857,
+    }];
     let email = ReportEmailBuilder::build(&bundle, "Store", "today");
     // EML-CUR-01: the amount carries the row currency, so the cell reads
     // `300.00 USD` and not an unlabelled `300.00`.
@@ -640,11 +624,7 @@ fn report_email_top_products_show_gross_profit_and_margin() {
 
 #[test]
 fn report_email_empty_bundle_generates_minimal() {
-    let conn = migrations::fresh_db();
-    let s = Store::new(&conn);
-    let bundle = s
-        .export_analytics_bundle(ExportConfig::default(), "", "")
-        .unwrap();
+    let bundle = minimal_bundle();
     let email = ReportEmailBuilder::build(&bundle, "Empty Store", "period");
     assert!(email.html_body.contains("kasir.mu Report"));
     assert!(!email.html_body.contains("Daily Revenue"));
@@ -1257,7 +1237,7 @@ fn report_email_text_contains_version_footer() {
 fn report_email_multiple_daily_revenue_rows() {
     let mut bundle = minimal_bundle();
     bundle.daily_revenue = vec![
-        crate::db::reports::DailyRevenueRow {
+        DailyRevenueRow {
             date: "2026-08-29".into(),
             total_minor: 50000,
             currency: "USD".into(),
@@ -1268,7 +1248,7 @@ fn report_email_multiple_daily_revenue_rows() {
             refund_minor: 0,
             net_revenue_minor: 0,
         },
-        crate::db::reports::DailyRevenueRow {
+        DailyRevenueRow {
             date: "2026-08-30".into(),
             total_minor: 75000,
             currency: "USD".into(),
@@ -1321,4 +1301,67 @@ fn report_email_multiple_top_products() {
     assert!(email.html_body.contains("BAGEL"));
     assert!(email.text_body.contains("COFFEE"));
     assert!(email.text_body.contains("BAGEL"));
+}
+
+// ── At-rest sealing (moved from the inline store_tests) ─────────────
+
+#[test]
+fn smtp_password_encrypted_at_rest() {
+    let s = FakeSettings::default();
+
+    let cfg = SmtpConfig {
+        host: "smtp.test.com".into(),
+        port: 587,
+        username: Some("user".into()),
+        password: Some("my-secret-password".into()),
+        from: "test@test.com".into(),
+        use_tls: true,
+    };
+    save_smtp_config(&s, &cfg).unwrap();
+
+    // Read the raw JSON from settings — password should be encrypted
+    let raw = s.get_setting(SMTP_CONFIG_SETTINGS_KEY).unwrap().unwrap();
+    assert!(
+        !raw.contains("my-secret-password"),
+        "password should be encrypted at rest, got: {raw}"
+    );
+
+    // But get_smtp_config should decrypt transparently
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert_eq!(loaded.password, Some("my-secret-password".into()));
+}
+
+#[test]
+fn smtp_legacy_plaintext_password_still_readable() {
+    let s = FakeSettings::default();
+
+    // Simulate legacy plaintext storage by writing directly
+    let legacy_json = r#"{"host":"old.smtp.com","port":25,"username":null,"password":"legacy-pass","from":"old@old.com","use_tls":false}"#;
+    s.set_setting(SMTP_CONFIG_SETTINGS_KEY, legacy_json)
+        .unwrap();
+
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert_eq!(
+        loaded.password,
+        Some("legacy-pass".into()),
+        "legacy plaintext passwords should be readable"
+    );
+}
+
+#[test]
+fn smtp_null_password_unchanged() {
+    let s = FakeSettings::default();
+
+    let cfg = SmtpConfig {
+        host: "smtp.test.com".into(),
+        port: 587,
+        username: None,
+        password: None,
+        from: "test@test.com".into(),
+        use_tls: false,
+    };
+    save_smtp_config(&s, &cfg).unwrap();
+
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert!(loaded.password.is_none());
 }

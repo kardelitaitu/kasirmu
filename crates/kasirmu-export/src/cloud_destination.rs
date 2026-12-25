@@ -3,7 +3,7 @@
 last audited 31-08-26 by TDD-Agent (rounds H+I follow-up to slice D2; identifiers validated, request bounds added)
 crate: kasirmu-core | status: SAFE | lint: CLEAN
 findings: COR-35 FIXED 25-07-26 for VALUES only — bind variables take row values out of the SQL text, but database/schema/table were still interpolated into the INSERT verbatim, and project_id/dataset/table into the insertAll URL path. Both closed in round H: snowflake_insert_statement and bigquery_insert_url are pure, tested, and reject anything outside the identifier grammar. The stamp's "eliminating the backslash-escape injection class" read as the class being shut, which is why the other half sat open for a month. COR-31 FIXED HERE in round I: all three request sites now build through http_client(), which bounds connect (10s) and total (120s) time; the total stays above the 60s statement timeout the request itself asks for, and a test pins that relationship. COR-31 repo-wide status, corrected in round L: an earlier version of this stamp claimed "15 untimed Client::new() sites in 10 other files" and that number was WRONG — it was produced by grepping for Client::new() and .build() without checking whether the resulting request carried a request-level .timeout(). It counted doc-comment mentions, MockNotificationClient::new() examples, and code that was already bounded. The measured set was 7 sites in 4 files: whatsapp x2, sync_pull x1, platform/startup/src/rate_sync.rs x1 (all three fixed in round L), plus the three kasirmu-payment drivers (stripe, square, qris), which are genuinely untimed but were deliberately LEFT that way — see the payment note. license_verification x5 and sync_client are already bounded by RequestBuilder::timeout and never needed anything. Lesson recorded where the bad claim was written: an unbounded-request audit has to end at the request, not at the client. Still open, unchanged: service-account key + Snowflake password persisted in settings JSON (base64 != encryption, COR-17/30 family).
-next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Snowflake password are now sealed at rest by seal_cloud_export_credentials/unseal_cloud_export_credentials (crate::crypto CloudExportAtRest family), so the stored cloud_export_config JSON carries ciphertext for its two secret fields while identifiers stay legible; a pre-sealing plaintext row is still read as legacy and re-sealed on next save. Remaining: wire save/get_cloud_export_config to a caller — neither has one today, which is the only reason the above are latent. The "carry the http_client() pattern to the 15 remaining COR-31 sites" clause is STRUCK 2026-10-04: the findings above already corrected that count to 7 sites in 4 files, all fixed in round L, and the last genuine site (the image-push daemon, platform/sync/src/image_push.rs) was bounded 2026-10-04. The four conflict-list/resolve commands the 2026-10-04 sweep named are now bounded: the tablet pair went through `bounded_conflict_client()` in 1704147fc (apps/mobile-tauri/src/commands/sync.rs:600, :649), and the desktop pair through the same helper added 2026-10-04 (apps/desktop-tauri/src/commands/sync.rs:389, :437). User-initiated UI calls, but a hang there pins the operator's spinner forever, so both shells bound connect (10s) and total (30s). | perf: 50-row batched inserts
+next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Snowflake password are now sealed at rest by seal_cloud_export_credentials/unseal_cloud_export_credentials (kasirmu-crypto CloudExportAtRest family), so the stored cloud_export_config JSON carries ciphertext for its two secret fields while identifiers stay legible; a pre-sealing plaintext row is still read as legacy and re-sealed on next save. Remaining: wire save/get_cloud_export_config to a caller — neither has one today, which is the only reason the above are latent. The "carry the http_client() pattern to the 15 remaining COR-31 sites" clause is STRUCK 2026-10-04: the findings above already corrected that count to 7 sites in 4 files, all fixed in round L, and the last genuine site (the image-push daemon, platform/sync/src/image_push.rs) was bounded 2026-10-04. The four conflict-list/resolve commands the 2026-10-04 sweep named are now bounded: the tablet pair went through `bounded_conflict_client()` in 1704147fc (apps/mobile-tauri/src/commands/sync.rs:600, :649), and the desktop pair through the same helper added 2026-10-04 (apps/desktop-tauri/src/commands/sync.rs:389, :437). User-initiated UI calls, but a hang there pins the operator's spinner forever, so both shells bound connect (10s) and total (30s). | perf: 50-row batched inserts
 */
 //!
 //! Defines export targets (`BigQuery`, Snowflake) and their respective
@@ -16,7 +16,7 @@ next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Sn
 //! The [`CloudExportConfig`] is persisted in the `settings` table under
 //! key `cloud_export_config` as JSON (same pattern as `ReportScheduleConfig`,
 //! the sibling config in this module), reached through
-//! `Store::get_cloud_export_config`. Destination identifiers
+//! kasirmu-core's `Store::get_cloud_export_config`. Destination identifiers
 //! (`database`/`schema`/`table`, `project_id`/`dataset`/`table`) are
 //! allow-listed before use: bind variables protect values, never
 //! identifiers, and identifiers are interpolated verbatim into the SQL
@@ -32,6 +32,8 @@ next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Sn
 //! ```
 
 use serde::{Deserialize, Serialize};
+
+use crate::{ExportError, SettingsStore};
 
 /// Supported cloud warehouse destinations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,7 +163,7 @@ pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 ///
 /// Only two fields are secrets: `BigQueryConfig::service_account_key_b64` and
 /// `SnowflakeConfig::password`. Everything else is an identifier and stays
-/// legible. The values are sealed with [`crate::crypto`] under the
+/// legible. The values are sealed with [`kasirmu_crypto`] under the
 /// `CloudExportAtRest` family, exactly as `smtp_config` seals its password field.
 ///
 /// Idempotent enough to be safe on an already-sealed config: sealing twice wraps
@@ -170,25 +172,23 @@ pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 /// load and asserts the plaintext returns, so the two halves cannot drift.
 pub fn seal_cloud_export_credentials(
     config: &CloudExportConfig,
-) -> Result<CloudExportConfig, crate::error::CoreError> {
+) -> Result<CloudExportConfig, ExportError> {
     let mut sealed = config.clone();
     match &mut sealed.destination {
         ExportDestination::BigQuery(cfg) => {
-            cfg.service_account_key_b64 = crate::crypto::encrypt_cloud_export_secret(
+            cfg.service_account_key_b64 = kasirmu_crypto::encrypt_cloud_export_secret(
                 &cfg.service_account_key_b64,
             )
             .map_err(|e| {
-                crate::error::CoreError::Internal(format!(
+                ExportError::Internal(format!(
                     "failed to encrypt BigQuery service-account key: {e}"
                 ))
             })?;
         }
         ExportDestination::Snowflake(cfg) => {
             cfg.password =
-                crate::crypto::encrypt_cloud_export_secret(&cfg.password).map_err(|e| {
-                    crate::error::CoreError::Internal(format!(
-                        "failed to encrypt Snowflake password: {e}"
-                    ))
+                kasirmu_crypto::encrypt_cloud_export_secret(&cfg.password).map_err(|e| {
+                    ExportError::Internal(format!("failed to encrypt Snowflake password: {e}"))
                 })?;
         }
     }
@@ -203,24 +203,22 @@ pub fn seal_cloud_export_credentials(
 /// fails to authenticate errors rather than being handed back as ciphertext.
 pub fn unseal_cloud_export_credentials(
     mut config: CloudExportConfig,
-) -> Result<CloudExportConfig, crate::error::CoreError> {
+) -> Result<CloudExportConfig, ExportError> {
     match &mut config.destination {
         ExportDestination::BigQuery(cfg) => {
-            cfg.service_account_key_b64 = crate::crypto::decrypt_cloud_export_secret(
+            cfg.service_account_key_b64 = kasirmu_crypto::decrypt_cloud_export_secret(
                 &cfg.service_account_key_b64,
             )
             .map_err(|e| {
-                crate::error::CoreError::Internal(format!(
+                ExportError::Internal(format!(
                     "failed to decrypt BigQuery service-account key: {e}"
                 ))
             })?;
         }
         ExportDestination::Snowflake(cfg) => {
             cfg.password =
-                crate::crypto::decrypt_cloud_export_secret(&cfg.password).map_err(|e| {
-                    crate::error::CoreError::Internal(format!(
-                        "failed to decrypt Snowflake password: {e}"
-                    ))
+                kasirmu_crypto::decrypt_cloud_export_secret(&cfg.password).map_err(|e| {
+                    ExportError::Internal(format!("failed to decrypt Snowflake password: {e}"))
                 })?;
         }
     }
@@ -247,9 +245,9 @@ impl CloudExporter {
     /// Dispatches to the appropriate destination-specific implementation
     /// based on the `config.destination` variant.
     pub async fn export(
-        bundle: &super::AnalyticsBundle,
+        bundle: &crate::AnalyticsBundle,
         config: &CloudExportConfig,
-    ) -> Result<CloudExportResult, crate::error::CoreError> {
+    ) -> Result<CloudExportResult, ExportError> {
         match &config.destination {
             ExportDestination::BigQuery(bq_config) => {
                 Self::export_to_bigquery(bundle, bq_config).await
@@ -263,20 +261,18 @@ impl CloudExporter {
     /// Send analytics data to Google `BigQuery` via the Storage Write API
     /// (REST endpoint using service-account authentication).
     async fn export_to_bigquery(
-        bundle: &super::AnalyticsBundle,
+        bundle: &crate::AnalyticsBundle,
         config: &BigQueryConfig,
-    ) -> Result<CloudExportResult, crate::error::CoreError> {
+    ) -> Result<CloudExportResult, ExportError> {
         // Decode the service-account key.
         let key_bytes = base64_decode(&config.service_account_key_b64)
-            .map_err(|e| crate::error::CoreError::Internal(format!("invalid base64 key: {e}")))?;
+            .map_err(|e| ExportError::Internal(format!("invalid base64 key: {e}")))?;
 
-        let key_json = String::from_utf8(key_bytes).map_err(|_| {
-            crate::error::CoreError::Internal("service-account key is not valid UTF-8".into())
-        })?;
+        let key_json = String::from_utf8(key_bytes)
+            .map_err(|_| ExportError::Internal("service-account key is not valid UTF-8".into()))?;
 
-        let _key: serde_json::Value = serde_json::from_str(&key_json).map_err(|e| {
-            crate::error::CoreError::Internal(format!("invalid service-account JSON: {e}"))
-        })?;
+        let _key: serde_json::Value = serde_json::from_str(&key_json)
+            .map_err(|e| ExportError::Internal(format!("invalid service-account JSON: {e}")))?;
 
         // Serialise the bundle to NDJSON — one JSON object per row.
         let ndjson = bundle_to_ndjson(bundle);
@@ -286,14 +282,13 @@ impl CloudExporter {
         // This is a streaming insert — suitable for real-time analytics.
         let url = bigquery_insert_url(&config.project_id, &config.dataset, &config.table)?;
 
-        let client = http_client().map_err(|e| {
-            crate::error::CoreError::Internal(format!("failed to build HTTP client: {e}"))
-        })?;
+        let client = http_client()
+            .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
 
         // Obtain an OAuth2 access token from the service-account key.
-        let access_token = get_gcp_access_token(&key_json).await.map_err(|e| {
-            crate::error::CoreError::Internal(format!("failed to get GCP token: {e}"))
-        })?;
+        let access_token = get_gcp_access_token(&key_json)
+            .await
+            .map_err(|e| ExportError::Internal(format!("failed to get GCP token: {e}")))?;
 
         let payload = serde_json::json!({
             "kind": "bigquery#tableDataInsertAllRequest",
@@ -308,9 +303,7 @@ impl CloudExporter {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| {
-                crate::error::CoreError::Internal(format!("BigQuery request failed: {e}"))
-            })?;
+            .map_err(|e| ExportError::Internal(format!("BigQuery request failed: {e}")))?;
 
         let status = resp.status();
         let body: serde_json::Value = resp.json().await.unwrap_or_default();
@@ -346,9 +339,9 @@ impl CloudExporter {
     /// into the configured table via bulk INSERT statements (batched
     /// for efficiency).
     async fn export_to_snowflake(
-        bundle: &super::AnalyticsBundle,
+        bundle: &crate::AnalyticsBundle,
         config: &SnowflakeConfig,
-    ) -> Result<CloudExportResult, crate::error::CoreError> {
+    ) -> Result<CloudExportResult, ExportError> {
         let ndjson = bundle_to_ndjson(bundle);
         let row_count = ndjson.len();
 
@@ -360,9 +353,8 @@ impl CloudExporter {
             });
         }
 
-        let client = http_client().map_err(|e| {
-            crate::error::CoreError::Internal(format!("failed to build HTTP client: {e}"))
-        })?;
+        let client = http_client()
+            .map_err(|e| ExportError::Internal(format!("failed to build HTTP client: {e}")))?;
 
         // Step 1: Authenticate and get a session token.
         let login_url = format!("{}/session/v1/login-request", config.account_url);
@@ -378,13 +370,11 @@ impl CloudExporter {
             }))
             .send()
             .await
-            .map_err(|e| {
-                crate::error::CoreError::Internal(format!("Snowflake auth request failed: {e}"))
-            })?;
+            .map_err(|e| ExportError::Internal(format!("Snowflake auth request failed: {e}")))?;
 
         let auth_body: serde_json::Value = auth_resp.json().await.unwrap_or_default();
         let token = auth_body["data"]["token"].as_str().ok_or_else(|| {
-            crate::error::CoreError::Internal("Snowflake auth failed — no token returned".into())
+            ExportError::Internal("Snowflake auth failed — no token returned".into())
         })?;
 
         // Step 2: Build INSERT statements in batches (50 rows per batch).
@@ -447,9 +437,7 @@ impl CloudExporter {
                 .send()
                 .await
                 .map_err(|e| {
-                    crate::error::CoreError::Internal(format!(
-                        "Snowflake INSERT request failed: {e}"
-                    ))
+                    ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
                 })?;
 
             let stmt_status = stmt_resp.status();
@@ -566,9 +554,9 @@ fn bigquery_insert_url(
     project_id: &str,
     dataset: &str,
     table: &str,
-) -> Result<String, crate::error::CoreError> {
+) -> Result<String, ExportError> {
     if !is_safe_gcp_project_id(project_id) {
-        return Err(crate::error::CoreError::Validation {
+        return Err(ExportError::Validation {
             field: "project_id",
             message: format!(
                 "{project_id:?} is not a valid GCP project id; it is interpolated into the \
@@ -579,7 +567,7 @@ fn bigquery_insert_url(
     }
     for (field, value) in [("dataset", dataset), ("table", table)] {
         if !is_safe_sql_identifier(value) {
-            return Err(crate::error::CoreError::Validation {
+            return Err(ExportError::Validation {
                 field,
                 message: format!(
                     "{value:?} is not a valid BigQuery identifier; it is interpolated into the \
@@ -604,14 +592,14 @@ fn snowflake_insert_statement(
     schema: &str,
     table: &str,
     row_count: usize,
-) -> Result<String, crate::error::CoreError> {
+) -> Result<String, ExportError> {
     // COR-35 closed the VALUES half of the injection class; this closes
     // the other half. Bind variables take values out of the SQL text but
     // do nothing for identifiers, which are still interpolated below
     // straight from the persisted `cloud_export_config` setting.
     for (field, value) in [("database", database), ("schema", schema), ("table", table)] {
         if !is_safe_sql_identifier(value) {
-            return Err(crate::error::CoreError::Validation {
+            return Err(ExportError::Validation {
                 field,
                 message: format!(
                     "{value:?} is not a valid Snowflake identifier; it would be written into \
@@ -647,7 +635,7 @@ fn snowflake_insert_statement(
 }
 
 /// Convert an `AnalyticsBundle` to NDJSON rows, one per report type.
-fn bundle_to_ndjson(bundle: &super::AnalyticsBundle) -> Vec<serde_json::Value> {
+fn bundle_to_ndjson(bundle: &crate::AnalyticsBundle) -> Vec<serde_json::Value> {
     let mut rows = Vec::new();
     let meta = &bundle.metadata;
 
@@ -862,3 +850,38 @@ mod sql_tests;
 #[cfg(test)]
 #[path = "cloud_export_sealing_tests.rs"]
 mod sealing_tests;
+
+/// Save the cloud export configuration to the settings table.
+///
+/// The two credential FIELDS -- the BigQuery service-account key and the
+/// Snowflake password -- are sealed before the JSON is written (see
+/// [`seal_cloud_export_credentials`]); identifiers stay legible.
+pub fn save_cloud_export_config<S: SettingsStore>(
+    store: &S,
+    config: &CloudExportConfig,
+) -> Result<(), S::Error> {
+    let sealed = seal_cloud_export_credentials(config)?;
+    let json = serde_json::to_string(&sealed).map_err(|e| {
+        ExportError::Internal(format!("failed to serialize cloud export config: {e}"))
+    })?;
+    store.set_setting(CLOUD_EXPORT_SETTINGS_KEY, &json)
+}
+
+/// Load the cloud export configuration from the settings table.
+/// Returns `None` if no config has been saved yet.
+///
+/// Unseals the credential fields sealed by [`save_cloud_export_config`];
+/// a value saved before sealing was introduced is passed through as
+/// legacy plaintext, so an upgraded install keeps working and is
+/// re-sealed on its next save.
+pub fn get_cloud_export_config<S: SettingsStore>(
+    store: &S,
+) -> Result<Option<CloudExportConfig>, S::Error> {
+    let Some(raw) = store.get_setting(CLOUD_EXPORT_SETTINGS_KEY)? else {
+        return Ok(None);
+    };
+    let config: CloudExportConfig = serde_json::from_str(&raw).map_err(|e| {
+        ExportError::Internal(format!("failed to deserialize cloud export config: {e}"))
+    })?;
+    Ok(Some(unseal_cloud_export_credentials(config)?))
+}

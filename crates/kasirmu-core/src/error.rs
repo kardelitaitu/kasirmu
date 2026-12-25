@@ -191,6 +191,20 @@ pub enum CoreError {
     RateLimited(String),
 }
 
+impl From<kasirmu_export::ExportError> for CoreError {
+    fn from(e: kasirmu_export::ExportError) -> Self {
+        match e {
+            kasirmu_export::ExportError::Internal(msg) => Self::Internal(msg),
+            kasirmu_export::ExportError::Validation { field, message } => {
+                Self::Validation { field, message }
+            }
+            // ExportError is non_exhaustive; future variants land as
+            // Internal with their wire-identical Display preserved.
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
 impl From<kasirmu_license::LicenseError> for CoreError {
     fn from(e: kasirmu_license::LicenseError) -> Self {
         match e {

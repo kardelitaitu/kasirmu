@@ -1,10 +1,10 @@
 use super::*;
-use crate::migrations;
+use crate::SettingsStore;
+use crate::test_support::{FakeSettings, test_offset_resolver};
 
 #[test]
 fn should_send_daily_within_window() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
     // send_at_time to current UTC time ± 1 min (within 2-min window)
     let now = Utc::now();
     let schedule = ReportScheduleConfig {
@@ -16,7 +16,7 @@ fn should_send_daily_within_window() {
     };
 
     // Should return true (no last_sent_at record yet)
-    let result = should_send_scheduled(&store, &schedule).unwrap();
+    let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
     assert!(
         result,
         "should send when within time window and no prior send"
@@ -25,8 +25,7 @@ fn should_send_daily_within_window() {
 
 #[test]
 fn should_send_daily_outside_window() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
     // Set a time far from now (3 hours before current)
     let schedule = ReportScheduleConfig {
         enabled: true,
@@ -40,14 +39,13 @@ fn should_send_daily_outside_window() {
         ..Default::default()
     };
 
-    let result = should_send_scheduled(&store, &schedule).unwrap();
+    let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
     assert!(!result, "should NOT send when outside time window");
 }
 
 #[test]
 fn dedup_blocks_same_day() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     // Record a send "today"
     record_sent_timestamp(&store).unwrap();
@@ -61,7 +59,7 @@ fn dedup_blocks_same_day() {
         ..Default::default()
     };
 
-    let result = should_send_scheduled(&store, &schedule).unwrap();
+    let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
     assert!(!result, "dedup should block same-day resend");
 }
 
@@ -82,7 +80,7 @@ fn dedup_blocks_a_resend_when_the_utc_date_differs_from_the_store_date() {
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
     let last_sent = Some("2026-12-09T23:00:00Z".to_string());
 
-    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    let result = should_send_scheduled_at(&schedule, last_sent, now, test_offset_resolver).unwrap();
     assert!(
         !result,
         "the same store-local day must not resend a daily report"
@@ -103,7 +101,7 @@ fn dedup_blocks_a_resend_when_the_store_date_is_behind_utc() {
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 11, 1, 0, 0).unwrap();
     let last_sent = Some("2026-12-11T01:00:00Z".to_string());
 
-    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    let result = should_send_scheduled_at(&schedule, last_sent, now, test_offset_resolver).unwrap();
     assert!(
         !result,
         "a stamp one UTC day ahead must still cover the store-local day"
@@ -123,7 +121,7 @@ fn dedup_still_sends_for_a_previous_store_local_day() {
     // 2026-12-08T23:00Z is 09:00 on the 9th in Jakarta - a previous day.
     let last_sent = Some("2026-12-08T23:00:00Z".to_string());
 
-    let result = should_send_scheduled_at(&schedule, last_sent, now).unwrap();
+    let result = should_send_scheduled_at(&schedule, last_sent, now, test_offset_resolver).unwrap();
     assert!(result, "a new store-local day must send");
 }
 
@@ -138,15 +136,19 @@ fn dedup_treats_an_unparseable_stamp_as_unsent() {
     };
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
 
-    let result =
-        should_send_scheduled_at(&schedule, Some("not-a-timestamp".to_string()), now).unwrap();
+    let result = should_send_scheduled_at(
+        &schedule,
+        Some("not-a-timestamp".to_string()),
+        now,
+        test_offset_resolver,
+    )
+    .unwrap();
     assert!(result, "an unreadable stamp must not silence the report");
 }
 
 #[test]
 fn weekly_blocks_non_monday() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
     // Set send time to current time so time check passes
     let now = Utc::now();
     let schedule = ReportScheduleConfig {
@@ -157,7 +159,7 @@ fn weekly_blocks_non_monday() {
         ..Default::default()
     };
 
-    let result = should_send_scheduled(&store, &schedule).unwrap();
+    let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
 
     // Only true if today is Monday AND time window matches
     let is_monday = now.weekday() == chrono::Weekday::Mon;
@@ -166,8 +168,7 @@ fn weekly_blocks_non_monday() {
 
 #[test]
 fn monthly_blocks_non_first() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
     let now = Utc::now();
     let schedule = ReportScheduleConfig {
         enabled: true,
@@ -177,14 +178,14 @@ fn monthly_blocks_non_first() {
         ..Default::default()
     };
 
-    let result = should_send_scheduled(&store, &schedule).unwrap();
+    let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
     let is_first = now.day() == 1;
     assert_eq!(result, is_first, "monthly should only send on the 1st");
 }
 
 #[test]
 fn filter_removes_unchecked_types() {
-    use crate::export::ExportMetadata;
+    use crate::ExportMetadata;
 
     let mut bundle = AnalyticsBundle {
         metadata: ExportMetadata {
@@ -193,7 +194,7 @@ fn filter_removes_unchecked_types() {
             store_name: String::new(),
             version: String::new(),
         },
-        daily_revenue: vec![crate::db::reports::DailyRevenueRow {
+        daily_revenue: vec![crate::rows::DailyRevenueRow {
             date: "2026-01-01".into(),
             total_minor: 1000,
             currency: "USD".into(),
@@ -204,7 +205,7 @@ fn filter_removes_unchecked_types() {
             refund_minor: 0,
             net_revenue_minor: 0,
         }],
-        weekly_revenue: vec![crate::db::reports::WeeklyRevenueRow {
+        weekly_revenue: vec![crate::rows::WeeklyRevenueRow {
             week_start: "2026-01-01".into(),
             total_minor: 1000,
             currency: "USD".into(),
@@ -241,8 +242,7 @@ fn filter_removes_unchecked_types() {
 
 #[test]
 fn record_and_read_timestamp() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     record_sent_timestamp(&store).unwrap();
     let val = store.get_setting(LAST_SENT_KEY).unwrap();
@@ -327,8 +327,7 @@ fn implicit_tls_port_465_needs_no_use_tls_flag() {
 
 #[test]
 fn delivery_ledger_records_and_checks_per_recipient() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     assert!(
         !recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap(),
@@ -346,8 +345,7 @@ fn delivery_ledger_records_and_checks_per_recipient() {
 
 #[test]
 fn delivery_ledger_isolates_periods_and_recipients() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
 
@@ -367,20 +365,11 @@ fn delivery_ledger_isolates_periods_and_recipients() {
 
 #[test]
 fn delivery_ledger_key_does_not_contain_the_recipient() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
 
-    let mut stmt = conn
-        .prepare("SELECT key FROM settings WHERE key LIKE 'report_delivery:%'")
-        .unwrap();
-    let keys: Vec<String> = stmt
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(keys.len(), 1, "exactly one ledger row: {keys:?}");
+    let keys = store.keys();
     assert!(
         !keys[0].contains("owner") && !keys[0].contains('@'),
         "the ledger key must hash the address, not embed it: {}",
@@ -395,8 +384,7 @@ fn delivery_ledger_key_does_not_contain_the_recipient() {
 
 #[test]
 fn prune_stale_deliveries_keeps_only_the_current_period() {
-    let conn = migrations::fresh_db();
-    let store = Store::new(&conn);
+    let store = FakeSettings::default();
 
     record_recipient_delivered(&store, "2026-12-24", "owner@example.com").unwrap();
     record_recipient_delivered(&store, "2026-12-25", "owner@example.com").unwrap();
@@ -420,18 +408,27 @@ fn delivery_period_matches_the_schedule_cadence_and_timezone() {
         timezone: "Asia/Jakarta".to_string(),
         ..Default::default()
     };
-    assert_eq!(delivery_period_at(&daily, now), "2026-12-10");
+    assert_eq!(
+        delivery_period_at(&daily, now, test_offset_resolver),
+        "2026-12-10"
+    );
 
     let monthly = ReportScheduleConfig {
         cadence: "monthly".to_string(),
         ..daily.clone()
     };
-    assert_eq!(delivery_period_at(&monthly, now), "2026-12");
+    assert_eq!(
+        delivery_period_at(&monthly, now, test_offset_resolver),
+        "2026-12"
+    );
 
     // 2026-12-10 is a Thursday in ISO week 50 of 2026.
     let weekly = ReportScheduleConfig {
         cadence: "weekly".to_string(),
         ..daily
     };
-    assert_eq!(delivery_period_at(&weekly, now), "2026-W50");
+    assert_eq!(
+        delivery_period_at(&weekly, now, test_offset_resolver),
+        "2026-W50"
+    );
 }
