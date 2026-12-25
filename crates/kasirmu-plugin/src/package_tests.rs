@@ -908,3 +908,74 @@ fn extract_scripts_and_migrations_is_unchanged_by_the_index() {
     assert!(!dest.path().join("scripts/readme.txt").exists());
     assert!(!dest.path().join("manifest.json").exists());
 }
+
+#[test]
+fn duplicate_filename_first_entry_wins_deterministically() {
+    // Documented O-M52 rule: among entries sharing a filename, the FIRST in
+    // archive read order answers read_entry. With many duplicates a
+    // HashMap-order scan would almost never pick the first.
+    let mut files: Vec<(String, Vec<u8>)> = vec![(
+        "manifest.json".to_string(),
+        br#"{"id":"dup","name":"Dup","version":"1.0.0"}"#.to_vec(),
+    )];
+    for i in 0..20 {
+        files.push((
+            format!("dir{i:02}/shared.lua"),
+            format!("-- {i}").into_bytes(),
+        ));
+    }
+    let bytes = build_kasirpkg_owned(&files);
+    let archive = KasirpkArchive::from_bytes(&bytes, "dup.kasirpkg").unwrap();
+    assert_eq!(
+        archive.read_entry("shared.lua"),
+        Some(b"-- 0".as_slice()),
+        "first duplicate in read order must win"
+    );
+    // Exact paths still resolve to their own bytes.
+    assert_eq!(
+        archive.read_entry_exact("dir07/shared.lua"),
+        Some(b"-- 7".as_slice())
+    );
+    assert_eq!(archive.entries().len(), 21);
+    assert_eq!(archive.entries()[1].0, "dir00/shared.lua");
+}
+
+#[test]
+fn directory_entries_are_skipped_and_extract_creates_parents() {
+    let bytes = build_kasirpkg(&[
+        (
+            "manifest.json",
+            br#"{"id":"d","name":"D","version":"1.0.0"}"#,
+        ),
+        ("scripts/", b""),
+        ("scripts/deep/nested.lua", b"-- nested"),
+        ("migrations/001.sql", b"CREATE TABLE t (id INTEGER);"),
+        ("notes.txt", b"hello"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "dirs.kasirpkg").unwrap();
+    assert_eq!(archive.len(), 4, "directory entry must not be stored");
+    assert!(archive.has_scripts());
+    assert!(archive.has_migrations());
+
+    let dest = kasirmu_test_support::tempdir();
+    archive.extract_to(dest.path()).unwrap();
+    assert_eq!(
+        std::fs::read(dest.path().join("scripts/deep/nested.lua")).unwrap(),
+        b"-- nested"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("notes.txt")).unwrap(),
+        b"hello"
+    );
+
+    let dest2 = kasirmu_test_support::tempdir();
+    archive
+        .extract_scripts_and_migrations(dest2.path())
+        .unwrap();
+    assert!(dest2.path().join("scripts/nested.lua").exists());
+    assert!(dest2.path().join("migrations/001.sql").exists());
+    assert!(
+        !dest2.path().join("scripts/notes.txt").exists(),
+        "other files are not extracted by the scripts/migrations door"
+    );
+}
