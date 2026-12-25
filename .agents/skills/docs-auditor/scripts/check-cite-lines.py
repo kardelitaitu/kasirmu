@@ -264,7 +264,7 @@ def _grade_anchors(tlines, anchors, n):
     return verdict, hit
 
 
-def _grade_anchors_named(tlines, anchors, n):
+def _grade_anchors_named(tlines, anchors, n, end=None, prefix=False):
     """("OK" | "DRIFTED" | "SYMBOL-GONE", line) for one citation.
 
     Test EVERY anchor and let a near hit anywhere win. An earlier version broke on
@@ -273,17 +273,29 @@ def _grade_anchors_named(tlines, anchors, n):
     defined at :190 -- and a correct citation was reported as drift. The question
     is "is ANY named symbol near line N", not "is the closest-named one".
     """
-    lo, hi = max(1, n - WINDOW), n + WINDOW
+    # Interval grading (advisory, 2026-12-25): a range pin asserts the
+    # symbol is inside [n, end]; grading against the start alone accused
+    # exact range pins. Defaults preserve main-arm behaviour.
+    # Restricted prefix (advisory): snake_case rename shape only
+    # (env_bool -> env_bool_via); unrestricted prefix manufactured OKs
+    # from wrong symbols (inventory -> inventory_transaction_id).
+    hi_n = end if end is not None else n
+    lo, hi = max(1, n - WINDOW), hi_n + WINDOW
+    def dist(w):
+        return 0 if n <= w <= hi_n else min(abs(w - n), abs(w - hi_n))
     far = None
     for sym, _dist in anchors:
-        pat = re.compile(r"\b%s\b" % re.escape(sym))
+        if prefix and "_" in sym:
+            pat = re.compile(r"\b%s(?:_[A-Za-z0-9]+)*\b" % re.escape(sym))
+        else:
+            pat = re.compile(r"\b%s\b" % re.escape(sym))
         where = [j + 1 for j, l in enumerate(tlines) if pat.search(l)]
         if not where:
             continue
         if [w for w in where if lo <= w <= hi]:
             return "OK", n, sym
-        cand = min(where, key=lambda w: abs(w - n))
-        if far is None or abs(cand - n) < abs(far[0] - n):
+        cand = min(where, key=dist)
+        if far is None or dist(cand) < dist(far[0]):
             far = (cand, sym)
     # Report the WINNING anchor: rows used to print anchors[0] while the hit
     # came from any anchor, so adjudicators chased the wrong symbol (2026-12-25).
@@ -398,6 +410,26 @@ def _file_index(root):
             idx.setdefault(p.name, []).append(p)
     return idx
 
+# Clause-scope anchors (advisory, 2026-12-25 adjudication: 0/12 true).
+# Asymmetric: whole-segment anchors may exculpate (any near anchor wins,
+# as before), but only clause-local anchors may accuse -- a symbol in the
+# next clause/sentence is a different claim. Right side splits on comma;
+# left side only on strong delimiters (left commas are mostly appositives;
+# colon-left measured unsafe: created a new false strong).
+_CLAUSE_LEFT = (r"[.!?]\s+", r";\s*", r"\s--\s", r"\s\u2014\s")
+_CLAUSE_RIGHT = (r"[.!?]\s", r";\s", r"\s--\s", r"\s\u2014\s", r",\s")
+
+def _clause_scope(segment, pin):
+    ps = segment.find(pin)
+    if ps < 0:
+        return segment
+    pe = ps + len(pin)
+    lo = max([0] + [m.end() for pat in _CLAUSE_LEFT
+                    for m in re.finditer(pat, segment[:ps])])
+    hi = min([len(segment)] + [pe + m.start() for pat in _CLAUSE_RIGHT
+                               for m in [re.search(pat, segment[pe:])] if m])
+    return segment[lo:hi]
+
 def advisory(root, docs):
     """Rows: (rel, docline, pin, resolved_rel, verdict, anchor, nearest)."""
     index = _file_index(root)
@@ -451,6 +483,10 @@ def advisory(root, docs):
                 segment = line[seg_lo:seg_hi]
                 anchors = [(s, d) for s, d in anchors_on(segment, m.group(0))
                            if s not in ADV_STOP]
+                clause_anchors = [
+                    (s, d) for s, d in anchors_on(
+                        _clause_scope(segment, m.group(0)), m.group(0))
+                    if s not in ADV_STOP]
                 for part in nums.split(","):
                     n = int(part.split("-")[0])
                     end = int(part.split("-")[1]) if "-" in part else n
@@ -459,10 +495,15 @@ def advisory(root, docs):
                         rows.append((rel, i + 1, m.group(0), trel,
                                      "ADV-OOR", "", len(tlines)))
                         continue
-                    if not anchors:
+                    if anchors and _grade_anchors_named(
+                            tlines, anchors, n, end, prefix=True)[0] == "OK":
+                        counts["ok"] += 1
+                        continue
+                    if not clause_anchors:
                         counts["no-anchor"] += 1
                         continue
-                    verdict, hit, win = _grade_anchors_named(tlines, anchors, n)
+                    verdict, hit, win = _grade_anchors_named(
+                        tlines, clause_anchors, n, end, prefix=True)
                     if verdict == "OK":
                         counts["ok"] += 1
                     elif verdict == "SYMBOL-GONE":
@@ -470,7 +511,9 @@ def advisory(root, docs):
                         rows.append((rel, i + 1, m.group(0), trel,
                                      "ADV-SYMBOL-GONE?", win, 0))
                     else:
-                        tier = "weak" if abs(hit - n) <= 20 else "strong"
+                        dist = (0 if n <= hit <= end
+                                else min(abs(hit - n), abs(hit - end)))
+                        tier = "weak" if dist <= 20 else "strong"
                         counts[tier] += 1
                         rows.append((rel, i + 1, m.group(0), trel,
                                      "ADV-DRIFTED?-" + tier.upper(),
@@ -567,6 +610,25 @@ def main() -> int:
             if got != want:
                 bad += 1
             print("  %s want=%-12s got=%-12s  %s" % (mark, want, got, line[:60]))
+        # Advisory tuning units (2026-12-25): interval, restricted prefix,
+        # clause scope. Synthetic tlines, tree-independent.
+        syn = [""] * 60
+        syn[49] = "fn env_bool_via() {}"
+        syn[29] = "inventory_transaction_id warning env_boolean"
+        unit = [
+            (_grade_anchors_named(syn, [("env_bool", 0)], 20, 55, prefix=True)[0], "OK"),
+            (_grade_anchors_named(syn, [("env_bool", 0)], 20, 40, prefix=True)[0], "DRIFTED"),
+            (_grade_anchors_named(syn, [("inventory", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
+            (_grade_anchors_named(syn, [("warn", 0)], 30, 30, prefix=True)[0], "SYMBOL-GONE"),
+            ("other_sym" in _clause_scope("`x.rs:10`, then `other_sym`", "`x.rs:10`"), False),
+            ("sym_here" in _clause_scope("`sym_here`: `x.rs:10`", "`x.rs:10`"), True),
+            ("sym_here" in _clause_scope("`sym_here`, cited at `x.rs:10`", "`x.rs:10`"), True),
+            ("other_sym" in _clause_scope("`other_sym`: no hits. Both flows (`x.rs:10` x)", "`x.rs:10`"), False),
+        ]
+        for got_u, want_u in unit:
+            if got_u != want_u:
+                bad += 1
+                print("  BAD advisory-unit want=%r got=%r" % (want_u, got_u))
         # Advisory arm: ambiguous basename must never be accused; a unique
         # shorthand drift is reported but cannot change the exit code.
         doc = root / "SELFTEST.md"
