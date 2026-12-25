@@ -401,7 +401,7 @@ const { sessionToken: rawToken } = useWorkspace();
       if (!byPeriod.has(p.period_start)) {
         byPeriod.set(p.period_start, {});
       }
-      byPeriod.get(p.period_start)![catName] = p.score;
+      byPeriod.get(p.period_start)![catName] = p.score ?? 0;
     }
     return [...byPeriod.entries()]
       .map(([period_start, cats]) => ({ period_start, ...cats }))
@@ -763,7 +763,7 @@ const { sessionToken: rawToken } = useWorkspace();
                         <td className={p.gross_profit_minor < 0 ? 'sales-report-top-negative' : ''}>
                           {fmtCurrency(p.gross_profit_minor, p.currency ?? currency, numLocale)}
                         </td>
-                        <td>{p.gross_margin_percent.toFixed(1)}%</td>
+                        <td>{(p.gross_margin_percent ?? 0).toFixed(1)}%</td>
                       </tr>
                     ))}
                   </tbody>
@@ -848,7 +848,7 @@ const { sessionToken: rawToken } = useWorkspace();
                   <tr key={cat.category_id ?? i}>
                     <td>{cat.category_name ?? l10n.getString('sales-report-category-popularity-uncategorized')}</td>
                     <td>{cat.product_count}</td>
-                    <td>{cat.catalog_ratio.toFixed(1)}×</td>
+                    <td>{(cat.catalog_ratio ?? 0).toFixed(1)}×</td>
                     <td>{(cat.top_products as Array<{ name: string; rank: number }>).length > 0
                       ? (cat.top_products as Array<{ name: string; rank: number }>).map(p => `${p.rank}. ${p.name}`).join(' · ')
                       : '—'}</td>
@@ -920,9 +920,9 @@ const { sessionToken: rawToken } = useWorkspace();
                 {categoryForecast.map((f, i) => (
                   <tr key={f.category_id ?? i}>
                     <td>{f.category_name}</td>
-                    <td>{f.recent_avg_units.toFixed(1)}</td>
-                    <td className={f.trend_per_period < 0 ? 'sales-report-forecast-down' : 'sales-report-forecast-up'}>
-                      {f.trend_per_period >= 0 ? '▲' : '▼'} {Math.abs(f.trend_per_period).toFixed(1)}
+                    <td>{(f.recent_avg_units ?? 0).toFixed(1)}</td>
+                    <td className={(f.trend_per_period ?? 0) < 0 ? 'sales-report-forecast-down' : 'sales-report-forecast-up'}>
+                      {(f.trend_per_period ?? 0) >= 0 ? '▲' : '▼'} {Math.abs(f.trend_per_period ?? 0).toFixed(1)}
                     </td>
                     <td>{f.forecast_units}</td>
                   </tr>

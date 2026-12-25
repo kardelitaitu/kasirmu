@@ -137,7 +137,7 @@ struct DatasetDef {
 ///
 /// The backend validates `columns` against a per-dataset whitelist to prevent
 /// SQL injection — only columns listed in the whitelist are included in the query.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct CustomReportRequest {
     /// Dataset key ("sales" or "inventory").
     pub dataset: String,
@@ -155,7 +155,7 @@ pub struct CustomReportRequest {
 
 /// Response from the custom report builder — a generic grid suitable for
 /// table rendering and CSV export.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct CustomReportResponse {
     /// Column headers in display order.
     pub columns: Vec<String>,

@@ -58,6 +58,7 @@ async fn resolve_report_scope(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get menu engineering for the session's store.
 #[allow(clippy::too_many_arguments)]
 pub async fn get_menu_engineering_scoped(
@@ -78,6 +79,7 @@ pub async fn get_menu_engineering_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get per-line cost and margin for a single sale (HPP exposure).
 ///
 /// Enriches every line of the sale with the product's current cost, the
@@ -94,6 +96,7 @@ pub async fn get_sale_line_margins_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get daily revenue for the session's store.
 pub async fn get_daily_revenue_scoped(
     session_token: String,
@@ -108,6 +111,7 @@ pub async fn get_daily_revenue_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get weekly revenue for the session's store.
 pub async fn get_weekly_revenue_scoped(
     session_token: String,
@@ -122,6 +126,7 @@ pub async fn get_weekly_revenue_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get monthly revenue for the session's store.
 pub async fn get_monthly_revenue_scoped(
     session_token: String,
@@ -141,6 +146,7 @@ pub async fn get_monthly_revenue_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get top products for the session's store with a bounded limit.
 pub async fn get_top_products_scoped(
     session_token: String,
@@ -164,6 +170,7 @@ pub async fn get_top_products_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get per-category popularity standings for the session's store: each
 /// category's mean score, its ratio to the catalog average, and its
 /// top products ranked by popularity (ADR #37 per-category evolution).
@@ -179,6 +186,7 @@ pub async fn get_category_popularity_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get the per-period popularity trend for the session's store: each of the
 /// top categories' score over `start_date..=end_date`, bucketed by
 /// `granularity` (`daily` | `weekly` | `monthly`) — the same ADR #37 blend
@@ -205,6 +213,7 @@ pub async fn get_category_popularity_trend_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get the next-period demand forecast per top category (simple linear fit
 /// over the popularity trend series' recent units) for the session's store.
 pub async fn get_category_forecast_scoped(
@@ -229,6 +238,7 @@ pub async fn get_category_forecast_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get hourly heatmap for the session's store.
 pub async fn get_hourly_heatmap_scoped(
     session_token: String,
@@ -243,6 +253,7 @@ pub async fn get_hourly_heatmap_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get low stock alerts for the session's default store location.
 pub async fn get_low_stock_alerts_scoped(
     session_token: String,
@@ -256,6 +267,7 @@ pub async fn get_low_stock_alerts_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get category breakdown for the session's store.
 pub async fn get_category_breakdown_scoped(
     session_token: String,
@@ -275,6 +287,7 @@ pub async fn get_category_breakdown_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get receivable repayments collected in a date range, split by the tender the
 /// money actually arrived in. Separate from the payment-method breakdown on
 /// purpose: that reports what was SOLD, this reports what was COLLECTED.
@@ -295,6 +308,7 @@ pub async fn get_piutang_collections_scoped(
     .map_err(Into::into)
 }
 #[tauri::command]
+#[specta::specta]
 /// Get revenue split by payment method for the session's store.
 pub async fn get_payment_method_breakdown_scoped(
     session_token: String,
@@ -314,6 +328,7 @@ pub async fn get_payment_method_breakdown_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get voided-sale totals for the session's store.
 pub async fn get_voided_sales_summary_scoped(
     session_token: String,
@@ -333,6 +348,7 @@ pub async fn get_voided_sales_summary_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get the top voided product lines for the session's store.
 pub async fn get_voided_items_scoped(
     session_token: String,
@@ -354,6 +370,7 @@ pub async fn get_voided_items_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get average basket size for the session's store.
 pub async fn get_basket_size_scoped(
     session_token: String,
@@ -368,6 +385,7 @@ pub async fn get_basket_size_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get per-day basket size (mean line count) for the session's store.
 pub async fn get_basket_size_trend_scoped(
     session_token: String,
@@ -387,6 +405,7 @@ pub async fn get_basket_size_trend_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get new vs returning customer counts for the session's store.
 pub async fn get_customer_split_scoped(
     session_token: String,
@@ -401,6 +420,7 @@ pub async fn get_customer_split_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get discount usage summary for the session's store.
 pub async fn get_discounts_summary_scoped(
     session_token: String,
@@ -420,6 +440,7 @@ pub async fn get_discounts_summary_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get a stock-turnover snapshot for the session's store.
 ///
 /// An EMPTY `location_id` counts stock at EVERY location (the analytics
@@ -446,6 +467,7 @@ pub async fn get_inventory_turnover_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Get daily units sold (the inventory trend line) for the session's store.
 pub async fn get_inventory_trend_scoped(
     session_token: String,
@@ -465,6 +487,7 @@ pub async fn get_inventory_trend_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Completed table-bound orders per day for the session's store.
 pub async fn get_table_turnover_scoped(
     session_token: String,
@@ -479,6 +502,7 @@ pub async fn get_table_turnover_scoped(
 }
 
 #[tauri::command]
+#[specta::specta]
 /// Completed table-bound orders per hour of day for the session's store.
 pub async fn get_hourly_occupancy_scoped(
     session_token: String,
@@ -502,6 +526,7 @@ pub async fn get_hourly_occupancy_scoped(
 /// Custom reports can expose customer and staff data, so exporting them
 /// requires the stronger `reports:export` permission.
 #[tauri::command]
+#[specta::specta]
 pub async fn build_custom_report_scoped(
     session_token: String,
     request: CustomReportRequest,

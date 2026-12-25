@@ -8,7 +8,7 @@
 //! path, so type identity and serde wire shape are unchanged.
 
 /// Revenue aggregated by date.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct DailyRevenueRow {
     /// ISO date YYYY-MM-DD
     pub date: String,
@@ -36,7 +36,7 @@ pub struct DailyRevenueRow {
 }
 
 /// Weekly revenue aggregation.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct WeeklyRevenueRow {
     /// ISO date of the week's Monday (Monday-first buckets, matching the UI's
     /// `weekStartKey`).
@@ -61,7 +61,7 @@ pub struct WeeklyRevenueRow {
 }
 
 /// Monthly revenue aggregation.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct MonthlyRevenueRow {
     /// YYYY-MM
     pub month: String,
@@ -85,7 +85,7 @@ pub struct MonthlyRevenueRow {
 }
 
 /// Top product ranking.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct TopProductRow {
     /// ISO-4217 currency code (REP-06: rows are per product AND currency —
     /// minor units must never be summed across currencies).
@@ -162,7 +162,7 @@ pub struct StockAlertEvent {
 }
 
 /// Category sales breakdown.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CategoryBreakdownRow {
     /// ISO-4217 currency code (REP-06: one row per category AND currency;
     /// `percentage` normalizes within the currency).
@@ -180,7 +180,7 @@ pub struct CategoryBreakdownRow {
 }
 
 /// Hourly sales heatmap entry.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct HourlyHeatmapRow {
     /// ISO-4217 currency code (REP-06: one row per cell AND currency).
     pub currency: String,
@@ -195,7 +195,7 @@ pub struct HourlyHeatmapRow {
 }
 
 /// One product inside a category's popularity leaderboard.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CategoryTopProduct {
     /// Product SKU.
     pub sku: String,
@@ -211,7 +211,7 @@ pub struct CategoryTopProduct {
 }
 
 /// A per-category next-period demand forecast derived from the trend series.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CategoryForecastRow {
     /// Category id; empty string for uncategorized products.
     pub category_id: String,
@@ -228,7 +228,7 @@ pub struct CategoryForecastRow {
 /// Per-category popularity summary (ADR #37 — the per-category evolution:
 /// the smoothing means are used for scoring, and this query surfaces the
 /// resulting category standings for the reporting layer).
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CategoryPopularityRow {
     /// Category id; empty string for uncategorized products.
     pub category_id: String,

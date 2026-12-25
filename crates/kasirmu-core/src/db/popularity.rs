@@ -59,7 +59,7 @@ type ProductSignals = (String, Option<String>, f64, f64, f64, f64, f64, f64);
 type ForecastSeries = (Option<String>, Vec<(chrono::NaiveDate, f64)>);
 
 /// One (period, category) point of the popularity trend series.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
 pub struct CategoryTrendPoint {
     /// Period bucket start: `YYYY-MM-DD` (daily/weekly) or `YYYY-MM` (monthly).
     pub period_start: String,

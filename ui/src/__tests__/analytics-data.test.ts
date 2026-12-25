@@ -6,13 +6,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/api/reports', () => ({
   getDailyRevenue: vi.fn(() => Promise.resolve([
-    { date: '2026-07-27', total_minor: 1250000, currency: 'USD', sale_count: 12, cogs_minor: 500000, gross_profit_minor: 750000, gross_margin_percent: 60 },
+    { date: '2026-07-27', total_minor: 1250000, currency: 'USD', sale_count: 12, cogs_minor: 500000, gross_profit_minor: 750000, gross_margin_percent: 60, refund_minor: 0, net_revenue_minor: 100 },
   ])),
   getWeeklyRevenue: vi.fn(() => Promise.resolve([
-    { week_start: '2026-07-21', total_minor: 8500000, currency: 'USD', sale_count: 65, cogs_minor: 3400000, gross_profit_minor: 5100000, gross_margin_percent: 60 },
+    { week_start: '2026-07-21', total_minor: 8500000, currency: 'USD', sale_count: 65, cogs_minor: 3400000, gross_profit_minor: 5100000, gross_margin_percent: 60, refund_minor: 0, net_revenue_minor: 100 },
   ])),
   getMonthlyRevenue: vi.fn(() => Promise.resolve([
-    { month: '2026-07', total_minor: 35000000, currency: 'USD', sale_count: 280, cogs_minor: 14000000, gross_profit_minor: 21000000, gross_margin_percent: 60 },
+    { month: '2026-07', total_minor: 35000000, currency: 'USD', sale_count: 280, cogs_minor: 14000000, gross_profit_minor: 21000000, gross_margin_percent: 60, refund_minor: 0, net_revenue_minor: 100 },
   ])),
   getHourlyHeatmap: vi.fn(() => Promise.resolve([
     { currency: 'USD', day_of_week: 1, hour: 10, total_minor: 350000, sale_count: 3 },
@@ -509,7 +509,7 @@ describe('heatmap intensity builders', () => {
 
   it('monthDayIntensities keys are day-of-month', () => {
     const map = monthDayIntensities([
-      { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     expect(map.get('27')).toBe(4);
   });
@@ -521,7 +521,7 @@ describe('heatmap intensity builders', () => {
     // the 1st landed in cell '31' of the previous month. The ISO string is the
     // row's own label, so it is read with the UTC getters.
     const day1 = monthDayIntensities([
-      { date: '2026-01-01', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
+      { date: '2026-01-01', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     expect(day1.get('1')).toBe(4);
     expect(day1.get('31')).toBeUndefined();
@@ -538,6 +538,8 @@ describe('heatmap intensity builders', () => {
       cogs_minor: 0,
       gross_profit_minor: total_minor,
       gross_margin_percent: 100,
+      refund_minor: 0,
+      net_revenue_minor: total_minor,
     });
     const map = monthDayIntensities([row('USD', 100), row('IDR', 50)]);
     expect(map.size).toBe(1);
@@ -546,7 +548,7 @@ describe('heatmap intensity builders', () => {
 
   it('yearlyWeekIntensities keys are YYYY-MM:week with the Monday-ordinal band', () => {
     const map = yearlyWeekIntensities([
-      { week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
+      { week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     // July 2026 Mondays are 6, 13, 20, 27 → the 21st's week is ordinal 3 → 2.
     expect(map.get('2026-07:2')).toBe(4);
@@ -559,7 +561,7 @@ describe('heatmap intensity builders', () => {
     // revenue vanished into the band below — the exact defect the 5-Monday
     // test above was written to prevent, arriving from the other direction.
     const fifthMonday = yearlyWeekIntensities([
-      { week_start: '2026-03-30', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
+      { week_start: '2026-03-30', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     expect(fifthMonday.get('2026-03:4')).toBe(4);
     expect(fifthMonday.get('2026-03:3')).toBeUndefined();
@@ -576,6 +578,8 @@ describe('heatmap intensity builders', () => {
       cogs_minor: 0,
       gross_profit_minor: 100,
       gross_margin_percent: 100,
+      refund_minor: 0,
+      net_revenue_minor: 100,
     });
     const map = yearlyWeekIntensities([row('2026-03-23'), row('2026-03-30')]);
     expect(map.has('2026-03:3')).toBe(true);
@@ -593,6 +597,8 @@ describe('heatmap intensity builders', () => {
       cogs_minor: 0,
       gross_profit_minor: 100,
       gross_margin_percent: 100,
+      refund_minor: 0,
+      net_revenue_minor: 100,
     });
     const map = yearlyWeekIntensities([row('2025-01-06'), row('2026-01-05')]);
     expect(map.has('2025-01:0')).toBe(true);
@@ -608,6 +614,8 @@ describe('heatmap intensity builders', () => {
       cogs_minor: 0,
       gross_profit_minor: total_minor,
       gross_margin_percent: 100,
+      refund_minor: 0,
+      net_revenue_minor: total_minor,
     });
     const map = yearlyWeekIntensities([row('USD', 100), row('IDR', 50)]);
     expect(map.size).toBe(1);
@@ -616,8 +624,8 @@ describe('heatmap intensity builders', () => {
 
   it('buildHeatmapIntensities dispatches by granularity', () => {
     const hourly = [{ currency: 'USD', day_of_week: 1, hour: 10, total_minor: 100, sale_count: 1 }];
-    const daily = [{ date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 }];
-    const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 }];
+    const daily = [{ date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 }];
+    const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 }];
 
     expect(buildHeatmapIntensities('weekly', { hourly }).has('0:10')).toBe(true);
     expect(buildHeatmapIntensities('monthly', { daily }).has('27')).toBe(true);
@@ -646,8 +654,8 @@ describe('buildHeatmapCells — per-cell values for the heatmap card', () => {
 
   it('sums multi-currency daily rows into one intensity, keeping the money apart', () => {
     const daily = [
-      { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 },
-      { date: '2026-07-27', total_minor: 50, currency: 'IDR', sale_count: 2, cogs_minor: 0, gross_profit_minor: 50, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
+      { date: '2026-07-27', total_minor: 50, currency: 'IDR', sale_count: 2, cogs_minor: 0, gross_profit_minor: 50, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ];
     const cells = buildHeatmapCells('monthly', { daily });
     // `minor` is the INTENSITY basis only (levels/peak compare magnitudes);
@@ -660,7 +668,7 @@ describe('buildHeatmapCells — per-cell values for the heatmap card', () => {
   });
 
   it('uses the yearly YYYY-MM:week key', () => {
-    const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100 }];
+    const weekly = [{ week_start: '2026-07-21', total_minor: 100, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 100, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 }];
     const cells = buildHeatmapCells('yearly', { weekly });
     expect(cells.get('2026-07:2')).toMatchObject({ minor: 100, orders: 1, level: 4 });
   });
@@ -725,8 +733,8 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadRevenue zero-fills days without sales rows', async () => {
     const { getDailyRevenue } = await import('@/api/reports');
     (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { date: '2026-07-27', total_minor: 1000, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 1000, gross_margin_percent: 100 },
-      { date: '2026-07-29', total_minor: 3000, currency: 'USD', sale_count: 3, cogs_minor: 0, gross_profit_minor: 3000, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 1000, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 1000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
+      { date: '2026-07-29', total_minor: 3000, currency: 'USD', sale_count: 3, cogs_minor: 0, gross_profit_minor: 3000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const buckets = await loadRevenue({
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-29', sessionToken: 's',
@@ -745,7 +753,7 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadRevenue zero-fills weeks without sales rows (Monday-first)', async () => {
     const { getWeeklyRevenue } = await import('@/api/reports');
     (getWeeklyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { week_start: '2026-07-20', total_minor: 5000, currency: 'USD', sale_count: 5, cogs_minor: 0, gross_profit_minor: 5000, gross_margin_percent: 100 },
+      { week_start: '2026-07-20', total_minor: 5000, currency: 'USD', sale_count: 5, cogs_minor: 0, gross_profit_minor: 5000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const buckets = await loadRevenue({
       workspace: 'retail', granularity: 'weekly', from: '2026-07-20', to: '2026-07-26', sessionToken: 's',
@@ -766,7 +774,7 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadRevenue zero-fills months without sales rows', async () => {
     const { getMonthlyRevenue } = await import('@/api/reports');
     (getMonthlyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { month: '2026-07', total_minor: 7000, currency: 'USD', sale_count: 7, cogs_minor: 0, gross_profit_minor: 7000, gross_margin_percent: 100 },
+      { month: '2026-07', total_minor: 7000, currency: 'USD', sale_count: 7, cogs_minor: 0, gross_profit_minor: 7000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const buckets = await loadRevenue({
       workspace: 'retail', granularity: 'monthly', from: '2026-07-01', to: '2026-08-31', sessionToken: 's',
@@ -780,8 +788,8 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadAov divides each currency by its own orders, never across codes', async () => {
     const { getDailyRevenue } = await import('@/api/reports');
     (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { date: '2026-07-27', total_minor: 10000, currency: 'USD', sale_count: 2, cogs_minor: 0, gross_profit_minor: 10000, gross_margin_percent: 100 },
-      { date: '2026-07-27', total_minor: 50000, currency: 'IDR', sale_count: 5, cogs_minor: 0, gross_profit_minor: 50000, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 10000, currency: 'USD', sale_count: 2, cogs_minor: 0, gross_profit_minor: 10000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
+      { date: '2026-07-27', total_minor: 50000, currency: 'IDR', sale_count: 5, cogs_minor: 0, gross_profit_minor: 50000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const result = await loadAov({
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-27', sessionToken: 's',
@@ -802,7 +810,7 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadAov zero-fills the same gaps on the shared revenue axis', async () => {
     const { getDailyRevenue } = await import('@/api/reports');
     (getDailyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { date: '2026-07-27', total_minor: 24000, currency: 'USD', sale_count: 6, cogs_minor: 0, gross_profit_minor: 24000, gross_margin_percent: 100 },
+      { date: '2026-07-27', total_minor: 24000, currency: 'USD', sale_count: 6, cogs_minor: 0, gross_profit_minor: 24000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const result = await loadAov({
       workspace: 'retail', granularity: 'daily', from: '2026-07-27', to: '2026-07-28', sessionToken: 's',
@@ -876,8 +884,8 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadRevenue labels weeks with the year on multi-year ranges', async () => {
     const { getWeeklyRevenue } = await import('@/api/reports');
     (getWeeklyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { week_start: '2025-12-29', total_minor: 500, currency: 'USD', sale_count: 5, cogs_minor: 0, gross_profit_minor: 500, gross_margin_percent: 100 },
-      { week_start: '2026-01-12', total_minor: 900, currency: 'USD', sale_count: 9, cogs_minor: 0, gross_profit_minor: 900, gross_margin_percent: 100 },
+      { week_start: '2025-12-29', total_minor: 500, currency: 'USD', sale_count: 5, cogs_minor: 0, gross_profit_minor: 500, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
+      { week_start: '2026-01-12', total_minor: 900, currency: 'USD', sale_count: 9, cogs_minor: 0, gross_profit_minor: 900, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const buckets = await loadRevenue({
       workspace: 'retail', granularity: 'weekly', from: '2025-12-29', to: '2026-01-19', sessionToken: 's',
@@ -895,8 +903,8 @@ describe('loaders — raw rows mapped to card shapes', () => {
   it('loadRevenue labels months with the year when the range spans years', async () => {
     const { getMonthlyRevenue } = await import('@/api/reports');
     (getMonthlyRevenue as ReturnType<typeof vi.fn>).mockResolvedValue([
-      { month: '2025-11', total_minor: 1000, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 1000, gross_margin_percent: 100 },
-      { month: '2026-01', total_minor: 3000, currency: 'USD', sale_count: 3, cogs_minor: 0, gross_profit_minor: 3000, gross_margin_percent: 100 },
+      { month: '2025-11', total_minor: 1000, currency: 'USD', sale_count: 1, cogs_minor: 0, gross_profit_minor: 1000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
+      { month: '2026-01', total_minor: 3000, currency: 'USD', sale_count: 3, cogs_minor: 0, gross_profit_minor: 3000, gross_margin_percent: 100, refund_minor: 0, net_revenue_minor: 100 },
     ]);
     const buckets = await loadRevenue({
       workspace: 'retail', granularity: 'monthly', from: '2025-11-01', to: '2026-02-28', sessionToken: 's',

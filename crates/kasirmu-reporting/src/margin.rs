@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use kasirmu_core::CoreError;
 
 /// One enriched sale line with cost and margin figures.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SaleLineMargin {
     /// `sale_lines.id` — join key back to the sale detail.
     pub sale_line_id: String,

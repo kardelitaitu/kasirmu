@@ -50,7 +50,7 @@ export function CategoryCard({ q, title, expanded, compare }: { q: AnalyticsQuer
     if (!visible.length) return { names: [] as string[], pcts: [] as number[] };
     return {
       names: visible.map((r) => r.category_name).slice(0, 8),
-      pcts: visible.map((r) => Math.round(r.percentage)).slice(0, 8),
+      pcts: visible.map((r) => Math.round(r.percentage ?? 0)).slice(0, 8),
     };
   }, [visible]);
   const topName = pcts.length ? names[pcts.indexOf(Math.max(...pcts))] : '';
