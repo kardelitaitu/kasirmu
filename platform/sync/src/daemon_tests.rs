@@ -4125,3 +4125,99 @@ async fn prune_once_archives_old_movements_and_preserves_the_ledger() {
         "unreadable ledger must report Failed so the loop can continue"
     );
 }
+
+/// The default-interval run loop is the production rhythm (60-120s
+/// jitter), and its failure arm is the only place `backoff_ms` is
+/// ever set: a failed cycle must publish the backoff it is about
+/// to sleep and count the failure, and the next clean cycle must
+/// clear both — otherwise the operator status shows a daemon that
+/// is neither backing off nor recovering. Paused time drives the
+/// 1.5s debounce and the backoff sleep without real waiting; the
+/// failing tick is the enabled-but-unconfigured refusal, so no
+/// transport is attempted.
+#[tokio::test(start_paused = true)]
+async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
+    let db = setup_db();
+    {
+        let conn = db.lock().await;
+        Settings::set_sync_enabled(&conn, true).unwrap();
+        // No sync_server_url: enabled-but-unconfigured, an error cycle.
+    }
+    // SyncDaemon::new() carries DEFAULT_SYNC_INTERVAL, the sentinel
+    // that selects the jitter/backoff rhythm over a fixed interval.
+    let daemon = SyncDaemon::new();
+    assert!(daemon.start(db.clone()).await);
+
+    daemon.nudge();
+    // Advance past the debounce in small steps, yielding so the
+    // tick's spawn_blocking phases complete on real threads. The
+    // backoff jitter may be near zero, so a later cycle may already
+    // have run by the time we observe: assert the published state,
+    // not an exact failure count.
+    let mut status = daemon.status().await;
+    for _ in 0..300 {
+        if status.consecutive_failures >= 1 && status.backoff_ms.is_some() {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+        status = daemon.status().await;
+    }
+    assert!(
+        status.consecutive_failures >= 1,
+        "a failed cycle must count toward backoff: {status:?}"
+    );
+    let backoff_ms = status
+        .backoff_ms
+        .expect("a failed cycle must publish the backoff it is about to sleep");
+    assert!(
+        backoff_ms <= MAX_BACKOFF_MS,
+        "published backoff {backoff_ms}ms exceeds the cap"
+    );
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("sync_server_url")),
+        "the error names the missing setting: {:?}",
+        status.last_error
+    );
+    assert_eq!(status.idle_reason, None, "a failed cycle is not idle");
+
+    // The operator switches sync off: the next cycle is a clean
+    // idle, which must reset the failure count and clear the
+    // published backoff rather than leaving a stale delay behind.
+    {
+        let conn = db.lock().await;
+        Settings::set_sync_enabled(&conn, false).unwrap();
+    }
+    daemon.nudge();
+    for _ in 0..300 {
+        status = daemon.status().await;
+        if status.consecutive_failures == 0
+            && status.backoff_ms.is_none()
+            && status.idle_reason == Some(SyncIdleReason::SyncDisabled)
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        status.consecutive_failures, 0,
+        "a clean cycle resets the failure count: {status:?}"
+    );
+    assert_eq!(
+        status.backoff_ms, None,
+        "a clean cycle clears the published backoff: {status:?}"
+    );
+    assert_eq!(status.idle_reason, Some(SyncIdleReason::SyncDisabled));
+    assert!(
+        status.last_error.is_none(),
+        "the idle cycle carries no error: {:?}",
+        status.last_error
+    );
+
+    assert!(daemon.stop().await, "stop confirms the loop exited");
+    assert!(!daemon.is_running().await);
+}
