@@ -426,12 +426,14 @@ impl LuaRuntime {
     ///
     /// Used by the plugin manager to invoke each plugin's legacy hook within
     /// its own isolated environment rather than the shared globals (PLG-04).
+    /// Lookup is raw: a chained get follows the index chain to globals, so a
+    /// global legacy hook would fire for every plugin lacking its own.
     pub fn apply_discount_in_env(
         &self,
         env: &mlua::Table,
         lines: &[CartLineData],
     ) -> Result<Option<DiscountResult>, LuaError> {
-        let hook: mlua::Function = match env.get("apply_discount") {
+        let hook: mlua::Function = match env.raw_get("apply_discount") {
             Ok(f) => f,
             Err(_) => return Ok(None),
         };
@@ -478,7 +480,7 @@ impl LuaRuntime {
         unit_price_minor: i64,
         currency: &str,
     ) -> Result<Option<TaxOverride>, LuaError> {
-        let hook: mlua::Function = match env.get("calc_line_tax") {
+        let hook: mlua::Function = match env.raw_get("calc_line_tax") {
             Ok(f) => f,
             Err(_) => return Ok(None),
         };
@@ -520,7 +522,7 @@ impl LuaRuntime {
         total_minor: i64,
         currency: &str,
     ) -> Result<Vec<String>, LuaError> {
-        let hook = match validation_hook(env.get("validate_order"))? {
+        let hook = match validation_hook(env.raw_get("validate_order"))? {
             Some(f) => f,
             None => return Ok(Vec::new()),
         };
@@ -579,9 +581,23 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
         mlua::Value::Table(tbl) => {
             let mut errors = Vec::new();
             for pair in tbl.pairs() {
-                let (_, val): (mlua::Value, String) =
+                // Strict: typed String read coerces 42 to "42"; a
+                // non-string entry is a plugin bug, fail closed.
+                let (_, val): (mlua::Value, mlua::Value) =
                     pair.map_err(|e| LuaError::Script(e.to_string()))?;
-                errors.push(val);
+                match val {
+                    mlua::Value::String(s) => errors.push(
+                        s.to_str()
+                            .map_err(|e| LuaError::Script(e.to_string()))?
+                            .to_string(),
+                    ),
+                    other => {
+                        return Err(LuaError::Script(format!(
+                            "validate_order entries must be strings, got {}",
+                            other.type_name()
+                        )));
+                    }
+                }
             }
             Ok(errors)
         }

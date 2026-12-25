@@ -1609,3 +1609,169 @@ fn failed_load_dir_loads_nothing() {
         "failing file hooks must not stay live after load_dir fails"
     );
 }
+
+// ── Per-env pricing doors (the plugin-manager path) ──────────────────
+
+#[test]
+fn apply_discount_in_env_reads_only_that_env() {
+    let lua = runtime();
+    lua.load_str("function apply_discount() return { percent = 90 } end")
+        .unwrap();
+    let env = plugin_env(&lua);
+    // Absent in env: global hook must not leak through __index chain read?
+    // env.get follows __index, so define env hook and assert it wins.
+    lua.load_str_in_env(
+        "function apply_discount() return { percent = 10, label = \"env\" } end",
+        &env,
+    )
+    .unwrap();
+    let got = lua.apply_discount_in_env(&env, &[]).unwrap().unwrap();
+    assert_eq!(got.percent, 10);
+    assert_eq!(got.label.as_deref(), Some("env"));
+    let empty = plugin_env(&lua);
+    assert!(
+        lua.apply_discount_in_env(&empty, &[]).unwrap().is_none(),
+        "global hook must not leak into a plugin env lacking its own"
+    );
+}
+
+#[test]
+fn apply_discount_in_env_mistyped_and_raising() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        "function apply_discount() return { percent = \"100\" } end",
+        &env,
+    )
+    .unwrap();
+    assert!(lua.apply_discount_in_env(&env, &[]).unwrap().is_none());
+    let env2 = plugin_env(&lua);
+    lua.load_str_in_env("function apply_discount() error(\"boom\") end", &env2)
+        .unwrap();
+    assert!(matches!(
+        lua.apply_discount_in_env(&env2, &[]),
+        Err(LuaError::Script(_))
+    ));
+    let env3 = plugin_env(&lua);
+    lua.load_str_in_env("apply_discount = true", &env3).unwrap();
+    assert!(lua.apply_discount_in_env(&env3, &[]).unwrap().is_none());
+}
+
+#[test]
+fn calc_line_tax_in_env_valid_mistyped_and_raising() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        "function calc_line_tax(sku, qty, price, cur) return { rate_bps = 1100, is_inclusive = true } end",
+        &env,
+    )
+    .unwrap();
+    let got = lua
+        .calc_line_tax_in_env(&env, "SKU", 2, 5000, "IDR")
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.rate_bps, 1100);
+    assert!(got.is_inclusive);
+    let env2 = plugin_env(&lua);
+    lua.load_str_in_env(
+        "function calc_line_tax() return { rate_bps = -5, is_inclusive = false } end",
+        &env2,
+    )
+    .unwrap();
+    assert!(
+        lua.calc_line_tax_in_env(&env2, "SKU", 1, 100, "IDR")
+            .unwrap()
+            .is_none()
+    );
+    let env3 = plugin_env(&lua);
+    lua.load_str_in_env("function calc_line_tax() error(\"boom\") end", &env3)
+        .unwrap();
+    assert!(matches!(
+        lua.calc_line_tax_in_env(&env3, "SKU", 1, 100, "IDR"),
+        Err(LuaError::Script(_))
+    ));
+    let env4 = plugin_env(&lua);
+    lua.load_str_in_env("calc_line_tax = 42", &env4).unwrap();
+    assert!(
+        lua.calc_line_tax_in_env(&env4, "SKU", 1, 100, "IDR")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn global_hooks_do_not_leak_into_plugin_envs() {
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax() return { rate_bps = 500, is_inclusive = false } end
+         function validate_order() return { \"global\" } end",
+    )
+    .unwrap();
+    let env = plugin_env(&lua);
+    assert!(
+        lua.calc_line_tax_in_env(&env, "SKU", 1, 100, "IDR")
+            .unwrap()
+            .is_none(),
+        "global calc_line_tax must not fire for a plugin without its own"
+    );
+    assert!(
+        lua.validate_order_in_env(&env, &[], 0, "IDR")
+            .unwrap()
+            .is_empty(),
+        "global validate_order must not fire per-plugin"
+    );
+}
+
+#[test]
+fn load_file_in_env_loads_into_env_and_missing_file_errors() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let path = std::env::temp_dir().join(format!("kasirmu-lua-env-{}.lua", std::process::id()));
+    std::fs::write(
+        &path,
+        "function apply_discount() return { percent = 25 } end",
+    )
+    .unwrap();
+    let loaded = lua.load_file_in_env(&path, &env);
+    let _ = std::fs::remove_file(&path);
+    loaded.unwrap();
+    assert_eq!(
+        lua.apply_discount_in_env(&env, &[])
+            .unwrap()
+            .unwrap()
+            .percent,
+        25
+    );
+    assert!(matches!(
+        lua.load_file_in_env("/nonexistent/nope.lua", &env),
+        Err(LuaError::Load(_))
+    ));
+}
+
+#[test]
+fn default_runtime_is_sandboxed() {
+    let lua = LuaRuntime::default();
+    let io: mlua::Value = lua.lua.globals().get("io").unwrap();
+    assert!(matches!(io, mlua::Value::Nil));
+}
+
+#[test]
+fn load_dir_on_a_file_errors() {
+    let lua = runtime();
+    let path = std::env::temp_dir().join(format!("kasirmu-lua-notdir-{}.lua", std::process::id()));
+    std::fs::write(&path, "-- not a dir").unwrap();
+    let result = lua.load_dir(&path);
+    let _ = std::fs::remove_file(&path);
+    assert!(matches!(result, Err(LuaError::Load(_))));
+}
+
+#[test]
+fn validate_order_non_string_entry_fails_closed() {
+    let lua = runtime();
+    lua.load_str("function validate_order() return { 42 } end")
+        .unwrap();
+    assert!(matches!(
+        lua.validate_order(&[], 0, "USD"),
+        Err(LuaError::Script(_))
+    ));
+}
