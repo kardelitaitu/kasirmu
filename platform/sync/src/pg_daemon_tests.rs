@@ -2583,3 +2583,100 @@ async fn harness_rebuild_failure_restores_tick_start_anchor() {
         status.last_error
     );
 }
+
+/// Transport-error pull through the harness: the pull answers a
+/// transport error, so the cycle must surface it, leave the durable
+/// anchor and cursor exactly where they were, and apply nothing —
+/// then the next tick, scripted a clean page, recovers from the same
+/// anchor and clears the error. A transport failure that advanced
+/// the anchor would silently skip the page it never received.
+#[tokio::test]
+async fn harness_transport_error_pull_retains_anchor_then_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+
+    let mut item = remote_stock_adjustment("pg-harness-err-1", 10, "2026-01-02T00:00:00.000Z");
+    item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            Err(crate::SyncError::Transport(
+                "pg connection failed: refused".into(),
+            )),
+            Ok(PullResponse {
+                items: vec![item],
+                next_cursor: None,
+            }),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    {
+        let status = status.read().await;
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("pull phase")),
+            "a transport-error pull must surface as the cycle error, got {:?}",
+            status.last_error
+        );
+        assert_eq!(status.last_pulled, 0, "nothing was pulled");
+    }
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed pull must not advance the anchor past a page it never received"
+    );
+    assert_eq!(anchor.cursor, None);
+    assert_eq!(stock, 50, "nothing applied on the failed tick");
+
+    // Recovery tick: same anchor, clean page, error clears.
+    run_harness_tick(&db, &status, &sink, &transport).await;
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+        ],
+        "the recovery tick re-pulls from the retained anchor"
+    );
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 60, "the recovered page applies");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-02T00:00:00.000Z"),
+        "the anchor advances only after the recovered page"
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 1);
+    assert!(
+        status.last_error.is_none(),
+        "a clean recovery tick clears the error, got {:?}",
+        status.last_error
+    );
+}
