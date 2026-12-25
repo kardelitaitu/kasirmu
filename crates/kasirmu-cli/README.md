@@ -26,7 +26,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01); `--format json` reports `{ok,output,bytes,types,products,categories,sales,customers,users,settings}` after the file is written |
 | `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing; `--format json` reports one document `{ok,dry_run,store_name,app_version,created_at,types,products,categories,sales,customers,users,settings}` (the committed path adds `records_written`/`sales_skipped`). Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
-| `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row |
+| `kasir credential-deltas [--confirm]` | Report deny-listed credential rows in the `setting_updated` ledger AND in the live `settings` table, form by form; `--confirm` deletes LEDGER rows only and never a settings row. `--format json` reports `{ok,deny_list_keys,ledger:{exact_total,exact[],near_name_total},settings:{total,cleartext_total,encrypted_total,excluded_total,untested_total,by_key[],near_name_total},deleted}` — `deleted` stays `null` without `--confirm`; near-name suffixes are never included |
 | `kasir stock-variance [--min-difference <n>] [--limit <n>]` | Report (read-only) where `stock_summary` disagrees with the `stock_movements` ledger |
 | `kasir rekey [--confirm]` | Rotate the per-install at-rest key and re-encrypt every row sealed under it. A bare run reports what is in scope; `--confirm` performs the rotation. Refuses a non-durable keychain and a `--db` path it would have to create |
 | `kasir --version` | Print version |
@@ -45,10 +45,12 @@ are one document on stderr, for example
 and stdout stays empty. `--quiet` suppresses progress on stderr only.
 
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
-`inventory get`, `stock-variance`, plus `db status|check|vacuum`,
-`migrate --check` and `backup --verify`. `credential-deltas`, `export`,
-`import`/`export` print exactly one JSON document under `--format json` (their prose moves to stderr); `export-csv --output` reports its JSON summary because stdout is then empty. The JSON key
-sets are frozen by `tests/cli_black_box.rs`; a change is a CLI contract change.
+`inventory get`, `stock-variance`, `credential-deltas`, package `export`/`import`,
+plus `db status|check|vacuum`, `migrate --check` and `backup --verify`. Each prints
+exactly one JSON document under `--format json`; their prose moves to stderr.
+`export-csv` keeps raw CSV on stdout and reports a JSON summary only with
+`--output`. The JSON key sets are frozen by `tests/cli_black_box.rs`; a change is a
+CLI contract change.
 
 ## Notes
 

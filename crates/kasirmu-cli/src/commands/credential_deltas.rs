@@ -467,6 +467,54 @@ pub(crate) fn run_credential_deltas(conn: &Connection, args: &CredentialDeltasAr
     let settings_total = total_settings_rows(&settings);
     let cleartext_total = total_cleartext_rows(&settings);
 
+    if crate::output::is_json() {
+        // The text report is unusually prose-heavy by design (it explains what
+        // is and is not safe to delete). JSON consumers get the counts and the
+        // exact key names only; near-name suffixes are operator data and stay
+        // out of the document, matching the text report, which never shows them.
+        let ledger_near = scan_resembling_names(conn, LEDGER_TABLE)?;
+        let ledger_near_total: usize = ledger_near.iter().map(|(_, count)| count).sum();
+        let settings_near = scan_resembling_names(conn, SETTINGS_TABLE)?;
+        let settings_near_total: usize = settings_near.iter().map(|(_, count)| count).sum();
+        let mut document = serde_json::json!({
+            "ok": true,
+            "deny_list_keys": SECRET_KEY_DENY_LIST.len(),
+            "ledger": {
+                "exact_total": found_total,
+                "exact": found
+                    .iter()
+                    .map(|(key, rows)| serde_json::json!({"key": key, "rows": rows}))
+                    .collect::<Vec<_>>(),
+                "near_name_total": ledger_near_total,
+            },
+            "settings": {
+                "total": settings_total,
+                "cleartext_total": cleartext_total,
+                "encrypted_total": total_encrypted_rows(&settings),
+                "excluded_total": total_excluded_rows(&settings),
+                "untested_total": total_untested_rows(&settings),
+                "by_key": settings
+                    .iter()
+                    .map(|row| serde_json::json!({"key": row.key, "rows": row.rows}))
+                    .collect::<Vec<_>>(),
+                "near_name_total": settings_near_total,
+            },
+            "deleted": serde_json::Value::Null,
+        });
+        if args.confirm {
+            let deleted = purge_credential_deltas(conn)?;
+            document["deleted"] = serde_json::json!({
+                "ledger_rows": total_rows(&deleted),
+                "by_key": deleted
+                    .iter()
+                    .map(|(key, rows)| serde_json::json!({"key": key, "rows": rows}))
+                    .collect::<Vec<_>>(),
+            });
+        }
+        crate::output::json(&document)?;
+        return Ok(());
+    }
+
     println!("{}", LONG_HELP.as_str());
     println!();
     println!(

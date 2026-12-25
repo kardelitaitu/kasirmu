@@ -283,6 +283,35 @@ fn json_mode_emits_one_document_and_keeps_stderr_clean() {
 }
 
 #[test]
+fn credential_deltas_reports_counts_as_json() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let report = store.run(&["--format", "json", "credential-deltas"]);
+    assert_eq!(code(&report), 0, "stderr: {}", stderr(&report));
+    let document: serde_json::Value =
+        serde_json::from_slice(&report.stdout).expect("one JSON document");
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["ledger"]["exact_total"], 0);
+    assert_eq!(document["settings"]["total"], 0);
+    assert!(
+        document["deleted"].is_null(),
+        "a bare invocation deletes nothing: {document}"
+    );
+    assert!(
+        !stdout(&report).contains("NOTHING DELETED"),
+        "the prose report stays out of the JSON document"
+    );
+
+    let confirmed = store.run(&["--format", "json", "credential-deltas", "--confirm"]);
+    assert_eq!(code(&confirmed), 0, "stderr: {}", stderr(&confirmed));
+    let document: serde_json::Value =
+        serde_json::from_slice(&confirmed.stdout).expect("one JSON document");
+    assert_eq!(document["deleted"]["ledger_rows"], 0);
+    assert_eq!(document["ledger"]["exact_total"], 0);
+}
+
+#[test]
 fn package_export_and_dry_run_import_report_json() {
     let store = Store::new();
     assert_eq!(
