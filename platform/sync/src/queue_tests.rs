@@ -5057,3 +5057,230 @@ fn apply_resolution_failed_merge_enqueue_leaves_the_local_item_pending() {
         "no partial winner row may be left behind"
     );
 }
+
+/// Numeric-residuals audit (2026-12-25): the single-tender bound refuses a
+/// non-cash split above the sale total, but tenders arrive one item at a
+/// time, so two individually legal card splits (600 + 500 against a 1000
+/// sale) cumulatively took money twice. The originator validates the
+/// WHOLE split set (`validate_payment_splits_cover_total`): excess over
+/// the bill may not exceed the cash leg, which is exactly "cumulative
+/// non-cash <= total". At ingest the tender that would push cumulative
+/// non-cash past the total refuses; a cash tender never does, because
+/// its overage is the change handed back.
+#[test]
+fn cumulative_non_cash_tenders_above_the_sale_total_are_refused() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-cumulative", "completed");
+    let tender = |id: &str, sale: &str, method: &str, amount: i64| {
+        OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"{id}","sale_id":"{sale}","method":"{method}","amount_minor":{amount},"currency":"USD","created_at":"2026-01-01T00:00:00Z"}}"#
+            ),
+        )
+    };
+
+    // 600 + 400 lands exactly on the 1000 total: both legal.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &tender("pay-card-a", "sale-pay-cumulative", "CARD", 600)
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &tender("pay-card-b", "sale-pay-cumulative", "card", 400)
+            )
+            .unwrap()
+    );
+
+    // One more non-cash minor unit is money taken twice.
+    let over = tender("pay-card-c", "sale-pay-cumulative", "CARD", 1);
+    let err = queue
+        .apply_remote_atomic(&store, &over)
+        .expect_err("cumulative non-cash above the sale total must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+        "expected Validation on amount_minor, got {err:?}"
+    );
+    assert_eq!(
+        payments_row_count(&store),
+        2,
+        "the refused tender writes no row"
+    );
+    assert!(
+        !store.is_remote_item_applied(&over.id).unwrap(),
+        "a refused tender must not be receipted as applied"
+    );
+
+    // Cash overage after a fully card-paid bill is still change, not a
+    // second taking: the originator allows excess up to the cash leg.
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &tender("pay-cash-change", "sale-pay-cumulative", "CASH", 1500)
+            )
+            .unwrap()
+    );
+
+    // Cash first does not raise the non-cash ceiling: 2000 cash + 600
+    // card + 500 card is excess 2100 against a 2000 cash leg, which the
+    // originator refuses. The legacy mirror shares the applier and must
+    // refuse the same tender.
+    seed_sale_row(&store, "sale-pay-cash-first", "completed");
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &tender("pay-cash-first", "sale-pay-cash-first", "CASH", 2000)
+            )
+            .unwrap()
+    );
+    assert!(
+        queue
+            .apply_remote_atomic(
+                &store,
+                &tender("pay-card-d", "sale-pay-cash-first", "CARD", 600)
+            )
+            .unwrap()
+    );
+    let err = queue
+        .apply_remote(
+            &store,
+            &tender("pay-card-e", "sale-pay-cash-first", "CARD", 500),
+        )
+        .expect_err("the legacy arm must refuse cumulative non-cash overage too");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "amount_minor"),
+        "expected Validation on amount_minor, got {err:?}"
+    );
+    assert_eq!(payments_row_count(&store), 5);
+}
+
+/// Numeric-residuals audit (2026-12-25): `stock.movement` inserted its
+/// delta verbatim into the ledger. An extreme delta is a poison row the
+/// daemon's rebuild then wedges on: `SUM(delta)` overflows SQLite's
+/// i64, and the heal step's `inventory.qty - SUM(delta)` overflows for a
+/// sufficiently negative sum (`i64::MIN` always) — every later tick
+/// re-runs the same failing rebuild. The originator mints a movement
+/// only through checked `current_qty + delta`, so ingest refuses a
+/// delta whose resulting ledger sums (or the heal subtraction) cannot
+/// be represented, as a permanent Validation, before any row lands.
+#[test]
+fn extreme_stock_movement_deltas_refuse_instead_of_poisoning_the_ledger() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let movement = |id: &str, delta: i64| {
+        OfflineQueueItem::new(
+            "stock.movement",
+            format!(
+                r#"{{"id":"{id}","item_id":"prod-coffee","delta":{delta},"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"store-b","created_at":"2026-01-15T00:00:00Z"}}"#
+            ),
+        )
+    };
+    let ledger_rows = |store: &Store<'_>| -> i64 {
+        store
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM stock_movements WHERE item_id = 'prod-coffee'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+
+    // Inventory holds 50 unbacked units, so +MAX cannot be represented
+    // as a resulting quantity; MIN and -MAX overflow the rebuild heal
+    // subtraction (50 - delta_sum) even though each fits i64 alone.
+    for (id, delta) in [
+        ("sm-max", i64::MAX),
+        ("sm-min", i64::MIN),
+        ("sm-neg-max", -i64::MAX),
+    ] {
+        let remote = movement(id, delta);
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("an extreme stock.movement delta must refuse at ingest");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "delta"),
+            "delta {delta}: expected Validation on delta, got {err:?}"
+        );
+        assert!(
+            !store.is_remote_item_applied(&remote.id).unwrap(),
+            "delta {delta}: a refused movement must not be receipted"
+        );
+    }
+    assert_eq!(
+        ledger_rows(&store),
+        0,
+        "no refused movement may reach the ledger"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // The legacy mirror refuses the same extreme instead of inserting it.
+    let err = queue
+        .apply_remote(&store, &movement("sm-legacy-min", i64::MIN))
+        .expect_err("the legacy arm must refuse an extreme delta too");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "delta"),
+        "expected Validation on delta, got {err:?}"
+    );
+    assert_eq!(ledger_rows(&store), 0);
+
+    // Cumulative inside one CRDT envelope: each delta is checked against
+    // the ledger the earlier envelope rows just wrote, and the refusal
+    // rolls the whole item back — the first row must not survive alone.
+    let side = |id: &str, delta: i64| {
+        serde_json::json!({
+            "id": id, "item_id": "prod-coffee", "delta": delta,
+            "reason": null, "source_terminal_id": null,
+            "source_user_id": null, "store_id": "store-b",
+            "created_at": "2026-01-15T00:00:00Z"
+        })
+    };
+    let merged = serde_json::json!({
+        "local": side("sm-env-a", i64::MAX - 60),
+        "remote": side("sm-env-b", 100),
+        "merge_type": "crdt_delta"
+    })
+    .to_string();
+    let remote = OfflineQueueItem::new("stock.movement", &merged);
+    assert!(
+        queue.apply_remote_atomic(&store, &remote).is_err(),
+        "envelope deltas that cumulatively overflow must refuse"
+    );
+    assert_eq!(
+        ledger_rows(&store),
+        0,
+        "a refused envelope leaves no partial ledger rows"
+    );
+
+    // A large but representable delta still applies.
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &movement("sm-large", 1_000_000))
+            .unwrap()
+    );
+    assert_eq!(ledger_rows(&store), 1);
+
+    // Boundary: exactly filling the quantity to i64::MAX is the
+    // originator's checked_add succeeding, so it applies.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &movement("sm-boundary", i64::MAX - 50))
+            .unwrap()
+    );
+    assert_eq!(ledger_rows(&store), 1);
+}

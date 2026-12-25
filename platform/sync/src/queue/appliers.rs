@@ -279,6 +279,92 @@ pub(super) fn refuse_empty_stock_movement_identity(
     Ok(())
 }
 
+/// Refuse a stock movement whose delta cannot be represented in the
+/// ledger it lands in.
+///
+/// The insert itself is unchecked (`insert_stock_movement_in_tx` writes
+/// the delta verbatim, and the schema has no CHECK on it), so an extreme
+/// delta used to land as a poison row the daemon's rebuild then wedged
+/// on: `SUM(delta)` overflows SQLite's i64 for a sufficiently positive
+/// ledger, and the rebuild heal step's `inventory.qty - SUM(delta)`
+/// overflows for a sufficiently negative one (`i64::MIN` always) —
+/// every later tick re-ran the same failing rebuild (measured
+/// 2026-12-25: `i64::MAX`, `i64::MIN` and `-i64::MAX` all applied).
+/// The originator mints a movement only through checked
+/// `current_qty + delta`, so no legitimate delta makes a resulting
+/// quantity unrepresentable. Ingest therefore refuses, as a permanent
+/// Validation before any row lands, when the delta would push any of
+/// these out of i64 range: the item's total ledger sum, the
+/// canonical-location sum the rebuild groups by (the payload carries no
+/// location, so the row lands there), the effective quantity (the
+/// greater of the ledger sum and the legacy `inventory.qty` the heal
+/// step would backfill from), or the heal subtraction itself. Sums are
+/// accumulated in i128 from the rows so a pre-existing poison ledger
+/// refuses here instead of overflowing a SQL SUM. A movement id that
+/// is already in the ledger is exempt: re-inserting it is a no-op on
+/// the legacy arm (and the atomic arm's UNIQUE refusal is unchanged),
+/// so a replay must not be re-judged against a sum that already
+/// includes itself. Envelope rows are checked one by one against the
+/// ledger the earlier rows just wrote, so cumulative overflow inside
+/// one envelope refuses and rolls the whole item back.
+pub(super) fn refuse_stock_movement_delta_overflow(
+    conn: &rusqlite::Connection,
+    payload: &StockMovementPayload,
+) -> Result<(), CoreError> {
+    let already_present: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM stock_movements WHERE id = ?1)",
+        rusqlite::params![payload.id],
+        |row| row.get(0),
+    )?;
+    if already_present {
+        return Ok(());
+    }
+    let mut stmt =
+        conn.prepare("SELECT delta, location_id FROM stock_movements WHERE item_id = ?1")?;
+    let rows = stmt
+        .query_map(rusqlite::params![payload.item_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let ledger_total: i128 = rows.iter().map(|(delta, _)| i128::from(*delta)).sum();
+    let canonical_total: i128 = rows
+        .iter()
+        .filter(|(_, location)| {
+            location == kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID
+        })
+        .map(|(delta, _)| i128::from(*delta))
+        .sum();
+    let inventory_qty: i128 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = ?1",
+            rusqlite::params![payload.item_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .map_or(0, i128::from);
+    let delta = i128::from(payload.delta);
+    let resulting_total = ledger_total + delta;
+    let representable = [
+        resulting_total,
+        canonical_total + delta,
+        ledger_total.max(inventory_qty) + delta,
+        inventory_qty - resulting_total,
+    ]
+    .iter()
+    .all(|value| (i128::from(i64::MIN)..=i128::from(i64::MAX)).contains(value));
+    if !representable {
+        return Err(CoreError::Validation {
+            field: "delta",
+            message: format!(
+                "stock.movement delta {} for item {} would overflow the 64-bit stock quantity",
+                payload.delta, payload.item_id
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Default originating terminal for remote settings items whose payload
 /// omits `terminal_id` (older servers / relay terminals).
 pub(super) fn default_sync_terminal() -> String {
@@ -1349,12 +1435,22 @@ pub(super) fn insert_payment_in_tx(
     // ORIGINATOR PARITY (validate_payment_splits_cover_total): only cash
     // change may exceed the bill; a non-cash tender above the sale total
     // is money taken twice, and the shift close reads it back as takings.
-    // A single replicated split can therefore never exceed the total it
-    // was minted against — yet amount_minor = i64::MAX on a CARD tender
-    // inserted verbatim (measured 2026-12-25). The comparison needs the
-    // sale's own currency: a tender denominated unlike the sale (which
-    // the originator never mints — splits carry the sale currency) is
-    // not comparable money. Cash overage stays legitimate.
+    // The originator validates the WHOLE split set at once — excess over
+    // the bill may not exceed the cash leg, which is exactly "cumulative
+    // non-cash <= total" — but tenders replicate one item at a time, so
+    // ingest must apply the same bound cumulatively: two individually
+    // legal card splits (600 + 500 against a 1000 sale) otherwise take
+    // money twice (measured 2026-12-25; the single-tender form of this
+    // check admitted both). The tender that would push cumulative
+    // non-cash past the total refuses; a cash tender never does, because
+    // its overage is the change handed back, and cash arriving first
+    // does not raise the non-cash ceiling. Any subset of a legitimate
+    // split set satisfies the bound, so arrival order cannot refuse a
+    // tender the originator minted. The comparison needs the sale's own
+    // currency: a tender denominated unlike the sale (which the
+    // originator never mints — splits carry the sale currency) is not
+    // comparable money, and existing rows in another currency are not
+    // summed into it either.
     let sale: Option<(i64, String)> = tx
         .query_row(
             "SELECT total_minor, currency FROM sales WHERE id = ?1",
@@ -1373,15 +1469,41 @@ pub(super) fn insert_payment_in_tx(
                 payload.currency.clone(),
             ));
         }
-        if !payload.method.trim().eq_ignore_ascii_case("cash") && payload.amount_minor > sale_total
-        {
-            return Err(CoreError::Validation {
-                field: "amount_minor",
-                message: format!(
-                    "non-cash payment amount {} exceeds the sale total {} for sale {}",
-                    payload.amount_minor, sale_total, payload.sale_id
-                ),
-            });
+        if !payload.method.trim().eq_ignore_ascii_case("cash") {
+            // Sum in i128 from the rows themselves: a SQL SUM over
+            // pre-bound poison rows could overflow i64 and surface as a
+            // transient Db error instead of this permanent refusal.
+            let mut stmt = tx.prepare(
+                "SELECT method, amount_minor, currency FROM payments WHERE sale_id = ?1",
+            )?;
+            let existing = stmt
+                .query_map(rusqlite::params![payload.sale_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            let already_taken: i128 = existing
+                .iter()
+                .filter(|(method, _, currency)| {
+                    !method.trim().eq_ignore_ascii_case("cash")
+                        && currency.trim().eq_ignore_ascii_case(sale_currency.trim())
+                })
+                .map(|(_, amount, _)| i128::from(*amount))
+                .sum();
+            let cumulative = already_taken + i128::from(payload.amount_minor);
+            if cumulative > i128::from(sale_total) {
+                return Err(CoreError::Validation {
+                    field: "amount_minor",
+                    message: format!(
+                        "non-cash payments for sale {} would total {cumulative} minor units, exceeding the sale total {sale_total}; only cash change may exceed the bill",
+                        payload.sale_id
+                    ),
+                });
+            }
         }
     }
     let method = payload.method.to_ascii_lowercase();

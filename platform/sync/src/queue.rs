@@ -54,8 +54,9 @@ use appliers::{
     payment_already_applied, record_refund_effect, refund_already_applied,
     refund_effect_already_applied, refuse_empty_complete_sale_identity,
     refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
-    refuse_empty_settings_key, refuse_empty_stock_movement_identity, remote_effect_key,
-    remote_sync_admits, sale_completed_here_in_tx,
+    refuse_empty_settings_key, refuse_empty_stock_movement_identity,
+    refuse_stock_movement_delta_overflow, remote_effect_key, remote_sync_admits,
+    sale_completed_here_in_tx,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -601,6 +602,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
+                        refuse_stock_movement_delta_overflow(tx, &m)?;
                         Store::new(tx).insert_stock_movement_in_tx(
                             tx,
                             &m.id,
@@ -947,6 +949,7 @@ impl SyncQueue {
                                 message: format!("invalid pull payload: {e}"),
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
+                        refuse_stock_movement_delta_overflow(store.conn(), &m)?;
                         store.insert_stock_movement(
                             &m.id,
                             &m.item_id,
