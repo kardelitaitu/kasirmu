@@ -628,35 +628,26 @@ async fn put_rejects_invalid_tenant() {
 
 // ── Postgres integration ──────────────────────────────────────
 
-/// Build a deadpool pool from `OZ_TEST_PG_URL` (falling back to the
-/// local dev container) and apply the schema. `None` when unreachable.
-async fn test_pool() -> Option<deadpool_postgres::Pool> {
-    use deadpool_postgres::Manager;
-    use std::str::FromStr;
+/// Build a pool on a THROWAWAY database (full PG_INIT schema applied
+/// there) via the pg suite's harness. `None` when no throwaway database
+/// could be created; the caller names that stage, not a guessed cause.
+///
+/// This used to apply PG_INIT to the SHARED base DB. That fails whenever
+/// another suite has left a drifted schema there — measured 2026-12-26:
+/// platform-sync's BOOLEAN tax_rates fixture in the base DB made PG_INIT
+/// die on `boolean = integer` at the partial-index DDL, so every settings
+/// PG case either panicked as "unreachable" or silently passed. A fresh
+/// database per test is the established idiom (pg_tests, cloud-server
+/// materialize) and removes the shared-schema dependency entirely.
+/// `prefix` must be unique per test: the harness sweeps stale databases
+/// by prefix, so a shared prefix would let parallel cases drop each
+/// other's database.
+async fn test_pool(
+    prefix: &str,
+) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
     let url = std::env::var("OZ_TEST_PG_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let config = tokio_postgres::Config::from_str(&url).expect("valid postgres URL");
-    let manager = Manager::new(config, tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager)
-        .max_size(5)
-        .build()
-        .expect("pool build");
-    match pool.get().await {
-        Ok(client) => {
-            if let Err(e) = client
-                .batch_execute(kasirmu_core::migrations::PG_INIT)
-                .await
-            {
-                eprintln!("PG settings integration: schema apply failed: {e:?}");
-                return None;
-            }
-            Some(pool)
-        }
-        Err(e) => {
-            eprintln!("PG settings integration: pool get failed: {e}");
-            None
-        }
-    }
+    crate::pg::tests::throwaway_test_pool(&url, prefix).await
 }
 
 /// PG round-trip: PUT writes `{base}:{tenant}` keys that the cloud
@@ -665,8 +656,8 @@ async fn test_pool() -> Option<deadpool_postgres::Pool> {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_settings_provision_per_tenant() {
-    let Some(pool) = test_pool().await else {
-        eprintln!("PG settings integration test skipped: no Postgres");
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_tenant").await else {
+        eprintln!("PG settings integration test skipped: throwaway_test_pool returned None");
         #[cfg(not(feature = "pg-tests"))]
         return;
         #[cfg(feature = "pg-tests")]
@@ -764,6 +755,8 @@ async fn pg_integration_settings_provision_per_tenant() {
     let json = body_json(resp).await;
     assert_eq!(json["store_name"], "B Cloud Store");
     assert_eq!(json["smtp_config"]["host"], "smtp.example.com");
+    drop(query_pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 // ── Shape guard: the scoped key space vs the credential deny list ──────────
@@ -1125,13 +1118,15 @@ async fn pg_raw(pool: &deadpool_postgres::Pool, key: &str) -> Option<String> {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_a_failing_second_op_rolls_back_the_first() {
-    let Some(pool) = test_pool().await else {
-        #[cfg(not(feature = "pg-tests"))]
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_o27_fail").await else {
         eprintln!(
-            "skipping pg_a_failing_second_op_rolls_back_the_first: PG unreachable \
-             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+            "skipping pg_a_failing_second_op_rolls_back_the_first: throwaway_test_pool \
+             returned None (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
         );
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let ns = uuid::Uuid::now_v7().simple().to_string();
     let tenant = format!("pg-o27-{ns}");
@@ -1287,6 +1282,9 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
         "{schedule_key} must not exist"
     );
     drop(teardown);
+    drop(state);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 /// The Postgres twin of `a_saving_call_writes_all_three_keys`: a clean save
@@ -1295,13 +1293,15 @@ async fn pg_a_failing_second_op_rolls_back_the_first() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_a_saving_call_writes_all_three_keys() {
-    let Some(pool) = test_pool().await else {
-        #[cfg(not(feature = "pg-tests"))]
+    let Some((pool, db_name, admin_pool)) = test_pool("oz_settings_o27_save").await else {
         eprintln!(
-            "skipping pg_a_saving_call_writes_all_three_keys: PG unreachable \
-             (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
+            "skipping pg_a_saving_call_writes_all_three_keys: throwaway_test_pool \
+             returned None (set OZ_TEST_PG_URL, or start one on localhost:15432 and use pg-tests)"
         );
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let ns = uuid::Uuid::now_v7().simple().to_string();
     let tenant = format!("pg-o27-{ns}");
@@ -1346,6 +1346,9 @@ async fn pg_a_saving_call_writes_all_three_keys() {
         .await
         .ok();
     drop(cleanup);
+    drop(state);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 // ── O-M27: ONE statement resolves all four values, precedence intact ────────

@@ -187,7 +187,7 @@ fn unique_id(prefix: &str) -> String {
 /// `cannot connect to {db_name}` (`:901`). Those name the stage and, where it
 /// exists, carry the server's error. The `unreachable` parenthetical was the
 /// outlier, not the convention.
-async fn throwaway_test_pool(
+pub(crate) async fn throwaway_test_pool(
     url: &str,
     prefix: &str,
 ) -> Option<(deadpool_postgres::Pool, String, deadpool_postgres::Pool)> {
@@ -301,6 +301,19 @@ async fn throwaway_test_pool(
     Some((pool, db_name, admin_pool))
 }
 
+/// Drop a throwaway database created by [`throwaway_test_pool`].
+/// `WITH (FORCE)` terminates any pooled connection a test still holds, so
+/// callers do not have to prove every clone was dropped first.
+pub(crate) async fn drop_throwaway_db(admin_pool: &deadpool_postgres::Pool, db_name: &str) {
+    admin_pool
+        .get()
+        .await
+        .expect("cleanup admin client")
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway database should succeed");
+}
+
 /// Integration test against a live Postgres (the same Docker service
 /// `db.rs` uses, port 15432). Skips when unreachable, so the suite stays
 /// green on machines without a running Postgres.
@@ -315,9 +328,17 @@ async fn throwaway_test_pool(
 async fn db_detail_names_the_sqlstate_and_statement() {
     let url = std::env::var("PG_TEST_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let Some(pool) = test_pool(&url).await else {
-        eprintln!("db_detail test skipped: PG unreachable ({url})");
+    // Throwaway DB, not the shared base DB: applying PG_INIT to the shared
+    // database fails whenever another suite has left a drifted schema there
+    // (measured 2026-12-26: platform-sync's BOOLEAN tax_rates fixture in the
+    // base DB made PG_INIT die on `boolean = integer`), and this test then
+    // silently passed without proving anything.
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_db_detail").await else {
+        eprintln!("db_detail test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(not(feature = "pg-tests"))]
         return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
     };
     let client = pool.get().await.expect("connection");
     let err = client
@@ -333,6 +354,9 @@ async fn db_detail_names_the_sqlstate_and_statement() {
         rendered.contains("no_such_table_round_70"),
         "the server's message must be kept, got: {rendered}"
     );
+    drop(client);
+    drop(pool);
+    drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
@@ -1742,17 +1766,20 @@ fn validate_rate_request_boundaries() {
 }
 
 /// Integration roundtrip against a live Postgres (skips when
-/// unreachable). Runs on the SHARED base DB: rates are global reference
-/// data with no locking, and every row is created with a unique
-/// `source` tag and deleted by id in cleanup, so parallel tests cannot
-/// collide.
+/// unreachable). Runs on a THROWAWAY database: it used to run on the
+/// shared base DB, but applying PG_INIT there fails whenever another
+/// suite has left a drifted schema in it (measured 2026-12-26:
+/// platform-sync's BOOLEAN tax_rates fixture in the base DB made
+/// PG_INIT die on `boolean = integer` at the partial-index DDL), so the
+/// roundtrip never ran. A fresh database also makes the
+/// latest-per-pair assertions independent of other suites' rows.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_exchange_rates_roundtrip() {
     let url = std::env::var("OZ_TEST_PG_URL")
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
-    let Some(pool) = test_pool(&url).await else {
-        eprintln!("pg_exchange_rates_roundtrip: skipped (no PG at {url})");
+    let Some((pool, db_name, admin_pool)) = throwaway_test_pool(&url, "oz_exchange").await else {
+        eprintln!("pg_exchange_rates_roundtrip skipped: no throwaway DB ({url})");
         #[cfg(not(feature = "pg-tests"))]
         return;
         #[cfg(feature = "pg-tests")]
@@ -1820,6 +1847,8 @@ async fn pg_exchange_rates_roundtrip() {
         get_latest_exchange_rate_pg(&pool, "USD", "IDR").await,
         Err(PgError::NotFound)
     ));
+    drop(pool);
+    drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
 /// Integration test: `locations` and `user_location_access` are tenant-scoped

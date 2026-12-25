@@ -154,4 +154,7 @@ pub use exchange_rates::{
 
 #[cfg(test)]
 #[path = "pg_tests.rs"]
-mod tests;
+// `pub(crate)` so the settings route tests reuse the throwaway-database
+// harness instead of applying PG_INIT to the shared base DB (see
+// `throwaway_test_pool`). Test-build only; nothing ships.
+pub(crate) mod tests;
