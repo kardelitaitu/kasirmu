@@ -13,6 +13,78 @@
 //! not a crash, and the data the consumer read was already produced.
 
 use std::fmt;
+use std::sync::OnceLock;
+
+use clap::ValueEnum;
+
+/// Output mode selected by the global `--format` flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable tables and lines (the default).
+    #[default]
+    Text,
+    /// One JSON document on stdout; diagnostics stay on stderr.
+    Json,
+}
+
+impl OutputFormat {
+    /// The spelling clap accepts and the renderers compare against.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
+/// Process-wide output settings, set once from the parsed `Cli`.
+#[derive(Clone, Copy, Debug)]
+struct Settings {
+    format: OutputFormat,
+    quiet: bool,
+}
+
+static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+/// Record the global output settings. Later calls are ignored: a process has
+/// one output mode, fixed at startup.
+pub(crate) fn set(format: OutputFormat, quiet: bool) {
+    let _ = SETTINGS.set(Settings { format, quiet });
+}
+
+/// The active output format (text unless [`set`] recorded otherwise).
+pub(crate) fn format() -> OutputFormat {
+    SETTINGS.get().map_or(OutputFormat::Text, |s| s.format)
+}
+
+/// Whether the active output format is JSON.
+pub(crate) fn is_json() -> bool {
+    format() == OutputFormat::Json
+}
+
+/// Whether `--quiet` suppresses status/progress lines.
+pub(crate) fn quiet() -> bool {
+    SETTINGS.get().is_some_and(|s| s.quiet)
+}
+
+/// Print one value as a pretty JSON document on stdout.
+///
+/// # Errors
+///
+/// Returns the serializer error; a value that cannot be serialized is a bug,
+/// not a user-facing condition.
+pub(crate) fn json<T: serde::Serialize>(value: &T) -> Result<(), serde_json::Error> {
+    let text = serde_json::to_string_pretty(value)?;
+    write_stdout(format_args!("{text}"), true);
+    Ok(())
+}
+
+/// Print a status/progress line on stderr unless `--quiet` is active.
+pub(crate) fn status_line(args: fmt::Arguments<'_>) {
+    if !quiet() {
+        write_stderr(args, true);
+    }
+}
 
 /// Write formatted output to stdout, optionally followed by a newline.
 ///

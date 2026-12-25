@@ -31,6 +31,11 @@ pub(crate) fn run_category(conn: &Connection, args: CategoryArgs) -> Result<()> 
 pub(crate) fn run_category_list(store: &Store<'_>) -> Result<()> {
     let categories = store.list_categories().context("listing categories")?;
 
+    if crate::output::is_json() {
+        crate::output::json(&categories)?;
+        return Ok(());
+    }
+
     if categories.is_empty() {
         println!("No categories found.");
         return Ok(());
@@ -50,6 +55,10 @@ pub(crate) fn run_category_list(store: &Store<'_>) -> Result<()> {
 pub(crate) fn run_category_get(store: &Store<'_>, id: &str) -> Result<()> {
     match store.get_category(id).context("looking up category")? {
         Some(c) => {
+            if crate::output::is_json() {
+                crate::output::json(&c)?;
+                return Ok(());
+            }
             println!("ID:     {}", c.id);
             println!("Name:   {}", c.name);
             println!("Colour: {}", c.colour);
@@ -103,6 +112,10 @@ pub(crate) fn run_inventory_get(store: &Store<'_>, sku: &str) -> Result<()> {
 
     match product {
         Some(p) => {
+            if crate::output::is_json() {
+                crate::output::json(&p)?;
+                return Ok(());
+            }
             println!("SKU:    {}", p.product.sku.as_str());
             println!("Name:   {}", p.product.name);
             // CLI-INVENTORY-GET-NON-RETAIL-01: an untracked product (service,

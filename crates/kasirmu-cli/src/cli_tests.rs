@@ -75,40 +75,37 @@ fn cli_parse_inventory_get() {
 #[test]
 fn cli_parse_sale_list() {
     let cli = Cli::try_parse_from(["oz", "sale", "list"]).unwrap();
-    match cli.command {
+    assert!(matches!(
+        cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
+            action: SaleAction::List,
             ..
-        })) => assert_eq!(format, "text", "list defaults to the text table"),
-        other => panic!("expected sale list, got {other:?}"),
-    }
+        }))
+    ));
+    assert_eq!(cli.format, OutputFormat::Text, "text is the default");
 }
 
-/// CLI-SALE-LIST-FORMAT-01: the README documented `sale list --format json`,
-/// but the flag was rejected by clap with exit 2 — no machine-readable
-/// listing existed. Both documented formats must parse now.
+/// CLI-SALE-LIST-FORMAT-01: `--format` is global now, so `sale list --format
+/// json` parses (the flag may follow the subcommand) and an unknown format is
+/// refused by clap before any database is opened.
 #[test]
-fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats_at_runtime() {
+fn cli_parse_sale_list_accepts_json_and_refuses_unknown_formats() {
     let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "json"]).unwrap();
-    match cli.command {
+    assert_eq!(cli.format, OutputFormat::Json);
+    assert!(matches!(
+        cli.command,
         Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
+            action: SaleAction::List,
             ..
-        })) => assert_eq!(format, "json"),
-        other => panic!("expected sale list --format json, got {other:?}"),
-    }
+        }))
+    ));
 
-    let cli = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"]).unwrap();
-    match cli.command {
-        Some(Command::Sale(SaleArgs {
-            action: SaleAction::List { format },
-            ..
-        })) => assert_eq!(
-            format, "yaml",
-            "clap takes the value; the command refuses it"
-        ),
-        other => panic!("expected sale list --format yaml to parse, got {other:?}"),
-    }
+    let err = Cli::try_parse_from(["oz", "sale", "list", "--format", "yaml"])
+        .expect_err("clap must refuse an unknown output format");
+    assert!(
+        err.to_string().contains("yaml") || err.to_string().contains("invalid value"),
+        "the refusal must name the bad format: {err}"
+    );
 }
 
 #[test]

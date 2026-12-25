@@ -1797,9 +1797,7 @@ fn read_lanes_refuse_a_missing_database_and_create_nothing() {
             },
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List {
-                format: "text".to_string(),
-            },
+            action: SaleAction::List,
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List,
@@ -1897,7 +1895,6 @@ fn read_lanes_refuse_an_existing_unmigrated_sqlite_file_and_write_nothing() {
         Command::Sale(SaleArgs {
             action: SaleAction::Get {
                 id: "sale-1".to_string(),
-                format: "text".to_string(),
             },
         }),
         Command::Customer(CustomerArgs {
@@ -2014,9 +2011,7 @@ fn foreign_settings_table_does_not_pass_the_migrated_schema_guard() {
             action: ProductAction::List,
         }),
         Command::Sale(SaleArgs {
-            action: SaleAction::List {
-                format: "text".to_string(),
-            },
+            action: SaleAction::List,
         }),
         Command::Customer(CustomerArgs {
             action: CustomerAction::List,

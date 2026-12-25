@@ -19,8 +19,8 @@ pub(crate) fn run_sale(conn: &Connection, args: SaleArgs) -> Result<()> {
     let store = Store::new(conn);
 
     match args.action {
-        SaleAction::List { format } => run_sale_list(&store, &format),
-        SaleAction::Get { id, format } => run_sale_get(&store, &id, &format),
+        SaleAction::List => run_sale_list(&store, crate::output::format().as_str()),
+        SaleAction::Get { id } => run_sale_get(&store, &id, crate::output::format().as_str()),
         SaleAction::UpdateStatus { id, status } => run_sale_update_status(&store, &id, &status),
     }
 }

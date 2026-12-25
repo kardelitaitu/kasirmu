@@ -112,6 +112,11 @@ fn resolve_default_currency(conn: &Connection) -> Result<String> {
 pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
     let products = store.list_products().context("listing products")?;
 
+    if crate::output::is_json() {
+        crate::output::json(&products)?;
+        return Ok(());
+    }
+
     if products.is_empty() {
         println!("No products found.");
         return Ok(());
@@ -143,6 +148,10 @@ pub(crate) fn run_product_list(store: &Store<'_>) -> Result<()> {
 pub(crate) fn run_product_get(store: &Store<'_>, sku: &str) -> Result<()> {
     match store.get_product(sku).context("looking up product")? {
         Some(p) => {
+            if crate::output::is_json() {
+                crate::output::json(&p)?;
+                return Ok(());
+            }
             let price_str = format!(
                 "{} {}",
                 format_minor(p.product.price.minor_units, p.product.price.currency),

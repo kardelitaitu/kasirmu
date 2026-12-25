@@ -40,6 +40,12 @@ pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
 pub(crate) fn run_user_list(store: &Store<'_>) -> Result<()> {
     let users = store.list_users().context("listing users")?;
 
+    if crate::output::is_json() {
+        let rows: Vec<UserJson<'_>> = users.iter().map(UserJson::from).collect();
+        crate::output::json(&rows)?;
+        return Ok(());
+    }
+
     if users.is_empty() {
         println!("No users found.");
         return Ok(());
@@ -62,10 +68,45 @@ pub(crate) fn run_user_list(store: &Store<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The JSON shape of a user.
+///
+/// Deliberately NOT `serde_json::to_value(&user)`: `User` derives `Serialize`
+/// with `pin_hash` present, and a `--format json` listing must never carry the
+/// credential verifier out of the store. This DTO names every safe field and
+/// nothing else.
+#[derive(serde::Serialize)]
+pub(crate) struct UserJson<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) username: &'a str,
+    pub(crate) display_name: &'a str,
+    pub(crate) role_id: &'a str,
+    pub(crate) is_active: bool,
+    pub(crate) created_at: &'a str,
+    pub(crate) updated_at: &'a str,
+}
+
+impl<'a> From<&'a kasirmu_core::User> for UserJson<'a> {
+    fn from(user: &'a kasirmu_core::User) -> Self {
+        Self {
+            id: &user.id,
+            username: &user.username,
+            display_name: &user.display_name,
+            role_id: &user.role_id,
+            is_active: user.is_active,
+            created_at: &user.created_at,
+            updated_at: &user.updated_at,
+        }
+    }
+}
+
 /// Print one user.
 pub(crate) fn run_user_get(store: &Store<'_>, id: &str) -> Result<()> {
     match store.get_user(id).context("looking up user")? {
         Some(u) => {
+            if crate::output::is_json() {
+                crate::output::json(&UserJson::from(&u))?;
+                return Ok(());
+            }
             println!("ID:       {}", u.id);
             println!("Username: {}", u.username);
             println!("Name:     {}", u.display_name);

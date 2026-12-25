@@ -113,7 +113,7 @@ pub(crate) fn run_migrate(mut conn: Connection) -> Result<()> {
     // is applied. A fresh/empty file and a real store (ledger present, or
     // all core tables present) still migrate.
     require_migratable_target(&conn)?;
-    eprintln!("applying migrations...");
+    crate::output::status_line(format_args!("applying migrations..."));
     let before = applied_migration_count(&conn)?;
     kasirmu_core::migrations::run(&mut conn).context("applying migrations")?;
     let after = applied_migration_count(&conn)?;

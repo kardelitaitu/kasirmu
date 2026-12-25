@@ -113,12 +113,35 @@ impl CliError {
         }
     }
 
-    /// Write the human-readable error line to stderr.
+    /// Write the error to stderr in the active output format.
     ///
-    /// `--format json` errors are added in Phase 1b of the plan; until then
-    /// every mode reports text.
+    /// Text mode keeps the one-line `Error: …` shape. JSON mode writes one
+    /// `{"error": {...}}` object with the stable fields `kind`, `code` and
+    /// `message`, plus `entity`/`id` or `field` when the variant carries them.
+    /// stdout is left empty: an error is not a data document.
     pub fn report(&self) {
-        eprintln!("Error: {self}");
+        if !crate::output::is_json() {
+            eprintln!("Error: {self}");
+            return;
+        }
+        let mut error = serde_json::Map::new();
+        error.insert("kind".to_string(), serde_json::json!(self.kind()));
+        error.insert("code".to_string(), serde_json::json!(self.exit_code()));
+        error.insert("message".to_string(), serde_json::json!(self.to_string()));
+        match self {
+            Self::NotFound { entity, id } => {
+                error.insert("entity".to_string(), serde_json::json!(entity));
+                error.insert("id".to_string(), serde_json::json!(id));
+            }
+            Self::Validation { field, .. } => {
+                error.insert("field".to_string(), serde_json::json!(field));
+            }
+            Self::Conflict { .. } | Self::Runtime(_) => {}
+        }
+        let document = serde_json::json!({ "error": error });
+        if let Ok(text) = serde_json::to_string(&document) {
+            eprintln!("{text}");
+        }
     }
 
     /// Classify an anyhow error raised by a handler.

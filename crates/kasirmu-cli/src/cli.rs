@@ -26,6 +26,8 @@ under `-D warnings`). The surface is now documented and the allow is replaced by
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::output::OutputFormat;
+
 /// kasir.mu command-line tool.
 #[derive(Debug, Parser)]
 #[command(
@@ -37,6 +39,16 @@ pub struct Cli {
     /// Path to the SQLite database (default: ./var/kasir.db).
     #[arg(short, long, global = true, default_value = "var/kasir.db")]
     pub db: String,
+
+    /// Output format: `text` (default) or `json`. In JSON mode stdout carries
+    /// one JSON document and diagnostics stay on stderr.
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+
+    /// Suppress status and progress lines on stderr. Data and errors are
+    /// never suppressed.
+    #[arg(long, global = true)]
+    pub quiet: bool,
 
     /// Subcommand to run. When omitted, clap prints usage and exits.
     #[command(subcommand)]
@@ -338,18 +350,11 @@ pub struct SaleArgs {
 #[derive(Debug, Subcommand)]
 pub enum SaleAction {
     /// List all sales (most recent first).
-    List {
-        /// Output format (default: text, or "json").
-        #[arg(long, default_value = "text")]
-        format: String,
-    },
+    List,
     /// Show a sale by id.
     Get {
         /// Sale UUID.
         id: String,
-        /// Output format (default: text, or "json").
-        #[arg(long, default_value = "text")]
-        format: String,
     },
     /// Transition a sale to a new status.
     UpdateStatus {

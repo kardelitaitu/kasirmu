@@ -531,6 +531,7 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
 /// Parse CLI arguments and dispatch to the matching subcommand.
 pub fn run() -> std::result::Result<(), CliError> {
     let cli = Cli::parse();
+    crate::output::set(cli.format, cli.quiet);
 
     // No subcommand means "show usage". Do it BEFORE opening anything: the
     // old order opened the database first, so a bare `kasir` created

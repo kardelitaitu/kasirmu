@@ -239,3 +239,97 @@ fn duplicate_state_exits_five() {
         stderr(&duplicate)
     );
 }
+
+#[test]
+fn json_mode_emits_one_document_and_keeps_stderr_clean() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let empty = store.run(&["product", "list", "--format", "json"]);
+    assert_eq!(code(&empty), 0, "stderr: {}", stderr(&empty));
+    let document: serde_json::Value =
+        serde_json::from_slice(&empty.stdout).expect("stdout must be one JSON document");
+    assert_eq!(document, serde_json::json!([]));
+
+    let created = store.run(&["product", "create", "SKU-JSON", "Json Product", "1250"]);
+    assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
+
+    let listed = store.run(&["product", "list", "--format", "json"]);
+    assert_eq!(code(&listed), 0, "stderr: {}", stderr(&listed));
+    let rows: serde_json::Value =
+        serde_json::from_slice(&listed.stdout).expect("list must be a JSON array");
+    let row = rows.as_array().expect("array").first().expect("one row");
+    // `ProductWithDetails` flattens the product fields and adds
+    // `category_name` / `stock_qty`, so `sku` is top-level on the row.
+    assert_eq!(row["sku"], "SKU-JSON");
+    assert_eq!(row["name"], "Json Product");
+    assert_eq!(row["price"]["minor_units"], 1250);
+
+    let got = store.run(&["product", "get", "SKU-JSON", "--format", "json"]);
+    assert_eq!(code(&got), 0, "stderr: {}", stderr(&got));
+    let entity: serde_json::Value =
+        serde_json::from_slice(&got.stdout).expect("get must be one JSON object");
+    assert_eq!(entity["sku"], "SKU-JSON");
+    assert_eq!(entity["price"]["currency"], "USD");
+}
+
+#[test]
+fn json_errors_land_on_stderr_as_one_document() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let out = store.run(&["--format", "json", "product", "get", "NOPE"]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    assert!(out.stdout.is_empty(), "an error is not a data document");
+    let error: serde_json::Value =
+        serde_json::from_slice(&out.stderr).expect("stderr must be one JSON error document");
+    assert_eq!(error["error"]["kind"], "not_found");
+    assert_eq!(error["error"]["code"], 3);
+    assert_eq!(error["error"]["entity"], "product");
+    assert_eq!(error["error"]["id"], "NOPE");
+}
+
+#[test]
+fn user_json_never_carries_the_pin_hash() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+    let seeded = store.run(&["init-db", "--preset", "simple-retail"]);
+    assert_eq!(code(&seeded), 0, "stderr: {}", stderr(&seeded));
+
+    let out = store.run(&["user", "list", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !text.contains("pin_hash"),
+        "pin_hash leaked into JSON: {text}"
+    );
+    assert!(
+        !text.contains("$argon2"),
+        "a verifier leaked into JSON: {text}"
+    );
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON array");
+    assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+}
+
+#[test]
+fn quiet_suppresses_progress_but_not_the_outcome() {
+    let store = Store::new();
+
+    let loud = store.migrate();
+    assert_eq!(code(&loud), 0);
+    assert!(stderr(&loud).contains("applying migrations..."));
+
+    let store = Store::new();
+    let quiet = store.run(&["--quiet", "migrate"]);
+    assert_eq!(code(&quiet), 0);
+    assert!(
+        !stderr(&quiet).contains("applying migrations..."),
+        "--quiet must suppress progress, got: {}",
+        stderr(&quiet)
+    );
+    assert!(
+        stderr(&quiet).contains("applied"),
+        "--quiet must keep the outcome line, got: {}",
+        stderr(&quiet)
+    );
+}

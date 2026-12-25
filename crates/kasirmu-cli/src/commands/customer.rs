@@ -38,6 +38,11 @@ pub(crate) fn run_customer(conn: &Connection, args: CustomerArgs) -> Result<()> 
 pub(crate) fn run_customer_list(store: &Store<'_>) -> Result<()> {
     let customers = store.list_customers().context("listing customers")?;
 
+    if crate::output::is_json() {
+        crate::output::json(&customers)?;
+        return Ok(());
+    }
+
     if customers.is_empty() {
         println!("No customers found.");
         return Ok(());
@@ -62,6 +67,10 @@ pub(crate) fn run_customer_list(store: &Store<'_>) -> Result<()> {
 pub(crate) fn run_customer_get(store: &Store<'_>, id: &str) -> Result<()> {
     match store.get_customer(id).context("looking up customer")? {
         Some(c) => {
+            if crate::output::is_json() {
+                crate::output::json(&c)?;
+                return Ok(());
+            }
             println!("ID:      {}", c.id);
             println!("Name:    {}", c.name);
             println!(
