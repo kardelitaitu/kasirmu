@@ -22,4 +22,4 @@ Superseded audit marker (2026-07-26, body kept verbatim) · Hermes-Agent · stat
 
 -->
 
-> last audited 18-07-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor

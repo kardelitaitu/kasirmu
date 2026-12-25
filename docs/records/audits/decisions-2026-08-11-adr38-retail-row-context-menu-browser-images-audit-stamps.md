@@ -17,4 +17,4 @@ title: ADR #38: Retail POS Row Context Menu — View Product Images in Browser
 status: Implemented (2026-08-12)
 ---
 
-> last audited 11-08-26 by docs-auditor
+> last audited 11-10-26 by docs-auditor

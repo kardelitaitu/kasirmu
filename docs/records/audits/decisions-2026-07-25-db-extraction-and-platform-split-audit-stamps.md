@@ -57,4 +57,4 @@ status: Implemented (amended 2026-12-08)
 > in-body `Status:` line and the decisions-index row all read `Implemented (amended 2026-12-08)`.
 > The measurements above are what justify it and are not restated here.
 
-> last audited 25-07-26 by docs-auditor
+> last audited 08-12-26 by docs-auditor
