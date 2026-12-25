@@ -25,7 +25,10 @@
 #       workflow (.github/workflows/android.yml, tag v* + workflow_dispatch) and
 #       attaches latest-android.json + the APK; iOS has no live workflow
 #       (ios.yml.bak is retired) and an IPA is still attached by hand.
-#     * SignPath and UPDATER_CERT remain OPTIONAL and degrade loudly, as before.
+#     * Signing was OPTIONAL and degraded loudly. G7.2 (pilot entry gate,
+#       approved 2026-12-25) ends that: a v* tag must be signed+notarized
+#       on Windows/macOS, and release-validate's pilot signing gate fails
+#       the tag before any build when the credentials below are absent.
 #
 #   UNVERIFIED BY AUTHORSHIP: the build/sign/publish path cannot be exercised
 #   without a real tag push, Windows and macOS runners, and the
@@ -37,24 +40,28 @@
 #   That check existed nowhere at all before, which is how the release path was
 #   able to rot silently for a release cycle.
 #
-# Secrets required for a FULLY signed release:
+# Secrets required for a pilot/release tag (G7.2 gate in release-validate):
 #   UPDATER_PRIVATE_KEY — Ed25519 seed (32 bytes, hex or base64) matching the
 #       `plugins.updater.pubkey` committed in apps/desktop-tauri/tauri.conf.json.
 #       REQUIRED BY THE BUILD: `cargo tauri build` signs the updater payload
 #       during compile and hard-fails without TAURI_SIGNING_PRIVATE_KEY, so
 #       release-build wraps the seed and fails closed when the secret is
 #       missing. The manifest step consumes those .sig files and never sees it.
-#   UPDATER_CERT + UPDATER_CERT_PASSWORD — Windows Authenticode (optional;
-#       unsigned fallback builds with a no-op signCommand and emits a warning).
+#   Windows needs ONE complete route:
+#   UPDATER_CERT + UPDATER_CERT_PASSWORD — Windows Authenticode PFX (the
+#       password may stay empty for a passwordless PFX), OR
 #   SIGNPATH_API_TOKEN (secret) + SIGNPATH_ORGANIZATION_ID /
 #   SIGNPATH_PROJECT_SLUG / SIGNPATH_SIGNING_POLICY_SLUG (variables) — free
-#       public-trust Windows signing via SignPath (optional; see the SignPath
-#       steps in release-build). No-op until the token is configured.
+#       public-trust Windows signing via SignPath (see the SignPath steps in
+#       release-build). Neither route configured, or a partial SignPath
+#       config, fails the tag in release-validate.
 #   APPLE_SIGNING_IDENTITY + APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD —
-#       macOS Developer ID Application signing (optional; all three together).
-#       Without them the .app is ad-hoc signed and Gatekeeper blocks a
-#       quarantined download. Adding either of them requires notarization
-#       credentials too (the "Configure macOS code signing" step fails closed):
+#       macOS Developer ID Application signing (required; the password may
+#       stay empty only for a passwordless .p12). Without them the gate
+#       fails the tag instead of shipping an ad-hoc .app Gatekeeper blocks.
+#       Notarization credentials are required too (signing without
+#       notarization fails closed in the gate and again in the
+#       "Configure macOS code signing" step):
 #       APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT (App Store
 #       Connect API key: key id, issuer uuid, .p8 content), or APPLE_ID +
 #       APPLE_PASSWORD + APPLE_TEAM_ID (app-specific password).
@@ -92,6 +99,82 @@ jobs:
         run: node scripts/checks/check-release-version.mjs "${{ github.ref_name }}"
       - name: Self-test version gate
         run: node scripts/checks/check-release-version.mjs --self-test
+      # ── G7.2 pilot signing gate ───────────────────────────────────
+      # A v* tag IS a pilot/release build (this workflow has no other
+      # trigger), and pilot entry requires signed+notarized Windows/macOS
+      # installers. Signing used to be optional here: no UPDATER_CERT and
+      # no SignPath shipped unsigned Windows installers behind a warning,
+      # and no APPLE_* secrets shipped an ad-hoc macOS app Gatekeeper
+      # blocks. That degrade-loudly behaviour is now fail-closed, checked
+      # HERE so a missing secret costs one validate job, not three matrix
+      # builds. Presence only: values are never printed. Non-release CI
+      # (dev-ci.yml, android.yml workflow_dispatch) never runs this job
+      # and needs none of these secrets.
+      # Windows needs ONE complete route: UPDATER_CERT (Authenticode PFX;
+      # UPDATER_CERT_PASSWORD may stay empty for a passwordless PFX) or the
+      # full SignPath route (token secret + three variables). A partial
+      # SignPath config fails even beside a cert, because the SignPath
+      # steps key off the token and would run half-configured.
+      # macOS needs the Developer ID pair AND one complete notarization
+      # route; a partial route fails even beside a complete one, because
+      # the configure step branches on any member being set. Signing
+      # without notarization therefore stays fail-closed, as before.
+      - name: Pilot signing gate (G7.2)
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.UPDATER_PRIVATE_KEY }}
+          UPDATER_CERT: ${{ secrets.UPDATER_CERT }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_CONTENT }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${UPDATER_PRIVATE_KEY:-}" ] || missing+=("UPDATER_PRIVATE_KEY (updater payload signing)")
+          signpath_missing=()
+          signpath_set=0
+          for v in SIGNPATH_API_TOKEN SIGNPATH_ORGANIZATION_ID SIGNPATH_PROJECT_SLUG SIGNPATH_SIGNING_POLICY_SLUG; do
+            if [ -n "${!v}" ]; then signpath_set=1; else signpath_missing+=("$v"); fi
+          done
+          if [ -z "${UPDATER_CERT:-}" ] && [ "${#signpath_missing[@]}" -ne 0 ]; then
+            missing+=("Windows signing: set UPDATER_CERT (+ UPDATER_CERT_PASSWORD) OR the full SignPath route (missing: ${signpath_missing[*]})")
+          elif [ "$signpath_set" -eq 1 ] && [ "${#signpath_missing[@]}" -ne 0 ]; then
+            missing+=("partial SignPath config (missing: ${signpath_missing[*]}) -- complete it or unset every SIGNPATH_* value")
+          fi
+          [ -n "${APPLE_SIGNING_IDENTITY:-}" ] || missing+=("APPLE_SIGNING_IDENTITY (macOS Developer ID signing)")
+          [ -n "${APPLE_CERTIFICATE:-}" ] || missing+=("APPLE_CERTIFICATE (macOS Developer ID .p12, base64)")
+          api_missing=(); api_set=0
+          for v in APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_CONTENT; do
+            if [ -n "${!v}" ]; then api_set=1; else api_missing+=("$v"); fi
+          done
+          id_missing=(); id_set=0
+          for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!v}" ]; then id_set=1; else id_missing+=("$v"); fi
+          done
+          if [ "$api_set" -eq 1 ] && [ "${#api_missing[@]}" -ne 0 ]; then
+            missing+=("partial notarization API-key route (missing: ${api_missing[*]})")
+          fi
+          if [ "$id_set" -eq 1 ] && [ "${#id_missing[@]}" -ne 0 ]; then
+            missing+=("partial notarization Apple-ID route (missing: ${id_missing[*]})")
+          fi
+          if [ "${#api_missing[@]}" -ne 0 ] && [ "${#id_missing[@]}" -ne 0 ]; then
+            missing+=("macOS notarization: set APPLE_API_KEY + APPLE_API_ISSUER + APPLE_API_KEY_CONTENT, or APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID")
+          fi
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::G7.2 pilot signing gate: a v* tag must produce signed+notarized Windows/macOS installers -- refusing to build unsigned. Missing:"
+            printf '::error::  - %s\n' "${missing[@]}"
+            echo "::error::Configure them under Settings > Secrets and variables > Actions, then re-run this tag. Non-release CI does not need them."
+            exit 1
+          fi
+          echo "G7.2 pilot signing gate: updater, Windows and macOS signing/notarization credentials are present (values not printed)"
       # RELEASE-04: end-to-end proof that the sign/verify toolchain emits
       # signatures the REAL Tauri updater client verifier accepts. Builds a
       # tiny Rust harness pinned to the client's minisign-verify 0.2.5 and
@@ -266,9 +349,12 @@ jobs:
           echo "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" >> "$GITHUB_ENV"
           rm -f "$KEY_FILE"
 
-      # macOS code signing + notarization (Developer ID). ALL inputs are OPTIONAL
-      # and the step no-ops with a warning when none are configured, so an
-      # unconfigured repo still builds the same ad-hoc DMG as before. The secrets
+      # macOS code signing + notarization (Developer ID). The G7.2 gate in
+      # release-validate (which release-build needs) has already refused the
+      # tag when these secrets or a notarization route are absent, so the
+      # no-secrets warning branch below is unreachable on a tag; it is kept
+      # only so this step, read alone, still cannot half-configure signing.
+      # The secrets
       # are read HERE and exported to later steps through GITHUB_ENV, not set as
       # step env on the build: Tauri's bundler tests `var_os("APPLE_CERTIFICATE")`,
       # which is Some("") for an empty GitHub Actions secret, and would then try
@@ -388,7 +474,7 @@ jobs:
           UPDATER_CERT_PASSWORD: ${{ secrets.UPDATER_CERT_PASSWORD }}
         run: |
           if ([string]::IsNullOrEmpty($env:UPDATER_CERT)) {
-            Write-Host "UPDATER_CERT not set — skipping certificate import (installers will be UNSIGNED)"
+            Write-Host "UPDATER_CERT not set — skipping certificate import (the SignPath route signs these installers; the G7.2 gate refused the tag if neither route was configured)"
             exit 0
           }
           $bytes = [Convert]::FromBase64String($env:UPDATER_CERT)
@@ -455,10 +541,12 @@ jobs:
               --config "{\"bundle\":{\"windows\":{\"certificateThumbprint\":\"$UPDATER_CERT_THUMBPRINT\",\"digestAlgorithm\":\"sha256\",\"timestampUrl\":\"https://timestamp.digicert.com\"}}}"
           else
             # No cert secret: no-op signCommand so the build never invokes
-            # signtool. Releases built this way are UNSIGNED — wire the
-            # UPDATER_CERT secret to enable Authenticode signing. `exit /b 0`
-            # is used so trailing Tauri-injected %1 path args are ignored.
-            echo "::warning::No UPDATER_CERT secret — Windows installers will be UNSIGNED"
+            # signtool, because SignPath signs the built installers below
+            # (the G7.2 gate in release-validate already refused the tag if
+            # neither route was configured, and the step after SignPath
+            # fails the job if SignPath did not sign). `exit /b 0` is used
+            # so trailing Tauri-injected %1 path args are ignored.
+            echo "No UPDATER_CERT secret — building unsigned for the SignPath route to sign"
             cargo tauri build --bundles ${{ matrix.bundles }} \
               --config '{"bundle":{"windows":{"signCommand":"cmd /c exit /b 0"}}}'
           fi
@@ -542,9 +630,10 @@ jobs:
         # `if:`; step-level env is not needed here).
         if: matrix.target == 'desktop-windows' && env.SIGNPATH_API_TOKEN != ''
         id: signpath
-        # MUST continue on error: a SignPath failure (network, approval
-        # timeout, bad token) must degrade to the unsigned fallback upload
-        # below, never abort the job and strand the Windows installer.
+        # Continue on error so the NEXT step can decide: with UPDATER_CERT
+        # also configured, a SignPath failure degrades to that signed
+        # fallback; with SignPath as the only route, the next step fails
+        # the job instead of uploading unsigned installers (G7.2).
         continue-on-error: true
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
@@ -555,6 +644,25 @@ jobs:
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: signed-installers
+
+      # G7.2: SignPath above keeps continue-on-error so that, when the
+      # UPDATER_CERT route ALSO signed the installers, a SignPath outage
+      # degrades to that signed fallback instead of stranding the release.
+      # When SignPath was the ONLY Windows route, its failure must not
+      # degrade to the unsigned fallback upload below -- that is exactly
+      # the unsigned pilot installer the gate exists to refuse.
+      - name: Fail closed when SignPath was the only Windows signing route
+        if: matrix.target == 'desktop-windows' && steps.signpath.outcome != 'success'
+        shell: bash
+        env:
+          UPDATER_CERT: ${{ secrets.UPDATER_CERT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATER_CERT:-}" ]; then
+            echo "::error::SignPath did not sign the Windows installers (outcome: ${{ steps.signpath.outcome }}) and no UPDATER_CERT route is configured -- refusing to upload unsigned installers on a pilot/release tag (G7.2)"
+            exit 1
+          fi
+          echo "SignPath outcome is ${{ steps.signpath.outcome }}, but UPDATER_CERT already Authenticode-signed these installers; uploading that signed fallback"
 
       # SignPath re-writes the Authenticode bytes of the .exe and .msi, which
       # invalidates the updater .sig tauri produced over the UNSIGNED payload:

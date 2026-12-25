@@ -26,8 +26,10 @@
 # that cannot be exercised locally cannot block anyone's normal flow. Promote it
 # to a PR trigger only after it has run green at least once via workflow_dispatch.
 #
-# Secrets (optional — an absent keystore yields an UNSIGNED apk that still proves
-# the build compiles, which is this job's actual assertion):
+# Secrets (REQUIRED on a v* tag since the G7.2 pilot signing gate below —
+# a tag must publish a signed APK; optional only on workflow_dispatch, where
+# an absent keystore yields an UNSIGNED apk that still proves the build
+# compiles, which is that path's actual assertion):
 #   ANDROID_KEYSTORE_BASE64  — base64-encoded .keystore file
 #   KEYSTORE_PASSWORD        — keystore master password
 #   (KEY_PASSWORD is NOT read by this workflow; the single password covers both)
@@ -114,6 +116,34 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: node scripts/checks/check-release-version.mjs "${GITHUB_REF_NAME}"
 
+      # ── G7.2 pilot signing gate (tag only) ──────────────────────
+      # A v* tag feeds the tablet auto-updater, and pilot entry requires a
+      # signed APK: an unsigned one is not installable as an update over a
+      # signed install. Signing used to be optional on every path, so a tag
+      # with no keystore secret published an unsigned APK behind no warning
+      # at all. Fail here, before the Rust/Gradle build, naming every
+      # missing secret. workflow_dispatch stays unsigned-allowed: it is the
+      # compile check, publishes nothing, and must keep working on a repo
+      # with no keystore configured. Presence only; values never printed.
+      - name: Pilot signing gate (G7.2, tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "${KEYSTORE_PASSWORD:-}" ] || missing+=("KEYSTORE_PASSWORD")
+          [ -n "${KEY_ALIAS:-}" ] || missing+=("KEY_ALIAS")
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::G7.2 pilot signing gate: a v* tag must publish a signed APK -- refusing to build unsigned. Missing secret(s): ${missing[*]}"
+            echo "::error::Configure them under Settings > Secrets and variables > Actions, then re-run this tag. A workflow_dispatch compile check needs none of them."
+            exit 1
+          fi
+          echo "G7.2 pilot signing gate: Android signing secrets are present (values not printed)"
+
       # ── JDK 21, matching apps/mobile-tauri/AGENTS.md ────────────
       # ADAPTED: the retired file pinned JDK 17. The repo now pins 21
       # (`JAVA_HOME` must be JDK 21, never Android Studio's JBR), and CI should
@@ -184,19 +214,35 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
 
-      # ── Optional signing ────────────────────────────────────────
+      # ── Signing (required on a tag, optional on dispatch) ───────
       # ADAPTED PATH: apps/tablet-client -> apps/mobile-tauri (P11 rename).
       # Writes gen/android/keystore.properties, which the tracked
-      # build.gradle.kts signingConfigs block reads. Without the secret this step
-      # is skipped and the release build is simply unsigned — still a valid
-      # compile check, but not installable.
+      # build.gradle.kts signingConfigs block reads. The emptiness check
+      # lives in the script, not an `if:`: the secret is mapped in this
+      # step's own env, which an `if:` cannot see, so the old
+      # `if: env.ANDROID_KEYSTORE_BASE64 != ''` was always false and the
+      # keystore was never decoded even when configured.
       - name: Decode keystore
-        if: env.ANDROID_KEYSTORE_BASE64 != ''
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            case "$GITHUB_REF" in
+              refs/tags/v*)
+                echo "::error::no ANDROID_KEYSTORE_BASE64 on a pilot/release tag -- the G7.2 gate should have refused this tag (G7.2)"
+                exit 1
+                ;;
+            esac
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 -- workflow_dispatch compile check only; the APK will be UNSIGNED and must not be distributed"
+            exit 0
+          fi
+          if [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is set but KEYSTORE_PASSWORD and KEY_ALIAS must both be set with it"
+            exit 1
+          fi
           cd apps/mobile-tauri/gen/android
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > kasirmu-release.keystore
           echo "keyAlias=$KEY_ALIAS" > keystore.properties
@@ -246,6 +292,32 @@ jobs:
           APK=$(find apps/mobile-tauri/gen/android/app/build/outputs/apk -name '*.apk' -print -quit)
           echo "apksigner: $APKSIGNER"
           "$APKSIGNER" verify --print-certs "$APK"
+
+      # G7.2: secret presence is not proof the artifact is signed (a
+      # keystore.properties the Gradle build ignored would still emit an
+      # unsigned or debug-signed APK). On a tag, verify every APK with
+      # apksigner and refuse a debug certificate; dispatch keeps the
+      # advisory print above and skips this.
+      - name: Verify the APK is release-signed (G7.2, tag only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner -type f | sort -V | tail -1)
+          [ -n "$APKSIGNER" ] || { echo "::error::apksigner not found under $ANDROID_SDK_ROOT/build-tools -- cannot prove the APK is signed"; exit 1; }
+          mapfile -t APKS < <(find apps/mobile-tauri/gen/android/app/build/outputs/apk -name '*.apk')
+          [ "${#APKS[@]}" -gt 0 ] || { echo "::error::no APK to verify"; exit 1; }
+          for apk in "${APKS[@]}"; do
+            if ! out=$("$APKSIGNER" verify --print-certs "$apk"); then
+              echo "::error::$apk failed apksigner verify -- refusing to publish an unsigned APK on a pilot/release tag (G7.2)"
+              exit 1
+            fi
+            printf '%s\n' "$out"
+            if printf '%s' "$out" | grep -q 'CN=Android Debug'; then
+              echo "::error::$apk is debug-signed -- refusing to publish it on a pilot/release tag (G7.2)"
+              exit 1
+            fi
+          done
+          echo "All ${#APKS[@]} APK(s) verified release-signed"
 
       - name: Upload APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

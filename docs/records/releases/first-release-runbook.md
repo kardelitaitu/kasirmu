@@ -34,7 +34,7 @@
 > | Workflow | Live? | What it produces |
 > |---|---|---|
 > | `release.yml` | ✅ **LIVE** (`v*` tags) | Signed desktop installers + `latest.json`/`beta.json` updater manifests + provenance |
-> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the tag release; an absent keystore yields an **UNSIGNED** apk by design. `release.yml` holds the published release until both assets arrive |
+> | `android.yml` | ✅ **LIVE** (`v*` tags + `workflow_dispatch`) | compiles the Android APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the tag release; since the G7.2 pilot signing gate a `v*` tag without the keystore secrets fails before building (only `workflow_dispatch` may build unsigned). `release.yml` holds the published release until both assets arrive |
 > | `ios.yml` | ❌ retired — now `attic/ios.yml.bak` | nothing — IPA is a manual build |
 >
 > A stale "this does not work" warning is not the safe kind of stale: an operator who
@@ -65,7 +65,7 @@ nothing live:
 | Gate | `release.yml` · `release-validate` | Tag ↔ version parity (`check-release-version.mjs`) + updater client compat check (`check-updater-compat.mjs`) |
 | Build | `release.yml` · `release-build` | Matrix: Linux AppImage+deb, Windows NSIS+MSI, macOS universal app+DMG; per-artifact existence gate. No Docker images or Trivy scans — those were dropped with the docker matrix targets |
 | Publish | `release.yml` · `release-publish` | Toolchain self-tests → signed `latest.json` + `beta.json` → signature verification → `SHA256SUMS.txt` → inventory gate → **draft release** → provenance attestation → asset verification → **auto-publish** |
-| Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | On a `v*` tag it first runs `check-release-version.mjs` (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the build; then compiles the APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the release (UNSIGNED when no keystore secret is set; it polls up to 30 min for the draft). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 30 min for the release to exist) |
+| Mobile | `android.yml` ✅ **LIVE** / ~~`ios.yml`~~ **retired** | On a `v*` tag it first runs `check-release-version.mjs` (tag ↔ app versions ↔ CHANGELOG heading) so a mismatched tag fails before the build; then compiles the APK, writes `latest-android.json`, uploads both as the `kasirmu-tablet-aarch64` artifact and attaches them to the release (the G7.2 gate fails the tag first when no keystore secret is set; it polls up to 30 min for the draft). iOS runs nothing — build the IPA by hand per `ops/packaging/mobile/README.md` and attach both with `gh release upload --clobber` (poll up to 30 min for the release to exist) |
 
 `release-publish` is gated by `environment: release` (see §2).
 
@@ -82,29 +82,31 @@ required secret is missing.
 | Secret | Required | Format | Used by |
 |---|---|---|---|
 | `UPDATER_PRIVATE_KEY` | ✅ | Ed25519 **seed** — 64 hex chars, or base64 of the 32-byte seed | `release-build`: wrapped into the Tauri signing key (`updater-key-from-seed.py`) so `cargo tauri build` signs the updater payload |
-| `UPDATER_CERT` | optional | base64-encoded PFX (Authenticode) | Windows `signtool.exe` installer signing |
+| `UPDATER_CERT` | one Windows route* | base64-encoded PFX (Authenticode) | Windows `signtool.exe` installer signing |
 | `UPDATER_CERT_PASSWORD` | optional | PFX password | `release-build`: `Import-PfxCertificate` consumes it in the Windows import step (`release.yml:383-428`) |
-| `SIGNPATH_API_TOKEN` | optional* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
-| `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` | optional* | repo **variables** (not secrets) | identify the SignPath org / project / signing policy |
-| `APPLE_SIGNING_IDENTITY` | optional | Developer ID Application identity, e.g. `Developer ID Application: NAME (TEAMID)` | `release-build`: macOS codesign; must be set together with `APPLE_CERTIFICATE` |
-| `APPLE_CERTIFICATE` | optional | base64 of the Developer ID Application `.p12` | `release-build`: imported into a temporary keychain by tauri-macos-sign |
+| `SIGNPATH_API_TOKEN` | other Windows route* | SignPath API token (submitter) | Windows installer code-signing via **SignPath** (free public trust for OSS) |
+| `SIGNPATH_ORGANIZATION_ID` / `SIGNPATH_PROJECT_SLUG` / `SIGNPATH_SIGNING_POLICY_SLUG` | other Windows route* | repo **variables** (not secrets) | identify the SignPath org / project / signing policy |
+| `APPLE_SIGNING_IDENTITY` | ✅ | Developer ID Application identity, e.g. `Developer ID Application: NAME (TEAMID)` | `release-build`: macOS codesign; must be set together with `APPLE_CERTIFICATE` |
+| `APPLE_CERTIFICATE` | ✅ | base64 of the Developer ID Application `.p12` | `release-build`: imported into a temporary keychain by tauri-macos-sign |
 | `APPLE_CERTIFICATE_PASSWORD` | optional | `.p12` password | `release-build`: unlocks `APPLE_CERTIFICATE` |
-| `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_CONTENT` | optional | App Store Connect API key id, issuer UUID, `.p8` content (raw PEM or base64) | `release-build`: notarization (preferred route) |
-| `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` | optional | Apple ID, app-specific password, team id | `release-build`: notarization (alternative route) |
+| `APPLE_API_KEY` + `APPLE_API_ISSUER` + `APPLE_API_KEY_CONTENT` | one notarization route | App Store Connect API key id, issuer UUID, `.p8` content (raw PEM or base64) | `release-build`: notarization (preferred route) |
+| `APPLE_ID` + `APPLE_PASSWORD` + `APPLE_TEAM_ID` | other notarization route | Apple ID, app-specific password, team id | `release-build`: notarization (alternative route) |
 
-**macOS signing is optional and degrades to ad-hoc.** With none of the `APPLE_*`
-secrets set, `release-build` builds the same ad-hoc DMG as before (Gatekeeper blocks a
-quarantined download). If you set either `APPLE_SIGNING_IDENTITY` or
-`APPLE_CERTIFICATE`, the step requires the pair **and** one complete notarization
-route and fails closed otherwise. The workflow exports the values through
+**macOS signing + notarization are required on a tag (G7.2 pilot gate).**
+`release-validate` fails the tag before any build unless the Developer ID
+pair **and** one complete notarization route are set — there is no ad-hoc
+fallback release any more. A partial route fails even beside a complete
+one. The workflow exports the values through
 `GITHUB_ENV` only for the build steps, and writes the `.p8` to
 `$RUNNER_TEMP`; the `.p12` never touches the log (delimiter form, never `echo`
 interpolation).
 
-\* Both `UPDATER_CERT` and the SignPath route are **optional but recommended** —
-see § End-user install experience below for what each one does (or doesn't) fix.
-When neither is set, Windows installers ship **unsigned** (SmartScreen
-"unknown publisher" appears on end-user machines).
+\* Windows needs **one complete route** — `UPDATER_CERT` or the full
+SignPath config (token + three variables); see § End-user install experience
+below for what each one does. When neither is complete, the G7.2 gate fails
+the tag in `release-validate` instead of shipping unsigned installers, and
+a partial SignPath config fails even beside a cert. If SignPath is the only
+route and it fails at signing time, the Windows leg fails too.
 
 **`UPDATER_PRIVATE_KEY` is the one secret a release cannot go without.**
 It must be the raw Ed25519 **seed** whose public half equals the pubkey
@@ -159,11 +161,11 @@ workflow's "Build Tauri updater signing key from the seed" step runs the same
 wrapper, so a mismatched secret fails in `release-build` before any platform
 builds its installers.
 
-**`UPDATER_CERT` (optional):** base64-encoded Windows code-signing PFX.
-Without it the workflow logs `::warning:: … installers will be UNSIGNED` and
-uses a no-op `signCommand`, so the release still succeeds with **unsigned**
-Windows installers. With it, `Import-PfxCertificate` imports the PFX and
-Tauri signs via `signtool.exe`.
+**`UPDATER_CERT` (one of the two Windows routes):** base64-encoded Windows
+code-signing PFX. Without it the build uses a no-op `signCommand` because
+SignPath signs the installers afterwards — and the G7.2 gate has already
+refused the tag if SignPath is not fully configured either. With it,
+`Import-PfxCertificate` imports the PFX and Tauri signs via `signtool.exe`.
 
 **Corrected 2026-10-03.** This paragraph previously told you to *export the PFX without a
 password*, because `Import-PfxCertificate` was called without `-Password` — so a normal
@@ -177,20 +179,22 @@ private key. The import now passes `UPDATER_CERT_PASSWORD`, so:
   certificate does not import, expect `refusing to sign blindly` rather than a silent
   unsigned or mis-signed installer.
 
-### Android (`android.yml` — ✅ LIVE; these secrets are optional, not required)
+### Android (`android.yml` — ✅ LIVE; these secrets are required on a `v*` tag, optional only on `workflow_dispatch`)
 
 | Secret | Required | Format |
 |---|---|---|
-| `ANDROID_KEYSTORE_BASE64` | For a signed APK | base64-encoded `.keystore` file |
-| `KEYSTORE_PASSWORD` | For a signed APK | keystore master password |
-| `KEY_ALIAS` | For a signed APK | key alias in the keystore |
+| `ANDROID_KEYSTORE_BASE64` | ✅ on a tag | base64-encoded `.keystore` file |
+| `KEYSTORE_PASSWORD` | ✅ on a tag | keystore master password |
+| `KEY_ALIAS` | ✅ on a tag | key alias in the keystore |
 
 The workflow decodes the keystore into `apps/mobile-tauri/gen/android/` and
 writes `keystore.properties` (password / keyAlias / storeFile) from
 `KEYSTORE_PASSWORD` / `KEY_ALIAS` — the official Tauri v2 signing route
 consumed by the tracked `build.gradle.kts` `signingConfigs` block (the CLI
-has no keystore flags). Without the secret the decode step is skipped and the
-APK is simply unsigned (`android.yml:176-187`). `KEY_PASSWORD` is NOT read: the
+has no keystore flags). On a `v*` tag the G7.2 gate fails before the build
+when any of the three secrets is missing, and the built APK must pass
+`apksigner verify` without a debug certificate; only a `workflow_dispatch`
+compile check builds unsigned. `KEY_PASSWORD` is NOT read: the
 single `password` key feeds both `storePassword` and `keyPassword`.
 
 ### iOS (`ios.yml` — ⚠️ retired; nothing runs. Design to restore, not current state)
@@ -473,17 +477,18 @@ or first run the app:
    The workflow now uploads the Windows NSIS/MSI installers unsigned, submits
    them to SignPath (`signpath/github-action-submit-signing-request@v3.0`,
    pinned to its commit SHA), re-signs the updater payloads over the signed
-   bytes, and uploads the signed result — a **no-op until** `SIGNPATH_API_TOKEN`
-   (secret) plus the three `SIGNPATH_*` variables are configured. This is the
+   bytes, and uploads the signed result — gated on `SIGNPATH_API_TOKEN`
+   (secret) plus the three `SIGNPATH_*` variables, which the G7.2 gate
+   requires in full whenever this is the chosen Windows route. This is the
    only free route that removes SmartScreen for **end users**.
-3. **Paid `UPDATER_CERT` (OV/EV).** Existing optional path; unchanged.
+3. **Paid `UPDATER_CERT` (OV/EV).** The other Windows route the G7.2 gate accepts.
 
 ### What still pops for end users if nothing is configured
 
 - **SmartScreen "Windows protected your PC" / "unknown publisher":** appears
-  for **unsigned** installers (the default until `UPDATER_CERT` or SignPath
-  is configured). Configure SignPath to eliminate it for free on the public
-  release.
+  for **unsigned** installers, which a tag can no longer ship (G7.2 gate).
+  A newly issued OV cert or a new SignPath identity may still see it until
+  reputation accrues.
 - **UAC consent:** does **not** appear — the `asInvoker` manifests handle it.
 
 ### One-time setup for the SignPath route

@@ -2857,7 +2857,7 @@
     "10. Definition of done (program)",
     "11. Progress ledger"
    ],
-   "keywords": "acceptance check command core error exit file format json key list pin release run settings src",
+   "keywords": "check commands core error exit file format json key list release run sale settings src user",
    "token": "plan"
   },
   {
@@ -16749,7 +16749,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 188,
+   "lines": 197,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",
@@ -16758,14 +16758,14 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo check json key run scripts version yml",
+   "keywords": "cargo check json run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {
    "path": "docs/records/releases/first-release-runbook.md",
    "class": "records",
    "title": "First-Release Runbook — kasir.mu",
-   "lines": 514,
+   "lines": 519,
    "headings": [
     "First-Release Runbook — kasir.mu",
     "0. The pipeline at a glance",
@@ -16798,7 +16798,7 @@
    "path": "docs/records/releases/release-process.md",
    "class": "records",
    "title": "Release Process — kasir.mu",
-   "lines": 380,
+   "lines": 387,
    "headings": [
     "Release Process — kasir.mu",
     "Publishing a release",
