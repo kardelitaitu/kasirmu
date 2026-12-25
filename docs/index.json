@@ -4258,7 +4258,7 @@
    "path": "docs/operations/website-auth-nav-deploy.md",
    "class": "claims",
    "title": "Deploying the website auth-nav fix",
-   "lines": 175,
+   "lines": 176,
    "headings": [
     "Deploying the website auth-nav fix",
     "The problem this solves",
@@ -4366,7 +4366,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1872,
+   "lines": 1876,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -4517,7 +4517,8 @@
     "43. The file-wide prefers-reduced-motion amnesty in animationCompliance.test.ts is a per-sheet PROXY for a cross-sheet guarantee, not a defect -- measured at e6d211b98, and this item exists so nobody briefs it as an accessibility bug",
     "44. Two WorkspaceContext fallbacks that read as fail-open are deliberate -- getDeviceId().catch(() => '') and listWorkspaceScreens(...).catch(() => []), measured at e6d211b98 -- plus the one real open item that pass left behind",
     "45. Restaurant coursing persists the ASSIGNMENT but not the FIRE -- and the asymmetry is a product ruling, not a bug to guess at",
-    "46. R7 superseded for the Specta pilot scope only (filed as §43 on 2026-12-25; renumbered 2026-12-25 doc audit — §43 is reduced-motion) (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record"
+    "46. R7 superseded for the Specta pilot scope only (filed as §43 on 2026-12-25; renumbered 2026-12-25 doc audit — §43 is reduced-motion) (2026-12-25) — correction forward; §25 stands as the dated 2026-09-16 record",
+    "47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record"
    ],
    "keywords": "both bridge cabang cadangan call core crates every files grep karyawan kasirmu lane licence lisensi loyalitas never pajak question rather rule stok toko tsx verify",
    "audited": "2026-10-11",
@@ -16386,7 +16387,7 @@
    "path": "docs/records/findings/audit-open-findings.md",
    "class": "records",
    "title": "Audit Open Findings — Consolidated",
-   "lines": 17392,
+   "lines": 17408,
    "headings": [
     "Audit Open Findings — Consolidated",
     "LOCATIONS-QUOTA-AXIS-INERT-01 — OPEN (transferred 2026-12-25, manager D10-A)",
@@ -16427,7 +16428,7 @@
     "Loyalty (02-loyalty-module.md — AUDITED)",
     "Reporting (03-reporting-module.md — REMEDIATED IN PART)",
     "Currency (04-currency-module.md — PARTIALLY REMEDIATED)",
-    "Staff (06-staff-module.md — PARTIALLY REMEDIATED)",
+    "Staff (06-staff-module.md — CLOSED)",
     "Loading States (23-loading-states.md — AUDITED)",
     "Topology — Rust (30-topology-rust.md — ✅ ALL CLOSED 2026-08-31)",
     "Currency — Exchange & Settlement (34-currency-exchange.md — ✅ ALL CLOSED 2026-09-29)",
@@ -16598,7 +16599,7 @@
     "REFUND-SPEND-CONVERSION-WRAP-01 — a refund that CREDITS lifetime spend (FIXED 3541f325c)",
     "REMOTE-REFUND-QUANTITY-NO-CAP-01 — one sale line could be refunded again and again (FIXED 2026-12-22, found 2026-12-22 round 37)",
     "CLOUD-BOM-COST-NOT-FROZEN-01 — the cloud froze NULL cost for every recipe-composed dish (FIXED a20222879)",
-    "CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIALLY FIXED 2026-12-22 round 67; recorded 2026-12-22)",
+    "CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIAL — fixed in part 2026-12-22 round 67; recorded 2026-12-22)",
     "REPORT-DAY-BUCKET-DIVERGENCE-01 — the same sale lands on different days in the two report engines (OPEN, recorded 2026-12-23 round 105)",
     "REPORT-SCHEDULE-ZONE-FALLBACK-01 — CLOSED round 243 (2026-12-24): one resolver, one meaning",
     "TABLE-FRESHNESS-COMPARES-TEXT-01 — the LAN freshness guard ordered timestamps as strings (FIXED 2026-12-24)",
@@ -16756,7 +16757,7 @@
     "CLI-SEED-STORE-NO-OPENING-LEDGER-01 — seed-demo grew a per-store DB with inventory rows but no stock ledger/summary (FIXED 2026-12-23)",
     "CREDIT-CEILING-NEGATIVE-01 and STORE-CURRENCY-UNVALIDATED-01 — the settings a store could store (FIXED fa9e36484)",
     "Recorded not-a-bug: bundle item signs (REFUTED this round)",
-    "BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01 — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (0d462a74e option A: Staff granted SALESOVERRIDEPRICE until bundle command 9C-B; sibling ADD-LINE stays OPEN)",
+    "BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01 — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (0d462a74e option A: Staff granted SALESOVERRIDEPRICE until bundle command 9C-B; sibling ADD-LINE tracked separately)",
     "ADD-LINE-PRICE-BYPASSES-OVERRIDE-01 — OPEN, needs an owner decision (design-level)",
     "EDC-SETTLEMENT-CURRENCY-01 — the slip printed the batch 100× wrong (FIXED 857922da4)",
     "Recorded OPEN (design-level, from the local-API audit m08907): the HTTP sale route bypasses checkout",
@@ -19303,7 +19304,7 @@
     "9. Non-goals",
     "10. Rollback plan"
    ],
-   "keywords": "add api cargo core dependency entries existing findings module must path report scripts src test violations",
+   "keywords": "add cargo core dependency entries existing findings kasirmu module must path report scripts src test violations",
    "audited": "2026-10-11"
   },
   {
@@ -19377,7 +19378,7 @@
     "5. Decision log",
     "6. Risks"
    ],
-   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image never primary retail slot tablet volume",
+   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image kasirmu never primary slot tablet volume",
    "audited": "2026-10-11"
   },
   {

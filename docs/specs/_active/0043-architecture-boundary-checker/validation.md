@@ -14,7 +14,7 @@ Audit stamp: 2026-09-29 · docs-auditor · status: ACCURATE (0 major, 2 minor �
       fixture is supplied.
 - [ ] A metadata fixture can be supplied for deterministic tests.
 - [ ] Normal production module-to-module dependencies are reported.
-- [ ] `oz-core` production dependencies on business modules are reported.
+- [ ] `kasirmu-core` production dependencies on business modules are reported.
 - [ ] `platform-startup` composition dependencies are allowed by explicit rule.
 - [ ] Dev-only dependencies do not fail the strict gate.
 - [ ] Direct production UI `invoke()` calls outside `ui/src/api/` are reported.
@@ -34,7 +34,7 @@ The script test suite must cover:
 
 1. clean fixture;
 2. module-to-module production dependency;
-3. `oz-core` upward dependency;
+3. `kasirmu-core` upward dependency;
 4. allowed `platform-startup` composition dependency;
 5. dev-dependency exclusion;
 6. direct UI invoke outside API;

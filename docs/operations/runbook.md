@@ -424,12 +424,12 @@ docker volume prune
 
 | Setting | Value |
 |---------|-------|
-| Service name | `oz-cloud` |
+| Service name | `cloud` |
 | Public URL | **two names, one service**: `https://license.kasir.mu` (canonical) and `https://license.ozpos.my.id` (alias) |
 | Dockerfile | `ops/docker/Dockerfile.unified` (under `ops/docker/`) |
 | Port | `80` (caddy; routes to :8080 PocketBase / :3099 Rust) |
 | Volume | single volume at `/data` (Northflank free tier = 1 volume) |
-| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:1886`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:1989` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
+| Build trigger | A push to **`main`** runs Dev CI, and `northflank-deploy` builds the linked branch automatically when `NORTHFLANK_API_TOKEN` is set (`dev-ci.yml:2664`, consumed as `secrets.NORTHFLANK_API_TOKEN` at `:2767` — both re-pointed 2026-12-08; the workflow grew past the :1671/:1685 this line carried). A manual **Actions → Dev CI → Run workflow** also works — but dispatch it **from `main`**: Northflank builds the service's linked branch (`main`, see §8.6) and a dispatch from a `0.0.*` branch is deliberately refused (§8.5), so **code reaches production by landing on `main`, not by dispatching from a release branch**. |
 
 **Single-volume layout (DOCKER-11):**
 
@@ -486,7 +486,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 Web admin access is an email match against this variable (`admin_dashboard.go:87-91`, same test at `addon_admin.go:278-282`, `admin_tenant_lifecycle.go:31-37`, `password_rotation.go:176`); while it is unset the match target is a compiled-in inbox (`defaultAdminEmail`, `password_rotation.go:42`). It is in no compose file and no workflow, so assume unset. The repair makes the gate **refuse to match when it is unset** — ship that code first and web admin access stops working until someone sets the variable and restarts. Operator steps, in order (exact commands: `apps/license-server/DEPLOY.md` §7.7.1):
 
 1. Northflank carries `OZ_ADMIN_EMAIL`, and that email already has a `tenants` row with `status=active` — admin self-signup is refused, so the row must have been provisioned out of band.
-2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`main.go:467-484`) and false for webhook-created rows (`paddle_webhook.go:1188`), and admin login never reads it, so a row is not proof of an inbox.
+2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`main.go:467-484`) and false for webhook-created rows (`paddle_webhook.go:1278`), and admin login never reads it, so a row is not proof of an inbox.
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
@@ -708,7 +708,7 @@ guard that keeps this table honest.
 > > **WITHDRAWN 2026-10-01 — the `release-readiness` half of that finding is not a gap.**
 > > It was carried here from AGENTS.md, which records it as a code-level finding. The
 > > workflow now answers it directly, and the answer is a decision, not an oversight
-> > (`dev-ci.yml:1581-1601`, "Two jobs are left out of `needs` as decisions, not as
+> > (`dev-ci.yml:2699`, "FOUR jobs are left out of `needs` as decisions, not as
 > > oversights"):
 > >
 > >   * `release-readiness` proves the **desktop updater signing chain**; this job
@@ -745,8 +745,8 @@ triggers a Northflank API build of the exact commit (`POST
 polls until the build concludes (a combined service auto-deploys after a
 successful build). The whole lifecycle is one auditable check on the commit — no
 dashboard clicks. **There is no post-deploy health smoke step.** The live job runs
-exactly three steps — *Check Northflank credentials* (`dev-ci.yml:1986`), *Trigger
-Northflank build* (`:1997`), *Wait for build to conclude* (`:2032`) — and
+exactly three steps — *Check Northflank credentials* (`dev-ci.yml:2764`), *Trigger
+Northflank build* (`:2775`), *Wait for build to conclude* (`:2810`) — and
 `NORTHFLANK_SERVICE_URL` has no reader outside the retired `.github/workflows/attic/deploy.yml.bak`.
 A concluded build is the only signal CI gives that the service came up.
 
@@ -897,7 +897,7 @@ this diagnostic is the shipped half. Keep the `IS NULL` clause even though
 it looks redundant: `NOT IN` is three-valued, so a NULL matches nothing and
 drops out of the result silently instead of being reported, and although
 the column is `TEXT NOT NULL DEFAULT 'retail'` in both engines
-(`20260813_init.sql:451`, `20260813_init.pg.sql:881`), `None` is the shape a
+(`20260813_init.sql:451`, `20260813_init.pg.sql:2558`), `None` is the shape a
 missing or unwritten value takes on the read path, which is what the
 operator is actually asking about. If the column is absent entirely the
 statement errors — its own answer, and a better one than a clean count.
@@ -1485,7 +1485,7 @@ first one.
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
-   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (`:766-782`), so an old
+   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:895-900`), so an old
    install's data follows the identifier change by copy.
 3. **Free the disk** — see the 3× note above.
 4. **Take an independent copy anyway.** The app's own snapshot is taken at boot, which is
@@ -1606,9 +1606,9 @@ registration sweep reads:
 
 | IPC command | Permission | Where the gate is | What it does |
 |---|---|---|---|
-| `list_restore_candidates` | `SETTINGS_READ` | `commands/data.rs:177` | Lists the backup generations with their verdicts. Read-only. |
-| `restore_status` | `SETTINGS_READ` | `commands/data.rs:196` | Reports whether a request file is pending. Read-only. |
-| `restore_prepare` | **`SETTINGS_EDIT`** | `commands/data.rs:228` | Writes `<db>.restore-request.json` — the file the next boot promotes. **The only one that changes anything.** |
+| `list_restore_candidates` | `SETTINGS_READ` | `commands/data.rs:144` | Lists the backup generations with their verdicts. Read-only. |
+| `restore_status` | `SETTINGS_READ` | `commands/data.rs:163` | Reports whether a request file is pending. Read-only. |
+| `restore_prepare` | **`SETTINGS_EDIT`** | `commands/data.rs:194` | Writes `<db>.restore-request.json` — the file the next boot promotes. **The only one that changes anything.** |
 
 The read/write split is deliberate and load-bearing: the two reads take the **read** half of the
 same family, so an operator who may *see* that a restore is pending does not thereby gain the
@@ -1634,9 +1634,9 @@ role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTIN
 |---|---|---|
 | **Owner** | yes — via the `["*"]` wildcard grant | `rbac_presets.rs:75` |
 | **Manager** | yes, explicitly | `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `rbac_presets.rs:234` |
+| **Admin** | yes, explicitly | `rbac_presets.rs:249` |
 | Staff | **no** — the preset grants neither key | `rbac_presets.rs:169-202` |
-| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:311` |
+| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
 stale, and the verdicts were all still correct — which is the dangerous combination, because a
@@ -1674,7 +1674,7 @@ above: the tablet side must return no line at all.
 
 **Re-check every claim in this table in one command:**
 ```bash
-python3 scripts/verify/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:71
+python3 scripts/verify/verify-ipc-parity.py    # the repo's own parity gate; step "ipc parity" in scripts/check.sh:252
 ```
 It cross-checks each shell's `generate_handler!` against the UI's command strings and the
 registration ledger, and it is what would have caught this section going stale.

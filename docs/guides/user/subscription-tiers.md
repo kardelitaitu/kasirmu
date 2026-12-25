@@ -151,7 +151,7 @@ that merely implies something about it, so the check runs **before** the inferre
    `1eb5b753` added the Go wire field and `abda8574` the Rust parse; Phase D2 (`5627867b4`)
    then added the authoring half, so the chain is complete: an admin POSTs
    `/api/v1/admin/subscriptions/{id}/feature-grants`
-   (`apps/license-server/main.go:428`), the grants persist to `subscriptions.feature_grants`
+   (`apps/license-server/main.go:439`), the grants persist to `subscriptions.feature_grants`
    and the subscription is re-signed on the spot (`resignSubscriptionWithGrants`). Every
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,

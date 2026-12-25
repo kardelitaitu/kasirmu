@@ -58,7 +58,7 @@ Relevant anchors:
 
 Architecture rules currently depend on contributor discipline and grep-based
 reviews. This permits new dependency edges and new direct IPC calls to enter
-the codebase unnoticed. A future extraction of `oz-core`, or consolidation of
+the codebase unnoticed. A future extraction of `kasirmu-core`, or consolidation of
 the desktop/tablet API, becomes harder every time a new edge is added.
 
 The checker must distinguish:
@@ -79,7 +79,7 @@ Report these findings:
 
 - `module-to-module`: a business module has a normal/production path
   dependency on another business module.
-- `core-upward-dependency`: `oz-core` has a normal/production path dependency
+- `core-upward-dependency`: `kasirmu-core` has a normal/production path dependency
   on a business module.
 - `platform-to-business`: a platform crate other than `platform-startup`
   directly depends on a business module.
@@ -159,7 +159,7 @@ The baseline is not permission to add more debt. The checker must fail when:
 - a baseline entry points at a missing source,
 - a finding changes target or signature unexpectedly.
 
-The initial baseline should contain only the already verified `oz-core` upward
+The initial baseline should contain only the already verified `kasirmu-core` upward
 edges and the four production direct-`invoke()` locations. Do not baseline
 hypothetical findings.
 *(2026-10-11: the shipped baseline is `scripts/architecture-boundaries-baseline.json`
@@ -207,7 +207,7 @@ Because the baseline itself contains architecture debt, reports must show both:
 ## 9. Non-goals
 
 - Removing any existing dependency or compatibility edge.
-- Moving models out of `oz-core`.
+- Moving models out of `kasirmu-core`.
 - Converting repositories to a new database abstraction.
 - Refactoring the event bus.
 - Changing sync conflict or replay behavior.

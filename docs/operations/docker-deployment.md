@@ -245,8 +245,8 @@ Or run Caddy in Docker on the same Compose network (upstreams then resolve
 by service name, as in the example file):
 
 ```bash
-docker run -d --name oz-caddy \
-  --network oz-pos_default \
+docker run -d --name kasirmu-caddy \
+  --network kasirmu_default \
   -p 80:80 -p 443:443 \
   -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile \
   -v caddy_data:/data \
@@ -416,7 +416,7 @@ Key design decisions:
 ```bash
 # Backup SQLite database
 docker run --rm -v oz_cloud_data:/data -v $(pwd):/backup alpine \
-  cp /data/kasir.db /backup/oz-pos-$(date +%Y%m%d).db
+  cp /data/kasir.db /backup/kasir-$(date +%Y%m%d).db
 
 # Backup PocketBase database
 docker run --rm -v pb_data:/pb -v $(pwd):/backup alpine \
@@ -453,7 +453,7 @@ service name (service-name resolution does not depend on the network's name):
 > `kasirmu`. Note the other `oz-pos` strings in the tree are NOT all stale — see
 > `ops/packaging/README.md`, which documents three load-bearing ones.
 >
-> The `--network oz-pos_default` in the Caddy `docker run` example below carries the
+> The `--network kasirmu_default` in the Caddy `docker run` example below carries the
 > same uncertainty and the same fix.
 
 | Service | Internal hostname | Port |
@@ -558,7 +558,7 @@ container**:
 
 ```bash
 # BROKEN — Git Bash rewrites /tmp/test.db into a Windows path
-$ docker run -e OZ_DB_PATH=/tmp/test.db oz-pos-cloud
+$ docker run -e OZ_DB_PATH=/tmp/test.db kasirmu-cloud
 # → failed to initialise database: SQLite error: unable to open database
 #   file: C:/Users/<you>/AppData/Local/Temp/test.db
 ```

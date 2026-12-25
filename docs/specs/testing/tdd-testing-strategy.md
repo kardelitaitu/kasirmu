@@ -20,7 +20,7 @@ The kasir.mu codebase has **32+ Rust crates** with varying test coverage. This p
 
 | Layer | Crates | Modules with Tests | Integration Tests |
 |-------|--------|-------------------|------------------|
-| Core (`oz-*` → now `kasirmu-*`, 19 crates) | 11 | ~72 | 30+ |
+| Core (`oz-*` → now `kasirmu-*`, 20 crates) | 11 | ~72 | 30+ |
 | Business Logic (modules) | 10 | ~25 | 0 |
 | Platform | 4 | N/A | N/A |
 | Apps | 6 | N/A | N/A |

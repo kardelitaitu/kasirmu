@@ -1180,7 +1180,7 @@ idempotent cleanup, SIGINT/SIGTERM + finally), release-version self-test
 
 # restore-db.sh WAL-mode fix (2026-08-14)
 
-The app runs with `journal_mode=WAL` (set in oz-core migrations and
+The app runs with `journal_mode=WAL` (set in kasirmu-core migrations and
 cloud-server db.rs), which means committed writes may live entirely in the
 `-wal` sidecar. restore-db.sh had two defects:
 
@@ -1869,3 +1869,7 @@ not rulings, remain there.
 > last audited 11-10-26 by docs-auditor
 
 - **2026-12-25 doc-audit re-measures (correction forward).** §39: gates manifest now **179 rows / 150 required**, still exactly **4** no-`ci` rows (`docker-dry-run`, `e2e`, `checker-selftest-companions`, `local-matrix-unlisted-gates`); heading/sweep counts are history. §42: downgrade guard now also refuses same-date unknown migration ids (`79cdf0a89`, G6.2); override/identifier decision still open — read `desktop-tauri`/`kasirmu-core` for the old `desktop-client`/`oz-core` path names. §23: `impl SyncStore` blocks now **6** in 3 files (ARCH-01 materializer in flight); third-backend trigger unchanged.
+
+## 47. Specta scope after H1/H2 (2026-12-25) — correction forward; §46 stands as the 14:27 record
+
+- Audit `0f6f20499`, customers `ecd8f0bee`, shared MoneyDto `91124d75a`, products `9d5de6665` landed after §46; registry is 42 desktop / 41 tablet commands across currency, categories, audit, customers, products. Hand interfaces deleted in `ui/src/api/{audit,customers,products}.ts`; product images hand-mirrored pending their domain. ts-rs not adopted; WO1 still not approved, `scripts/verify-dto-parity.py` absent. Read §25 R3/R7, the §41 summary, and §46 as dated dispositions; R3 = NO (Slint) stands, R7 superseded for migrated domains only.

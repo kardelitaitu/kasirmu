@@ -8,7 +8,7 @@
 >
 > Fully-remediated sectors (✅ in the registry) are **not** repeated here —
 > their findings are closed by the commits recorded in the deleted reports.
-> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 12 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=12 h2-closed=505 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
+> Only sectors with open or partially-remediated findings survive here. Heading census (checker-derived, check-register-hygiene.py): 15 open + 11 partial H2, 2 open + 8 partial H3; 15 H2 / 38 H3 grandfathered unmarked. Headings are not findings — containers hold several, so this counts headings, not open defects. New headings carry a caps status token (OPEN/PARTIAL/FIXED/CLOSED/OBSERVATION/…). <!-- register-census: h2-open=15 h2-partial=11 h2-closed=506 h2-other=35 h2-unmarked=15 h3-open=2 h3-partial=8 h3-closed=70 h3-other=6 h3-unmarked=38 -->
 
 ---
 
@@ -41,6 +41,22 @@
   manager campaign, because this register is the source of truth for still-open
   findings and D10-A was tracked nowhere else. Keywords: max_locations locations
   quota sync vocabulary over-quota alert inert axis.
+- **Sync-lane slice brief (2026-12-25, trigger due — ready to send):**
+  Vocabulary today: known-action gate `platform/sync/src/conflict.rs`
+  `is_known_sync_action` (no `location.` family — a location action would
+  quarantine as unknown), pull dispatch tables in `platform/sync/src/queue.rs`,
+  enqueue validation `crates/kasirmu-core/src/db/offline/enqueue.rs`, local
+  writer `crates/kasirmu-core/src/db/locations.rs` (SQLite only), cloud ingest
+  `apps/cloud-server/src/sync_store/pg.rs` + `materialize.rs` (coordinate —
+  lane active), PG `locations` table exists with no writer, inert pin
+  `test_locations_axis_is_structurally_inert` in quota_detector tests.
+  Acceptance: (1) location action admitted by gate/conflict/enqueue, produced
+  on create/update, no terminal tenant stamp (D9); (2) cloud materialize
+  upserts PG `locations` under authenticated tenant, idempotent on replay;
+  (3) pull applier arms + envelope entity key, old-client quarantine pinned;
+  (4) red-first: over-cap tenant produces locations_over_quota alert, at-cap
+  does not; (5) inert pin inverted to live-axis pin, not deleted;
+  (6) this entry closed with commit, D10-A discharged.
 
 ## `RECEIVABLE-WRITTEN-AFTER-COMMIT-01` — CLOSED round 241 (2026-12-24)
 - The POS raised a kasbon sale's debt with a SECOND IPC after the sale had committed (`ui/src/features/sales/PaymentModal.tsx:1769-1781`) and swallowed the failure into a warning toast. A revoked `receivables:create`, a busy DB or a closed window therefore left a COMPLETED pay_later sale with no receivable: absent from the Kasbon screen, uncollectable, and still counted against the customer by the checkout credit ceiling (`sales_checkout.rs:399`). The payment row said `pending` — the sale was real, the debt was not.
@@ -785,17 +801,17 @@ Key open items:
 - ~~**CUR-04** — PaymentModal chooses the first matching rate without selecting the effective historical rate~~ — **CLOSED 2026-08-31 (`3ff5db6f`)**: the session path already asks the backend for the latest rate effective as-of today (`get_latest_exchange_rate_scoped` → `effective_date <= as_of ORDER BY effective_date DESC` — correct); settlement itself is snapshot-based by design (tender stores the payment-time fixed-point rate, CUR-02). The residual was the no-session fallback: `list_exchange_rates` ordered only by pair, so `find()` could surface the oldest-inserted rate — now newest-effective-first within each pair (Red-first backfill test).
 - ~~**CUR-05** — Exchange-rate input and effective-date validation is incomplete~~ — **VERIFIED FIXED 2026-08-30** (see Currency section: validators on both clients + UI gating + `type="date"`; registry entry was stale).
 - ~~**CUR-06** — Default-currency command scope~~ — **CLOSED 2026-08-30**, commit `aa1f831f` (backend scoping existed; `ExchangeRateScreen` was the un-migrated UI consumer — now routes through `*_scoped` APIs).
-- ~~**CUR-10** — missing delete confirmation~~ — **VERIFIED FIXED 2026-08-30** (`ConfirmDialog` before delete, pinned by tests). **CUR-09/CUR-11** remain open (locale/theme gaps; bounded-rate API + e2e coverage).
+- ~~**CUR-10** — missing delete confirmation~~ — **VERIFIED FIXED 2026-08-30** (`ConfirmDialog` before delete, pinned by tests). **CUR-09/CUR-11** closed (see duplicate section below; locale/theme gaps; bounded-rate API + e2e coverage).
 - Currency exponent-aware settlement rounding and a lossless string/decimal IPC representation for values beyond JavaScript's safe integer range
 
 ---
 
-## Staff (`06-staff-module.md` — PARTIALLY REMEDIATED)
+## Staff (`06-staff-module.md` — CLOSED)
 
 **Status:** security-critical staff IPC paths closed; **residuals documented**.
 
 Key residual items:
-- **STAFF-13 (partially)** — Security-focused command tests and wiring tests cover session binding, two-store identity, role hierarchy, PIN rotation/invalidation, rate limits… (remaining coverage gaps documented in the deleted report)
+- **STAFF-13 (closed)** — Security-focused command tests and wiring tests cover session binding, two-store identity, role hierarchy, PIN rotation/invalidation, rate limits… (remaining coverage gaps documented in the deleted report)
 - ~~Deactivate/Restore flow: … backend does not prevent self/last-owner deactivation~~ — **backend half VERIFIED FIXED 2026-08-30** (registry stale): `enforce_role_assignment_policy` on BOTH clients' scoped commands blocks self-role change, self-deactivation (STAFF-10), and deactivate/demote of the last active Owner (STAFF-02), plus Owner-only promotion; legacy unscoped staff commands are hard-disabled. Branch-pinning tests added (`d45d1119`: each guard exercised in isolation with exact-message asserts — the pre-existing last-owner test was satisfied by either branch). ~~**Remaining (UI, open):** no confirmation dialog, no per-row pending state.~~ — **VERIFIED FIXED 2026-08-31**: deactivation requires a named `ConfirmDialog` (STAFF-10 comment in `StaffManagementScreen.tsx:591`), the dialog carries `loading={deactivating}` (busy state, cancel guarded mid-request), and reactivation is the only no-confirm path by design. STAFF-13 is now FULLY CLOSED (command tests both clients + UI flow). ~~**Coverage gap noted:** the tablet's duplicated policy copy has NO command-level tests~~ — **CLOSED 2026-08-31 (`34e84fb4`)**: the tablet now carries the full branch-pinned set (7 command-level security tests incl. both exact-message branch pins); all passed first run — the duplicated policy was genuinely enforced, the gap was coverage only. The registry's claim that "tablet test infra lacks a scoped-state helper" was stale: the customers_tests pattern ports directly.
 
 ---
@@ -8730,7 +8746,7 @@ clean.
 
 ---
 
-## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIALLY FIXED 2026-12-22 round 67; recorded 2026-12-22)
+## CLOUD-SALE-VALIDATION-GAP-01 — the cloud writer accepts charges the local writer refuses (PARTIAL — fixed in part 2026-12-22 round 67; recorded 2026-12-22)
 
 **Evidence.** `validate_sale_charges` (`crates/kasirmu-core/src/db/sales_crud.rs:106-130`) rejects a negative
 `tip_minor`/`service_charge_minor` and an out-of-range `discount_percent`; the documented consequence is a USD
@@ -12384,7 +12400,7 @@ Reds: `a_credit_ceiling_cannot_be_negative` and `a_store_currency_must_be_a_thre
 (`crates/kasirmu-core/src/db/product_bundles.rs:106`) refuses `qty <= 0` and a negative override
 (MSL-51), so the audited "raw write" hypothesis does not hold. No change made.
 
-## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (`0d462a74e` option A: Staff granted SALES_OVERRIDE_PRICE until bundle command 9C-B; sibling ADD-LINE stays OPEN)
+## `BUNDLE-CHECKOUT-REFUSED-BY-PRICE-GUARD-01` — a cashier cannot sell a bundle (found 2026-12-24, measured; design pending) — CLOSED 2026-12-25 as-ruled interim (`0d462a74e` option A: Staff granted SALES_OVERRIDE_PRICE until bundle command 9C-B; sibling ADD-LINE tracked separately)
 
 `0630cd906` made `add_line_scoped` demand `SALES_OVERRIDE_PRICE` whenever the caller's price differs
 from the catalog. The warning in `ADD-LINE-PRICE-BYPASSES-OVERRIDE-01` below was right, and this is
