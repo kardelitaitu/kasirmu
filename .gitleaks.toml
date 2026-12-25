@@ -1,42 +1,40 @@
 # Gitleaks configuration for kasir.mu
-# Scans for accidentally committed secrets, API keys, and tokens.
 #
-# Usage:
-#   gitleaks detect --config .gitleaks.toml
-#   gitleaks protect --config .gitleaks.toml  # pre-commit mode
+# Wired into CI 2026-12-26 (Wave 2): dev-ci.yml#static-gates runs
+# `gitleaks dir . --config .gitleaks.toml --redact --exit-code 1` with a
+# version-pinned binary. Before that this file was read by nothing and did
+# not even parse (the generic-api-key regex quoting broke TOML), and its
+# three hand-rolled rules were far weaker than the default ruleset.
+#
+# The default ruleset does the work. The allowlist below is path-scoped to
+# where the 2026-12-26 baseline scan (79 hits) proved false positives:
+# test fixtures with dummy credentials, documentation examples, and three
+# production files whose hits are example/doc strings. It deliberately
+# does NOT allowlist .github/workflows (the old config did) or any
+# production source tree wholesale: a real secret in src/ must fail.
+# GitHub secret scanning + push protection remain the history/push layer;
+# this gate covers the working tree in every PR.
 
 title = "kasir.mu Gitleaks Config"
 
+[extend]
+useDefault = true
+
 [allowlist]
-description = "Allowed patterns — false positives from test fixtures and config files"
-
+description = "Baseline false positives measured 2026-12-26: test fixtures, docs examples, doc-string examples"
 paths = [
-  '''docs/records/audits/security/audit-2026-07-20.md''',
-  '''apps/license-server/.*_test\.go$''',
-  '''\.github/workflows/.*\.yml$''',
+  '''.*_test\.go$''',
+  '''.*_tests\.rs$''',
+  '''.*\.test\.(ts|tsx|mjs|js)$''',
+  '''docs/.*\.md$''',
+  '''website/src/content/docs/.*\.md$''',
+  '''apps/license-server/DEPLOY\.md$''',
+  '''apps/license-server/verification-.*\.md$''',
+  '''scripts/verify/verify-docker-persistence\.sh$''',
+  '''scripts/release/generate-license-keys\.ps1$''',
+  # Example/doc-string hits only (measured 2026-12-26): OpenAPI example
+  # token, mask() doc example, webhook header-name constant.
+  '''crates/kasirmu-api/src/spec/paths\.rs$''',
+  '''crates/kasirmu-security/src/lib\.rs$''',
+  '''apps/license-server/paddle_webhook\.go$''',
 ]
-
-[[rules]]
-id = "generic-api-key"
-description = "Generic API key / token pattern"
-regex = '''(?i)(api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|bearer)['''\"]?\s*[:=]\s*['''\"]?[A-Za-z0-9_\-\.]{20,}'''
-tags = ["api-key", "secret"]
-[rules.allowlist]
-paths = [
-  '''scripts/generate-.*\.ps1$''',
-  '''scripts/generate-.*\.sh$''',
-  '''\.env\.example$''',
-  '''docker-compose.*\.yml$''',
-]
-
-[[rules]]
-id = "private-key"
-description = "SSH / RSA / EC private key"
-regex = '''-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'''
-tags = ["key", "private-key"]
-
-[[rules]]
-id = "jwt-token"
-description = "Hardcoded JWT tokens"
-regex = '''eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'''
-tags = ["jwt", "token"]

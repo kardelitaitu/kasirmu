@@ -1556,6 +1556,19 @@ jobs:
       - name: Install PyYAML (workflow validators)
         run: python3 -m pip install pyyaml==6.0.3
 
+      # Secret scanning of the working tree (Wave 2, 2026-12-26). GitHub
+      # secret scanning + push protection cover history/push; this covers
+      # the PR tree with the repo config, which until now parsed as
+      # invalid TOML and ran nowhere. Version-pinned go install (sumdb
+      # verified); blocking -- a leak fails Static Gates.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: apps/license-server/go.mod
+      - name: Gitleaks secret scan (blocking)
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" dir . --config .gitleaks.toml --redact --exit-code 1 --no-banner
+
       # Gate: scripts/gates.json -> "page-headings". axe cannot grade this under
       # jsdom: page-has-heading-one aborts with error-occurred on every page in
       # every suite, so a screen with no <h1> shipped green FOUR times (WorkspaceHome,
@@ -2586,71 +2599,130 @@ jobs:
         run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
-  # ── Dependency Audit (advisory) ──────────────────────────────────────
-  # Added 2026-12-25 (CI gap 2): no live workflow audited dependencies --
-  # cargo-deny ran only as a non-blocking check.sh leg, npm audit was
-  # suppressed by --no-audit, govulncheck ran nowhere. This job runs all
-  # three ADVISORY: every leg is continue-on-error with findings in the
-  # log and step summary, and the job is deliberately NOT in the branch
-  # ruleset, so known findings cannot block merges on day one.
-  # PROMOTION CRITERIA (advisory -> required): two consecutive weeks with
-  # zero high/critical findings across all legs on main, Dependabot PRs
-  # flowing for cargo/npm/gomod/docker, and any remaining findings
-  # allowlisted with dated reasons in deny.toml / audit config. Then drop
-  # continue-on-error, add "Dependency Audit" to the ruleset, and flip
+  # ── Dependency Audit (blocking legs, not yet a required context) ───
+  # Added 2026-12-25 advisory; legs went BLOCKING 2026-12-26 (Wave 2).
+  # The promotion criteria below were NOT met (job landed 2026-12-25;
+  # high/critical findings exist today), so instead of advisory-forever
+  # or blocking-and-red, pre-existing findings are dated in
+  # scripts/security/audit-allowlist.json (expiry 2027-01-25) and
+  # .trivyignore, and every leg fails on anything new or expired.
+  # The job name keeps "(advisory)" only because job names are ruleset
+  # surface and this job is deliberately NOT in the branch ruleset yet.
+  # PROMOTION CRITERIA (blocking legs -> required context): two
+  # consecutive weeks with zero high/critical findings across all legs
+  # on main, Dependabot PRs flowing for cargo/npm/gomod/docker, and the
+  # allowlist empty. Then add "Dependency Audit" to the ruleset and flip
   # gates.json audit status to required -- in one commit.
+  # verify-workflow-syntax.py scanning_problems pins this shape.
   dependency-audit:
     name: Dependency Audit (advisory)
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: changes
     if: >-
       needs.changes.outputs.rust == 'true' ||
       needs.changes.outputs.ui == 'true' ||
       needs.changes.outputs.website == 'true' ||
-      needs.changes.outputs.go == 'true'
+      needs.changes.outputs.go == 'true' ||
+      needs.changes.outputs.ops == 'true'
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-deny
-      - name: cargo-deny check (advisory)
-        continue-on-error: true
+      - name: cargo-deny check (blocking)
         run: |
           set -o pipefail
           cargo deny check 2>&1 | tee /tmp/cargo-deny.log || {
-            echo "::warning::cargo-deny reported findings (advisory, non-blocking)"
-            { echo "## cargo-deny findings (advisory)"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::cargo-deny reported findings (blocking)"
+            { echo "## cargo-deny findings"; echo '```'; tail -50 /tmp/cargo-deny.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
-      - name: npm audit website + ui (advisory)
-        continue-on-error: true
-        run: |
-          status=0
-          for dir in website ui; do
-            echo "== npm audit $dir =="
-            (cd "$dir" && npm audit --package-lock-only --audit-level=high) || status=1
-          done
-          if [ "$status" -ne 0 ]; then
-            echo "::warning::npm audit reported high/critical findings (advisory, non-blocking)"
-          fi
-          exit "$status"
+      - name: Audit allowlist self-test
+        run: python3 scripts/security/check-audit-allowlist.py --self-test
+      - name: npm audit website + ui (blocking)
+        run: python3 scripts/security/check-audit-allowlist.py npm website ui
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: apps/license-server/go.mod
-      - name: govulncheck license-server (advisory)
-        continue-on-error: true
+      - name: govulncheck license-server (blocking)
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          cd apps/license-server && "$(go env GOPATH)/bin/govulncheck" ./... || {
-            echo "::warning::govulncheck reported findings (advisory, non-blocking)"
-            exit 1
-          }
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          python3 scripts/security/check-audit-allowlist.py govulncheck --bin "$(go env GOPATH)/bin/govulncheck"
+      # Trivy on BOTH application images, blocking CRITICAL/HIGH with
+      # .trivyignore as the dated exception list. Restored 2026-12-26
+      # from the retired security.yml shape: the ignorefile had been
+      # read by nothing since that workflow was retired. Scan steps
+      # continue-on-error ONLY so both SARIFs upload; the count gate
+      # after them is the failure (checker-pinned exception).
+      - name: Build cloud image for Trivy
+        run: docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:scan .
+      - name: Build license image for Trivy
+        run: docker build -f apps/license-server/Dockerfile -t oz-pos-license:scan apps/license-server
+      - name: Trivy scan cloud image (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: oz-pos-cloud:scan
+          format: sarif
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          trivyignores: .trivyignore
+          output: trivy-cloud.sarif
+      - name: Trivy scan license image (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: oz-pos-license:scan
+          format: sarif
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          trivyignores: .trivyignore
+          output: trivy-license.sarif
+      - name: Upload Trivy SARIF (cloud)
+        if: always()
+        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        with:
+          sarif_file: trivy-cloud.sarif
+          category: trivy-cloud
+      - name: Upload Trivy SARIF (license)
+        if: always()
+        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        with:
+          sarif_file: trivy-license.sarif
+          category: trivy-license
+      - name: Fail if Trivy found CRITICAL/HIGH findings
+        if: always()
+        shell: bash
+        run: |
+          FAILED=0
+          for f in trivy-cloud.sarif trivy-license.sarif; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing SARIF file $f -- scan produced no report"
+              FAILED=1
+              continue
+            fi
+            count=$(jq '[.runs[]?.results[]?] | length' "$f")
+            if [ "$count" -gt 0 ]; then
+              echo "::error::Trivy found $count CRITICAL/HIGH finding(s) in $f"
+              jq -r '.runs[]?.results[]? | "\(.ruleId): \(.message.text // .message // "")"' "$f" | head -n 30 || true
+              FAILED=1
+            else
+              echo "OK: no CRITICAL/HIGH findings in $f"
+            fi
+          done
+          exit $FAILED
 
   # ── Ops Validate: compose + installer shell ──────────────────────────
   # Added 2026-12-25 (CI gap 6): ops/, apps/unified/ and assets/ routed
@@ -2795,6 +2867,8 @@ jobs:
       NF_SERVICE_ID: ${{ vars.NORTHFLANK_SERVICE_ID || 'cloud' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check Northflank credentials
         id: check_creds
         env:

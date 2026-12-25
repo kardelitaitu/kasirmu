@@ -1,18 +1,14 @@
 # ── Trivy ignorefile — documented vulnerability exceptions ────────────
 #
-# NOTHING READS THIS FILE TODAY. Three workflows did run Trivy blocking on
-# CRITICAL/HIGH (`exit-code: 1`) and passed this file as `trivyignores:` —
-# `ci.yml`, `security.yml` and the docker half of `release.yml`. All three
-# are retired: `grep -rln trivy .github/workflows/` returns only `*.bak`
-# plus one comment line in the live `release.yml` (`:18`) whose purpose is
-# to record that its Trivy scans were DROPPED, and `dev-ci.yml` has no
-# scan step. Trivy is also not installed here (`command -v trivy` → empty;
-# it is deliberately not installed as part of this audit).
-#
-# So the exceptions below currently guard nothing; they are kept live so a
-# restored scanner starts from the reviewed set instead of a cold one. Any
-# finding listed here is a *reviewed and accepted* exception and must
-# include a justification.
+# READ BY CI since 2026-12-26 (Wave 2): dev-ci.yml#dependency-audit builds
+# both application images and runs Trivy blocking on CRITICAL/HIGH with
+# this file as `trivyignores:`. Before that, nothing read it: the three
+# workflows that did (`ci.yml`, `security.yml`, docker half of
+# `release.yml`) were retired, and the exceptions guarded nothing.
+# Every entry now carries exp:2027-01-25 -- Trivy reactivates the finding
+# after that date, forcing re-review against a fresh scan instead of a
+# permanent silent exception. Any finding listed here is a *reviewed and
+# accepted* exception and must include a justification and an expiry.
 #
 # Format: <VULNERABILITY-ID> <optional comment>
 #
@@ -64,20 +60,20 @@
 # cloud image is caught by nothing: this list buys readiness, not
 # protection. Re-review it during the next base-image refresh (see
 # DOCKER-02) — once Debian backports a fix, remove the entry and rebuild.
-CVE-2023-45853 # zlib1g — no bookworm fix at scan time
-CVE-2025-69720 # ncurses-base/bin, libtinfo6 — fix_deferred
-CVE-2026-13221 # perl-base — no bookworm fix at scan time
-CVE-2026-41992 # gzip — fix_deferred
-CVE-2026-42496 # perl-base (Archive::Tar) — fix_deferred
-CVE-2026-42497 # perl-base (Archive::Tar) — fix_deferred
-CVE-2026-48962 # perl-base — no bookworm fix at scan time
-CVE-2026-53615 # mount/bsdutils/libblkid/libmount/libsmartcols/libuuid — affected
-CVE-2026-54369 # libacl1 — fix_deferred
-CVE-2026-57432 # perl-base — affected
-CVE-2026-57433 # perl-base (Storable) — affected
-CVE-2026-58471 # perl-base — affected
-CVE-2026-58472 # perl-base — affected
-CVE-2026-8376  # perl-base — heap overflow on 32-bit builds (runtime is amd64/arm64)
-CVE-2026-9538  # perl-base — no bookworm fix at scan time
-CVE-2026-53613 # bsdutils/libblkid1/libmount1/libsmartcols1 — no bookworm fix
-CVE-2026-14456 # libssl3 (openssl) — no bookworm fix at scan time
+CVE-2023-45853 exp:2027-01-25 # zlib1g — no bookworm fix at scan time
+CVE-2025-69720 exp:2027-01-25 # ncurses-base/bin, libtinfo6 — fix_deferred
+CVE-2026-13221 exp:2027-01-25 # perl-base — no bookworm fix at scan time
+CVE-2026-41992 exp:2027-01-25 # gzip — fix_deferred
+CVE-2026-42496 exp:2027-01-25 # perl-base (Archive::Tar) — fix_deferred
+CVE-2026-42497 exp:2027-01-25 # perl-base (Archive::Tar) — fix_deferred
+CVE-2026-48962 exp:2027-01-25 # perl-base — no bookworm fix at scan time
+CVE-2026-53615 exp:2027-01-25 # mount/bsdutils/libblkid/libmount/libsmartcols/libuuid — affected
+CVE-2026-54369 exp:2027-01-25 # libacl1 — fix_deferred
+CVE-2026-57432 exp:2027-01-25 # perl-base — affected
+CVE-2026-57433 exp:2027-01-25 # perl-base (Storable) — affected
+CVE-2026-58471 exp:2027-01-25 # perl-base — affected
+CVE-2026-58472 exp:2027-01-25 # perl-base — affected
+CVE-2026-8376 exp:2027-01-25  # perl-base — heap overflow on 32-bit builds (runtime is amd64/arm64)
+CVE-2026-9538 exp:2027-01-25  # perl-base — no bookworm fix at scan time
+CVE-2026-53613 exp:2027-01-25 # bsdutils/libblkid1/libmount1/libsmartcols1 — no bookworm fix
+CVE-2026-14456 exp:2027-01-25 # libssl3 (openssl) — no bookworm fix at scan time

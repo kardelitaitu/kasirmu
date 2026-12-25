@@ -74,7 +74,8 @@ def check(path: Path) -> str:
         return "parses, but declares no jobs: key"
     if not isinstance(doc.get("jobs"), dict) or not doc["jobs"]:
         return "parses, but jobs is empty or not a mapping"
-    problems = trigger_gate_problems(doc) + ancestry_problems(doc)
+    problems = (trigger_gate_problems(doc) + ancestry_problems(doc)
+                + scanning_problems(doc) + credential_problems(doc))
     if problems:
         return "; ".join(problems)
     return ""
@@ -176,6 +177,124 @@ def ancestry_problems(doc) -> list:
     return ["v* tag workflow has no merge-base --is-ancestor check "
             "against origin/main: a tag on any commit would spend the "
             "signing secrets on unmerged code"]
+
+
+def _job_steps(job):
+    return [st for st in (job.get("steps") or []) if isinstance(st, dict)]
+
+
+def _step_text(step) -> str:
+    return "\n".join(_strings(step))
+
+
+def scanning_problems(doc) -> list:
+    """Scanning legs must exist and must be able to fail the job.
+
+    Wave 2: dependency auditing was advisory (continue-on-error on the job
+    and every leg), Trivy ran nowhere (.trivyignore read by nothing), and
+    gitleaks ran nowhere (its config did not even parse). A scanner whose
+    failure cannot redden anything is a comment. This pins, for the jobs
+    that own scanning: the legs exist, none is continue-on-error, tool
+    installs are version-pinned, and Trivy is wired to .trivyignore with a
+    CRITICAL/HIGH severity floor.
+    """
+    jobs = doc.get("jobs") or {}
+    problems = []
+    audit = jobs.get("dependency-audit")
+    if isinstance(audit, dict):
+        if audit.get("continue-on-error"):
+            problems.append("dependency-audit job is continue-on-error: "
+                            "scanning findings cannot fail anything")
+        text = "\n".join(_step_text(st) for st in _job_steps(audit))
+        for needle, why in (
+                ("cargo deny check", "cargo-deny leg missing"),
+                ("check-audit-allowlist.py npm", "npm audit allowlist leg missing"),
+                ("check-audit-allowlist.py govulncheck", "govulncheck allowlist leg missing"),
+                ("trivyignores", "Trivy leg not wired to .trivyignore"),
+                ("CRITICAL,HIGH", "Trivy severity floor missing")):
+            if needle not in text:
+                problems.append(f"dependency-audit: {why} ({needle!r} absent)")
+        for st in _job_steps(audit):
+            name = str(st.get("name") or st.get("uses") or "?")
+            # Trivy scan steps may continue-on-error ONLY so both SARIFs
+            # upload; the explicit SARIF-count gate step after them is the
+            # failure. Every other leg must fail in place.
+            if st.get("continue-on-error") and "trivy-action" not in _step_text(st):
+                problems.append(f"dependency-audit step {name!r} is "
+                                "continue-on-error: its findings cannot fail the job")
+            if "@latest" in _step_text(st):
+                problems.append(f"dependency-audit step {name!r} installs a "
+                                "floating @latest tool")
+    static = jobs.get("static-gates")
+    if isinstance(static, dict):
+        gitleaks = [st for st in _job_steps(static)
+                    if "gitleaks" in _step_text(st)]
+        if not gitleaks:
+            problems.append("static-gates has no gitleaks step: secret "
+                            "scanning runs nowhere in CI")
+        for st in gitleaks:
+            if st.get("continue-on-error"):
+                problems.append("static-gates gitleaks step is "
+                                "continue-on-error: leaks cannot fail the job")
+            if "@latest" in _step_text(st):
+                problems.append("static-gates gitleaks install floats @latest")
+    return problems
+
+
+def credential_problems(doc) -> list:
+    """Credentialed jobs must not persist checkout credentials, export
+    secrets through GITHUB_ENV, float tool installs, or run npm install
+    scripts.
+
+    persist-credentials leaves the job token in .git/config for every
+    later step (including dependency install scripts); GITHUB_ENV makes a
+    secret ambient for the whole job instead of scoped to the step that
+    spends it. Both widen a compromised build step into credential theft.
+    """
+    import re
+    problems = []
+    jobs = doc.get("jobs") or {}
+    workflow_secrets = _secret_refs(doc.get("env") or {})
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        steps = _job_steps(job)
+        secrets = set(workflow_secrets) | _secret_refs(job.get("env") or {})
+        for st in steps:
+            secrets |= _secret_refs(st)
+        if not secrets:
+            continue
+        for st in steps:
+            uses = str(st.get("uses") or "")
+            run = st.get("run") if isinstance(st.get("run"), str) else ""
+            name = str(st.get("name") or uses or "?")
+            if uses.startswith("actions/checkout@"):
+                with_ = st.get("with") or {}
+                if with_.get("persist-credentials") is not False:
+                    problems.append(
+                        f"job {job_id!r} holds secret(s) but its checkout "
+                        "does not set persist-credentials: false")
+            if "GITHUB_ENV" in run:
+                for var in re.findall(r"([A-Z][A-Z0-9_]{2,})\s*(?:<<|=)", run):
+                    if any(k in var for k in ("KEY", "PASSWORD", "CERTIFICATE",
+                                              "TOKEN", "SECRET")) and not var.endswith(
+                            ("_PATH", "_ID", "_THUMBPRINT", "_FILE")):
+                        problems.append(
+                            f"job {job_id!r} step {name!r} exports {var} "
+                            "through GITHUB_ENV: scope secrets to step env")
+            for line in run.splitlines():
+                if "cargo install" in line and "--version" not in line:
+                    problems.append(
+                        f"job {job_id!r} step {name!r} floats a cargo "
+                        f"install: {line.strip()!r}")
+            if "@latest" in run:
+                problems.append(f"job {job_id!r} step {name!r} installs a "
+                                "floating @latest tool")
+            if "npm ci" in run and "--ignore-scripts" not in run:
+                problems.append(
+                    f"job {job_id!r} step {name!r} runs npm ci with install "
+                    "scripts enabled in a credentialed job")
+    return problems
 
 
 def self_test() -> int:
@@ -281,6 +400,54 @@ def self_test() -> int:
     if _anc(_dispatch + "    steps:\n      - run: echo ok\n"):
         bad.append("a non-tag workflow needs no ancestry check")
 
+
+    # Scanning gates: advisory legs and missing scanners must be flagged;
+    # blocking legs with pinned tools must pass.
+    def _scan(text):
+        return scanning_problems(yaml.safe_load(text))
+    _audit = ("on:\n  push:\njobs:\n  dependency-audit:\n"
+              "    runs-on: ubuntu-latest\n    steps:\n"
+              "      - run: cargo deny check\n"
+              "      - run: python3 scripts/security/check-audit-allowlist.py npm website ui\n"
+              "      - run: python3 scripts/security/check-audit-allowlist.py govulncheck\n"
+              "      - uses: aquasecurity/trivy-action@abc\n"
+              "        with: {trivyignores: .trivyignore, severity: 'CRITICAL,HIGH'}\n"
+              "  static-gates:\n    runs-on: ubuntu-latest\n    steps:\n"
+              "      - run: go install github.com/zricethezav/gitleaks/v8@v8.30.1 && gitleaks dir .\n")
+    if _scan(_audit):
+        bad.append("blocking scanning legs must pass: %r" % _scan(_audit))
+    if not _scan(_audit.replace("runs-on: ubuntu-latest\n    steps:\n      - run: cargo",
+                                 "runs-on: ubuntu-latest\n    continue-on-error: true\n    steps:\n      - run: cargo", 1)):
+        bad.append("continue-on-error dependency-audit job must be flagged")
+    if not _scan(_audit.replace("cargo deny check", "cargo deny check\n        continue-on-error: true")):
+        bad.append("continue-on-error audit leg must be flagged")
+    if not _scan(_audit.replace("go install github.com/zricethezav/gitleaks/v8@v8.30.1 && gitleaks dir .", "echo no-scan")):
+        bad.append("missing gitleaks step must be flagged")
+    if not _scan(_audit.replace("trivyignores: .trivyignore, ", "")):
+        bad.append("Trivy without .trivyignore wiring must be flagged")
+
+    # Credential hygiene in secret-holding jobs.
+    def _cred(text):
+        return credential_problems(yaml.safe_load(text))
+    _cred_job = ("on:\n  push:\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n"
+                 "    steps:\n"
+                 "      - uses: actions/checkout@abc\n"
+                 "        with: {persist-credentials: false}\n"
+                 "      - run: ./deploy.sh\n"
+                 '        env: {TOKEN: "x"}\n'.replace("x", "${{ secrets.DEPLOY_TOKEN }}"))
+    if _cred(_cred_job):
+        bad.append("credentialed job with persist-credentials false must pass")
+    if not _cred(_cred_job.replace("        with: {persist-credentials: false}\n", "")):
+        bad.append("credentialed checkout persisting credentials must be flagged")
+    if not _cred(_cred_job.replace("./deploy.sh", 'echo "SIGNING_KEY=$K" >> "$GITHUB_ENV"')):
+        bad.append("secret exported through GITHUB_ENV must be flagged")
+    if not _cred(_cred_job.replace("./deploy.sh", "cargo install cargo-ndk --locked")):
+        bad.append("floating cargo install in credentialed job must be flagged")
+    if not _cred(_cred_job.replace("./deploy.sh", "cd website && npm ci")):
+        bad.append("npm ci with install scripts in credentialed job must be flagged")
+    if _cred(_cred_job.replace("secrets.DEPLOY_TOKEN", "secrets.PUBLIC_URL")):
+        bad.append("PUBLIC_* only job needs no credential hygiene gate")
+
     # r170: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169 pattern: capture stdout AND stderr, patch nothing global.
     import contextlib
@@ -323,7 +490,7 @@ def self_test() -> int:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
     print("SELF-TEST OK (%d cases, incl. 5 shell cases; no repo files touched)"
-          % (5 + 1 + 5 + 6 + 3))
+          % (5 + 1 + 5 + 6 + 3 + 5 + 6))
     return shell_ladder()
 
 
