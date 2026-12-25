@@ -5,9 +5,9 @@
 //! does with a value its setter would never write: silent defaults,
 //! exact-`"1"` booleans, fail-closed credit/TLS-adjacent reads, and the
 //! credential decrypt gates. Several pins document hazards as-is
-//! (garbage `pg_sync.require_tls` reading as `false`, negative credit
-//! limits reading back unclamped) so a future fix must change the pin
-//! deliberately rather than drift into it.
+//! (negative credit limits reading back unclamped) so a future fix
+//! must change the pin deliberately rather than drift into it.
+//! Garbage `pg_sync.require_tls` used to be such a pin; it now refuses.
 
 use super::super::{Settings, keys, test_helpers::fresh};
 use super::{decrypt_or_fail_closed, is_legacy_local_api_secret_shape};
@@ -266,9 +266,16 @@ fn pc2_typed_booleans_only_exact_one_is_true() {
         assert!(get(&conn).unwrap(), "{key}: exact \"1\" is true");
         // No truthy parsing, no trimming: every other stored value is
         // false, including the ones a hand-edited row plausibly holds.
-        for other in [
-            "0", "true", "TRUE", "yes", " 1", "1 ", "01", "", "2", "garbage",
-        ] {
+        // `pg_sync.require_tls` is the exception: garbage there errors
+        // (pinned separately below), so only "0" joins this loop for it.
+        let others: &[&str] = if key == keys::PG_SYNC_REQUIRE_TLS {
+            &["0"]
+        } else {
+            &[
+                "0", "true", "TRUE", "yes", " 1", "1 ", "01", "", "2", "garbage",
+            ]
+        };
+        for other in others {
             seed(&conn, key, other);
             assert!(
                 !get(&conn).unwrap(),
@@ -300,20 +307,23 @@ fn pc2_typed_boolean_setters_store_exact_one_and_zero() {
 }
 
 #[test]
-fn pc2_typed_pg_sync_require_tls_garbage_silently_drops_tls() {
-    // HAZARD PIN, current behaviour: `pg_sync.require_tls` is the one
-    // boolean whose false direction is unsafe, yet it shares the
-    // family's exact-"1" read. A corrupt or hand-edited row ("true",
-    // "yes", padded " 1") silently reads as "TLS not required"
-    // instead of refusing — fail-open, unlike the credit limit.
-    // Changing this must be a deliberate fix that updates this pin.
+fn pc2_typed_pg_sync_require_tls_garbage_refuses() {
+    // `pg_sync.require_tls` is the one boolean whose false direction is
+    // unsafe, so it does NOT share the family's exact-"1" read: absent
+    // keeps the current default (false), "1"/"0" are explicit, and any
+    // other stored value is an error the PG cycle refuses on instead of
+    // silently dropping TLS (fail-closed).
     let conn = fresh();
     assert!(!Settings::get_pg_sync_require_tls(&conn).unwrap());
-    for garbage in ["true", "yes", " 1", "garbage"] {
+    seed(&conn, keys::PG_SYNC_REQUIRE_TLS, "1");
+    assert!(Settings::get_pg_sync_require_tls(&conn).unwrap());
+    seed(&conn, keys::PG_SYNC_REQUIRE_TLS, "0");
+    assert!(!Settings::get_pg_sync_require_tls(&conn).unwrap());
+    for garbage in ["true", "yes", " 1", "1 ", "", "2", "garbage"] {
         seed(&conn, keys::PG_SYNC_REQUIRE_TLS, garbage);
         assert!(
-            !Settings::get_pg_sync_require_tls(&conn).unwrap(),
-            "stored {garbage:?} currently drops the TLS requirement"
+            Settings::get_pg_sync_require_tls(&conn).is_err(),
+            "stored {garbage:?} must refuse, not drop the TLS requirement"
         );
     }
     // The receipt tax line is the mirror asymmetry: absent means ON,

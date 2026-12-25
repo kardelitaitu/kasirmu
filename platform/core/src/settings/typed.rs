@@ -555,8 +555,21 @@ impl Settings {
     }
 
     /// Get whether PG sync must connect over TLS.
+    ///
+    /// Tri-state, deliberately unlike the other typed booleans: absent
+    /// keeps the current default (false), `"1"`/`"0"` are explicit, and
+    /// any other stored value is an error. This is the one boolean whose
+    /// false direction is unsafe — a corrupt or hand-edited row must
+    /// refuse the PG cycle (the daemon propagates this error) instead
+    /// of silently dropping TLS.
     pub fn get_pg_sync_require_tls(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() == Some("1"))
+        match Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() {
+            None | Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            Some(other) => Err(PlatformError::Internal(format!(
+                "invalid pg_sync.require_tls value {other:?}: expected \"1\" or \"0\""
+            ))),
+        }
     }
 
     /// Set whether PG sync must connect over TLS.
