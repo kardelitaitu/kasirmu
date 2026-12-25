@@ -6,11 +6,21 @@
 # the real rules below it. The global headers live on the final `/*` rule.
 #
 # CSP notes:
-# - 'unsafe-inline' for script-src is required by the two tiny inline
-#   scripts in the layouts (theme pre-paint, root locale redirect).
-#   Hardening path: move them to external hashed files, then drop
-#   'unsafe-inline'. Do NOT remove it now — the theme toggle and the
-#   root "/" redirect will stop working.
+# - 'unsafe-inline' for script-src is required by inline scripts:
+#   theme + region pre-paint (SiteHead), header hint, root locale
+#   redirect, SW registration + docs copy/TOC (define:vars locale
+#   variants), download detection, Astro island bootstrap. Measured
+#   2026-12-25 in dist: ~17 distinct executable inline bodies
+#   (JSON-LD / application-json are data blocks, exempt from
+#   script-src). A sha256 hash allowlist is feasible (~17 hashes)
+#   but brittle: every copy/locale-variant change rehashes.
+# - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
+#   the enforcing policy minus script 'unsafe-inline', reporting to
+#   worker /__oz/csp-report (minimal log: directive/blocked/doc
+#   path, capped). It breaks nothing; it measures what enforcing
+#   the stricter policy would block. Promotion path: collect,
+#   then externalise or hash the survivors, then enforce.
+#   Do NOT remove 'unsafe-inline' from the ENFORCING policy yet.
 # - style-src covers the Paddle.js overlay stylesheet (injected into the
 #   page from cdn.paddle.com / sandbox-cdn.paddle.com).
 # - frame-src/connect-src cover the Paddle.js checkout overlay and the
@@ -78,3 +88,5 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://cdn.paddle.com https://sandbox-cdn.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://*.paddle.com https://fonts.googleapis.com; img-src 'self' data: https://*.paddle.com; font-src 'self' data: https://fonts.gstatic.com; frame-src https://*.paddle.com https://app.midtrans.com https://app.sandbox.midtrans.com; connect-src 'self' https://*.code.run https://*.paddle.com https://*.kasir.mu https://app.midtrans.com https://app.sandbox.midtrans.com; object-src 'none'; base-uri 'self'; form-action 'self'; report-to csp-endpoint; report-uri /__oz/csp-report
+  Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"

@@ -1067,3 +1067,43 @@ describe('Cloudflare Worker — worker.ts', () => {
     });
   });
 });
+
+describe('CSP report-only collection', () => {
+  const mockEnv = {
+    ASSETS: { fetch: vi.fn(async (_req: Request) => new Response('static asset')) },
+    LICENSE_API_URL: 'https://license.test.kasir.mu',
+  };
+  it('accepts a report, logs directive + origins only, 204', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const res = await worker.fetch(new Request('https://kasir.mu/__oz/csp-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/csp-report' },
+      body: JSON.stringify({ 'csp-report': {
+        'document-uri': 'https://kasir.mu/en/pricing/?email=a@b.c',
+        'violated-directive': 'script-src-elem',
+        'blocked-uri': 'inline',
+        'script-sample': 'secret()',
+      }}),
+    }), mockEnv);
+    expect(res.status).toBe(204);
+    const line = String(log.mock.calls[0]?.[0] ?? '');
+    expect(line).toContain('script-src-elem');
+    expect(line).toContain('/en/pricing/');
+    expect(line).not.toContain('a@b.c');
+    expect(line).not.toContain('secret');
+  });
+  it('rejects non-POST and survives garbage bodies', async () => {
+    expect((await worker.fetch(new Request('https://kasir.mu/__oz/csp-report'), mockEnv)).status).toBe(405);
+    const res = await worker.fetch(new Request('https://kasir.mu/__oz/csp-report', { method: 'POST', body: 'x'.repeat(9000) }), mockEnv);
+    expect(res.status).toBe(204);
+  });
+  it('_headers: report-only drops unsafe-inline script, enforcing unchanged', () => {
+    const h = readFileSync(new URL('../../public/_headers', import.meta.url), 'utf-8');
+    const ro = h.split('\n').find((l) => l.includes('Content-Security-Policy-Report-Only')) ?? '';
+    expect(ro).toContain("script-src 'self'");
+    expect(ro).not.toContain("'unsafe-inline' https://cdn.paddle.com");
+    expect(ro).toContain('report-to csp-endpoint');
+    expect(h).toContain('Reporting-Endpoints: csp-endpoint="https://kasir.mu/__oz/csp-report"');
+    const enforcing = h.split('\n').find((l) => /^\s+Content-Security-Policy:/.test(l)) ?? '';
+    expect(enforcing).toContain("'unsafe-inline'");
+  });
+});

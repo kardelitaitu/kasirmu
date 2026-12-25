@@ -509,6 +509,40 @@ async function serveStatic(request: Request, env: Env): Promise<Response> {
   return new Response(resp.body, { status: resp.status, headers });
 }
 
+/**
+ * CSP report-only collection (H3 trial). The stricter Report-Only policy in
+ * public/_headers posts violations here. Logging is deliberately minimal:
+ * directive + blocked-uri token/origin + document PATH only — never query
+ * strings, script samples, or referrers (PII surface). Per-isolate cap so a
+ * report flood cannot spam logs; excess reports still 204.
+ */
+let cspReportWindowStart = 0;
+let cspReportCount = 0;
+async function handleCspReport(request: Request): Promise<Response> {
+  if (request.method !== 'POST') return new Response(null, { status: 405 });
+  try {
+    const text = (await request.text()).slice(0, 4096);
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    // report-uri shape: {"csp-report": {...}}; report-to shape: [{body:{...}}]
+    const raw = Array.isArray(parsed)
+      ? (parsed[0] as Record<string, unknown>)?.body
+      : (parsed['csp-report'] ?? parsed);
+    const r = (raw ?? {}) as Record<string, unknown>;
+    const directive = String(r['violated-directive'] ?? r['effectiveDirective'] ?? 'unknown').slice(0, 64);
+    const blockedRaw = String(r['blocked-uri'] ?? r['blockedURL'] ?? '').slice(0, 256);
+    let blocked = blockedRaw;
+    try { blocked = new URL(blockedRaw).origin; } catch { /* token like "inline"/"eval" */ }
+    let docPath = '';
+    try { docPath = new URL(String(r['document-uri'] ?? r['documentURL'] ?? '')).pathname; } catch { /* keep empty */ }
+    const now = Date.now();
+    if (now - cspReportWindowStart > 60_000) { cspReportWindowStart = now; cspReportCount = 0; }
+    if (cspReportCount++ < 60) {
+      console.log(`csp-report-only directive=${directive} blocked=${blocked} doc=${docPath}`);
+    }
+  } catch { /* garbage body: still 204, browsers must not retry */ }
+  return new Response(null, { status: 204 });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -553,6 +587,8 @@ export default {
         },
       });
     }
+
+    if (url.pathname === '/__oz/csp-report') return handleCspReport(request);
 
     // ── Crawler policy on the auth subdomains (R3) ────────────────────
     // robots.txt is per-authority: kasir.mu/robots.txt governs nothing on
