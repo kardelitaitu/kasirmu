@@ -45,6 +45,10 @@ const (
 	// overrides it. 24h keeps the account dashboard usable across a work
 	// day; tokens are still revocable via /logout and on server restart.
 	defaultWebSessionTTL = 24 * time.Hour
+	// webSessionAbsoluteLifetime caps a session's total age no matter how
+	// often sliding refresh extends it: a token used daily still dies
+	// 30 days after issuance and the holder must re-authenticate.
+	webSessionAbsoluteLifetime = 30 * 24 * time.Hour
 	// webMaxBodyBytes caps request bodies (same rationale as contact.go).
 	webMaxBodyBytes = 16 * 1024
 	// webOtpWindow / webOtpRequestMax / webOtpVerifyMax / webIPMax implement
@@ -85,8 +89,10 @@ type otpCode struct {
 
 // webSession is an issued session token bound to a tenant.
 type webSession struct {
-	tenantID  string
-	expiresAt time.Time
+	tenantID          string
+	createdAt         time.Time
+	expiresAt         time.Time // sliding expiry, never past absoluteExpiresAt
+	absoluteExpiresAt time.Time
 }
 
 // otpStore holds pending codes and issued sessions. Both maps are
@@ -150,11 +156,41 @@ func (s *otpStore) deleteCode(email string) {
 
 // createSession stores a new session and returns its expiry.
 func (s *otpStore) createSession(tokenHash, tenantID string) time.Time {
+	now := time.Now()
+	return s.createSessionContinuing(tokenHash, tenantID, now, now.Add(webSessionAbsoluteLifetime))
+}
+
+// createSessionContinuing stores a session that inherits an existing
+// session's creation time and absolute deadline (one-time exchange), so
+// exchanging tokens cannot launder a fresh 30-day lifetime.
+func (s *otpStore) createSessionContinuing(tokenHash, tenantID string, createdAt, absoluteExpiresAt time.Time) time.Time {
 	expires := time.Now().Add(webSessionTTL())
+	if expires.After(absoluteExpiresAt) {
+		expires = absoluteExpiresAt
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[tokenHash] = &webSession{tenantID: tenantID, expiresAt: expires}
+	s.sessions[tokenHash] = &webSession{
+		tenantID:          tenantID,
+		createdAt:         createdAt,
+		expiresAt:         expires,
+		absoluteExpiresAt: absoluteExpiresAt,
+	}
 	return expires
+}
+
+// sessionLifetime returns a live session's tenant and absolute deadline,
+// for flows (exchange) that mint a successor token for the same login.
+func (s *otpStore) sessionLifetime(tokenHash string) (tenantID string, createdAt, absoluteExpiresAt time.Time, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, exists := s.sessions[tokenHash]
+	now := time.Now()
+	if !exists || now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
+		delete(s.sessions, tokenHash)
+		return "", time.Time{}, time.Time{}, false
+	}
+	return sess.tenantID, sess.createdAt, sess.absoluteExpiresAt, true
 }
 
 // touchSession extends the TTL of an existing session (active-use refresh).
@@ -162,8 +198,11 @@ func (s *otpStore) createSession(tokenHash, tenantID string) time.Time {
 func (s *otpStore) touchSession(tokenHash string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sess, exists := s.sessions[tokenHash]; exists && time.Now().Before(sess.expiresAt) {
+	if sess, exists := s.sessions[tokenHash]; exists && time.Now().Before(sess.expiresAt) && time.Now().Before(sess.absoluteExpiresAt) {
 		sess.expiresAt = time.Now().Add(webSessionTTL())
+		if sess.expiresAt.After(sess.absoluteExpiresAt) {
+			sess.expiresAt = sess.absoluteExpiresAt
+		}
 	}
 }
 
@@ -173,7 +212,7 @@ func (s *otpStore) getSession(tokenHash string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, exists := s.sessions[tokenHash]
-	if !exists || time.Now().After(sess.expiresAt) {
+	if !exists || time.Now().After(sess.expiresAt) || time.Now().After(sess.absoluteExpiresAt) {
 		delete(s.sessions, tokenHash)
 		return ""
 	}
@@ -232,7 +271,7 @@ func (s *otpStore) sweep() {
 		}
 	}
 	for hash, sess := range s.sessions {
-		if now.After(sess.expiresAt) {
+		if now.After(sess.expiresAt) || now.After(sess.absoluteExpiresAt) {
 			delete(s.sessions, hash)
 		}
 	}
@@ -360,15 +399,65 @@ var otpIPLimiter = &windowLimiter{
 
 // ── Session token helpers ────────────────────────────────────────────
 
+// parseWebSessionTTL validates an OZ_WEB_SESSION_TTL value: it must parse
+// as a Go duration, be positive, and not exceed the absolute lifetime. A
+// non-positive value must never be honoured (it would make sessions
+// instantly dead or, in cookie terms, never-expiring), and an over-long
+// one would silently defeat the absolute cap.
+func parseWebSessionTTL(v string) (time.Duration, error) {
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, err
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("must be positive, got %v", d)
+	}
+	if d > webSessionAbsoluteLifetime {
+		return 0, fmt.Errorf("must not exceed the %v absolute session lifetime, got %v", webSessionAbsoluteLifetime, d)
+	}
+	return d, nil
+}
+
+// productionMode reports whether OZ_PRODUCTION marks this deployment as
+// production (the same flag the sync service reads in the unified image).
+func productionMode() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("OZ_PRODUCTION"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// verifyWebSessionConfig is the boot-time session-config gate: in
+// production a set-but-invalid OZ_WEB_SESSION_TTL fails boot instead of
+// silently falling back, so a typo cannot change session lifetime
+// unnoticed. Outside production the runtime fallback in webSessionTTL
+// keeps local setups forgiving.
+func verifyWebSessionConfig() error {
+	if !productionMode() {
+		return nil
+	}
+	v := strings.TrimSpace(os.Getenv("OZ_WEB_SESSION_TTL"))
+	if v == "" {
+		return nil
+	}
+	if _, err := parseWebSessionTTL(v); err != nil {
+		return fmt.Errorf("invalid OZ_WEB_SESSION_TTL=%q: %w", v, err)
+	}
+	return nil
+}
+
 // webSessionTTL returns the configured session lifetime, defaulting to
 // defaultWebSessionTTL. The OZ_WEB_SESSION_TTL env var (Go duration,
-// e.g. "24h") overrides it for ops tuning.
+// e.g. "24h") overrides it for ops tuning; invalid, non-positive, or
+// over-long values fall back to the default (and fail boot in
+// production — see verifyWebSessionConfig).
 func webSessionTTL() time.Duration {
 	v := strings.TrimSpace(os.Getenv("OZ_WEB_SESSION_TTL"))
 	if v == "" {
 		return defaultWebSessionTTL
 	}
-	d, err := time.ParseDuration(v)
+	d, err := parseWebSessionTTL(v)
 	if err != nil {
 		log.Printf("web OTP: invalid OZ_WEB_SESSION_TTL=%q (using default %v): %v",
 			v, defaultWebSessionTTL, err)
@@ -408,6 +497,17 @@ func issueWebSession(tenantID string) (token string, expiresAt time.Time, err er
 		return "", time.Time{}, fmt.Errorf("crypto/rand.Read failed: %w", err)
 	}
 	expiresAt = webOtpStore.createSession(hashWebToken(token), tenantID)
+	return token, expiresAt, nil
+}
+
+// issueWebSessionContinuing mints a successor token for an existing login
+// (one-time exchange), inheriting its creation time and absolute deadline.
+func issueWebSessionContinuing(tenantID string, createdAt, absoluteExpiresAt time.Time) (token string, expiresAt time.Time, err error) {
+	token, err = generateWebToken()
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("crypto/rand.Read failed: %w", err)
+	}
+	expiresAt = webOtpStore.createSessionContinuing(hashWebToken(token), tenantID, createdAt, absoluteExpiresAt)
 	return token, expiresAt, nil
 }
 

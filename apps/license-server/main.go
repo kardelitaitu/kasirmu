@@ -119,6 +119,9 @@ func main() {
 	if err := verifyMidtransConfig(); err != nil {
 		log.Fatal(err)
 	}
+	if err := verifyWebSessionConfig(); err != nil {
+		log.Fatal(err)
+	}
 
 	// ── Register custom license API routes ───────────────────────
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
