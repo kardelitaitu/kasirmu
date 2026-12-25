@@ -15,15 +15,15 @@
 > `RustWebChromeClient` maps `VIDEO_CAPTURE` -> `CAMERA` and answers the WebView permission
 > request, so the permission is wired for a WebView source even with no app-side caller.
 > **Target audience:** QA / developers testing on Android 10+ physical tablets
-> **Artifact name — verify before running (added 2026-09-29, docs-auditor).** The APK
-> filenames below (`oz-pos-tablet-arm64-v8a*.apk`) and the logcat tag near the end
-> (`-s "oz-pos-tablet"`) use the PRE-RESTRUCTURE product name. The Tauri config
-> now declares `"productName": "kasir.mu"` and `"identifier": "mu.kasir.mobile"` in
-> `apps/mobile-tauri/tauri.conf.json`, so the generated artifact name will differ.
-> Rather than guess the new string, resolve it at build time:
-> `ls apps/mobile-tauri/gen/android/app/build/outputs/apk/*/*.apk`.
-> The two iOS guides in this directory already carry an equivalent caveat for the
-> same reason; this one did not, and that asymmetry is what this note closes.
+> **Artifact names (re-measured 2026-12-25).** Gradle renames outputs via the
+> hook in `apps/mobile-tauri/gen/android/app/build.gradle.kts`:
+> `kasirmu-v<v>-universal-release.apk` (signed; `-unsigned` suffix when no
+> keystore) and `kasirmu-v<v>-universal-debug.apk`, under
+> `outputs/apk/universal/{release,debug}/`. Tauri's success banner still prints
+> the stale pre-rename `app-universal-release*.apk` path — trust the file on
+> disk (`ls apps/mobile-tauri/gen/android/app/build/outputs/apk/*/*/*.apk`).
+> The logcat tag near the end (`-s "oz-pos-tablet"`) is pre-restructure;
+> verify against the running app.
 >
 > **Related
 > **Pilot distribution (ADR-79 G7.3):** signed APK via sideload or a closed track. Play Store production is not a pilot requirement; the adb steps below are the QA path, not a store channel.
@@ -162,7 +162,7 @@ cd ../..
 
 Output location:
 ```
-apps/mobile-tauri/gen/android/app/build/outputs/apk/debug/oz-pos-tablet-arm64-v8a-debug.apk
+apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/debug/kasirmu-v<v>-universal-debug.apk
 ```
 
 ### Option B — Release Build (Signed, for Physical Testing)
@@ -216,7 +216,7 @@ cd ../..
 
 Output location:
 ```
-apps/mobile-tauri/gen/android/app/build/outputs/apk/release/oz-pos-tablet-arm64-v8a.apk
+apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
 ```
 
 > ℹ️ `storeFile` is consumed as written by gradle — give it the keystore's
@@ -245,10 +245,10 @@ adb devices
 # Expected: <device-id>  device
 
 # Install debug APK
-adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/debug/oz-pos-tablet-arm64-v8a-debug.apk
+adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/debug/kasirmu-v<v>-universal-debug.apk
 
 # Or install release APK
-adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/release/oz-pos-tablet-arm64-v8a.apk
+adb install -r apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
 
 # Verify installation
 adb shell pm list packages | grep mu.kasir.mobile

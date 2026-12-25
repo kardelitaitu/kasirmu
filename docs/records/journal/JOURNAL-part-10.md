@@ -517,7 +517,7 @@ charged Rp99.000, and a Midtrans checkout with no fail-safe against a
 stale env map (documented 500000 vs Rp490.000 display). Paddle docs
 presented pro_ product ids as paste-ready price ids.
 
-**Solution:** Adikara approved the brief's D1–D5 recommendations.
+**Solution:** The owner approved the brief's D1–D5 recommendations.
 Docs aligned (5de6e64db); website bundle $79.90 + invariant extended,
 white-label Enterprise-only, Midtrans WIP labelling, A/B suppressed on
 id locale (d3b65e2e1, Red-first); check-budgets walk() restored

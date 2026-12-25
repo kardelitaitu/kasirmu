@@ -41,15 +41,15 @@ opts in may oversell; a location that does not must be refused.
 >    writer — 57 call sites (19 in production files across 9 files) and the only one a
 >    new caller should use; it performs an
 >    `INSERT … ON CONFLICT DO UPDATE` on **`stock_summary`** as the canonical row
->    (`adjust.rs:282-289`), then a recomputed-SUM upsert on the legacy `inventory`
->    table (`adjust.rs:314-323`), which ADR-18 §2a keeps as a deferred
+>    (`adjust.rs:303-311`), then a recomputed-SUM upsert on the legacy `inventory`
+>    table (`adjust.rs:336-345`), which ADR-18 §2a keeps as a deferred
 >    composite-PK rebuild. A raw `qty = qty + ?1` string has zero hits in
 >    production Rust.
 > 2. The Database layer below was described as an unconditional `CHECK (qty >= 0)`
 >    on `inventory`. That constraint **does exist** in the schema
 >    (`20260813_init.sql:171`), but it is deliberately **not a backstop**: when
 >    `allow_negative` is set, the writer catches that `ConstraintViolation` and
->    downgrades it to a `tracing::warn!` (`adjust.rs:302-336`), so it cannot refuse
+>    downgrades it to a `tracing::warn!` (`adjust.rs:324-358`), so it cannot refuse
 >    the opt-in path. Its own docstring states plainly that
 >    "no `CHECK (qty >= 0)` exists" on `stock_summary` (`adjust.rs:173-187`).
 >    The real Layer 2 is a **conditional trigger pair** on `stock_summary`.

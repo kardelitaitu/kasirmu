@@ -31,7 +31,7 @@ Two new subdomains with auth-gated, full-featured dashboards:
 
 **License server API (PocketBase Go):**
 - `web_dashboard.go`: `GET /api/v1/web/usage` (device/subscription counts + entitlement limits), `GET /api/v1/web/devices` (tenant machines) — session-authed like `/me`.
-- `admin_dashboard.go`: `GET /api/v1/admin/tenants` (list), `/tenants/{id}` (detail + devices), `POST /tenants/{id}/activate`, `/renew` (+N days), `/revoke`, `/tier-override` (with reason), `GET /api/v1/admin/health`. Auth: `OZ_ADMIN_KEY` bearer OR a web session of the admin tenant (`OZ_ADMIN_EMAIL`, default `adikaradwiatmaja@gmail.com`).
+- `admin_dashboard.go`: `GET /api/v1/admin/tenants` (list), `/tenants/{id}` (detail + devices), `POST /tenants/{id}/activate`, `/renew` (+N days), `/revoke`, `/tier-override` (with reason), `GET /api/v1/admin/health`. Auth: `OZ_ADMIN_KEY` bearer OR a web session of the admin tenant (`OZ_ADMIN_EMAIL`, default `the maintainer personal Gmail address`).
 - CORS allowlist default includes `dashboard.ozpos.my.id` and `admin.ozpos.my.id`.
 - 6 tests covering usage, devices, admin list/auth, renew, tier-override.
 
@@ -44,7 +44,7 @@ Two new subdomains with auth-gated, full-featured dashboards:
 
 - `password_rotation.go`: `OnRecordAfterUpdateSuccess("_superusers")` hook detects password hash changes by diffing against a stored snapshot in `password_rotation_state` collection (PB has no `OldRecord` in the event).
 - Daily scheduler (`startPasswordRotationScheduler`) at 08:00 UTC sends a reminder email to the superuser when the password is >= 120 days old, repeating every 30 days until changed (idempotent via `last_reminder_at`).
-- Configurable via `OZ_ADMIN_EMAIL` (default `adikaradwiatmaja@gmail.com`) and shared `OZ_SMTP_*` (Brevo) relay.
+- Configurable via `OZ_ADMIN_EMAIL` (default: the maintainer personal Gmail address) and shared `OZ_SMTP_*` (Brevo) relay.
 - 5 tests covering seed, scanner, 30-day interval, and email content.
 
 ### Security audit remediation (H-1/H-2/H-5/H-6/C-1/C-2)

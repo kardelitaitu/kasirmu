@@ -97,13 +97,13 @@ dependency), and `the_real_loyalty_grant_names_a_declared_dependency` pins the i
 `scripts/verify/verify-core-size.py` enforces a ceiling on `crates/kasirmu-core` production lines
 (`scripts/core-size-baseline.json`). The required gate `core-size-ratchet`
 (`scripts/gates.json`) fails when core grows above the recorded ceiling without a
-deliberate `--emit-baseline` commit. Current ceiling: **42182 lines across 176 files**
-(`scripts/core-size-baseline.json`; 2026-12-25, zero headroom, split db 30323 +
-non-db 11859). Core-ceiling policy E: non-db raises only extraction-paired
+deliberate `--emit-baseline` commit. Current ceiling: **40419 lines across 170 files**
+(`scripts/core-size-baseline.json`; 2026-12-25, split db 30342 +
+non-db 10077). Core-ceiling policy E: non-db raises only extraction-paired
 (topology → foundation and licence → kasirmu-license ratcheted it 13358 → 11859);
 db raises only with named attribution (30102 → 30323, +221 attributed in the
 baseline); ceiling is derived db + non-db. Shell/bridge ceilings live in
-`scripts/shell-size-baseline.json` (bridge 26714, desktop 8456, mobile 12281);
+`scripts/shell-size-baseline.json` (bridge 26667, desktop 8498, mobile 12326);
 a shell raise must pair with a bridge extraction. (Recurrence #6 of this page's
 own "prose ceiling has no gate" lesson — quote the baseline, not this number.) QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
 history (raised 2026-12-22 — 41603 → 41631, +28 attributable to round 20's CRDT writer

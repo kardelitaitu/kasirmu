@@ -199,7 +199,7 @@ export async function addLine(sessionToken: string, args: AddLineArgs): Promise<
 **Rules:**
 - One TypeScript function per Rust command. Names are camelCase; Rust is snake_case — `invoke()` does the conversion automatically.
 - Route calls through `loggedInvoke` (`ui/src/utils/logged-invoke.ts`) so every IPC call gets timing/telemetry logging. Components and hooks never import `@tauri-apps/api/*` — that's the enforceable line; `ui/src/api/tauri.ts` is the sanctioned re-export surface.
-- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type. Exception: Specta pilot DTOs (currency/categories) are generated in `ui/src/api/generated/{desktop,tablet}.ts` — re-export them, never hand-mirror; regen via `scripts/dev/gen-ipc-bindings.sh` and keep `verify-ipc-bindings.py` green.
+- Every TypeScript wrapper has explicit `*Args` and `*Result` interfaces. Don't use `any` or `unknown` to skip the type. Exception: Specta migrated-domain DTOs (currency/categories/audit/customers/products) are generated in `ui/src/api/generated/{desktop,tablet}.ts` — re-export them, never hand-mirror; regen via `scripts/dev/gen-ipc-bindings.sh` and keep `verify-ipc-bindings.py` green.
 - All errors are `Result<T, AppError>`; Tauri serializes `AppError` with a camelCase `kind` discriminator (and a typed `subKind` on core/hardware failures) — branch on those fields, never on message strings.
 - Domain types (`CartId`, `Sku`, `Money`, …) live in `ui/src/types/domain.ts` and are imported everywhere.
 

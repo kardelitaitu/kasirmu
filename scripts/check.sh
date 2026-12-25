@@ -7,16 +7,17 @@
 # lint-i18n — and it never calls check.sh. So a red pre-push is not a failure of
 # this matrix, and a green push does not mean these steps ran.
 # Nothing here mirrors .github/workflows/ci.yml either: that workflow was
-# retired to ci.yml.bak in 23c96330. There are FIVE live workflows, not two, and
-# this line said "two" for months after the other two were reinstated:
+# retired to ci.yml.bak in 23c96330. There are SIX live workflows, not two, and
+# this line said "two" for months after the others were reinstated:
 #   dev-ci.yml    PRs and pushes to main
 #   release.yml   v* tags
 #   android.yml   restored by a9dca0610
 #   website.yml   marketing site deploy
 #   docker-digest-drift.yml  restored 54d877434, advisory issue-opener
+#   website-visual-baselines.yml  manual-only Linux visual baseline generator
 # Count them rather than trust this comment:
 #   ls .github/workflows/*.yml
-# See docs/operations/ci-pipeline.md, which now says five throughout.
+# See docs/operations/ci-pipeline.md, which now says six throughout.
 # NOTE for whoever adds the next workflow: this comment AND the matching line in
 # docs/operations/agent-gates.md are both policed by verify-agents-mirrors.py,
 # which fails on a live workflow the docs do not count. Restoring the digest-drift

@@ -102,7 +102,7 @@ Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --a
 
 ## What CI actually runs
 
-Five live workflows — re-derive with `ls .github/workflows/*.yml`, never quote this list:
+Six live workflows — re-derive with `ls .github/workflows/*.yml`, never quote this list:
 
 | Workflow | Triggers |
 |---|---|
@@ -111,10 +111,11 @@ Five live workflows — re-derive with `ls .github/workflows/*.yml`, never quote
 | `android.yml` | `push` on `v*` tags, `workflow_dispatch` — no PR trigger |
 | `website.yml` | `push` to `main` filtered to `website/**`, `prototypes/**`, `scripts/release/wrangler-deploy.sh` and the workflow file itself, plus `workflow_dispatch` |
 | `docker-digest-drift.yml` | `schedule` (Monday 05:00 UTC), `workflow_dispatch` — advisory: it **opens an issue** on pin drift rather than failing a branch, because the pinned images use moving tags and drift is expected. Restored 2026-10-24 (`54d877434`) after seven pins rotted for two months with nothing alerting |
+| `website-visual-baselines.yml` | `workflow_dispatch` only — manual Linux visual-regression baseline generator; uploads an artefact for human review, never commits, not a merge gate |
 
 Everything else lives in `.github/workflows/attic/` as inert `.bak`. A push to `main` runs CI, deploys the backend (`northflank-deploy`) and deploys the site; a push to a non-`main` branch runs nothing.
 `dev-ci.yml` jobs (21): `changes`, `website`, `rust-fmt`, `cargo-check`, `migration`, `cargo-clippy`, `rust-doc`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `release-bridge-test` (push-only, desktop bridge tests in release profile), `ui-test`, `i18n`, `ci-docs-drift`, `static-gates`, `go-gate`, `ipc-parity`, `release-readiness`, `northflank-deploy`.
-`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes seven: `migration`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `rust-doc`, `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, and `docker-digest-drift.yml` one each — the five files together are the live set that `scripts/verify/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
+`northflank-deploy` needs 13 of them (`changes`, `website`, `rust-fmt`, `cargo-check`, `cargo-clippy`, `fuzz-typecheck`, `coverage-floors`, `cargo-nextest`, `ui-test`, `i18n`, `static-gates`, `go-gate`, `ipc-parity`), so it excludes seven: `migration`, `cargo-nextest-gate`, `rls-cutover-acceptance`, `rust-doc`, `ci-docs-drift`, `release-readiness` and the push-only `release-bridge-test`. `release.yml` defines three of them, and `android.yml`, `website.yml`, `docker-digest-drift.yml`, and `website-visual-baselines.yml` one each — the six files together are the live set that `scripts/verify/verify-agents-mirrors.py` polices, so re-derive any total there rather than restating one here.
 `rust-fmt` is `cargo fmt --all -- --check` on its own (~20s, no apt layer and no cargo cache); `cargo-check` is `cargo check --workspace --all-targets --all-features`. **Clippy runs in CI** as `cargo-clippy`, path-gated on Rust changes and running `cargo clippy --workspace --all-targets -- -D warnings`; `scripts/release/release.sh` still covers the `--all-features` lane CI does not — `scripts/check.sh` runs the CI-identical `--workspace --all-targets` command with no `--all-features`. This section said two workflows were live and that clippy was local-only until 2026-09-29 — both were true when written, and stopped being true on 2026-09-22, 2026-09-24 and 2026-09-25.
 `scripts/verify/verify-agents-mirrors.py` polices mirror claims about gate counts, step names, commit types, version, per-workflow triggers, stated job totals, and the live workflow a "mirrors <workflow>" claim names — but never opens a job's `run:` lines. **Stated job totals are graded only in the four carriers listed in the script's `JOB_PROSE_FILES`** (`docs/operations/agent-lanes.md`, `.agents/skills/pr-repair/SKILL.md`, `.agents/skills/tdd/SKILL.md`, `docs/operations/ci-pipeline.md`) — a job total written anywhere else is ungraded prose that can go stale silently (`docs/operations/agent-gates.md` IS in `PROSE_FILES` for other mirror checks at `scripts/verify/verify-agents-mirrors.py:259`, just not in `JOB_PROSE_FILES`). This sentence claimed the checker polices job totals without that qualifier until 2026-10-11, which told a reader a machine enforces what nothing does. Canonical CI reference: `docs/operations/ci-pipeline.md`.
 
@@ -401,7 +402,7 @@ self-test covers rule SHAPES, not the diff reader.
 
 **The sweep that followed found one more, so the lesson is not local.** Re-deriving the same
 question over every python gate — does any file pass `capture_output=True` without an
-`encoding=`? — found exactly one: `check-tz-invariance.py:410`, which reads a vitest
+`encoding=`? — found exactly one: `check-tz-invariance.py:410` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->, which reads a vitest
 `--reporter=json` stream and would have died on `r.stdout.find("{")` the moment a test name or
 failure message carried an unmappable byte. Same defect, different reader, found by sweeping for
 the SHAPE rather than by waiting for the next crash. After the fix the sweep reads **0
@@ -975,10 +976,10 @@ false. The probe counted a constant's DEFINITION as its only live use and flagge
 
 | constant | probe said | actually used at |
 |---|---|---|
-| `OZ_SET` (`verify-plugin-guide-parity.py:84`) | dead | :178 |
+| `OZ_SET` (`verify-plugin-guide-parity.py:84` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->) | dead | :178 |
 | `LEGACY_HEAD` (:90) | dead | :183 |
 | `CLI_DOC` (:92) | dead | :211 |
-| `KUBE_TOKEN` (`verify-ci-docs-drift.py:134`) | dead | :971, :974 |
+| `KUBE_TOKEN` (`verify-ci-docs-drift.py:134` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->) | dead | :971, :974 |
 | `JOB_MATRIX_ROW` (:136) | dead | :940 |
 
 The threshold, not the tree, was wrong. **A count that includes the declaration is not a use
@@ -1003,7 +1004,7 @@ classifier built on "test code comes last" reads the entire live path as a test.
 **What v3 found, after hand-checking every hit:**
 
 - **2 genuinely dead constants**, now removed: `USE_STATE_RE`
-  (`check-state-closure-after-await.py:75`) and `HANDLER_BLOCK_RE` (`verify-ipc-parity.py:122`) —
+  (`check-state-closure-after-await.py:75` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->) and `HANDLER_BLOCK_RE` (`verify-ipc-parity.py:122` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->) —
   one occurrence each, the definition itself. Both files' self-tests and live runs unaffected.
 - **4 false positives**, all one shape: constants referenced from a `PATTERNS` list literal
   (`verify-no-hardcoded-money-format.py:148-153`) that the live path iterates at :324. **A lexical
@@ -1279,7 +1280,7 @@ now asserts `check_rls_exempt_reasons` appears in `check_rls_coverage`'s own sou
 nobody calls grades nothing**, and that is invisible to any test of the gate alone.
 
 **CI coverage came free.** `dev-ci.yml:1382` runs `generate-pg-migration.py --check`, which reaches
-`dump_rls` → `check_rls_coverage` → the new gate; `check.sh:1385` already ran `--self-test`. Both
+`dump_rls` → `check_rls_coverage` → the new gate; `check.sh:1385` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record --> already ran `--self-test`. Both
 paths verified with a real plant rather than assumed from the call graph.
 
 **A process note, because it cost a rebuild.** Restoring a plant with `git checkout -- <file>` also
@@ -1953,7 +1954,7 @@ corroborated rather than merely restated.
 |---|---|---|
 | the pins are STALE, not frozen | `git grep -inE "frozen\|freeze"` over Dockerfiles, gate, `.trivyignore`, `agent-gates.md` → zero hits | confirmed |
 | the "refreshed" comments are partly false | `Dockerfile.unified:193` claims debian refreshed 08-17 but pins an artifact created 08-24 | confirmed |
-| a 12th pin the gate cannot see | `run-e2e.mjs:126` carries the same redis digest with "Keep in sync"; file absent from `FILES` | confirmed |
+| a 12th pin the gate cannot see | `run-e2e.mjs:126` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record --> carries the same redis digest with "Keep in sync"; file absent from `FILES` | confirmed |
 
 The third was the only one with a safe, mechanical fix, and it is the one that mattered: refreshing
 the compose pin alone would have left `prePullRedis()` pulling the OLD digest while compose started
@@ -2893,7 +2894,7 @@ here is not evidence that every component in `ui/src` is mounted.
 **A note on why the two deletions and the mount were the right calls, since they went in
 opposite directions.** `MachineIdStatus` had a shipped successor (`StatusBar`) and a hardcoded
 English string, so deleting it removed a surface nothing could reach. `EmailReportSettings` had
-a fully built backend (four commands registered at `desktop-tauri/src/lib.rs:1421-1424`), an API
+a fully built backend (four commands registered at `desktop-tauri/src/lib.rs:1421-1424` <!-- dead-ref: ok: dated round narrative; pin is historical, repointing would falsify the record -->), an API
 
 ## A leaked mock is real; a grep for one is not a diagnosis
 
@@ -2985,7 +2986,7 @@ info[tablet-unrequested]: 10 of 440 ... (same shape)
 inventory nobody has acted on. Worse, the ledger already discusses two of the names in detail --
 and corrects itself twice on them. `get_active_cart_scoped` and
 `list_active_carts_scoped` are the two, and their territory is charted in BR-D4's closure note
-(`docs/records/findings/audit-open-findings.md:1234`) and the 2026-09-13 addendum
+(`docs/records/findings/audit-open-findings.md:1234`) <!-- dead-ref: ok: register only grows; line number historical --> and the 2026-09-13 addendum
 (`docs/records/findings/audit-open-findings.md:1179`) — dead-ref: ok: a register entry, and the
 register only grows, so its line number is historical.
 
@@ -3037,7 +3038,7 @@ The other four are named by no shipped file at all: `enqueue_offline_scoped`, `l
 (`commands/offline.rs:28,41`), `list_scale_devices_scoped` (`commands/scale.rs:31`), and
 `get_over_quota_report` (`commands/subscription.rs:90`), whose wrapper is `getOverQuotaReport`
 (`api/subscription.ts:287`) mounted at `features/settings/OverQuotaCard.tsx:94` -- but `OverQuotaCard`
-imports it and nothing mounts `OverQuotaCard` except `LicenseSettings.tsx:689`, which no `ui/src`
+imports it and nothing mounts `OverQuotaCard` except `LicenseSettings.tsx:639`, which no `ui/src`
 production file imports. So the CLIFF: the command is named, the wrapper exists, the component imports
 it, and the chain stops two links short of a screen. `get_over_quota_report_scoped` (the `_scoped`
 twin, `subscription.rs:111`) is the one the gate does see, and that is the one `OverQuotaCard` uses.
@@ -3185,7 +3186,7 @@ load-bearing claims; **zero were live defects.**
 
 | Shape the reader cannot see | Live example | Why it is a real guard |
 |---|---|---|
-| an early return AFTER the hooks, in the component that owns the call | `TopologyScreen.tsx:847-849`, ahead of `NodeTopologyEditor` (:860) and `TopologyRevisionBrowser` (:1016) | the JSX mounting both children is unreachable on the tablet; Rules of Hooks forbid hoisting the callbacks above the return |
+| an early return AFTER the hooks, in the component that owns the call | `TopologyScreen.tsx:856-858`, ahead of `NodeTopologyEditor` (:869) and `TopologyRevisionBrowser` (:1025) | the JSX mounting both children is unreachable on the tablet; Rules of Hooks forbid hoisting the callbacks above the return |
 | a hoisted `const isAvailable = !isTabletShell() && …` plus an effect guard | `settings/hooks/useRestore.ts:143` and `:148` | the effect returns before either read; `RestoreSection` renders no submit control when unavailable |
 | a shell branch INSIDE the handler, routing each shell to its own command | `settings/hooks/useBackupStatus.ts:140` | the tablet takes `create_backup_to` and never reaches `create_backup` |
 
@@ -3538,7 +3539,7 @@ behaviour and is why one missing module reads as three red gates.
 With it, the same three report:
 
 ```
-verify-workflow-syntax: OK — 5 live workflow(s) parse and declare jobs.
+verify-workflow-syntax: OK — 6 live workflow(s) parse and declare jobs.
 verify-release-workflow: release.yml validates (pins, paths, inventory, signing guard, ordering, privileges)
 verify-selftest-sweep: OK — 99 self-test(s) across 102 checker(s); 3 declare none and were skipped.
 ```

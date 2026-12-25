@@ -1185,7 +1185,7 @@ Wave 2 and wave 3 items append below as they are ticked.
 
 ## ARCHIVED — campaign closed by owner ruling, 2026-12-25
 
-Renamed in the commit carrying this note. Adikara ruled 2026-12-25: close the
+Renamed in the commit carrying this note. The owner ruled 2026-12-25: close the
 manager campaign, no new C-items. State at closure: 86 of 86 checklist items
 ticked, zero unchecked items (the "NOTHING IS NOW OPEN" state reconciled
 2026-09-30 still holds). Per AGENTS.md §7.4 the done- prefix here records

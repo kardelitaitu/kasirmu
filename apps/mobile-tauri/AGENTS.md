@@ -412,8 +412,8 @@ file for agreement the root file does not give: `dev-ci.yml:3-8` declares
 there IS a push trigger, a push to `main` does run CI, and per the comment at
 `dev-ci.yml:39-42` such a push also deploys: the `if:` condition on
 `northflank-deploy` matches `github.event_name` equal to `push` on
-`refs/heads/main` (**re-measured 2026-10-19**: the job is at `dev-ci.yml:1647` and its
-`if:` at `:1737`; the 2026-09-16 note's `:662-663`/`:695` were correct then and the
+`refs/heads/main` (**re-measured 2026-12-25**: the job is at `dev-ci.yml:2665` and its
+`if:` at `:2755`; the 2026-09-16 note's `:662-663`/`:695` were correct then and the
 workflow has grown since, as were the 2026-10-11 figures of 1582/1672). Re-derive with
 `sed -n 3,8p` for the triggers and
 `awk '/^  northflank-deploy:/{f=1} f && /if:/{print NR": "$0; exit}'` for the deploy gate. What a PR gates is the merge, not the validation.

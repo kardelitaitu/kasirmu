@@ -453,7 +453,7 @@ Read from the rate limiter and the Paddle webhook:
 |---|---|---|
 | `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Unset or unparseable → the production default, so a typo never weakens the limit implicitly. |
 | `PADDLE_ENABLED` | enabled (unset) | `false`/`0`/`no` = declared disabled mode (ID-only beta): boot without Paddle secret/tiers, webhook `503 paddle is disabled`, health `paddle.enabled=false`. Unparseable value fails boot |
-| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:184`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
+| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
 
 Read from the admin surface:
 
@@ -476,7 +476,7 @@ Read from the admin surface:
   holding the admin identity, and the contact-edit path is not gated by the signup
   reservation. Nothing in the deploy flow says any of this, which is why it is here.
 
-- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`admin_stats.go:702`) and, when it
+- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`admin_stats.go:867`) and, when it
   parses and is greater than zero, replaces `TierPriceUSD["enterprise"]`, so enterprise
   MRR thresholds can be re-priced without a rebuild.
 

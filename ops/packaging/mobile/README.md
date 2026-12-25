@@ -116,7 +116,7 @@ cd ui && npx vite build --config vite.mobile.config.ts
 cd apps/mobile-tauri && cargo tauri ios init
 
 # 4. Open in Xcode and configure signing
-open apps/mobile-tauri/gen/apple/kasirmu-mobile.xcodeproj
+open "$(find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -1)"
 #    Set Team + Bundle Identifier in Signing & Capabilities
 
 # 5. Run in iOS simulator
@@ -165,8 +165,8 @@ cd apps/mobile-tauri && cargo tauri android build --aab
 ### Output Locations
 
 ```
-APK:  apps/mobile-tauri/gen/android/app/build/outputs/apk/release/kasirmu-mobile-arm64-v8a.apk
-AAB:  apps/mobile-tauri/gen/android/app/build/outputs/bundle/release/kasirmu-mobile.aab
+APK:  apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
+AAB:  discover with `find apps/mobile-tauri/gen/android/app/build/outputs/bundle -name "*.aab"` (no live workflow builds one)
 ```
 
 ---
@@ -186,14 +186,14 @@ cd apps/mobile-tauri && cargo tauri ios build --release
 ### Output Location
 
 ```
-IPA:  apps/mobile-tauri/gen/apple/build/kasirmu-mobile.ipa
+IPA:  discover with `find apps/mobile-tauri/gen/apple -name "*.ipa"` (iOS out for beta; revival only)
 ```
 
 ### Code Signing Setup
 
 1. Open the Xcode project:
    ```bash
-   open apps/mobile-tauri/gen/apple/kasirmu-mobile.xcodeproj
+   open "$(find apps/mobile-tauri/gen/apple -maxdepth 1 -name "*.xcodeproj" | head -1)"
    ```
 2. Select the target → **Signing & Capabilities**
 3. Choose your **Team** from the dropdown

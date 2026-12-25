@@ -523,7 +523,7 @@ bridge half of S2b-2b in `625c47290` — so C14(a) is no longer waiting on it.
 
 ## CLOSED RECORDS — D1–D14 closed by owner ruling, 2026-12-25
 
-Renamed in the commit carrying this note. Adikara ruled 2026-12-25: close
+Renamed in the commit carrying this note. The owner ruled 2026-12-25: close
 D1–D14 as closed records and transfer D10-A. Final states, as recorded in the
 status table above (not re-measured 2026-12-25): D1, D2, D3, D4, D5, D7, D8,
 D11 settled and implemented 2026-09-30; D6 answered 2026-09-30 with the

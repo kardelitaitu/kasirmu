@@ -1,6 +1,6 @@
 # Billing Policy — kasir.mu subscriptions
 
-**Status:** Approved by Adikara, 2026-12-25 (Phase 0, G4). This file is the
+**Status:** Approved by the owner, 2026-12-25 (Phase 0, G4). This file is the
 record of the billing declarations; it is policy, not a description of
 automation. Where a rule below says "manual", an operator performs it —
 do not assume code enforces it until a change says so.

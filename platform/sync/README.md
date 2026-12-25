@@ -47,7 +47,8 @@ removed by the caller after the run (`docker stop kasirmu-pg-sync-tdd`).
 ```
 platform/sync/
 ├── queue.rs          — Local change log (wraps kasirmu-core offline_queue table); queue/ holds its helpers
-│   └── appliers.rs   — Remote-item appliers shim over appliers_{envelope,payloads,refund,sale,stock,validation}.rs
+│   ├── appliers.rs   — Remote-item appliers shim over appliers_{envelope,payloads,refund,sale,stock,validation}.rs
+│   └── legacy_apply.rs — deprecated non-atomic apply_remote mirror (split 2026-12-25); production uses apply_remote_atomic_full in queue.rs
 ├── pg_transport.rs   — HTTP/PG client for communicating with the remote sync server
 ├── replication.rs    — Push + pull orchestration
 ├── conflict.rs       — Conflict resolution strategies (LWW initially); crdt/ holds the CRDT types

@@ -270,7 +270,8 @@ cargo tauri android build --apk --target aarch64 -c '{"build":{"beforeBuildComma
 `-c` merges JSON over `tauri.conf.json` for that invocation only, so the repo file stays untouched and no
 peer is disturbed. **The frontend must be built first** — with the hook nulled, nothing else produces
 `frontendDist`, and Tauri will embed whatever is already there. Proven: 7m51s, then `Finished 1 APK at:
-…/universal/release/app-universal-release-unsigned.apk`.
+…/universal/release/app-universal-release-unsigned.apk` (banner path is stale;
+actual file is the Gradle-renamed `kasirmu-v<v>-universal-release-unsigned.apk`).
 
 **When the `touch` is actually needed — and when it is not.** `generate_context!` reads `frontendDist`
 at *compile* time, so the embedded assets only refresh if the crate is recompiled. `touch` is a
@@ -293,7 +294,7 @@ A successful build is not evidence that the new code is in the APK — the front
 stale `frontendDist` ships silently. Extract and grep the native library:
 
 ```bash
-APK=apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-signed.apk
+APK=apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
 unzip -o -j "$APK" "lib/arm64-v8a/libkasirmu_mobile_lib.so" -d /tmp/apkchk
 grep -c 'get_own_avatar_scoped' /tmp/apkchk/libkasirmu_mobile_lib.so   # a new command name
 grep -c 'index.html' /tmp/apkchk/libkasirmu_mobile_lib.so              # the entry alias
@@ -308,7 +309,7 @@ if only `lib/arm64-v8a/` resolves, the APK is arm64-only as intended.
 and `apps/mobile-tauri/src`. Three commands settle "is this APK stale?":
 
 ```bash
-APK=apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+APK=apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/kasirmu-v<v>-universal-release.apk
 unzip -o -j "$APK" "lib/arm64-v8a/libkasirmu_mobile_lib.so" -d /tmp/apkchk        # what shipped
 md5sum /tmp/apkchk/libkasirmu_mobile_lib.so \
   apps/mobile-tauri/gen/android/app/src/main/jniLibs/arm64-v8a/libkasirmu_mobile_lib.so   # fresh build
@@ -326,7 +327,7 @@ build — and the mtime alone cannot tell you which happened, while the md5 can.
 
 ## 3. The build defaults to release, and there is no keystore
 
-So the product is `…/apk/universal/release/app-universal-release-unsigned.apk`, which will not install.
+So the product is `…/apk/universal/release/kasirmu-v<v>-universal-release-unsigned.apk`, which will not install.
 Use `--debug` for a dev loop. To make an existing release artifact installable, **zipalign first, then
 sign** (v2 signing requires that order), with the debug keystore:
 
@@ -358,7 +359,7 @@ unknown-sources. The phone-side fix is Developer options → "Install via USB" w
 SUCCEEDED over wireless** (`Performing Incremental Install / Performing Streamed Install / Success`,
 `lastUpdateTime` advanced, no gate). So the gate depends on the phone-side state, which changes between
 sessions — **attempt the install before assuming it will be blocked.** The practical artifact is the
-~28 MB `app-universal-release-signed.apk`; the debug APK is far larger (the `arm64` flavor measured
+~28 MB `kasirmu-v<v>-universal-release.apk`; the debug APK is far larger (the `arm64` flavor measured
 420.7 MB, the `universal` one 857.9 MB) and transfers slowly over wireless.
 
 **Re-measured 2026-09-19 (second pass), on the debug APK a `dev` run produces:** the first

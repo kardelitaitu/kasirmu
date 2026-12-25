@@ -9,7 +9,7 @@ status: ACCEPTED (2026-12-25) - owner rulings; implementation slices follow, non
 
 **Status:** ACCEPTED (2026-12-25) - owner rulings; implementation slices follow, none claimed done here
 **Date:** 2026-12-25
-**Owner:** Adikara (rulings); implementing lanes own their slices
+**Owner:** the owner (rulings); implementing lanes own their slices
 **Related:** ADR-69 (ARCH-01 cloud drain), `docs/plans/_backlog/plan-arch01-cloud-drain.md`,
 `docs/operations/upgrade-and-rollback-procedure.md`, `docs/operations/rls-cutover.md`
 **Tags:** phase-0, beta, pilot, credential-envelope, kasirpkg, postgres, updater, platform, plugin-signing
@@ -159,7 +159,7 @@ by this ADR**, and each ruling names the timing that makes it blocking.
 
 ## 4. Clarifying decisions (2026-12-25, delegated by owner)
 
-Adikara delegated two tensions the documentation audit flagged against this
+The owner delegated two tensions the documentation audit flagged against this
 ADR ("you decide it", 2026-12-25). Decided here, correction-forward; the
 rulings above stand as written.
 

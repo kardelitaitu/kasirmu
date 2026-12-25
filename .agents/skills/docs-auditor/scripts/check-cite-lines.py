@@ -260,6 +260,11 @@ def citation_scope_end(line: str, cite: str) -> int:
 
 
 def _grade_anchors(tlines, anchors, n):
+    verdict, hit, _anchor = _grade_anchors_named(tlines, anchors, n)
+    return verdict, hit
+
+
+def _grade_anchors_named(tlines, anchors, n):
     """("OK" | "DRIFTED" | "SYMBOL-GONE", line) for one citation.
 
     Test EVERY anchor and let a near hit anywhere win. An earlier version broke on
@@ -276,11 +281,14 @@ def _grade_anchors(tlines, anchors, n):
         if not where:
             continue
         if [w for w in where if lo <= w <= hi]:
-            return "OK", n
+            return "OK", n, sym
         cand = min(where, key=lambda w: abs(w - n))
-        if far is None or abs(cand - n) < abs(far - n):
-            far = cand
-    return ("DRIFTED", far) if far is not None else ("SYMBOL-GONE", 0)
+        if far is None or abs(cand - n) < abs(far[0] - n):
+            far = (cand, sym)
+    # Report the WINNING anchor: rows used to print anchors[0] while the hit
+    # came from any anchor, so adjudicators chased the wrong symbol (2026-12-25).
+    return (("DRIFTED", far[0], far[1]) if far is not None
+            else ("SYMBOL-GONE", 0, anchors[0][0] if anchors else ""))
 
 
 def grade(root: pathlib.Path, doc: pathlib.Path, verbose=False):
@@ -374,7 +382,9 @@ ADV_CITE = re.compile(
     r"`([A-Za-z0-9_/.-]+\.(?:rs|ts|tsx|sql|py|mjs|sh|go|css|json|ftl|toml|md|yml|yaml|kts|mts|js|astro)):(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)`")
 HIST_WORDS = re.compile(
     r"audit stamp|superseded|kept verbatim|now removed|earlier revision|"
-    r"had drifted|used to|formerly|deleted|retired|re-pointed|repointed", re.I)
+    r"had drifted|used to|formerly|deleted|retired|re-pointed|repointed|"
+    r"dated pointer correction|stands verbatim|coordinates re-verified|"
+    r"deliberately not rewritten", re.I)
 ADV_STOP = frozenset("test check dead required needs actually strict name deploy "
                      "server cloud main grep tail workflow None true false".split())
 _SKIP_DIRS = {".git", "node_modules", "target", "dist", ".next"}
@@ -401,12 +411,18 @@ def advisory(root, docs):
         lines = doc.read_text(encoding="utf-8", errors="replace").split("\n")
         rel = doc.relative_to(root).as_posix()
         for i, line in enumerate(lines):
-            for m in ADV_CITE.finditer(line):
+            pin_matches = list(ADV_CITE.finditer(line))
+            for pi, m in enumerate(pin_matches):
                 target, nums = m.group(1), m.group(2)
                 if (root / target).is_file() and "," not in nums:
                     continue  # already graded by the main arm
                 counts["parsed"] += 1
-                if suppressed(lines, i) or HIST_WORDS.search(line):
+                # History wording often sits in the bullet/blockquote head,
+                # not on the pin's own line; scan +-2 lines. Patterns require
+                # verbatim/superseded wording, never a bare date, so dated
+                # but live guidance still accuses (2026-12-25 adjudication).
+                hist_ctx = "\n".join(lines[max(0, i - 2):i + 2])
+                if suppressed(lines, i) or HIST_WORDS.search(hist_ctx):
                     counts["historical"] += 1
                     continue
                 cands = [c for c in index.get(pathlib.PurePath(target).name, [])
@@ -425,7 +441,15 @@ def advisory(root, docs):
                     cache[trel] = tp.read_text(
                         encoding="utf-8", errors="replace").split("\n")
                 tlines = cache[trel]
-                anchors = [(s, d) for s, d in anchors_on(line, m.group(0))
+                # Pin-segment anchor scoping: on a multi-pin line each pin
+                # owns only the anchors between the neighbouring pins.
+                # Whole-line anchors accused exact pins on a sibling pin's
+                # symbol (agent-gates:3039, 2026-12-25 adjudication).
+                seg_lo = pin_matches[pi - 1].end() if pi else 0
+                seg_hi = (pin_matches[pi + 1].start()
+                          if pi + 1 < len(pin_matches) else len(line))
+                segment = line[seg_lo:seg_hi]
+                anchors = [(s, d) for s, d in anchors_on(segment, m.group(0))
                            if s not in ADV_STOP]
                 for part in nums.split(","):
                     n = int(part.split("-")[0])
@@ -438,19 +462,19 @@ def advisory(root, docs):
                     if not anchors:
                         counts["no-anchor"] += 1
                         continue
-                    verdict, hit = _grade_anchors(tlines, anchors, n)
+                    verdict, hit, win = _grade_anchors_named(tlines, anchors, n)
                     if verdict == "OK":
                         counts["ok"] += 1
                     elif verdict == "SYMBOL-GONE":
                         counts["gone"] += 1
                         rows.append((rel, i + 1, m.group(0), trel,
-                                     "ADV-SYMBOL-GONE?", anchors[0][0], 0))
+                                     "ADV-SYMBOL-GONE?", win, 0))
                     else:
                         tier = "weak" if abs(hit - n) <= 20 else "strong"
                         counts[tier] += 1
                         rows.append((rel, i + 1, m.group(0), trel,
                                      "ADV-DRIFTED?-" + tier.upper(),
-                                     anchors[0][0], hit))
+                                     win, hit))
     return rows, counts
 
 
@@ -547,13 +571,22 @@ def main() -> int:
         # shorthand drift is reported but cannot change the exit code.
         doc = root / "SELFTEST.md"
         doc.write_text("`lib.rs:1` `desktop_link`\n"
+                       "`dev-ci.yml:1` `northflank`\n"
+                       # Segment scoping: the second pin's segment must not
+                       # borrow the first pin's anchor, and vice versa.
+                       "`check.sh:1` `zz_no_such_symbol_here` then "
+                       "`dev-ci.yml:2665` `northflank-deploy`\n"
+                       # History wording in the block head suppresses.
+                       "Dated pointer correction, stamp stands verbatim:\n"
                        "`dev-ci.yml:1` `northflank`\n", encoding="utf-8")
         try:
             adv_rows, adv_counts = advisory(root, [doc])
         finally:
             doc.unlink()
-        adv_ok = adv_counts["ambiguous"] >= 1 and all(
-            "lib.rs" not in r[2] for r in adv_rows)
+        adv_ok = (adv_counts["ambiguous"] >= 1
+                  and adv_counts["historical"] >= 1
+                  and all("lib.rs" not in r[2] for r in adv_rows)
+                  and all("2665" not in r[2] for r in adv_rows))
         print("  %s advisory ambiguous-not-accused counts=%s"
               % ("ok " if adv_ok else "BAD", adv_counts))
         if not adv_ok:

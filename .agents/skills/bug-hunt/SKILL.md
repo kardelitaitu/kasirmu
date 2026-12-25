@@ -121,7 +121,7 @@ cd ui && npm run test -- <file>
    on close, strike it through and name the resolving commit beside it (never delete —
    the original text survives). A fix inside a foreign commit is labelled as such.
 2. **Journal** — append to the latest part; the split map is the "The parts" table in
-   `docs/records/journal/JOURNAL.md` (part-8 is the current, last part). Shape:
+   `docs/records/journal/JOURNAL.md` (see JOURNAL.md for the current part). Shape:
    `## YYYY-MM-DD — Title` with bold
    **Problem:** / **Solution:** / **Commits:** / **Test counts:** / **Remaining risks /
    follow-ups:**.

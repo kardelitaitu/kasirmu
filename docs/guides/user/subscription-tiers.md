@@ -338,7 +338,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | CSV / data export | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 > **Cloud sync is advisory until `OZ_ENFORCE_PLANS` is set** (`apps/cloud-server/src/config.rs:225`).
-> The gate is an ordinary `env_bool` (`config.rs:427`) that **defaults off**, so with the flag
+> The gate is an ordinary `env_bool` (`config.rs:359-363`) that **defaults off**, so with the flag
 > unset the sync plan gate is OPEN and a free/no-plan tenant is **warned, not refused** rather
 > than rejected: startup logs that `OZ_ENFORCE_PLANS` is not enabled while `OZ_PRODUCTION=1`
 > (`config.rs:452`). This table is therefore authoritative about the default tier boundaries,
@@ -541,7 +541,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
 | `apps/license-server` `PADDLE_ENABLED` + `PADDLE_PRICE_TIERS` (env) | Paddle switch + billing map | **DISABLED** — `PADDLE_ENABLED=false` declared disabled mode for the ID-only beta (unset = enabled); no `pri_…` ids needed until enablement. **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
-| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:427`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
+| `apps/cloud-server/src/config.rs` → `OZ_ENFORCE_PLANS` (env) | Cloud sync plan-gate switch | Reads `OZ_ENFORCE_PLANS` as an ordinary `env_bool` (`apps/cloud-server/src/config.rs:225`) that **defaults off** (`config.rs:359-363`), gating the Cloud sync row above: unset → the sync plan gate is OPEN and a free/no-plan tenant is warned (`warn_plan_gating_disabled`), not refused, so enforcement is opt-in |
 
 ---
 

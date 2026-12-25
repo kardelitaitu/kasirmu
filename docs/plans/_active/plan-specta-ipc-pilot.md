@@ -1,6 +1,6 @@
 # Specta IPC pilot — currency + categories
 
-Approved by Adikara 2026-12-25 (reverses the 2026-09-16 no-codegen ruling for this pilot scope). Exact pins: specta =2.0.0-rc.28, tauri-specta =2.0.0-rc.28, specta-typescript 0.0.15. (The prep pinned rc.27 / 0.0.14, but tauri-specta rc.27 is absent/yanked on crates.io as of 2026-12-25, so the nearest available exact pin is used; specta-typescript 0.0.15 is the version pairing specta rc.28.)
+Approved by the owner 2026-12-25 (reverses the 2026-09-16 no-codegen ruling for this pilot scope). Exact pins: specta =2.0.0-rc.28, tauri-specta =2.0.0-rc.28, specta-typescript 0.0.15. (The prep pinned rc.27 / 0.0.14, but tauri-specta rc.27 is absent/yanked on crates.io as of 2026-12-25, so the nearest available exact pin is used; specta-typescript 0.0.15 is the version pairing specta rc.28.)
 
 ## Exit criteria (written before implementation)
 
@@ -11,3 +11,13 @@ Approved by Adikara 2026-12-25 (reverses the 2026-09-16 no-codegen ruling for th
 5. Hand-written interfaces in ui/src/api/currency.ts that the generator now owns are deleted and re-exported from the generated bindings; no call-site behaviour changes.
 6. Drift gate scripts/verify/verify-ipc-bindings.py is wired required (gates.json + check.sh + dev-ci), regenerates via scripts/dev/gen-ipc-bindings.sh, byte-diffs committed bindings, and its self-test plants drift (renamed field / dropped command / raw-invoke import) and proves red.
 7. Existing gates stay green: ipc-parity, shell-registration, invoke-parity, shell-size ratchet (growth offset or attributed), UI typecheck + currency/category tests, both shells cargo check.
+
+## Status addendum 2026-12-25 (Doc Auditor)
+
+Pilot scope outgrown same day: audit, customers, products and MoneyDto domains
+also migrated; registry is 42 desktop / 41 tablet commands across five domains
+(currency, categories, audit, customers, products) plus KDS events.
+`verify-ipc-bindings.py` passes with its planted-drift self-test and is wired
+required. Exit criteria 1-6 appear met; criterion 7 (existing gates green)
+needs the acceptance pass before this plan archives as earned. Expansion
+beyond the migrated domains still needs an owner ruling / ADR.

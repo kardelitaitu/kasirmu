@@ -40,7 +40,7 @@ registry, so they contend by construction.
 These files belong to everyone and therefore to no one. They are append-mostly, and a change to
 one usually belongs with a change to another:
 
-1. `apps/*-tauri/src/app_builder.rs` — legacy `generate_handler!` registration (Specta pilot: `ipc_specta.rs`)
+1. `apps/*-tauri/src/app_builder.rs` — legacy `generate_handler!` registration (Specta migrated domains: `ipc_specta.rs`)
 2. `apps/*/capabilities/*.json` — Tauri v2 permissions
 3. `apps/desktop-tauri/tests/gate_audit.rs` — the pinned gate census
 4. `scripts/ipc-parity-allowlist.json` — per-shell registration gaps, with reasons

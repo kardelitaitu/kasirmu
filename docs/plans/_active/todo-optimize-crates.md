@@ -33,8 +33,11 @@ open work in every downstream reading this journal supplies.**
 > no whole-file acceptance command was ever named (the 2026-12-08 full `check.sh` in O-M101 is
 > stale evidence, not this file's acceptance), archiving must repoint `check-debt-ledger.py`'s
 > hardcoded path + 20 referencing files in the same change, and two post-closure regressions
-> need disposition first — generated Specta bindings fail UI lint (4 errors/4 warnings,
-> O-M72's zero regressed) and kasirmu-core non-db ceiling measured +1 over. Binary-size and
+> need disposition first — both named regressions have since cleared (Specta bindings
+> lint silenced in `34b991007`; core ceiling rebalanced under policy E, measured
+> 40415 vs 40419 with db/non-db inside their splits), so the remaining blockers are
+> procedural: name the whole-file acceptance command and land the repoint sweep with
+> the archive move. Binary-size and
 > dead-code-volume axes remain unearned; O-M43 Android JNI remains PAID, UNEXERCISED. This file
 > closes as a debt ledger when archived, not as proof every optimization axis completed.
 

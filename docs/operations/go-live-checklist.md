@@ -44,7 +44,7 @@ group (see §3), **before** the next deploy.
 | # | Variable | Value | Where to copy it from |
 |---|---|---|---|
 | 1 | `OZ_SMTP_USER` | **THE ONE BLOCKER** — Brevo SMTP **login id**, format `7a5647001@smtp-brevo.com` (NOT your Gmail, NOT the key) | Brevo → **Settings → SMTP & API** → copy the **Login** field |
-| 2 | `OZ_SMTP_FROM` | `adikaradwiatmaja@gmail.com` — but only after it is **verified** | Brevo → **Sender Identity** → verify the email (Brevo sends a confirmation link). Until verified, the relay rejects sends with `550 Sender address is not verified` |
+| 2 | `OZ_SMTP_FROM` | the maintainer verified sender address — but only after it is **verified** | Brevo → **Sender Identity** → verify the email (Brevo sends a confirmation link). Until verified, the relay rejects sends with `550 Sender address is not verified` |
 | 3 | `PADDLE_WEBHOOK_SECRET` | (endpoint secret — shown once, never via API) | Paddle (sandbox) → **Developer tools → Notifications** → edit destination `ntfset_01m05htpgfq0qmcvb0er6byrsx` → **Endpoint secret** |
 
 > If the login id is still missing, everything else can be prepared: the remaining
@@ -106,7 +106,7 @@ OZ_SMTP_HOST=smtp-relay.brevo.com
 OZ_SMTP_PORT=587            # or 465 (implicit TLS) — both supported
 OZ_SMTP_USER=<copy from §1 #1>
 OZ_SMTP_PASSWORD=<copy from Brevo → SMTP & API → SMTP key (Master Password)>
-OZ_SMTP_FROM=adikaradwiatmaja@gmail.com   # must be verified in Brevo Sender Identity first
+OZ_SMTP_FROM=<verified-sender-address>   # must be verified in Brevo Sender Identity first
 
 # ── Optional (defaults are fine) ─────────────────────────────────────
 # OZ_DISCORD_WEBHOOK=            # support-contact target (Discord channel webhook); unset → /contact 503s
@@ -140,7 +140,7 @@ Notes:
 2. **Paddle disabled mode**: set `PADDLE_ENABLED=false` in the same secret
    group. (§1b dashboard actions and the endpoint secret are enablement-only.)
 3. **Verify the Brevo sender** (blocking for SMTP):
-   - Brevo → **Sender Identity** → verify `adikaradwiatmaja@gmail.com`.
+   - Brevo → **Sender Identity** → verify the maintainer sender address.
 4. **SMTP vars**: add `OZ_SMTP_HOST`, `OZ_SMTP_PORT`, `OZ_SMTP_USER` (§1 #1),
    `OZ_SMTP_PASSWORD`, `OZ_SMTP_FROM` to the same secret group.
 5. **Optional extras**: `OZ_DISCORD_WEBHOOK`, session TTL / health max-fails overrides.

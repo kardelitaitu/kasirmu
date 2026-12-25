@@ -112,9 +112,9 @@ Add these secrets to the repository (Settings → Secrets and variables → Acti
    keys (`storeFile` pointing at your keystore, `password`, `keyAlias`).
 2. `cargo tauri android build --apk --target aarch64` from `apps/mobile-tauri/`.
 3. The signed artifact lands under
-   `apps/mobile-tauri/gen/android/app/build/outputs/apk/` (glob for `*.apk`
-   under the `aarch64`/`release` tree — gradle names it like
-   `app-aarch64-release.apk`, not the old CI artifact label).
+   `apps/mobile-tauri/gen/android/app/build/outputs/apk/universal/release/`
+   as `kasirmu-v<v>-universal-release.apk` (Gradle rename hook; no `aarch64`
+   flavor directory exists, and the CI upload-artifact label is not a filename).
 
 ### Verify the signature
 

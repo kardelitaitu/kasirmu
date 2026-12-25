@@ -2939,7 +2939,7 @@
     "Reporting Results",
     "Related"
    ],
-   "keywords": "action appears attempts back below button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan landscape line list load locales locked lookup mobile mode ndk opens orientation pass path pembayaran pin play product reliably returns scanner shows split src staff string studio swipe tap tauri ticket tsx version visual webview works",
+   "keywords": "action appears attempts back button camera card cargo cashier check code correctly criteria data debugging devices digits enter exists expected external feedback field file ftl gen gradle guide item karyawan keystore kts landscape line list load locales locked lookup mobile mode ndk opens orientation outputs pass path pembayaran pin play product returns scanner shows split src staff studio swipe tap tauri ticket tsx version visual webview works",
    "audited": "2026-12-08"
   },
   {
@@ -3138,7 +3138,7 @@
     "Step 3: Create Play Store Release Submission",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore main mobile msi name never output pos push retired runs tablet tauri toko upload version yml",
+   "keywords": "aab adr apk artifact bak bundle cashier cli click complete conf dev file github ios json kasir keystore live main mobile msi name never output policy pos push retired runs tauri toko upload version yml",
    "audited": "2026-12-08"
   },
   {
@@ -3735,7 +3735,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3580,
+   "lines": 3581,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -3871,7 +3871,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 557,
+   "lines": 559,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3887,7 +3887,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak block build cargo checker citations claims cli clippy comment copy coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration nextest nightly nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
+   "keywords": "added advisory android audit bak block build cargo checker cli clippy comment coverage deploy dev dispatch docker drift every fails file fmt ftl github guard ipc json key list live main manifest migration needs never nextest northflank note nothing npm parity path push read records release required restored retired row run rust self skill static step still stock stok tag test typecheck updater verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -3983,7 +3983,7 @@
     "4. Post-deploy verification",
     "5. Remaining go-live items outside Northflank (pointers)"
    ],
-   "keywords": "api boot brevo cashier checkout code configured default dev disabled enabled endpoint fails false group harga ids key licence lisensi midtrans mode pos price sandbox secret server service set smtp tiers tokens true url verified webhook yml",
+   "keywords": "api boot brevo cashier checkout code configured default disabled enabled endpoint fails false group harga ids key licence lisensi midtrans mode pos price sandbox secret sender server service set smtp tiers tokens true url verified webhook yml",
    "audited": "2026-12-08"
   },
   {
@@ -4354,12 +4354,13 @@
    "path": "docs/plans/_active/plan-specta-ipc-pilot.md",
    "class": "in-flight",
    "title": "Specta IPC pilot — currency + categories",
-   "lines": 14,
+   "lines": 24,
    "headings": [
     "Specta IPC pilot — currency + categories",
-    "Exit criteria (written before implementation)"
+    "Exit criteria (written before implementation)",
+    "Status addendum 2026-12-25 (Doc Auditor)"
    ],
-   "keywords": "api bindings call check commands committed desktop dev drift exact existing generated invoke shell src tauri",
+   "keywords": "api bindings commands desktop domains drift existing gates generated invoke shell src tablet tauri test verify",
    "token": "plan"
   },
   {
@@ -4797,11 +4798,11 @@
    "path": "docs/plans/_active/todo-optimize-crates.md",
    "class": "in-flight",
    "title": "Optimize our own crates — census (round 1)",
-   "lines": 234,
+   "lines": 237,
    "headings": [
     "Optimize our own crates — census (round 1)"
    ],
-   "keywords": "already check closed defined entry index ledger measured never open paid part table test three updated",
+   "keywords": "already check closed defined entry file index ledger measured never open part table test three updated",
    "token": "todo"
   },
   {

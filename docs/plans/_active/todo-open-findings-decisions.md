@@ -7,7 +7,7 @@ was closed in the same round because every listed surface had already been fixed
 CLOSED (G3.3), #11 bundle-A CLOSED interim, #10 reprint PARTIAL (ADR-74 D2),
 #1 TOP-PIN PARTIAL (ADR-75 enforcement half), #9 CLI-category FIXED in register.
 Live rulings remaining: #2 TENANT-UNIQUE, #5 cloud-sale re-derive/tender parity,
-#6 report day-bucket zone. Register census now H2 15 open/12 partial.
+#6 report day-bucket zone. Register census now H2 14 open/11 partial (LOCATIONS-QUOTA closed 2026-12-25).
 
 Each entry below is **measured in the tree**, not re-derived from memory. Freeze rule in force
 until 2026-12-31: critical bug fixes + test hardening only — so entries that need a product or

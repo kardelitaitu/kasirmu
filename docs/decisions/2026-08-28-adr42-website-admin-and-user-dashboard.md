@@ -294,7 +294,7 @@ The login flow (`ozpos.my.id/login` → `AuthForm.tsx`) is updated to:
 17. **Password rotation reminder** — implemented in `apps/license-server/password_rotation.go`:
     - `OnRecordAfterUpdateSuccess("_superusers")` hook detects password hash changes by diffing against a stored snapshot in `password_rotation_state` collection
     - Daily scheduler (`startPasswordRotationScheduler`) runs at 08:00 UTC
-    - Sends reminder email to the superuser (default `adikaradwiatmaja@gmail.com`, overridable via `OZ_ADMIN_EMAIL`) when password age >= 120 days
+    - Sends reminder email to the superuser (default: the maintainer personal Gmail address`the maintainer personal Gmail address`, overridable via `OZ_ADMIN_EMAIL`) when password age >= 120 days
     - Repeats every 30 days until the password is changed (idempotent via `last_reminder_at`)
     - Uses the same SMTP relay as the trial email system (Brevo via `OZ_SMTP_*` env vars)
     - 5 tests covering seed, scanner, 30-day interval, and email content

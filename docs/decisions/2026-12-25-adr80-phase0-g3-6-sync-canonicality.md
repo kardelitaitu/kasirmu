@@ -10,7 +10,7 @@ status: ACCEPTED (2026-12-25) - owner declaration; no code moves under this reco
 **Status:** ACCEPTED (2026-12-25) - owner declaration (Phase 0 gate G3.6); this record
 declares where sync work belongs, it does not move any code
 **Date:** 2026-12-25
-**Owner:** Adikara (declaration); sync lane owns enforcement in review
+**Owner:** the owner (declaration); sync lane owns enforcement in review
 **Related:** ADR-79 (Phase 0 gate rulings G5-G8), `platform/sync` (`platform-sync`),
 `crates/kasirmu-core/src/sync_client.rs`, `crates/kasirmu-lan`,
 `docs/architecture/codebase-map.md`

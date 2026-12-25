@@ -109,7 +109,7 @@ block itself, named in the entry (`audit-open-findings.md:349-356`).
    (never delete — the original text survives, `audit-open-findings.md:1`). A fix that
    landed inside a foreign commit is labelled as such.
 2. **The journal** — append to the latest part; the split map is the "The parts" table in
-   `docs/records/journal/JOURNAL.md`, which lists part 9 as the current part (opened
+   `docs/records/journal/JOURNAL.md`, which lists the current part (opened
    2026-12-10, when part 8 passed the 2,000-line cap).
    Shape: `## YYYY-MM-DD — Title` with bold
    **Problem:** / **Solution:** / **Commits:** / **Test counts:** / **Remaining risks /
