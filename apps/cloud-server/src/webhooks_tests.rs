@@ -116,6 +116,38 @@ fn stripe_signature(payload: &[u8], secret: &str) -> String {
     format!("t={timestamp},v1={expected}")
 }
 
+/// Build a Square signature the documented way: base64(HMAC-SHA256(
+/// notification_url + raw_body)) — no separators, no timestamp in the
+/// preimage. Hand-rolled base64: cloud-server has no base64 dependency.
+fn square_signature(payload: &[u8], url: &str, secret: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(url.as_bytes());
+    mac.update(payload);
+    let bytes = mac.finalize().into_bytes();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(ALPHABET[(b[0] >> 2) as usize] as char);
+        out.push(ALPHABET[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 // ── Stripe signature verification ─────────────────────────────
 
 #[test]
@@ -168,16 +200,7 @@ fn verify_square_signature_valid() {
     // this test the day the fix landed.
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
 
     assert!(verify_square_signature(
         payload, &expected, url, secret, &timestamp
@@ -196,15 +219,7 @@ fn verify_square_signature_rejects_a_stale_timestamp() {
     let url = "https://example.com/api/webhooks/square";
     // A signature that is CORRECT for this timestamp — only its age is wrong.
     let timestamp = "2020-01-01T00:00:00Z";
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
 
     assert!(
         !verify_square_signature(payload, &expected, url, secret, timestamp),
@@ -218,15 +233,7 @@ fn verify_square_signature_accepts_a_fresh_timestamp() {
     let payload = b"{}";
     let url = "https://example.com/api/webhooks/square";
     let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let signed = format!(
-        "{}.{}.{}",
-        url,
-        std::str::from_utf8(payload).unwrap(),
-        timestamp
-    );
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let expected = hex::encode(mac.finalize().into_bytes());
+    let expected = square_signature(payload, url, secret);
     assert!(verify_square_signature(
         payload, &expected, url, secret, &timestamp
     ));
@@ -821,25 +828,20 @@ async fn square_webhook_valid_signature_happy_path() {
     }
 
     let app = webhooks_router(state.clone());
-
-    let payload = br#"{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_001","data":{"type":"payment","id":"pmt_square_001"}}"#;
-    // Fresh: the verifier now enforces the ±300 s window (see the staleness test).
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-
-    // Build Square signature
-    let body_str = std::str::from_utf8(payload).unwrap();
-    let signed = format!("{url}.{body_str}.{timestamp}");
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
-    mac.update(signed.as_bytes());
-    let signature = hex::encode(mac.finalize().into_bytes());
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // Documented Square shape: data.object.payment carries status and
+    // amount_money; there is no x-square-timestamp header.
+    let payload = format!(
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_001","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_001","object":{{"payment":{{"id":"pmt_square_001","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}}}}}}}}}}"#
+    );
+    let signature = square_signature(payload.as_bytes(), url, secret);
 
     let req = Request::builder()
         .method("POST")
         .uri("/api/webhooks/square")
         .header("Content-Type", "application/json")
         .header("x-square-hmacsha256-signature", &signature)
-        .header("x-square-timestamp", &timestamp)
-        .body(Body::from(payload.to_vec()))
+        .body(Body::from(payload))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -848,19 +850,48 @@ async fn square_webhook_valid_signature_happy_path() {
     let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(json["status"], "accepted");
     assert_eq!(json["sale_id"], sale_id);
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
 
-    // Verify offline_queue item was created
+#[tokio::test]
+async fn square_non_completed_or_mismatched_payment_never_finalizes() {
+    let secret = "sq0csp-test-webhook-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
     {
         let conn = state.db.lock().await;
-        let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM offline_queue WHERE action = 'finalize_sale'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 1, "should have enqueued one finalize_sale action");
+        seed_payment(&conn, "pmt_square_gate", "sale-square-gate");
     }
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    // Seeded payment row is 1000 USD.
+    for (event_id, status, amount, currency) in [
+        ("evt_sq_pending", "PENDING", 1000, "USD"),
+        ("evt_sq_failed", "FAILED", 1000, "USD"),
+        ("evt_sq_amount", "COMPLETED", 1, "USD"),
+        ("evt_sq_currency", "COMPLETED", 1000, "EUR"),
+    ] {
+        let payload = format!(
+            r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"{event_id}","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_gate","object":{{"payment":{{"id":"pmt_square_gate","status":"{status}","amount_money":{{"amount":{amount},"currency":"{currency}"}}}}}}}}}}"#
+        );
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let resp = webhooks_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/webhooks/square")
+                    .header("Content-Type", "application/json")
+                    .header("x-square-hmacsha256-signature", &signature)
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{event_id}");
+        let json: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(json["status"], "ignored", "{event_id} must be ignored");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
 }
 
 /// Integration test against a live Postgres (the same Docker service

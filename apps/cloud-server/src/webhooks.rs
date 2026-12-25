@@ -125,8 +125,12 @@ struct SquareEvent {
     /// Event type (e.g. `payment.updated`, `payment.created`).
     r#type: String,
     /// Event ID
-    #[allow(dead_code)]
     event_id: String,
+    /// Event creation time (RFC 3339) — the freshness input. Square sends
+    /// no timestamp header; `created_at` rides inside the signed body.
+    #[serde(default)]
+    #[allow(dead_code)]
+    created_at: Option<String>,
     /// Event data
     data: SquareEventData,
 }
@@ -139,6 +143,9 @@ struct SquareEventData {
     object_type: String,
     /// Object ID (the payment/charge ID).
     id: String,
+    /// The full object (`object.payment` carries status + amount_money).
+    #[serde(default)]
+    object: Option<serde_json::Value>,
 }
 
 /// Extract the payment intent ID from a Stripe event object.
@@ -516,9 +523,16 @@ fn verify_stripe_signature(payload: &[u8], signature_header: &str, secret: &str)
 
 /// Verify a Square webhook signature.
 ///
-/// Square sends `x-square-hmacsha256-signature: <signature>`.
-/// The signature is HMAC-SHA256 of `<webhook_url>.<body>.<timestamp>`.
+/// Square sends `x-square-hmacsha256-signature: <base64 signature>`: the
+/// base64-encoded HMAC-SHA256 of `notification_url + raw_body` — no
+/// separators and no timestamp in the preimage (the previous
+/// `<url>.<body>.<timestamp>` hex scheme matched no Square delivery, so
+/// genuine events could never verify).
 /// See: <https://developer.squareup.com/docs/webhooks/step-verify>
+///
+/// Freshness is enforced separately against the event `created_at`
+/// inside the signed body (CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01): a
+/// captured delivery must not stay valid forever.
 fn verify_square_signature(
     payload: &[u8],
     signature_header: &str,
@@ -526,14 +540,6 @@ fn verify_square_signature(
     secret: &str,
     timestamp: &str,
 ) -> bool {
-    let body_str = std::str::from_utf8(payload).unwrap_or("");
-    let signed_payload = format!("{webhook_url}.{body_str}.{timestamp}");
-
-    // CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01: the timestamp used to be an HMAC
-    // preimage component and nothing else, so a captured delivery stayed valid
-    // forever. The Stripe verifier above has rejected |Δ| > 300 since CS-2; Square
-    // now matches. Square's header is RFC 3339, not unix seconds, and an
-    // unparseable timestamp is a rejection rather than "no clock to compare with".
     let signed_at = match chrono::DateTime::parse_from_rfc3339(timestamp) {
         Ok(at) => at.timestamp(),
         Err(_) => return false,
@@ -550,15 +556,59 @@ fn verify_square_signature(
         Ok(m) => m,
         Err(_) => return false,
     };
-    mac.update(signed_payload.as_bytes());
+    mac.update(webhook_url.as_bytes());
+    mac.update(payload);
 
-    // CS-1 fix: constant-time verification against the raw bytes (see the
-    // Stripe verifier above for rationale).
-    let provided = match hex::decode(signature_header) {
-        Ok(bytes) => bytes,
-        Err(_) => return false,
+    // CS-1 discipline: constant-time verification against the raw bytes.
+    // Hand-rolled base64 decode: cloud-server has no base64 dependency and
+    // adding one would churn the shared Cargo.lock for 30 lines.
+    let Some(provided) = decode_base64(signature_header.trim()) else {
+        return false;
     };
     mac.verify_slice(&provided).is_ok()
+}
+
+/// Minimal standard-alphabet base64 decoder (padding required, whitespace
+/// refused). Returns `None` on any malformed input.
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn value(byte: u8) -> Option<u32> {
+        match byte {
+            b'A'..=b'Z' => Some(u32::from(byte - b'A')),
+            b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let padding = bytes.iter().rev().take_while(|&&b| b == b'=').count();
+    if padding > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, &byte) in chunk.iter().enumerate() {
+            let v = if byte == b'=' {
+                if i < 2 {
+                    return None;
+                }
+                0
+            } else {
+                value(byte)?
+            };
+            acc = (acc << 6) | v;
+        }
+        out.push((acc >> 16) as u8);
+        out.push((acc >> 8) as u8);
+        out.push(acc as u8);
+    }
+    out.truncate(out.len() - padding);
+    Some(out)
 }
 
 /// `POST /api/webhooks/stripe` — receive Stripe payment events.
@@ -700,16 +750,17 @@ async fn square_webhook_handler(
             )
         })?;
 
-    // 2. Extract timestamp header
-    let timestamp = headers
-        .get("x-square-timestamp")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                "missing x-square-timestamp header".into(),
-            )
-        })?;
+    // 2. Peek at the event created_at for the freshness check. Square
+    //    sends no timestamp header; created_at is inside the signed body,
+    //    so a forged value fails the signature below.
+    let created_at = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+        .ok()
+        .and_then(|v| {
+            v.get("created_at")
+                .and_then(|c| c.as_str())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing event created_at".into()))?;
 
     // 3. Read the webhook signature key from state (loaded from env at startup)
     let secret = state
@@ -736,7 +787,7 @@ async fn square_webhook_handler(
         signature_header,
         webhook_url,
         secret,
-        timestamp,
+        &created_at,
     ) {
         return Err((StatusCode::UNAUTHORIZED, "invalid webhook signature".into()));
     }
@@ -758,11 +809,61 @@ async fn square_webhook_handler(
     // Square uses payment IDs (not pi_xxx prefix). Use the data.id directly.
     let payment_id = event.data.id.clone();
 
-    // 7. Look up the sale (and its owner tenant) by gateway_reference
-    let (sale_id, tenant_id, _expected_minor, _expected_currency) =
-        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    // 7. Paid gate: only a payment event whose payment object is COMPLETED
+    //    may finalise. PENDING/FAILED/CANCELED and every other event type
+    //    are recorded and ignored with 200.
+    let payment = event.data.object.as_ref().and_then(|o| o.get("payment"));
+    let payment_status = payment
+        .and_then(|p| p.get("status"))
+        .and_then(|v| v.as_str());
+    let is_payment_event = matches!(event.r#type.as_str(), "payment.created" | "payment.updated");
+    if !is_payment_event || payment_status != Some("COMPLETED") {
+        tracing::debug!(
+            event_type = %event.r#type,
+            payment_status,
+            "square non-completed payment event ignored"
+        );
+        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.event_id,
+            "event_type": event.r#type,
+        })));
+    }
 
-    // 8. Queue a finalize_sale action under the sale's tenant
+    // 8. Look up the sale (and its owner tenant) by gateway_reference and
+    //    cross-check amount/currency against the issued payment row.
+    let (sale_id, tenant_id, expected_minor, expected_currency) =
+        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
+    let amount_money = payment.and_then(|p| p.get("amount_money"));
+    let event_amount = amount_money
+        .and_then(|a| a.get("amount"))
+        .and_then(|v| v.as_i64());
+    let event_currency = amount_money
+        .and_then(|a| a.get("currency"))
+        .and_then(|v| v.as_str());
+    if event_amount != Some(expected_minor)
+        || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
+    {
+        tracing::warn!(
+            payment_id,
+            sale_id,
+            event_amount,
+            expected_minor,
+            event_currency,
+            expected_currency,
+            "square completed payment amount/currency mismatch — not finalizing"
+        );
+        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored",
+            "event_id": event.event_id,
+            "event_type": event.r#type,
+            "reason": "amount_currency_mismatch",
+        })));
+    }
+
+    // 9. Queue a finalize_sale action under the sale's tenant
     enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "square webhook processed");
