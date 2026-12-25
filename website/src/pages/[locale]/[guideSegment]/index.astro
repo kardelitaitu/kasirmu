@@ -49,7 +49,26 @@ const alternatePaths = Object.fromEntries(locales.map((code) => [code, `${segmen
   locale={locale}
   alternatePaths={alternatePaths}
 >
+  <script type="application/ld+json" is:inline set:html={JSON.stringify({
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      { "@type": "ListItem", "position": 1, "name": "kasir.mu", "item": "https://kasir.mu/" },
+      { "@type": "ListItem", "position": 2, "name": t(locale, 'guides.hubHeading') }
+    ]
+  })} />
   <div class="mx-auto max-w-3xl px-4 py-16">
+    <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-6 text-sm">
+      <ol class="flex flex-wrap items-center gap-x-1">
+        <li>
+          <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+            {t(locale, 'nav.home')}
+          </a>
+        </li>
+        <li aria-hidden="true" class="text-muted">/</li>
+        <li aria-current="page" class="font-medium text-ink">{t(locale, 'guides.hubHeading')}</li>
+      </ol>
+    </nav>
     <h1 class="text-3xl font-bold tracking-tight sm:text-4xl">{t(locale, 'guides.hubHeading')}</h1>
     <p class="mt-4 text-muted">{t(locale, 'guides.hubIntro')}</p>
     <ul class="mt-10 flex flex-col gap-6">

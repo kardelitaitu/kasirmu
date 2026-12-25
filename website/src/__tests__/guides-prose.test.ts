@@ -23,6 +23,11 @@ const GUIDE_SLUG_SRC = readFileSync(
   'utf-8',
 );
 
+const GUIDE_HUB_SRC = readFileSync(
+  join(import.meta.dirname, '..', 'pages', '[locale]', '[guideSegment]', 'index.astro'),
+  'utf-8',
+);
+
 const GLOBAL_CSS = readFileSync(
   join(import.meta.dirname, '..', 'styles', 'global.css'),
   'utf-8',
@@ -42,5 +47,21 @@ describe('guides prose styling', () => {
     expect(scrollRule).toBeDefined();
     expect(scrollRule).toMatch(/display:\s*block/);
     expect(scrollRule).toMatch(/max-width:\s*100%/);
+  });
+  it('renders a TOC from render() headings only for longer guides', () => {
+    expect(GUIDE_SLUG_SRC).toContain('const { Content, headings } = await render(guide)');
+    expect(GUIDE_SLUG_SRC).toContain('toc.length >= 3');
+    expect(GUIDE_SLUG_SRC).toContain('data-guide-toc');
+    expect(GUIDE_SLUG_SRC).toContain('href={`#${h.slug}`}');
+  });
+
+  it('shows a visible breadcrumb matching the BreadcrumbList schema', () => {
+    for (const src of [GUIDE_SLUG_SRC, GUIDE_HUB_SRC]) {
+      expect(src).toContain("t(locale, 'guides.breadcrumb')");
+      expect(src).toContain('aria-current="page"');
+      expect(src).toContain('"@type": "BreadcrumbList"');
+    }
+    // Article schema already existed; the visible nav must not duplicate it.
+    expect(GUIDE_SLUG_SRC.match(/"@type": "BreadcrumbList"/g)).toHaveLength(1);
   });
 });

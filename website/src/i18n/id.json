@@ -174,7 +174,8 @@
     "hubIntro": "Jawaban singkat dan praktis untuk pertanyaan yang biasanya muncul sebelum memilih aplikasi kasir. Tanpa istilah teknis, tanpa promosi — mulai dari masalah yang sedang Anda hadapi.",
     "updated": "Diperbarui",
     "readGuide": "Baca panduannya",
-    "related": "Panduan terkait"
+    "related": "Panduan terkait",
+    "breadcrumb": "Jejak halaman"
   },
   "hero": {
     "badge": "Tidak didanai Y Combinator",

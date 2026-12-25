@@ -170,7 +170,8 @@
     "hubIntro": "Short, practical answers to the questions small shop owners ask before they choose a point-of-sale system. No jargon, no pitch — start with the problem you actually have.",
     "updated": "Updated",
     "readGuide": "Read the guide",
-    "related": "Related guides"
+    "related": "Related guides",
+    "breadcrumb": "Breadcrumb"
   },
   "hero": {
     "badge": "Not backed by Y Combinator",

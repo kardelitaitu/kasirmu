@@ -49,7 +49,10 @@ export async function getStaticPaths() {
 const { guide, related } = Astro.props;
 const locale = Astro.params.locale ?? 'en';
 const slug = guide.id.slice(locale.length + 1);
-const { Content } = await render(guide);
+const { Content, headings } = await render(guide);
+// TOC only when the article is long enough to need one; h2/h3 like DocsLayout.
+const toc = headings.filter((h) => h.depth >= 2 && h.depth <= 3);
+const showToc = toc.length >= 3;
 const canonical = new URL(Astro.url.pathname, Astro.site).toString();
 const hubUrl = new URL(`/${locale}/${segmentFor(locale)}/`, Astro.site).toString();
 // Counterparts only: this page's own hreflang entry must stay the path it
@@ -95,12 +98,55 @@ const alternatePaths = Object.fromEntries(
     }
   })} />
   <article class="mx-auto max-w-3xl px-4 py-16">
+    <nav aria-label={t(locale, 'guides.breadcrumb')} class="mb-6 text-sm">
+      <ol class="flex flex-wrap items-center gap-x-1">
+        <li>
+          <a href={`/${locale}/`} class="inline-flex min-h-11 items-center text-link hover:underline">
+            {t(locale, 'nav.home')}
+          </a>
+        </li>
+        <li aria-hidden="true" class="text-muted">/</li>
+        <li>
+          <a
+            href={`/${locale}/${segmentFor(locale)}/`}
+            class="inline-flex min-h-11 items-center text-link hover:underline"
+          >
+            {t(locale, 'guides.hubHeading')}
+          </a>
+        </li>
+        <li aria-hidden="true" class="text-muted">/</li>
+        <li aria-current="page" class="min-w-0 truncate font-medium text-ink">{guide.data.title}</li>
+      </ol>
+    </nav>
     <h1 class="text-3xl font-bold tracking-tight sm:text-4xl">{guide.data.title}</h1>
     {guide.data.updated && (
       <p class="mt-2 text-sm text-muted">
         {t(locale, 'guides.updated')}: <time datetime={guide.data.updated}>{guide.data.updated}</time>
       </p>
     )}
+    {
+      showToc && (
+        <details data-guide-toc class="mt-8 rounded-lg border border-ink/10 bg-surface px-4 py-2">
+          <summary class="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-ink">
+            {t(locale, 'docs.onThisPage')}
+          </summary>
+          <nav aria-label={t(locale, 'docs.onThisPage')}>
+            <ul class="pb-3 text-sm">
+              {toc.map((h) => (
+                <li class:list={[h.depth === 3 ? 'pl-4' : '']}>
+                  <a
+                    href={`#${h.slug}`}
+                    class="flex min-h-11 items-center text-muted transition-colors duration-150 hover:text-ink"
+                  >
+                    {h.text}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        </details>
+      )
+    }
     <div class="docs-content mt-8">
       <Content />
     </div>
@@ -109,7 +155,7 @@ const alternatePaths = Object.fromEntries(
       <ul class="mt-3 space-y-2">
         {related.map((g) => (
           <li>
-            <a class="text-link hover:underline" href={`/${locale}/${segmentFor(locale)}/${g.slug}/`}>
+            <a class="inline-flex min-h-11 items-center text-link hover:underline" href={`/${locale}/${segmentFor(locale)}/${g.slug}/`}>
               {g.title}
             </a>
           </li>
@@ -117,4 +163,16 @@ const alternatePaths = Object.fromEntries(
       </ul>
     </nav>
   </article>
+  <script is:inline>
+    // TOC starts collapsed on small screens, open where there is room to
+    // scan it. Progressive: without JS the <details> still toggles natively.
+    (() => {
+      const apply = () => {
+        const toc = document.querySelector('[data-guide-toc]');
+        if (toc) toc.open = window.matchMedia('(min-width: 1024px)').matches;
+      };
+      apply();
+      document.addEventListener('astro:after-swap', apply);
+    })();
+  </script>
 </Base>
