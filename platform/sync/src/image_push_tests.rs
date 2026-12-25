@@ -478,3 +478,45 @@ fn batch_outcome_contradictory_duplicates_fail_closed() {
         "stored+duplicate agree that the server holds the image"
     );
 }
+
+/// A whitespace-only stored API key is no credential (the transport
+/// refuses such a key at construction): the drain must skip the
+/// cycle like the no-key case, NOT present a blank bearer, fail
+/// against the server, and burn a queue attempt toward dead-letter
+/// for a configuration problem.
+#[tokio::test]
+async fn drain_once_whitespace_api_key_burns_no_attempt() {
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let hash = "d".repeat(16);
+    std::fs::write(
+        tmp.join("images").join(format!("{hash}.webp")),
+        b"fake-webp",
+    )
+    .unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "   ").unwrap();
+        store.enqueue_image_push(&hash, 9).unwrap();
+    }
+
+    sched.drain_once().await;
+
+    let db = sched.db.lock().await;
+    let attempts: i32 = db
+        .query_row(
+            "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+            rusqlite::params![hash],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        attempts, 0,
+        "a blank credential is a config skip, not a failed push attempt"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

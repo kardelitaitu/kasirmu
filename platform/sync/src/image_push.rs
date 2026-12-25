@@ -184,10 +184,18 @@ impl ImagePushScheduler {
             return;
         }
 
+        // Mirror the transport's construction gate: a configured
+        // key carrying whitespace/control characters (blank included)
+        // is not a credential. Presenting it as a blank bearer fails
+        // against the server and burns a queue attempt toward
+        // dead-letter for a configuration problem; skip the cycle
+        // like the no-key case instead. The key is never logged.
         let token = match &config.api_key {
-            Some(k) if !k.is_empty() => k.clone(),
+            Some(k) if !k.is_empty() && !k.chars().any(|c| c.is_whitespace() || c.is_control()) => {
+                k.clone()
+            }
             _ => {
-                tracing::warn!("image push: no API key configured");
+                tracing::warn!("image push: no usable API key configured");
                 return;
             }
         };
