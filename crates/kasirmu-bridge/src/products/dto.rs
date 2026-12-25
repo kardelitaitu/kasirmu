@@ -9,6 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::money::MoneyDto;
+
 /// A product-image assignment mirrored from the product-image command
 /// module (spec 0046b).
 ///
@@ -74,15 +76,6 @@ pub struct ProductDto {
     /// Content-addressed image assignments (slots 1..5) from the snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<ProductImageDto>>,
-}
-
-/// Money DTO matching the front-end `Money` type (snake_case keys).
-#[derive(Debug, Serialize)]
-pub struct MoneyDto {
-    /// Minor Units.
-    pub minor_units: i64,
-    /// ISO-4217 currency code.
-    pub currency: String,
 }
 
 /// A single serial-tracking flag keyed by SKU (batch response row).

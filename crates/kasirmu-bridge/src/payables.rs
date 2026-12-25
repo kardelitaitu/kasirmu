@@ -15,9 +15,8 @@
 //! [`BridgeError`](crate::error::BridgeError) back to `AppError` so the wire shape never moves.
 
 use chrono::Utc;
-use kasirmu_core::money::Currency;
 use kasirmu_core::payable::{NewPayable, Payable, PayableStatus};
-use kasirmu_core::{Money, Store, permissions};
+use kasirmu_core::{Store, permissions};
 use serde::{Deserialize, Serialize};
 
 use crate::ctx::BridgeCtx;
@@ -25,35 +24,7 @@ use crate::error::BridgeError;
 
 const DEFAULT_TENANT_ID: &str = "default";
 
-/// Flat serialisable money — snake_case keys matching the front-end `Money`
-/// type (same shape as the products / hardware command DTOs).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MoneyDto {
-    /// Amount in minor units.
-    pub minor_units: i64,
-    /// ISO-4217 code.
-    pub currency: String,
-}
-
-impl MoneyDto {
-    fn to_money(&self) -> Result<Money, BridgeError> {
-        Ok(Money {
-            minor_units: self.minor_units,
-            currency: self.currency.parse::<Currency>().map_err(|_| {
-                BridgeError::Invalid(format!("unknown currency '{}'", self.currency))
-            })?,
-        })
-    }
-}
-
-impl From<Money> for MoneyDto {
-    fn from(m: Money) -> Self {
-        Self {
-            minor_units: m.minor_units,
-            currency: m.currency.to_string(),
-        }
-    }
-}
+pub use crate::money::MoneyDto;
 
 /// JSON representation of a payable returned to the front-end.
 #[derive(Debug, Clone, Serialize)]
