@@ -34,24 +34,16 @@ kafe, dan restoran.*
 
 ## What it does
 
-- **Sells offline, completely.** Checkout, inventory, shifts, refunds, and
-  receipts run locally on each terminal. The cloud is an outbox for delta
-  sync, never a gatekeeper in the path of a sale.
-- **QRIS on every plan.** Static and dynamic QRIS are included from the Free
-  plan up — no transaction fee, no cut of turnover, on any tier.
-- **Runs on hardware you own.** Existing Windows PCs, Macs, and Android
-  tablets; standard ESC/POS printers, HID barcode scanners, and cash drawers
-  through a vendor-independent hardware abstraction layer.
 - **Retail and restaurant in one system.** Catalogue, stock, purchasing,
   staff PINs and shift reconciliation, kitchen display (KDS), table floor
   plan, promotions, and customer loyalty.
-- **Money handled exactly.** Currency is integer minor units end to end —
-  no floating point anywhere near a price. Every sale, refund, and shift
-  closure is a database transaction on local SQLite (WAL mode).
+- **The full counter workflow.** Checkout, inventory, shifts, refunds, and
+  receipts — all local, all offline-capable.
 - **Bilingual.** English and Bahasa Indonesia throughout the app and docs.
 - **Your data, protected.** Encrypted export packages (Argon2id +
   AES-256-GCM), full database backup, platform keychain storage for tokens,
   and card numbers masked at the edge — never stored in plaintext.
+
 
 ## Platforms
 

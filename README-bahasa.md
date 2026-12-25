@@ -30,27 +30,18 @@ Aplikasi kasir (point-of-sale) offline-first untuk toko retail, kafe, dan restor
 
 ## Fitur utama
 
-- **Jualan offline, sepenuhnya.** Kasir, stok, shift, refund, dan struk
-  berjalan lokal di setiap terminal. Cloud hanya menerima sinkronisasi
-  delta, tidak pernah menghalangi penjualan.
-- **QRIS di semua paket.** QRIS statis dan dinamis sudah termasuk sejak
-  paket Gratis — tanpa biaya transaksi, tanpa potongan omzet, di semua
-  tingkatan.
-- **Pakai perangkat yang sudah ada.** PC Windows, Mac, dan tablet Android
-  yang Anda miliki; printer struk ESC/POS standar, barcode scanner HID, dan
-  laci kasir melalui lapisan abstraksi perangkat keras.
 - **Retail dan restoran dalam satu sistem.** Katalog, stok, pembelian,
   PIN staf dan rekonsiliasi shift, layar dapur (KDS), denah meja, promosi,
   dan loyalitas pelanggan.
-- **Uang dihitung persis.** Nilai mata uang selalu bilangan bulat satuan
-  terkecil — tidak ada floating point di dekat harga. Setiap penjualan,
-  refund, dan penutupan shift adalah transaksi database di SQLite lokal.
+- **Alur kasir yang lengkap.** Checkout, inventaris, shift, refund, dan
+  struk — semua lokal, semua bisa offline.
 - **Dua bahasa.** Bahasa Indonesia dan Inggris di seluruh aplikasi dan
   dokumentasi.
 - **Data Anda terlindungi.** Paket ekspor terenkripsi (Argon2id +
   AES-256-GCM), cadangan database penuh, token tersimpan di keychain
   sistem operasi, dan nomor kartu disamarkan sejak awal — tidak pernah
   disimpan sebagai teks biasa.
+
 
 ## Platform
 
