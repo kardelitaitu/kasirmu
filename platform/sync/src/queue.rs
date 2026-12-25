@@ -761,9 +761,18 @@ impl SyncQueue {
                         message: format!("invalid pull payload: {e}"),
                     })?;
                 refuse_empty_complete_sale_identity(&payload)?;
+                // Same deduction door as the atomic arm: negating qty
+                // unchecked here CREDITED stock for a negative line, silently
+                // consumed a zero line, and panicked on i64::MIN under the
+                // release profile's overflow-checks (measured 2026-12-25).
+                // apply_sale_line_deduction_in_tx refuses non-positive qty
+                // and dispatches by install shape, so the mirror cannot
+                // drift from the live arm again.
+                let tx = store.conn().unchecked_transaction()?;
                 for line in &payload.line_items {
-                    store.adjust_stock(&line.sku, -line.qty)?;
+                    apply_sale_line_deduction_in_tx(&tx, &line.sku, line.qty)?;
                 }
+                tx.commit()?;
                 Ok(())
             }
             // Stock adjustment from another terminal. Supports BOTH a flat
