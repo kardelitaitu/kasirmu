@@ -51,18 +51,24 @@ fn store_subscription_inserts_row() {
         "issued_at": "2026-01-01T00:00:00Z"
     }"#;
 
-    let result = store_subscription(&conn, "test-tenant", payload, "TESTSIG");
+    // ADR-81: a row's entitlement is only readable through a key that can
+    // verify its payload, so this signs with a throwaway keypair and loads
+    // with its public half (the production key is not in the repo).
+    let (signing_key, public_pem) = generate_test_keypair();
+    let signature = sign_test_payload(&signing_key, payload);
+
+    let result = store_subscription(&conn, "test-tenant", payload, &signature);
     assert!(result.is_ok(), "store_subscription failed: {result:?}");
 
     // Verify the row was inserted
-    let stored = TenantSubscription::load(&conn, "test-tenant")
+    let stored = TenantSubscription::load_with_public_key(&conn, "test-tenant", Some(&public_pem))
         .expect("load")
         .expect("should exist");
     assert_eq!(stored.tenant_id, "test-tenant");
     assert_eq!(stored.tier, crate::subscription::SubscriptionTier::Pro);
     assert_eq!(stored.max_locations, 2);
     assert_eq!(stored.max_pos_instances, 3);
-    assert_eq!(stored.signature, "TESTSIG");
+    assert_eq!(stored.signature, signature);
     assert_eq!(stored.signed_payload, payload);
     assert_eq!(
         stored.api_key, "",
@@ -159,6 +165,8 @@ fn store_subscription_handles_all_tier_keys() {
         ("enterprise", SubscriptionTier::Enterprise, 0, 0),
     ];
 
+    let (signing_key, public_pem) = generate_test_keypair();
+
     for (key, expected_tier, stores, pos) in tiers {
         let payload = format!(
             r#"{{
@@ -175,15 +183,20 @@ fn store_subscription_handles_all_tier_keys() {
         }}"#
         );
 
-        let result = store_subscription(&conn, &format!("tenant-{key}"), &payload, "TESTSIG");
+        let signature = sign_test_payload(&signing_key, &payload);
+        let result = store_subscription(&conn, &format!("tenant-{key}"), &payload, &signature);
         assert!(
             result.is_ok(),
             "store_subscription for {key} failed: {result:?}"
         );
 
-        let stored = TenantSubscription::load(&conn, &format!("tenant-{key}"))
-            .unwrap()
-            .unwrap();
+        let stored = TenantSubscription::load_with_public_key(
+            &conn,
+            &format!("tenant-{key}"),
+            Some(&public_pem),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(stored.tier, expected_tier);
         assert_eq!(stored.max_locations, stores);
         assert_eq!(stored.max_pos_instances, pos);
@@ -215,10 +228,12 @@ fn store_subscription_reads_renamed_wire_field() {
         "issued_at": "2026-01-01T00:00:00Z"
     }"#;
 
-    store_subscription(&conn, "test-tenant", payload, "TESTSIG")
+    let (signing_key, public_pem) = generate_test_keypair();
+    let signature = sign_test_payload(&signing_key, payload);
+    store_subscription(&conn, "test-tenant", payload, &signature)
         .expect("store_subscription should accept the new wire name");
 
-    let stored = TenantSubscription::load(&conn, "test-tenant")
+    let stored = TenantSubscription::load_with_public_key(&conn, "test-tenant", Some(&public_pem))
         .expect("load")
         .expect("should exist");
     assert_eq!(stored.max_locations, 4);
@@ -431,10 +446,15 @@ fn test_status_response_deserialization_hardware_fields() {
     assert_eq!(parsed_legacy.hardware_token, None);
 }
 
-/// The subscription row's server-authoritative fields are refreshed, so the
+/// The subscription row's server-authoritative STATUS is refreshed, so the
 /// next capability read reflects the new lifecycle without re-activation.
+///
+/// ADR-81 D4: the EXPIRY is not, and the refusal is total. The seeded row's
+/// payload cannot be verified (`SIG` over `{}`), so there is no signed expiry
+/// to bind the server's value to — and rewriting a signature-covered claim
+/// from an unsigned response is the defect itself.
 #[test]
-fn verdict_refreshes_the_subscription_row() {
+fn verdict_refreshes_status_but_refuses_an_unsigned_expiry_rewrite() {
     use crate::migrations;
 
     let conn = migrations::fresh_db();
@@ -448,8 +468,99 @@ fn verdict_refreshes_the_subscription_row() {
     let stored = TenantSubscription::load(&conn, "default")
         .expect("load")
         .expect("row must exist");
+    assert_eq!(
+        stored.expires_at.as_deref(),
+        Some("2027-01-01T00:00:00Z"),
+        "an unsigned expiry must never overwrite the stored one (ADR-81 D4)"
+    );
+    assert_eq!(stored.status, "active", "a refused refresh writes nothing");
+
+    // A status-only refresh — the common case, and the revocation path —
+    // still lands, which is what keeps a server verdict visible locally.
+    apply_license_verdict_to_cache(&conn, &status_response("canceled", false, None));
+    let stored = TenantSubscription::load(&conn, "default").unwrap().unwrap();
     assert_eq!(stored.status, "canceled");
-    assert_eq!(stored.expires_at.as_deref(), Some("2026-06-01T00:00:00Z"));
+    assert_eq!(stored.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+}
+
+/// ADR-81 D4 guard: a write to a SIGNED claim without a new signature is
+/// refused with a clear error, and no partial write survives it.
+#[test]
+fn a_signed_claim_write_without_a_new_signature_is_refused() {
+    use crate::migrations;
+
+    // The seeded sentinel row carries no signed claim at all.
+    let conn = migrations::fresh_db();
+
+    let err = refresh_subscription_status_from_server(
+        &conn,
+        "default",
+        "active",
+        Some("2030-01-01T00:00:00Z"),
+    )
+    .expect_err("an unsigned expiry write must be refused");
+    assert!(
+        matches!(err, CoreError::Validation { ref field, .. }
+            if *field == "tenant_subscription.expires_at"),
+        "expected a clear expiry-refusal, got: {err:?}"
+    );
+
+    // And nothing was written: the refused refresh must not even create a row.
+    assert!(
+        TenantSubscription::load(&conn, "default")
+            .unwrap()
+            .is_none(),
+        "a refused refresh must not write (or create) a subscription row"
+    );
+
+    // A row whose payload cannot be verified is refused just as hard, even
+    // though its error comes from verification rather than the binding check.
+    seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+    let err = refresh_subscription_status_from_server(
+        &conn,
+        "default",
+        "canceled",
+        Some("2030-01-01T00:00:00Z"),
+    )
+    .expect_err("an unverifiable payload cannot authorise an expiry write");
+    assert!(
+        matches!(err, CoreError::InvalidSubscriptionSignature(_)),
+        "expected the verification failure to surface, got: {err:?}"
+    );
+}
+
+/// ADR-81: an old cache entry that carries a payload but NO signature cannot
+/// be verified, so it is DISCARDED — the row degrades to Free — rather than
+/// trusted. Backward compatibility means "ignored", not "believed".
+#[test]
+fn a_cached_payload_without_a_signature_is_discarded() {
+    use crate::migrations;
+
+    let conn = migrations::fresh_db();
+    seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+    // A payload that cannot parse AND cannot verify: the shape an old cache
+    // entry takes once the signature column was never populated.
+    conn.execute(
+        "UPDATE tenant_subscription
+         SET tier_key = 'premium',
+             expires_at = '2030-01-01T00:00:00Z',
+             max_locations = 99,
+             signature = '',
+             signed_payload = 'old-cache-entry'
+         WHERE tenant_id = 'default'",
+        [],
+    )
+    .expect("seed an unverifiable cache entry");
+
+    let stored = TenantSubscription::load(&conn, "default")
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(
+        stored.tier,
+        crate::subscription::SubscriptionTier::Free,
+        "an unverifiable cache entry must never yield the tier it claims"
+    );
+    assert_eq!(stored.max_locations, 1, "the free quota, not the row's 99");
 }
 
 /// A missing row is a no-op, not an error, and still reports the verdict: this
@@ -669,7 +780,11 @@ fn offline_rsa_license_renewal_and_token_verification_against_cloud_spec() {
 
     store_subscription(&conn, tenant_id, &initial_payload, &initial_signature).unwrap();
 
-    let sub = TenantSubscription::load(&conn, tenant_id).unwrap().unwrap();
+    // ADR-81: the row verifies against the CLOUD key this test minted, so the
+    // entitlement is read through that key rather than the embedded one.
+    let sub = TenantSubscription::load_with_public_key(&conn, tenant_id, Some(&server_public_pem))
+        .unwrap()
+        .unwrap();
     assert_eq!(sub.tier, SubscriptionTier::Pro);
     assert_eq!(sub.max_locations, 2);
     assert_eq!(sub.max_pos_instances, 5);
@@ -741,7 +856,10 @@ fn offline_rsa_license_renewal_and_token_verification_against_cloud_spec() {
 
     store_subscription(&conn, tenant_id, &renewed_payload, &renewed_signature).unwrap();
 
-    let renewed_sub = TenantSubscription::load(&conn, tenant_id).unwrap().unwrap();
+    let renewed_sub =
+        TenantSubscription::load_with_public_key(&conn, tenant_id, Some(&server_public_pem))
+            .unwrap()
+            .unwrap();
     assert_eq!(renewed_sub.tier, SubscriptionTier::Pro);
     assert!(renewed_sub.is_within_grace_period());
 

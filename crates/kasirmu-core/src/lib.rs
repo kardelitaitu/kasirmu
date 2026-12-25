@@ -230,6 +230,24 @@ pub mod license_verification {
         )?)
     }
 
+    /// Verify a licence signature with an explicit PEM (core-error surface).
+    ///
+    /// ADR-81: the production trust anchor is the embedded key, reached via
+    /// [`verify_license_signature`]. This seam lets a caller that holds its own
+    /// public key verify the same way `verify_crl_signature_with_pem` does,
+    /// which is how the entitlement tests sign with a throwaway keypair.
+    pub fn verify_license_signature_with_pem(
+        payload: &str,
+        signature_base64: &str,
+        pem: &str,
+    ) -> Result<(), CoreError> {
+        Ok(kasirmu_license::verify_license_signature_with_pem(
+            payload,
+            signature_base64,
+            pem,
+        )?)
+    }
+
     /// Verify a CRL signature (core-error surface; see kasirmu-license).
     pub fn verify_crl_signature(
         payload: &str,

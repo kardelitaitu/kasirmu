@@ -353,18 +353,53 @@ fn store_subscription_updates_tenant_subscription_default() {
     store_subscription(&conn, "default", payload, "SIG_PRO")
         .expect("store_subscription should succeed");
 
+    // ADR-81: the WRITE is what this test is about, so read the columns back
+    // directly. `load` reports the ENTITLEMENT, and `SIG_PRO` cannot be
+    // verified against the production key (whose private half is not in the
+    // repo), which is exactly why that row now degrades to Free below.
+    let (tier_key, max_locations, max_pos_instances, signature, signed_payload, api_key): (
+        String,
+        i64,
+        i64,
+        String,
+        String,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT tier_key, max_locations, max_pos_instances, signature, signed_payload, api_key FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .expect("row should exist after update");
+    assert_eq!(tier_key, "pro");
+    assert_eq!(max_locations, 2);
+    assert_eq!(max_pos_instances, 3);
+    assert_eq!(signature, "SIG_PRO");
+    assert_eq!(
+        api_key, "",
+        "store_subscription no longer writes a cleartext key copy"
+    );
+    assert_eq!(signed_payload, payload);
+
+    // And the entitlement view of that same row fails to FREE, never to the
+    // columns (ADR-81 D3).
     let updated = TenantSubscription::load(&conn, "default")
         .expect("load")
         .expect("row should exist after update");
-    assert_eq!(updated.tier, kasirmu_core::SubscriptionTier::Pro);
-    assert_eq!(updated.max_locations, 2);
-    assert_eq!(updated.max_pos_instances, 3);
-    assert_eq!(updated.signature, "SIG_PRO");
     assert_eq!(
-        updated.api_key, "",
-        "store_subscription no longer writes a cleartext key copy"
+        updated.tier,
+        kasirmu_core::SubscriptionTier::Free,
+        "an unverifiable signature must not yield the tier it claims"
     );
-    assert_eq!(updated.signed_payload, payload);
 }
 
 // ── RenewLicenseRequest serialization ────────────────────────

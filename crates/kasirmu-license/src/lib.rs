@@ -433,7 +433,7 @@ pub struct SignedSubscriptionPayload {
 pub use crl::{
     CrlEntry, CrlPayload, CrlResponse, ParsedCrlSets, fetch_license_crl, is_revoked_in_crl_payload,
     parsed_crl_cache_for, store_parsed_crl_cache, verify_crl_signature,
-    verify_crl_signature_with_pem, verify_license_signature,
+    verify_crl_signature_with_pem, verify_license_signature, verify_license_signature_with_pem,
 };
 
 // ── HTTP Client Functions ───────────────────────────────────────────

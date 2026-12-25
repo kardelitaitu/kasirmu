@@ -2381,3 +2381,233 @@ fn a_broken_ledger_read_is_not_reported_as_an_empty_ledger() {
         "the rollback guard must not pass when the ledger cannot be read"
     );
 }
+
+// -- ADR-81: entitlement comes from the verified payload ------------------
+
+/// A throwaway signing key and its public PEM.
+///
+/// The production key's private half is not in the repo, so a test that wants
+/// a VERIFYING row has to mint its own and pass the PEM to
+/// [`TenantSubscription::load_with_public_key`].
+fn adr81_keypair() -> (rsa::RsaPrivateKey, String) {
+    use rsa::pkcs8::EncodePublicKey;
+
+    let private =
+        rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("generate test RSA key");
+    let public_pem = private
+        .to_public_key()
+        .to_public_key_pem(rsa::pkcs8::LineEnding::LF)
+        .expect("export public key PEM");
+    (private, public_pem)
+}
+
+fn adr81_sign(key: &rsa::RsaPrivateKey, payload: &str) -> String {
+    use base64::Engine;
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let signing_key = SigningKey::<sha2::Sha256>::new(key.clone());
+    base64::engine::general_purpose::STANDARD
+        .encode(signing_key.sign(payload.as_bytes()).to_bytes())
+}
+
+fn adr81_payload(tier: &str, expires_at: &str) -> String {
+    format!(
+        r#"{{"tenant_id":"default","tier_key":"{tier}","status":"active",
+            "max_locations":5,"max_pos_instances":7,"allowed_types":["store-pos"],
+            "starts_at":"2026-01-01T00:00:00Z","expires_at":"{expires_at}",
+            "grace_until":"2027-01-15T00:00:00Z","issued_at":"2026-01-01T00:00:00Z"}}"#
+    )
+}
+
+/// Replace the seeded bootstrap row with one whose columns and payload are
+/// supplied independently, so a test can make them disagree.
+fn adr81_insert_row(
+    conn: &rusqlite::Connection,
+    column_tier: &str,
+    column_expires: &str,
+    column_max_locations: i64,
+    signature: &str,
+    payload: &str,
+) {
+    conn.execute(
+        "INSERT OR REPLACE INTO tenant_subscription
+         (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances,
+          allowed_types_json, signature, signed_payload, updated_at)
+         VALUES ('default', ?1, 'active', ?2, ?3, 3, '[]', ?4, ?5, '2026-01-01T00:00:00Z')",
+        rusqlite::params![
+            column_tier,
+            column_expires,
+            column_max_locations,
+            signature,
+            payload
+        ],
+    )
+    .expect("seed tenant_subscription row");
+}
+
+/// A validly signed licence yields the tier it names.
+#[test]
+fn a_valid_signed_licence_yields_its_tier() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2027-01-01T00:00:00Z",
+        5,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Pro);
+    assert_eq!(row.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(row.max_locations, 5);
+    assert_eq!(row.max_pos_instances, 7);
+
+    let claims = row
+        .verified_claims_with_key(Some(&public_pem))
+        .expect("claims")
+        .expect("a signed row has claims");
+    assert_eq!(claims.tier(), SubscriptionTier::Pro);
+}
+
+/// Tampering with the tier COLUMN while the payload is intact yields the
+/// payload's tier: the column never gates a feature again (ADR-81 D1/D2).
+#[test]
+fn tampering_with_the_tier_column_yields_the_payloads_tier() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    // Every entitlement column is rewritten to a higher tier / longer lease.
+    adr81_insert_row(
+        &conn,
+        "premium",
+        "2035-01-01T00:00:00Z",
+        99,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(
+        row.tier,
+        SubscriptionTier::Pro,
+        "the signed payload wins over a tampered tier_key column"
+    );
+    assert_eq!(row.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert_eq!(row.max_locations, 5, "the signed quota wins, not the 99");
+}
+
+/// One flipped byte inside the signed payload yields FREE and does not panic,
+/// even when the columns still claim a paid tier.
+#[test]
+fn a_single_tampered_payload_byte_yields_free_without_panicking() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2027-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    let tampered = payload.replacen("\"pro\"", "\"prx\"", 1);
+    assert_ne!(tampered, payload, "the tamper must actually change a byte");
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2027-01-01T00:00:00Z",
+        5,
+        &signature,
+        &tampered,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Free);
+    assert_eq!(row.max_locations, 1);
+    // The payload is kept, so the row stays visibly unverifiable instead of
+    // looking like a fresh activation.
+    assert_eq!(row.signed_payload, tampered);
+
+    // The production key path agrees, and does not panic either.
+    let embedded = TenantSubscription::load(&conn, "default")
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(embedded.tier, SubscriptionTier::Free);
+}
+
+/// An expired licence yields FREE at the entitlement level (the POS gate keeps
+/// its existing read-only bite for a VERIFIED out-of-grace row).
+#[test]
+fn an_expired_licence_yields_free() {
+    let conn = crate::migrations::fresh_db();
+    let (key, public_pem) = adr81_keypair();
+    let payload = adr81_payload("pro", "2020-01-01T00:00:00Z");
+    let signature = adr81_sign(&key, &payload);
+    adr81_insert_row(
+        &conn,
+        "pro",
+        "2020-01-01T00:00:00Z",
+        5,
+        &signature,
+        &payload,
+    );
+
+    let row = TenantSubscription::load_with_public_key(&conn, "default", Some(&public_pem))
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(
+        row.tier,
+        SubscriptionTier::Pro,
+        "the payload still names pro"
+    );
+    assert_eq!(
+        row.effective_tier(),
+        SubscriptionTier::Free,
+        "an expired licence must resolve to the free entitlement"
+    );
+}
+
+/// A missing or garbage licence yields a USABLE free entitlement: the POS
+/// keeps selling instead of returning an error (ADR-81 D3).
+#[test]
+fn a_missing_or_garbage_licence_keeps_the_pos_sellable() {
+    use crate::migrations;
+
+    let conn = migrations::fresh_db();
+
+    // Missing row: exactly what the loader hands the gate.
+    let missing = TenantSubscription::pos_entitlement_or_free(None);
+    assert_eq!(missing.tier, SubscriptionTier::Free);
+    assert!(
+        missing.enforce_pos_writable().is_ok(),
+        "a missing licence must not block selling"
+    );
+
+    // Garbage row: paid columns, unparseable payload, junk signature.
+    adr81_insert_row(
+        &conn,
+        "enterprise",
+        "2035-01-01T00:00:00Z",
+        99,
+        "!!not-base64!!",
+        "not json",
+    );
+    let row = TenantSubscription::load(&conn, "default")
+        .expect("load")
+        .expect("row must exist");
+    assert_eq!(row.tier, SubscriptionTier::Free);
+
+    let gated = TenantSubscription::pos_entitlement_or_free(Some(row));
+    assert_eq!(gated.tier, SubscriptionTier::Free);
+    assert!(
+        gated.enforce_pos_writable().is_ok(),
+        "an unverifiable licence must not block selling"
+    );
+}
