@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1006,
+ "count": 1007,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4287,7 +4287,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 842,
+   "lines": 843,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -13427,6 +13427,15 @@
    ]
   },
   {
+   "path": "docs/records/journal/JOURNAL-part-10.md",
+   "class": "records",
+   "title": "Engineering Journal - part 10",
+   "lines": 7,
+   "headings": [
+    "Engineering Journal - part 10"
+   ]
+  },
+  {
    "path": "docs/records/journal/JOURNAL-part-2.md",
    "class": "records",
    "title": "Engineering Journal - part 2 of 8",
@@ -13612,7 +13621,7 @@
    "path": "docs/records/journal/JOURNAL-part-9.md",
    "class": "records",
    "title": "Engineering Journal - part 9",
-   "lines": 14348,
+   "lines": 14837,
    "headings": [
     "Engineering Journal - part 9",
     "Round 209 — the test that proved a queue item found a bug instead",
@@ -13645,7 +13654,7 @@
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 59,
+   "lines": 60,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",

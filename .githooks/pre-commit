@@ -266,6 +266,22 @@ if [ -f scripts/dev/generate-docs-index.mjs ]; then
     fi
 fi
 
+# Journal rotation warning (same fold): part 9 reached ~14,800 lines
+# against the 2,000-line E4 cap because nothing signalled rotation while
+# every lane appended to it; it was frozen 2026-12-25 and part 10 opened.
+# check-docs-budget.py hard-fails a non-allowlisted part over the cap in
+# check.sh/CI, but that is after the fact -- this warns at commit time
+# from 1,900 lines so the next rotation is planned, not discovered.
+# Warning only, never a refusal: appends mid-flight must not be blocked.
+STAGED_JOURNAL_PARTS=$(git diff --cached --name-only --diff-filter=ACM -- \
+    'docs/records/journal/JOURNAL-part-*.md' || true)
+for journal_part in $STAGED_JOURNAL_PARTS; do
+    journal_lines=$(wc -l < "$journal_part" | tr -d ' ')
+    if [ "$journal_lines" -ge 1900 ]; then
+        echo "warning: $journal_part is $journal_lines lines (E4 cap 2000) — rotate to the next JOURNAL part and update docs/records/journal/JOURNAL.md" >&2
+    fi
+done
+
 # ── Go gate: apps/license-server ──────────────────────────────────────
 # gofmt (auto-fix + re-stage) and
 # `go vet ./...` (hard fail) for the Go license server. Runs only when

@@ -92,7 +92,7 @@ ALLOWLIST = {
     # (`docs/records/journal/JOURNAL.md:24`) and `docs/records/README.md:642`
     # name part 9 without a line pin, so both need only a row update, and part
     # 10 gets the next number. Revisit when part 9 is quiet for a full lane day.
-    "docs/records/journal/JOURNAL-part-9.md": "2026-12-11: live journal part 9; split deferred under the active-writer rule (append surface shared since 2026-12-10); measured cut at line 1375",
+    "docs/records/journal/JOURNAL-part-9.md": "2026-12-25: journal part 9 FROZEN at ~14.8k lines, part 10 is the live append surface; split of the frozen part deferred under the active-writer rule, measured cuts in the 2026-12-25 audit",
     # 2026-12-11: the bug-hunting procedure plan, at 2,193 lines (2,082 when this round
     # opened). It crossed the cap at 6cfffb715 -- the records commit that appended round
     # 43's journal and plan rows -- and has been over ever since: red at HEAD for four

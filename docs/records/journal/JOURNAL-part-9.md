@@ -14345,3 +14345,492 @@ lint clean; `check-tz-invariance.py` → `864 passed / 0 failed` under each of f
 **Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_push_rejection` passes; full-crate nextest run before this batch's final commit (see batch summary in the goal notes).
 
 **Remaining risks / follow-ups:** The same seam treatment for the HTTP daemon tick and image_push drain, then an ignored real-PG daemon scenario proving settings→transport construction end to end.
+
+## 2026-12-25 — harness slice: rebuild failure restores tick-start anchor (bug)
+
+**Problem:** The tick-end ADR #6 rebuild-failure contract was pinned at the `rebuild_tick_summary` seam, but through the daemon tick the restore wrote back the loop's ADVANCED anchor: `rebuild_failure_restore` was fed `pull_since`/`pull_cursor` after the pages had advanced them, so the "restore" was a no-op and a failed rebuild stranded the stale `stock_summary` until a later movement page arrived. The seam test passed because it handed the helper the captured pair directly — the call site was the bug.
+
+**Solution:** Harness scenario (movement page applies, summary table dropped, rebuild fails) went Red first: anchor stayed at the page watermark instead of returning to tick start. Fix captures the tick-start `(since, cursor)` apart from the loop's advancing copy and restores that pair (rewind case unchanged: NULL). Status error reports the restore.
+
+**Commits:** `d82bc771e` fix + this journal entry, pathspec-only, nothing pushed.
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_rebuild_failure` Red then Green.
+
+**Remaining risks / follow-ups:** Transport-error pull recovery, push transport error, snapshot-import failure anchor retention through the harness; then HTTP daemon / image_push seams.
+
+## 2026-12-25 — image_push: oversized head stalled the queue; inverted jitter panicked
+
+**Problem:** `drain_once` broke out of the frame loop when a file exceeded the 512 KB batch cap: the oversized head ended every cycle, nothing was marked failed, and every image behind it starved forever (never reaching dead-letter). Separately, `rand_jitter(min, max)` panicked via `gen_range` on an empty range if `OZ_IMG_PUSH_JITTER_MIN > MAX`, killing the scheduler task on misconfiguration.
+
+**Solution:** Red-first drain test (oversized + small queued, dead server): both must record one failed attempt. Oversized files now mark failed toward dead-letter and the loop continues; the cap break only ends a batch that already has content. Jitter bounds are clamped.
+
+**Commits:** `91c38e993` fix + tests, pathspec-only, nothing pushed. Journal entry appended but left uncommitted in the shared tree (another session's entry was already uncommitted in this file).
+
+**Test counts:** 2 new tests; `cargo test -p platform-sync --lib image_push` 12 passed. Both tests observed Red before the fix.
+
+**Remaining risks / follow-ups:** `fetch_missing_set` HTTP phases still untested (needs a stub-server seam); batch-cap break after a partial batch is pinned only implicitly.
+
+## 2026-12-25 — harness slice: transport-error pull retains anchor, then recovers
+
+**Problem:** A scripted transport-error pull was expressible in the harness but unpinned through the tick: nothing proved the cycle surfaces the error, leaves anchor/cursor untouched, applies nothing, and recovers from the same anchor next tick. An anchor advanced past a page never received would silently skip it forever.
+
+**Solution:** Two-tick harness scenario: error tick surfaces `pull phase` in status with anchor/stock unchanged; recovery tick re-pulls from the retained anchor, applies, advances, and clears the error. Mutation-proven: dropping the pull-error assignment fails the status assertion; reverted exactly. Behaviour pinned, no bug found.
+
+**Commits:** this slice's test commit (see git log; journal committed separately — records-index drift at HEAD currently blocks journal commits, entries accumulate append-only).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_transport_error_pull` passes, mutation fails as designed.
+
+**Remaining risks / follow-ups:** Push transport error mid-batch, snapshot-import failure anchor retention, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: push transport error keeps item pending
+
+**Problem:** Push-outcome classification was pinned, but a push that receives NO outcome (transport error) was not pinned through the tick: nothing proved the item stays pending rather than being marked synced/failed, the error surfaces, the pull phase still runs, and the next tick re-pushes the same item.
+
+**Solution:** Minimal script extension (one-shot `set_push_error`, spent on first push so the recovery tick pushes normally) plus a two-tick scenario asserting pending status, surfaced error, pull still running, then synced + error cleared on recovery. Mutation-proven: swallowing the push error in the daemon fails the status assertion; reverted exactly. Behaviour pinned, no bug found.
+
+**Commits:** this slice's commit (script + test, see git log; journal committed separately — records-index drift at HEAD currently blocks journal commits, entries accumulate append-only).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_push_transport_error` passes, mutation fails as designed.
+
+**Remaining risks / follow-ups:** Snapshot-import failure anchor retention through the harness, then HTTP daemon / image_push seams.
+
+## 2026-12-25 — harness slice: snapshot-import failure retains stale anchor
+
+**Problem:** Snapshot recovery success was pinned through the harness, and import-before-anchor-reset at the `recover_pg_snapshot` seam, but not the failure path through the tick: an unimportable snapshot must leave the stale anchor in place (moving it to the retained boundary would claim the gap was repaired) and surface the recovery failure.
+
+**Solution:** Harness scenario with a future-schema-version snapshot: nothing imports, anchor stays stale, status reports `snapshot recovery failed`. Mutation-proven: moving the anchor write before the import fails the anchor assertion; reverted exactly. Behaviour pinned, no bug found.
+
+**Commits:** this slice's test commit (see git log; journal committed separately — records-index drift at HEAD currently blocks journal commits, entries accumulate append-only).
+
+**Test counts:** 1 new harness test; scoped `test-tdd.sh -p platform/sync --test harness_snapshot_import_failure` passes, mutation fails as designed; full-crate nextest before the batch's final commit.
+
+**Remaining risks / follow-ups:** HTTP daemon / image_push seams, ignored real-PG daemon scenario, config/read-phase failure scenarios through a tick.
+
+## 2026-12-25 — lua: calc_line_tax rate_bps was unbounded at the parse site (bug)
+
+**Problem:** `parse_tax_override` range-checked nothing: the discount percent parse has enforced `0..=100` since LUA-2, but a plugin `calc_line_tax` rate passed through unchecked — neither the plugin manager nor the bridge re-validates it before `compute_line_tax`. A negative rate prices negative tax (`-10_000` inclusive zeroes the `10_000 + rate_bps` divisor), and a rate above core's TAX-04 ceiling (`MAX_TAX_RATE_BPS` = 1_000_000) is exactly the extreme that bound exists to keep out of totals.
+
+**Solution:** Red first (`rate_bps = -1` returned `Some(TaxOverride)`), then the TAX-04 bound at the parse site: outside `0..=1_000_000` is "no override" (`None`), so the line falls back to the DB-resolved rate — the same fail-safe as out-of-range percent and missing `is_inclusive`. The ceiling is a documented local mirror const; kasirmu-lua must not depend on the core store. Boundary test pins 0 and 1_000_000 as legitimate so the guard cannot tighten past TAX-04.
+
+**Commits:** `84a0d022c` fix + tests, pathspec-only, nothing pushed. This journal entry appended but left uncommitted (shared file carries other sessions' uncommitted entries; records-index drift blocks journal commits).
+
+**Test counts:** 2 new tests; full crate 73 passed / 0 skipped via `test-tdd.sh -p crates/kasirmu-lua --test "tests::"` immediately before commit; `rustfmt --check --edition 2024` and `cargo check -p kasirmu-lua` clean. Coverage (canonical protocol, two runs, identical denominators): 272/678 covered — denominator not comparable to the 2026-12-25 baseline's 402 (comment-span counting; covered lines 269 → 272).
+
+**Remaining risks / follow-ups:** `validate_order` silently treats a non-table return as no errors and non-string entries error the whole hook — worth a refusal-path slice. The duplicated TAX-04 ceiling could drift from core's; a cross-crate pin test in kasirmu-plugin (which depends on both) would close that.
+
+## 2026-12-25 — Empty sale_id finalize/void silent success
+
+**Problem:** `finalize_sale` and `void_sale` pull arms with an empty or
+whitespace `sale_id` matched zero rows, read that as "already satisfied",
+and were receipted as applied — the same silent-success class as the
+empty-SKU `product.deleted` fix. A payload naming no sale is malformed,
+not satisfied.
+
+**Solution:** `refuse_empty_sale_id` helper in `queue/appliers.rs`, called
+in both arms of both dispatchers (atomic `apply_remote_in_tx` and legacy
+`apply_remote`): permanent `Validation` on field `sale_id`, no receipt,
+quarantines on first failure.
+
+**Commits:** `fc996beb1` fix(sync): empty sale_id finalize/void must
+refuse, not silently apply.
+
+**Test counts:** Red first (`applied: true` observed), then Green;
+`cargo test -p platform-sync --lib queue::` 141 passed. rustfmt clean.
+
+**Remaining risks/follow-ups:** other identity fields on pull arms
+(refund id, payment id/sale_id) deserve the same empty-identity audit;
+`stock.movement` already has `refuse_empty_stock_movement_identity`.
+
+## 2026-12-25 — Docs index freshness gated at pre-commit
+
+**Problem:** `docs/index.json` is CI-gated (`dev-ci.yml#ci-docs-drift`) but
+`.githooks/pre-commit` had no trigger for it, unlike the records index.
+Measured in a throwaway clone: appending two lines to a claim doc
+committed cleanly through the hook and left
+`generate-docs-index.mjs --check` red — first signal would have been CI.
+Journal appends stale it by line count alone, and they happen constantly.
+
+**Solution:** Folded a docs-index trigger into step 5 beside the
+records-index one (graded nine-section count unchanged;
+`verify-agents-mirrors.py` exit 0). The check grades the COMMIT, not the
+working tree: the staged docs tree is materialized via
+`git checkout-index` (~0.3s, 1,005 docs) and the generator runs there.
+A working-tree check would block every docs commit while another lane's
+journal append sits uncommitted (+95 lines measured while writing this)
+and would wave through an index regenerated from that dirty tree, red at
+the commit it lands in. Deletions trigger too. Regeneration order when
+both indexes drift: records first, then docs (the records README is
+itself indexed).
+
+**Commits:** `2cb0e3563` ci(hooks): gate docs index freshness at
+pre-commit, pathspec-only, nothing pushed. The commit itself passed
+through the new trigger with the shared journal dirty — live proof of
+the staged-tree semantics. This entry appended but left uncommitted
+(shared journal carries other sessions' entries).
+
+**Test counts:** Red first in a throwaway clone (stale-index docs commit
+succeeded), then seven probes with the new hook: stale claim edit
+refused; regenerate-and-include accepted; unrelated same-line docs edit
+accepted despite dirty journal; polluted regeneration (index reflecting
+uncommitted journal) refused; journal + both indexes accepted; docs
+deletion refused; non-docs commit unaffected.
+
+**Remaining risks / follow-ups:** A claim-doc edit that changes line
+count while another lane's journal is dirty still needs the journal
+entry in `docs/index.json` hand-reverted after regeneration — the gate
+refuses correctly, but the fix-up is manual. A generator mode that
+writes the index from the staged tree would close that; not built.
+
+## 2026-12-25 — Empty refund/payment identity refused, not silently applied
+
+**Problem:** Empty-identity audit (follow-up to empty sale_id finalize/void): a refund_sale naming no refund/sale fell into the absent-sale branch and still credited stock; a payment.recorded naming no payment/sale fell into the no-sale branch and receipted as applied; an empty idempotency key would probe/dedupe against every other empty-key tender.
+
+**Solution:** refuse_empty_identity + refund/payment identity gates in queue/appliers.rs, wired into both atomic and legacy dispatchers before any probe. Permanent Validation naming the field, no receipt.
+
+**Commits:** fix(sync) empty refund/payment identity (entry appended uncommitted — other lanes share the journal).
+
+**Test counts:** Red first (applied: true on empty refund id); queue:: 142 passed; rustfmt clean.
+
+**Remaining risks/follow-ups:** settings key / complete_sale line SKU empty-identity outside this slice.
+
+## 2026-12-25 — validate_order non-table return fails closed
+
+**Problem:** Both `validate_order` doors in kasirmu-lua treated a non-table
+hook return as an empty error list, so a plugin returning garbage (stray
+string, number, boolean, nil, or a forgotten return) read as "order is
+valid" and checkout proceeded — a silent validation bypass for the hooks
+merchants rely on to refuse sales. The documented contract is `string[]`
+only; unlike `apply_discount`/`calc_line_tax`, nil is not a documented
+"nothing" return, and an empty table is how a hook says valid.
+
+**Solution:** Shared `parse_validation_errors` helper for both doors;
+non-table returns `Err(LuaError::Script)`. Chosen over a synthetic
+validation entry because callers already honour Err fail-closed (plugin
+manager propagates with `?`, bridge refuses the sale, as for a hook that
+raises and for non-string table entries), while a synthetic entry would
+present a plugin bug to the cashier as a merchant rule.
+
+**Commits:** `7b5082753` fix(lua): validate_order non-table return fails
+closed, pathspec-only (lib.rs + lib_tests.rs), nothing pushed. This entry
+appended but left uncommitted — the shared journal carries other lanes'
+entries.
+
+**Test counts:** Red first on both doors (`Ok([])` for `"nope"`); 2 new
+tests covering string/number/boolean/nil/no-return plus the env door and
+a proper string[] through it. Full crate 75 passed / 0 skipped via
+test-tdd.sh immediately before commit; rustfmt and cargo check clean;
+pre-commit hook passed. Coverage not measured: a platform-sync llvm-cov
+run was in flight concurrently, and sequential-only protocol forbids
+measuring over it.
+
+**Remaining risks / follow-ups:** A hook returning a table with non-string
+entries already errors the whole hook (typed pairs read) — pinned by
+precedent, not by a dedicated test. Plugins that relied on returning nil
+for "valid" (undocumented) will now refuse sales until fixed to return
+`{}`; that is the intended fail-closed break.
+
+## 2026-12-25 — HTTP daemon harness seam: scripted transport, clean tick pinned
+
+**Problem:** The HTTP daemon tick could only be driven end-to-end through mock HTTP servers; error injection (transport failure, short outcome vectors, auth classification) is awkward or impossible at that seam, unlike the pg_daemon harness.
+
+**Solution:** Mirror the pg seam: `cfg(test)` script inside `SyncTransport` (`SyncTransport::scripted`, FIFO push results / pull pages, pushed ids and pull calls recorded, unscripted snapshot refuses loudly) plus `transport_override` on the tick (`run_tick` wrapper passes `None`, production behaviour unchanged; config/read phase still runs for real). First scenario: push accepted and marked synced, pull page applied, anchor advances to page watermark, status counts clean. Mutation-proven: persisting a `None` anchor fails the anchor assertion.
+
+**Commits:** this commit (test(sync) harness seam); journal appended uncommitted pending records-index regeneration.
+
+**Test counts:** scoped harness test 1 passed; mutation run failed as expected and was reverted exactly.
+
+**Remaining risks / follow-ups:** pull/push error retention, short push-results, image_push success drain; licence ride-along remains uncovered (env-override origin makes it racy to test in-process); snapshot scripting to be added when a recovery scenario needs it.
+
+## 2026-12-25 — Empty sale_id finalize/void silent success
+
+**Problem:** `finalize_sale` and `void_sale` pull arms with an empty or
+whitespace `sale_id` matched zero rows, read that as "already satisfied",
+and were receipted as applied — the same silent-success class as the
+empty-SKU `product.deleted` fix. A payload naming no sale is malformed,
+not satisfied.
+
+**Solution:** `refuse_empty_sale_id` helper in `queue/appliers.rs`, called
+in both arms of both dispatchers (atomic `apply_remote_in_tx` and legacy
+`apply_remote`): permanent `Validation` on field `sale_id`, no receipt,
+quarantines on first failure.
+
+**Commits:** `fc996beb1` fix(sync): empty sale_id finalize/void must
+refuse, not silently apply.
+
+**Test counts:** Red first (`applied: true` observed), then Green;
+`cargo test -p platform-sync --lib queue::` 141 passed. rustfmt clean.
+
+**Remaining risks/follow-ups:** other identity fields on pull arms
+(refund id, payment id/sale_id) deserve the same empty-identity audit;
+`stock.movement` already has `refuse_empty_stock_movement_identity`.
+
+## 2026-12-25 — Empty-identity sweep: settings key, complete_sale, stock, product optionals
+
+**Problem:** Follow-ups from `47a9761f9`: `settings.update` with an empty key wrote a settings row naming nothing and reported a change for it (Red: `applied: true, settings_change: Some(("", "t1"))`); `complete_sale` present-but-empty sale_id keys the receipt on `sale::deduct` so distinct sales dedupe against each other, and empty line SKUs deduct against no product; `stock.adjusted` empty sku/location_id and `product.created` empty category_id/barcode landed as identity values; legacy `product.created` silently skipped an empty sku entirely.
+
+**Solution:** `refuse_empty_settings_key` + `refuse_empty_complete_sale_identity` in appliers.rs wired into both dispatchers; sku/location_id guards in `apply_stock_adjustment_delta_in_tx`, sku guard in `apply_sale_line_deduction_in_tx`; `optional_payload_str` refuses present-but-empty; legacy product.created reuses it and refuses empty sku. Permanent Validation naming the field, no receipt.
+
+**Commits:** this commit (pathspec, queue.rs + appliers.rs + queue_payload_tests.rs).
+
+**Test counts:** Red first on settings; Green after — `cargo test -p platform-sync --lib queue::` 143 passed, rustfmt clean.
+
+**Remaining risks/follow-ups:** Identity sweep now covers every pull arm (complete_sale, stock.adjusted, product.created/deleted, stock.movement, settings, finalize, refund, void, payment). No customer/location-create arms exist in the pull dispatcher. Canonical coverage not re-measured (parallel lanes in crate).
+
+## 2026-12-25 — HTTP harness: pull transport error retains anchor, then recovers
+
+**Problem:** Pull-phase transport failure through a full HTTP tick was only covered via mock servers; anchor retention and next-tick recovery from the same anchor were not pinned deterministically.
+
+**Solution:** Scripted pull answers `Err(Transport)` then a clean page across two ticks on one transport: error surfaces as `pull phase`, anchor/stock untouched, recovery re-pulls from the retained anchor, applies, advances, clears the error. Mutation-proven: `handle_pull_error` returning `None` fails the status assertion.
+
+**Commits:** this commit; journal appended uncommitted pending records-index regeneration.
+
+**Test counts:** scoped harness test 1 passed; mutation failed as expected, reverted exactly.
+
+**Remaining risks / follow-ups:** short push-results surfacing, image_push success drain, licence ride-along.
+
+## 2026-12-25 — kasirmu-lua refusal audit: non-function validate_order, mistyped pricing fields
+
+**Problem:** Continuing the lua refusal audit after `84a0d022c`/`7b5082753`, a probe of every refusal surface found two silent-success classes. (1) `validate_order` DEFINED as a non-function (`validate_order = true`) read as "no hook" on both doors — the validation bypass one door earlier than the non-table return. (2) mlua coercion rewrote mistyped pricing fields into money values: `percent = "100"` priced 100%, `percent = 99.9` truncated to 99, `rate_bps = "0"` priced tax-free, and `is_inclusive = "false"`/`0` both read as `true`, flipping the tax divisor.
+
+**Solution:** `validation_hook` resolver — absent/nil is no hook, defined non-function or lookup error is `Err(LuaError::Script)` (fail closed, as callers already honour). `strict_i64_field` for `percent`/`rate_bps` (Lua integer or integral float only, since Lua division yields floats) and a strict boolean match for `is_inclusive`; mistyped fields drop the whole pricing result fail-safe to DB pricing.
+
+**Commits:** `9b3465c02` fix(lua): defined non-function validate_order fails closed; `6bbc12d49` fix(lua): mistyped pricing hook fields yield no override. Pathspec-only, nothing pushed; this journal entry left uncommitted with other lanes' entries.
+
+**Test counts:** Red first on both slices (`got Ok([])`; `percent 99.9 ... got Some(99)`), then Green — full crate 77 passed after slice 1, 79 passed after slice 2, rustfmt/cargo check clean. Coverage not measured (concurrent sync cargo run; sequential-only protocol).
+
+**Remaining risks / follow-ups:** audit map ranked — `load_dir` missing dir is Ok by design (pinned, no production caller), partial load leaves earlier files defined; bridge `fire` partial failure Ok is documented contract; duplicate `register` fires twice; discount `label` coercion degrades label only; sandbox leaves `getmetatable`/`setmetatable`/`_G` reachable (cross-plugin metatable pollution not probed); non-function pricing hooks are fail-safe None by design.
+
+## 2026-12-25 — HTTP harness: short push results surface, trailing item stays pending
+
+**Problem:** A server answering fewer push outcomes than items sent leaves trailing items unacknowledged; absorbing that into a clean cycle would strand them silently. The mismatch path in `apply_push_results` had no tick-level pin.
+
+**Solution:** Scripted push returns one `Accepted` for two pending items: first marked synced, second stays pending, `last_pushed` counts only the acknowledged outcome, status error names the unacknowledged item. Mutation-proven: returning `None` on outcome-count mismatch fails the status assertion.
+
+**Commits:** this commit; journal appended uncommitted pending records-index regeneration.
+
+**Test counts:** scoped harness test 1 passed; mutation failed as expected, reverted exactly.
+
+**Remaining risks / follow-ups:** image_push success drain; licence ride-along; auth-invalid through a tick (refresh path hits the wire).
+
+## 2026-12-25 — image_push success drain: stored/duplicate/rejected applied end-to-end
+
+**Problem:** Only the failure drain was driven through `drain_once`; success outcome application (phase 4) and missing-set reorder were unit-pinned only at parse/order helpers.
+
+**Solution:** Mock batch server: missing-set returns hash c, batch answers stored/duplicate/rejected. Asserts c's frame leads the body (reorder), stored and duplicate rows leave the queue, rejected stays with attempts=1. Mutation-proven: dropping `duplicate` from `outcome_is_success` fails the queue-removal assertion.
+
+**Commits:** this commit; journal appended uncommitted pending records-index regeneration.
+
+**Test counts:** scoped test 1 passed; mutation failed as expected, reverted exactly; full crate nextest before commit (see batch report).
+
+**Remaining risks / follow-ups:** licence ride-along uncovered (env-override origin); auth-invalid through a tick; snapshot scripting in the HTTP harness when a recovery scenario needs it.
+
+## 2026-12-25 — Sync pull numeric bounds: legacy sale qty, refund overflow/line ceiling, non-cash payment cap
+
+**Problem:** Numeric-bounds audit of the pull arms (`queue.rs`/`queue/appliers.rs`; no percent/discount fields exist in any pull payload). Four silent/out-of-bounds acceptances measured Red: (1) legacy `apply_remote` complete_sale negated qty unchecked — qty -5 credited stock, 0 silently consumed, `i64::MIN` panics under release overflow-checks; (2) refund per-sale-line qty aggregation used unchecked `+=` — two `i64::MAX` lines wrapped in dev and failed as transient Db "integer overflow" instead of permanent Validation; (3) refund booked line money had no ceiling — total 350 with `line_minor = i64::MAX` inserted verbatim; (4) non-cash payment above the sale total (up to `i64::MAX` CARD) inserted verbatim. Already correct and pinned: stock delta `i64::MAX`/`MIN`, complete_sale qty `i64::MAX`, negative product price/initial_stock.
+
+**Solution:** Legacy complete_sale routes through `apply_sale_line_deduction_in_tx` in a transaction (atomic-arm parity). Refund aggregation and already+requested are `checked_add`; claimed line money aggregates checked and mirrors the originator's i128 pro-rata ceiling (+1) when the sale line is present. Payment arm refuses currency unlike the sale's and non-cash amount above the sale total (cash change stays legitimate), mirroring `validate_payment_splits_cover_total`. No arbitrary caps invented where the originator has none (huge price/initial_stock/delta/cash/absent-sale refund qty remain originator-legal; see remaining risks).
+
+**Commits:** this commit (pathspec: queue.rs, queue/appliers.rs, queue_tests.rs only), nothing pushed; journal appended uncommitted with other lanes' entries.
+
+**Test counts:** Red 4 failed / 3 pins passed; Green 7/7 new; scoped `cargo test -p platform-sync --lib queue::` 150 passed; rustfmt --check clean. Mutation-proven: clamping delta/qty and flooring price/stock failed all 3 pins; reverting each fix failed all 4 fix tests; mutations reverted exactly and suite re-run green. No canonical coverage (per instructions).
+
+**Remaining risks / follow-ups:** No domain cap exists at the originator for price_minor/initial_stock/stock delta/cash tender/absent-sale refund qty at `i64::MAX` — accepted if arithmetically in range; a cap would be a product decision, not parity. `stock.movement` delta extremes insert into the ledger unchecked (rebuild SUM is daemon-owned). Refund line ceiling cannot apply when the sale line is absent locally (documented unverifiable topology; sale-level money cap still bounds total). Cumulative multi-tender overage (two card payments each at total) not bounded — single-split invariant only.
+
+## 2026-12-25 — kasirmu-lua sandbox: shared library tables and env metatable were cross-plugin writable
+
+**Problem:** PLG-04 per-plugin `_ENV`s chain `__index` to the sandboxed globals, so every plugin resolved `string`/`table`/`math`/`utf8`/`os` to the same tables, `getmetatable(_ENV).__index` was the shared globals table itself, and `_G` only pointed at the plugin env because the manager remembered to set it. Probed exploitable, Red first: plugin A assigning `string.format = evil` (directly, via `getmetatable("").__index`, or via the `pairs(string)` iterator state) rewrote plugin B's standard library (`string.format("%d", 42)` returned `"evil"` in env B); `getmetatable(_ENV).__index.validate_order = ...` hijacked the global hook; `_G.validate_order = ...` hijacked it too when the caller had not repointed `_G`; `setmetatable(_ENV, ...)` broke the chain later loads in the same env rely on (second load died on nil `pcall`).
+
+**Solution:** Shared libraries are now empty read-only proxies (`__index` to the real table, `__newindex` errors, metatable protected, `__pairs` via closure so the iterator state never hands back the real table) — a `__newindex` guard on the real tables would not have worked, since it only fires for absent keys. The string metatable's `__index` is repointed at the proxy and protected. `load_str_in_env` enforces the isolation contract at the crate boundary: `_G` is pointed at the plugin's own env and the env metatable is protected, regardless of caller. `getmetatable`/`setmetatable` remain available for plugin-local tables (no example or guide pattern used them on shared tables); legitimate local-metatable OOP, library reads, `pairs(string)`, and `("abc"):upper()` are pinned.
+
+**Commits:** this commit (kasirmu-lua pathspec only, nothing pushed); journal entry appended uncommitted with other lanes' entries.
+
+**Test counts:** 5 exploit tests Red before the fix (plugin B read `"evil"`), legitimate-use pin green before and after; full crate 85 passed / 0 skipped after (79 + 6 new), rustfmt and `cargo check -p kasirmu-lua` clean. Coverage not measured (sync llvm-cov run in flight; sequential-only protocol).
+
+**Remaining risks:** the legacy global door (`load_str`/`load_dir`) still loads into shared globals by design, so a global-door script can still write `_G` hooks and `setmetatable(_G, ...)` — merchant's own namespace, but worth a deliberate decision if global-door scripts ever become multi-tenant. `next(library)`/`#library` now see the empty proxy (use `pairs`); `math.randomseed`/`warn` remain shared-state globals. Partial script load leaving earlier definitions live is unchanged.
+
+## 2026-12-25 — platform-sync slice 2: conflict resolution consumed the local item even when the winner was refused
+
+**Problem:** `SyncQueue::apply_resolution` marked the local row resolved (`synced`, "remote won"/"crdt merge" marker) as a separate autocommitted write BEFORE applying the winning remote row or enqueueing the CRDT-merged winner. When the applier refused (e.g. same-SKU `product.created` with disagreeing data) or the merge enqueue failed, the error propagated but the local row was already out of the pending set: the conflict could never be re-presented, the winner/merged delta never landed, and the marker claimed the resolution had. The existing refusal test asserted the error, receipt absence, and local product survival — but not the local queue row's status, which is where the loss hid. Red first: both new tests failed with local status `Synced` where `Pending` was required.
+
+**Solution:** Marker, winner application plus receipt, and merged-winner enqueue now commit or roll back together in one transaction (`apply_remote_winner_locally` became `apply_remote_winner_in_tx`; the no-applier `Validation{field:"action"}` arm writes nothing before refusing, so the marker-only commit still works). Reordering alone was rejected: a crash after applying a remote winner but before marking would re-apply a non-idempotent arm (`complete_sale` deduction) on retry. Also pinned the uncovered conflict-matrix cells in `conflict_tests.rs`: near-miss dispatch prefixes (`sales.`, `stockpile.`, `settings` without dot, …) fall back to created-at; dispatch keys on the LOCAL action only; delete-vs-update has no tombstone supremacy (producers emit no `version`, so recency + remote tie in-build; a versioned foreign update beats an unversioned delete at any recency); mistyped `version` (string/float/bool/null/>i64::MAX/nested) counts as missing; drifted `status` (case/whitespace/non-string/nested) ranks below `active`; same-status missing-version fallthrough; settings without a version resolve by recency then remote tie; CRDT merge commutativity/associativity/exact self-merge/duplicate-in-`extra` collapse; degenerate envelopes and non-object payloads; merged-winner metadata taken from the local item with every field distinct between sides.
+
+**Commits:** this commit (pathspec: platform/sync/src/queue.rs, queue_tests.rs, conflict_tests.rs only), nothing pushed; journal appended uncommitted with other lanes' entries.
+
+**Test counts:** Red 2/2 new atomicity tests failed pre-fix (`Synced` vs `Pending`); Green 14/14 new tests; conflict-filtered run 114 passed; full platform-sync crate 662 passed / 29 skipped; rustfmt --check --edition 2024 clean on the three files. Mutation-proven, all killed by assertion and reverted exactly: dispatch `sale.`→`sale`, status-rank lowercasing, CRDT dedupe removal, winner tenant from remote, version-presence arm flip, string-version parsing. No canonical coverage (per instructions).
+
+**Remaining risks / follow-ups:** A versioned `product.updated` from another client beats this build's unversioned `product.deleted` at any recency — pinned as current contract, not endorsed; a real fix needs the delete producer to carry a version/tombstone rank (platform/startup, another lane). `apply_resolution` now opens its own transaction, so a caller already holding one on the same connection would fail at `BEGIN` — current callers (daemon, pg_daemon, SyncEngine) are autocommit, and the remote-won path already required that. Journal part 9 remains far over its line cap (pre-existing).
+
+## 2026-12-25 — kasirmu-lua: failed loads left hooks live (partial-load persistence)
+
+**Problem:** A script that defined hooks/helpers and then hit a runtime error returned `Err`, but the definitions made before the error stayed live on both doors (`load_str` globals and `load_str_in_env` plugin env): a failed plugin left a working `validate_order` behind, a failed reload left a mix of old and new definitions (overwritten hook kept, deleted key stayed deleted, added key persisted), and `load_dir` kept alphabetically-earlier files' hooks behind its `Err`. Probed Red first: 4/4 new tests failed pre-fix with the partial hook callable after `Err`. Caller evidence: the plugin manager aborts construction on a load error and never registers the env, so the env door was defence-in-depth for reload/reuse; `load_dir` has no production caller.
+
+**Solution:** Snapshot-and-restore of the target table's own top-level entries plus metatable around every load (`run_atomic`): added keys removed, overwritten/deleted keys restored via `raw_set` (bypassing any `__newindex` the failed script installed), `_G`/protected env metatable survive a script that overwrote them before erroring. Staging-env-then-merge was rejected: script functions capture `_ENV` as an upvalue, so merged hooks would resolve globals/helpers in the staging table, not the real env. `load_dir` is all-or-nothing across files (the old stop-at-failing-file shape kept arbitrary partial state behind an error). Atomicity boundary, documented on the load methods and README: top-level keys only — mutating a pre-existing nested table, closure upvalue state, or external registrations (`oz.on`/`oz.register_hook`) during a failed load is not rolled back.
+
+**Commits:** this commit (kasirmu-lua pathspec only: lib.rs, lib_tests.rs, README.md; nothing pushed); journal entry appended uncommitted with other lanes' entries.
+
+**Test counts:** Red 4/4 atomicity tests failed pre-fix; Green full crate 91 passed / 0 skipped (85 + 6 new: both doors, reload-restore incl. deletion, syntax-error preservation pin, clean-overwrite pin, load_dir), rustfmt --check and `cargo check -p kasirmu-lua` clean. Coverage canonical protocol twice, identical denominators: 395/759 covered (lib.rs 311/657, bridge.rs 84/102) — denominator not comparable to the 402-line baseline (comment-span counting).
+
+**Remaining risks / follow-ups:** Nested-table/upvalue/external-registration side effects of a failed load persist (documented boundary; manager abort keeps them from going live). Restore is best-effort if `raw_set` itself fails (e.g. memory limit) — the load error remains the reported failure. Line citations into lib.rs below the load methods shifted; docs lane to repoint.
+
+## 2026-12-25 — ADR front-matter restored (audit finding F1)
+
+**Problem:** The morning stamp relocation stripped YAML front-matter
+(`num/area/title/status`) from 58 of 72 ADRs — everything before the H1
+was treated as stamp. The records generator keys its numbered table on
+`num:`, so records-index was red at HEAD and regenerating would have
+collapsed the 72-row table to 14; the gate's own error message was a
+data-loss instruction. Found by the Doc Auditor sweep, verified by
+count (72 → 14).
+
+**Solution:** Front-matter restored verbatim from `04b4a82a0^` above the
+audit pointer in all 58 (including 5 whose front-matter originally sat
+below a stamp comment, now normalized to the top). ADR-58's hand-table
+cell returned to its frontmatter verdict — Implemented, with one
+residual — and its stale "export twin has no UI caller" clause
+corrected (§2.6 is reachable). Records index regenerated first, docs
+index second, the latter generated against a HEAD materialization so
+the shared dirty journal could not pollute it. Whole flow rehearsed in
+a throwaway clone first, including a pathspec commit with a dirty
+journal.
+
+**Commits:** `dd7c6ff7a` docs(decisions): restore ADR front-matter
+stripped by stamp relocation, 61 files, pathspec-only, nothing pushed.
+This entry appended uncommitted (shared journal).
+
+**Test counts:** 72 ADRs carry `num:` at HEAD; both index `--check`s
+green against a HEAD archive; adr-status 0 drift across 72 rows;
+cite-lines 0 drifted in the clean clone (the one drift in the shared
+tree is the lua lane's in-flight README/lib.rs).
+
+**Remaining risks / follow-ups:** The relocation script class of bug —
+pre-H1 is not synonymous with stamp — deserves a guard in any future
+bulk docs transform: assert front-matter survives. Audit findings F3
+(journal rotation), F4 (pricing ruling) and the mediums remain open;
+F2 was closed by other lanes this morning.
+
+
+## 2026-12-25 — Licence ride-along injection seam: revoked verdict pinned
+
+**Problem:** The licence ride-along was the largest uncovered mass in
+daemon_tick (~110 segment lines) and untestable in-process: its origin
+resolves through the `OZ_LICENSE_SERVER_URL` process environment, so
+pointing it at a mock by mutating env would race every parallel test.
+
+**Solution:** Injection over environment. A `LicenceSource` trait
+(status + CRL futures) with `RealLicenceSource` making the identical
+core HTTP calls in production and a cfg(test) `ScriptedLicenceSource`
+answering from FIFO queues. Credential read, decrypt fallback,
+verdict cache write, and the CRL TTL gate run for real either way.
+First scenario: a revoked tenant+device verdict reaches the
+`device.revoked` cache and refreshes the subscription row, with a
+fresh CRL stamp skipping the poll. Mutation-proven (skipping the
+cache write fails the device-flag assertion).
+
+**Commits:** test(sync) licence seam commit follows; this entry
+appended uncommitted (shared journal, records-index drift).
+
+**Test counts:** licence_ride_along_records_a_revoked_verdict passes;
+full crate at batch end.
+
+**Remaining risks / follow-ups:** Licence fail-open on unreachable
+server and the CRL poll paths (unchanged payload, verified payload)
+through the same script; auth refresh seams next.
+
+
+## 2026-12-25 — Licence ride-along fail-open and CRL restamp pinned
+
+**Problem:** With the injection seam landed, the ride-along's two
+safety directions were still unpinned: fail-open on an unreachable
+licence server (cached verdict stands, till keeps selling), and the
+CRL TTL poll re-stamping without rewriting an unchanged cache.
+
+**Solution:** Two scripted-source scenarios: status error keeps
+`device.revoked=false` and the active subscription row, and returns
+before any CRL poll; a due CRL poll answering the cached payload
+byte-for-byte only re-stamps `CRL_CHECKED_AT`. Both mutation-proven
+(fail-closed write fails the first; treating unchanged as changed
+fails the second).
+
+**Commits:** test(sync) commit follows; entry appended uncommitted
+(shared journal).
+
+**Test counts:** 3 licence_ride_along tests pass.
+
+**Remaining risks / follow-ups:** CRL changed-payload path needs a
+validly signed fixture to pin apply; auth refresh seams next.
+
+
+## 2026-12-25 — Push auth-expired refresh+retry pinned through a tick
+
+**Problem:** The 401 refresh-once push path (ADR sync-auth-hardening
+P1/P4) had classification tests at the transport seam but no
+tick-level proof that an expired push mints once, persists the key,
+and retries with it — the refresh hits the wire, which kept it out
+of the scripted harness.
+
+**Solution:** No new seam needed: `refresh_persisted_api_key` takes
+the server URL from config, so seeding config at a local axum mock
+makes the token mint (`POST /api/v1/tokens`) and the retry push real
+HTTP against the mock while the rejected first push and the pull
+stay scripted. Asserts exactly one mint, retry carries the fresh
+key (not the stale one), key persisted, item synced, clean status.
+Mutation-proven (routing AuthExpired away from the refresh branch
+fails the mint-count assertion). Mock mints a test key only.
+
+**Commits:** test(sync) commit follows; entry appended uncommitted
+(shared journal).
+
+**Test counts:** http_harness_push_auth_expired passes.
+
+**Remaining risks / follow-ups:** invalid_token must not refresh;
+pull-side 401 refresh-for-next-cycle through a tick.
+
+## 2026-12-25 — platform-sync numeric residuals: cumulative non-cash tenders and stock.movement delta extremes
+
+**Problem:** Two residuals from the numeric-bounds slice (`c1f968cd9`). (a) The single-tender bound refused a non-cash split above the sale total, but tenders replicate one item at a time, so two individually legal card splits (600 + 500 against a 1000 sale) cumulatively took money twice; Red first, the second tender applied. (b) `stock.movement` inserted its delta verbatim into the ledger (no CHECK, unchecked insert), so `i64::MAX`, `i64::MIN` and `-i64::MAX` all applied as poison rows: the daemon rebuild's `SUM(delta)` overflows for a sufficiently positive ledger and its heal step's `inventory.qty - SUM(delta)` overflows for a sufficiently negative one (`i64::MIN` always), wedging every later rebuild tick on the same row. Rebuild/daemon files were not touched (goal-chat lane).
+
+**Solution:** (a) Originator parity in `insert_payment_in_tx`: `validate_payment_splits_cover_total` allows excess over the bill only up to the cash leg, which is exactly cumulative non-cash <= sale total. Ingest now sums existing non-cash tenders for the sale in the sale's currency (i128 from the rows, so pre-bound poison cannot overflow a SQL SUM into a transient Db error) and refuses the tender that would push cumulative non-cash past the total, as permanent `Validation{field:"amount_minor"}`. A cash tender never refuses on this bound (its overage is change) and cash arriving first does not raise the non-cash ceiling; any subset of a legitimate split set satisfies the bound, so arrival order cannot refuse a minted tender. (b) New `refuse_stock_movement_delta_overflow` in `queue/appliers.rs`, wired into both the atomic and legacy `stock.movement` arms: refuses as permanent `Validation{field:"delta"}` when the delta would push the item's total ledger sum, the canonical-location sum the rebuild groups by, the effective quantity (greater of ledger sum and legacy `inventory.qty`), or the heal subtraction out of i64 range — the originator mints movements only through checked `current_qty + delta`, so no legitimate delta is unrepresentable. Sums accumulate in i128; an already-present movement id is exempt so replays are not re-judged against a sum including themselves; envelope rows check sequentially, so cumulative envelope overflow refuses and rolls the whole item back. Exactly filling to `i64::MAX` still applies.
+
+**Commits:** this commit (pathspec: platform/sync/src/queue.rs, platform/sync/src/queue/appliers.rs, platform/sync/src/queue_tests.rs only), nothing pushed; journal appended uncommitted with other lanes' entries.
+
+**Test counts:** Red 2/2 new tests failed pre-fix (cumulative tender applied `true`; extreme delta applied `true`); Green both; queue-filtered run 133 passed; payment-filtered 8 passed; stock_movement-filtered 8 passed; rustfmt --check --edition 2024 clean on the three files. No canonical coverage run (other lanes active).
+
+**Remaining risks / follow-ups:** A cash tender arriving after pre-existing cumulative non-cash poison still applies (cash itself is change; refusing it would not repair the earlier rows). A stock.movement for an item with no product/inventory row is bounded only by ledger arithmetic, as before. Journal part 9 remains far over its line cap (pre-existing).
+
+
+## 2026-12-25 — Auth classification through a tick: invalid never refreshes, pull refreshes for next cycle
+
+**Problem:** P4's distinction — `invalid_token` is a config problem
+that must not be masked by a refresh, `token_expired` refreshes —
+was pinned at transport classification and on the push retry, but
+not end-to-end through a tick for the invalid and pull sides.
+
+**Solution:** Two mock-server harness scenarios: push AuthInvalid
+attempts no mint and no retry, item stays queued, stored key
+untouched, error surfaces; pull AuthExpired mints exactly once,
+persists the fresh key, holds the anchor, reports "will retry next
+cycle", and the next tick pulls and recovers. Both mutation-proven
+(routing invalid into refresh fails the mint-count assertion;
+skipping the pull refresh fails the recovery assertion).
+
+**Commits:** test(sync) commit follows; entry appended uncommitted
+(shared journal).
+
+**Test counts:** both http_harness auth tests pass; full crate at
+batch end.
+
+**Remaining risks / follow-ups:** Snapshot-recovery 401 refresh
+through a tick (needs HTTP snapshot scripting); terminal
+client-credentials refresh path through a tick.
+
+## 2026-12-25 — platform-sync versioned delete contract: consumer pinned, producer is cross-lane
+
+**Problem:** Flagged by the conflict-pins slice (`18f7c6627`): a versioned `product.updated` from another client beats this build's unversioned `product.deleted` at any recency, because `resolve_version_lww` treats version presence as stronger evidence than recency. Checked the producer chain end to end: `ProductDeleted` carries `{sku}` alone (`foundation/src/events.rs:85-88`); the bridge deletes the row first and only then publishes the event (`crates/kasirmu-bridge/src/products.rs:880` delete, `:887-889` publish), so the deleted row's `products.version` is already gone; the enqueuer writes `{"sku": …}` (`platform/startup/src/event_handlers.rs:208-227`, payload at `:224`); core `delete_product_in_tx` returns `()` (`crates/kasirmu-core/src/db/products_crud.rs:1219`), while product updates bump `version = version + 1` (`products_crud.rs:836`). The mobile delete path does not publish the event at all (`apps/mobile-tauri/src/commands/products.rs:747`). Every link that would have to change is outside platform/sync, so no sync-side fix was made: giving an unversioned delete tombstone supremacy inside the resolver was rejected, because a stale delete would then kill a product legitimately updated or re-created after it.
+
+**Solution:** Pinned the consumer contract the producer fix must satisfy. `a_versioned_product_delete_resolves_by_version_against_updates` (conflict_tests.rs): delete version 4 beats update version 3 from either side at any recency; stale delete version 2 loses to update version 3 even when newer; equal versions tie to the remote side; versioned delete beats an unversioned update. `a_versioned_product_deleted_payload_applies_on_both_arms` (queue_tests.rs): `{"sku":"TEA","version":4}` deletes on both the atomic and legacy appliers — the extra field is conflict metadata, not drift. Both pins passed on first run: the consumer already honours the version, only the producer cannot emit it.
+
+**Commits:** this commit (pathspec: platform/sync/src/conflict_tests.rs, platform/sync/src/queue_tests.rs only), nothing pushed; journal appended uncommitted with other lanes' entries. Slice 1 of this assignment landed separately as `97f5d5c4c`.
+
+**Test counts:** 2/2 new pins passed first run (pin, not Red — consumer already correct); conflict-filtered run 87 passed; product_delet-filtered run 5 passed; rustfmt --check --edition 2024 clean on both files. No canonical coverage run (other lanes active).
+
+**Remaining risks / follow-ups:** CROSS-LANE (foundation/bridge/startup/core/mobile owners): carry the version end to end — add `version` to `ProductDeleted` (`foundation/src/events.rs:85`), capture the deleted row's version before or during deletion (bridge `products.rs:880-889` currently publishes after the row is gone; core `delete_product_in_tx` at `products_crud.rs:1219` could return it), emit `{"sku": …, "version": deleted_version + 1}` in the enqueuer (`platform/startup/src/event_handlers.rs:224`) — +1 is load-bearing, because at the deleted row's own version a remote update ties and resurrects the product — and publish the event from the mobile delete path (`apps/mobile-tauri/src/commands/products.rs:747`), which currently propagates no delete at all. Until then the live contract remains the unversioned matrix: recency with a remote-authoritative tie in-build, and a versioned foreign update beats a local delete at any recency. `product.created`/`product.updated` producers likewise emit no version in this build. Journal part 9 remains far over its line cap (pre-existing).
