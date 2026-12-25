@@ -28,24 +28,67 @@ fn authed_post(uri: &str, body: &str, tenant_id: Option<&str>) -> Request<Body> 
         .unwrap()
 }
 
+/// Echoes the `order_id` the driver minted into the charge response.
+///
+/// The driver rejects a charge response whose `order_id` does not match the one
+/// it requested (`invalid response: charge response is for order …`), so a mock
+/// answering a FIXED order id fails every charge with a 502. This responder
+/// keeps the rest of the body fixed and mirrors the requested id back, which is
+/// what Midtrans does on the wire.
+struct EchoCharge {
+    /// Omit `qr_string` entirely, as Midtrans does for some acquirer routes.
+    no_qr: bool,
+}
+
+impl wiremock::Respond for EchoCharge {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let requested = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|v| {
+                v.get("transaction_details")?
+                    .get("order_id")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "QRIS-FIXED-ORDER".to_owned());
+        // Mirror the requested amount too: the driver checks the charge response
+        // against the request, and a fixed 15000.00 fails every other amount.
+        let requested_amount = serde_json::from_slice::<serde_json::Value>(&request.body)
+            .ok()
+            .and_then(|v| {
+                v.get("transaction_details")?
+                    .get("gross_amount")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "15000.00".to_owned());
+        let mut body = serde_json::json!({
+            "status_code": "201",
+            "status_message": "QRIS transaction is created",
+            "transaction_id": "txn-fixed-1",
+            "order_id": requested,
+            "gross_amount": requested_amount,
+            "currency": "IDR",
+            "payment_type": "qris",
+            "transaction_status": "pending",
+        });
+        if !self.no_qr {
+            body["qr_string"] = serde_json::json!(
+                "0002010212154354112093600002AGWID20103UMI5144TEST5204581053033605405150005802ID5907TOKOPEDA6007JAKARTA62610123070001TEST0506ABCDEF5016050105030503050105000"
+            );
+        }
+        ResponseTemplate::new(201).set_body_json(body)
+    }
+}
+
 /// A wiremock server answering the Midtrans QRIS charge with the REAL live
-/// field name (`qr_string`, not the struct's internal `qr_code_url`).
+/// field name (`qr_string`, not the struct's internal `qr_code_url`) and the
+/// order id the request asked for.
 async fn midtrans_mock() -> MockServer {
     let mock = MockServer::start().await;
-    let body = serde_json::json!({
-        "status_code": "201",
-        "status_message": "QRIS transaction is created",
-        "transaction_id": "txn-fixed-1",
-        "order_id": "QRIS-FIXED-ORDER",
-        "gross_amount": "15000.00",
-        "currency": "IDR",
-        "payment_type": "qris",
-        "transaction_status": "pending",
-        "qr_string": "0002010212154354112093600002AGWID20103UMI5144TEST5204581053033605405150005802ID5907TOKOPEDA6007JAKARTA62610123070001TEST0506ABCDEF5016050105030503050105000"
-    });
     Mock::given(method("POST"))
         .and(path("/v2/charge"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(body))
+        .respond_with(EchoCharge { no_qr: false })
         .mount(&mock)
         .await;
     mock
@@ -137,7 +180,14 @@ async fn charge_returns_qr_and_journals_issuance() {
     assert_eq!(resp.status(), StatusCode::OK);
     let json = body_json(resp).await;
     assert_eq!(json["status"], "qr_issued");
-    assert_eq!(json["order_id"], "QRIS-FIXED-ORDER");
+    let order_id = json["order_id"]
+        .as_str()
+        .expect("order_id string")
+        .to_owned();
+    assert!(
+        order_id.starts_with("QRIS-"),
+        "the charge response carries the id the driver minted, got {order_id}"
+    );
     assert_eq!(json["sale_id"], "sale-99");
     assert_eq!(json["expires_in_secs"], 300);
     assert!(
@@ -153,7 +203,7 @@ async fn charge_returns_qr_and_journals_issuance() {
         db: state.db.clone(),
         pg: None,
     };
-    let e = l.lookup("QRIS-FIXED-ORDER").await.unwrap().unwrap();
+    let e = l.lookup(&order_id).await.unwrap().unwrap();
     assert_eq!(e.tenant_id, "tenant-A");
     assert_eq!(e.sale_id, "sale-99");
     assert_eq!(e.amount_minor, 15000);
@@ -670,7 +720,9 @@ async fn blank_idempotency_key_still_dedupes_to_one_gateway_key() {
 #[tokio::test]
 async fn charge_without_a_qr_string_answers_with_a_null_qr() {
     let mock = MockServer::start().await;
-    // No `qr_string` key at all: Midtrans omits it for some acquirer routes.
+    // No `qr_string` key at all: Midtrans omits it for some acquirer routes. The
+    // order id still has to be the one the driver asked for, or the charge is
+    // rejected before the QR branch is reached.
     let body = serde_json::json!({
         "status_code": "201",
         "status_message": "QRIS transaction is created",
@@ -683,9 +735,10 @@ async fn charge_without_a_qr_string_answers_with_a_null_qr() {
     });
     Mock::given(method("POST"))
         .and(path("/v2/charge"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(body))
+        .respond_with(EchoCharge { no_qr: true })
         .mount(&mock)
         .await;
+    let _ = body;
 
     let resp = payment_router(state_for(&mock.uri()))
         .oneshot(authed_post(
@@ -699,7 +752,13 @@ async fn charge_without_a_qr_string_answers_with_a_null_qr() {
 
     let json = body_json(resp).await;
     assert_eq!(json["status"], "qr_issued");
-    assert_eq!(json["order_id"], "QRIS-NO-QR");
+    assert!(
+        json["order_id"]
+            .as_str()
+            .is_some_and(|o| o.starts_with("QRIS-")),
+        "the charge response carries the id the driver minted, got {}",
+        json["order_id"]
+    );
     // `null`, NOT the order id: a two-field message has no third element, and the
     // field must be absent rather than aliased to whatever came second.
     assert!(
@@ -768,20 +827,9 @@ async fn tenant_a_gateway_failure_does_not_trip_tenant_b_breaker() {
 
     // Switch mock to answer 201 success for tenant-B
     mock.reset().await;
-    let body = serde_json::json!({
-        "status_code": "201",
-        "status_message": "QRIS transaction is created",
-        "transaction_id": "txn-tenant-b",
-        "order_id": "QRIS-TENANT-B",
-        "gross_amount": "10000.00",
-        "currency": "IDR",
-        "payment_type": "qris",
-        "transaction_status": "pending",
-        "qr_string": "0002010212154354112093600002AGWID20103UMI5144TEST5204581053033605405150005802ID5907TOKOPEDA6007JAKARTA62610123070001TEST0506ABCDEF5016050105030503050105000"
-    });
     Mock::given(method("POST"))
         .and(path("/v2/charge"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(body))
+        .respond_with(EchoCharge { no_qr: false })
         .mount(&mock)
         .await;
 
