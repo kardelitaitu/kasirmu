@@ -73,6 +73,7 @@ pub async fn delete_staff_scoped(
             SECURITY_ACTION_USER_UPDATE,
             SECURITY_REASON_ACCOUNT_DELETED,
         ),
+        ctx.debug_upgrade,
     );
     drop(db);
 
@@ -114,6 +115,7 @@ pub async fn restore_staff_scoped(
             SECURITY_ACTION_USER_UPDATE,
             SECURITY_REASON_ACCOUNT_RESTORED,
         ),
+        ctx.debug_upgrade,
     );
     // Propagates rather than degrading to a blank profile: see the same three
     // reads in `list_staff_scoped` for why (`staff.rs`).

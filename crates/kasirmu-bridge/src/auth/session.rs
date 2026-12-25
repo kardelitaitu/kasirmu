@@ -299,6 +299,7 @@ pub async fn destroy_session(ctx: &BridgeCtx<'_>, session_token: &str) -> Result
         record_security_event(
             &store,
             &SecurityEvent::logout(&session.user_id, username, Some(&session.terminal_id)),
+            ctx.debug_upgrade,
         );
     }
 
@@ -508,6 +509,7 @@ pub async fn switch_organization(
                 Some(current.terminal_id.clone()),
                 org_id.to_string(),
             ),
+            ctx.debug_upgrade,
         );
     }
 
@@ -638,7 +640,7 @@ pub async fn impersonate_user_scoped(
             target.username.clone(),
             Some(operator.terminal_id.clone()),
         );
-        record_security_event(&store, &event);
+        record_security_event(&store, &event, ctx.debug_upgrade);
     }
 
     // 6. Insert the target-scoped session through the shared mint primitive

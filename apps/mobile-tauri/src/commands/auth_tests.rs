@@ -1383,24 +1383,26 @@ fn the_debug_upgrade_policy_is_per_client_by_design() {
         })
     };
 
-    let tablet = read("src/commands/auth.rs");
+    let tablet = read("src/state.rs");
+    let desktop = read("../desktop-tauri/src/commands/authz.rs");
     let bridge = read("../../crates/kasirmu-bridge/src/auth.rs");
     let store = read("../../crates/kasirmu-core/src/db/audit_security.rs");
 
     assert!(
-        tablet.contains("record_security_event(event, false)"),
+        tablet.contains("debug_upgrade: false"),
         "the tablet's recorder no longer passes debug_upgrade: false. If the policies are \
          genuinely being merged, change crates/kasirmu-core/src/db/audit_security.rs's per-client \
          paragraph and T5-3 in .agents/reviews/done-todo-refactor-oz-pos-app-agents-3.md in the same pass -- \
          flipping one call site is not a decision about the other"
     );
     assert!(
-        !tablet.contains("record_security_event(event, true)"),
+        !tablet.contains("debug_upgrade: true"),
         "the tablet now passes both values, so this shell no longer has the single definition \
          its own doc comment claims (auth.rs: `pub(crate)` so staff shares one statement)"
     );
     assert!(
-        bridge.contains("record_security_event(event, true)"),
+        desktop.contains("debug_upgrade: true")
+            && bridge.contains("store.record_security_event(event, debug_upgrade)"),
         "the bridge -- the desktop's implementation -- no longer passes debug_upgrade: true, \
          so the desktop half of the per-client policy moved and the store doc is stale"
     );

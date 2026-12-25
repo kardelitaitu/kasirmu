@@ -589,6 +589,7 @@ impl AppState {
                 .map(|app| crate::commands::authz::event_sink(app)),
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
+            debug_upgrade: false,
         }
     }
 }

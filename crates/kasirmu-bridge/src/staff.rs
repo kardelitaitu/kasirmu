@@ -707,6 +707,7 @@ pub async fn create_staff_scoped(
             SECURITY_ACTION_USER_CREATE,
             SECURITY_REASON_ACCOUNT_CREATED,
         ),
+        ctx.debug_upgrade,
     );
     let staff_code = store.get_staff_code(&user.id)?;
     drop(db);
@@ -887,6 +888,7 @@ pub async fn update_staff_scoped(
                 SECURITY_ACTION_USER_UPDATE,
                 SECURITY_REASON_PROFILE_CHANGED,
             ),
+            ctx.debug_upgrade,
         );
         // A PIN rotation is a SECOND, distinct fact — it dropped every other
         // session for the account (STAFF-03). It reuses the catalogued
@@ -902,6 +904,7 @@ pub async fn update_staff_scoped(
                     SECURITY_ACTION_USER_UPDATE,
                     SECURITY_REASON_PIN_ROTATED,
                 ),
+                ctx.debug_upgrade,
             );
         }
         tx.commit()?;

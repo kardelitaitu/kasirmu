@@ -107,6 +107,12 @@ pub struct BridgeCtx<'a> {
     /// diff, which spans the global and store databases and cannot compare
     /// revisions or recover partial work concurrently.
     pub topology_apply_lock: &'a Mutex<()>,
+    /// Per-client security-event tier policy: desktop passes `true` (dev
+    /// Free->Premium promotion records in debug builds), tablet passes
+    /// `false` so it never mirrors the desktop divergence. Threaded to
+    /// `Store::record_security_event` unchanged; see
+    /// `auth::record_security_event`.
+    pub debug_upgrade: bool,
 }
 
 /// Map a gate denial to the client's `permissionDenied` wire shape.

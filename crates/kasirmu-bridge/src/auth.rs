@@ -186,29 +186,19 @@ pub struct RefreshPickerTicketResult {
 /// login site already holds the global DB lock; re-entering it would deadlock
 /// the tokio mutex.
 ///
-/// `debug_upgrade: true` matches the desktop's other tier reads
-/// (`require_audit_tier`). It cannot smuggle a real Free tenant into the
-/// table: `apply_debug_upgrade` is `cfg!(debug_assertions)`-gated, so only a
-/// dev build promotes its own active Free row.
-///
-/// MEASURED 2026-09-24, and this is why the value is NOT drift: the flag is a
-/// documented PER-CLIENT policy, not an inconsistency. The shared store says so
-/// itself (`kasirmu-core/src/db/audit_security.rs:379-383`: *"desktop's dev
-/// Free->Premium promotion records in a debug build ... and tablet passes `false`
-/// so it never mirrors the desktop divergence"*). Flipping this site alone — which
-/// R11 asks for on its face, that an audit record must not depend on the build
-/// profile — would collapse a two-shell policy in one line and silently change what
-/// a desktop debug build writes into the security trail.
-///
-/// `apps/mobile-tauri/src/commands/auth_tests.rs:1324` pins the asymmetry as text on
-/// all three legs (tablet call, this call, the store doc) and says explicitly that
-/// *"flipping one call site is not a decision about the other"*. So R11 is
-/// SATISFIED IN SCOPE, NOT IN APPLICATION: the tablet already passes `false` and
-/// never mirrors the divergence, which is R11's actual requirement. Merging the two
-/// values is a different decision needing its own ruling, and its own edit to the
-/// store's per-client paragraph.
-pub fn record_security_event(store: &Store, event: &SecurityEvent) {
-    match store.record_security_event(event, true) {
+/// `debug_upgrade` is the caller's per-client policy, carried on
+/// [`BridgeCtx::debug_upgrade`](crate::ctx::BridgeCtx::debug_upgrade) and
+/// passed through unchanged: desktop injects `true` (matching its other
+/// tier reads, `require_audit_tier`; `apply_debug_upgrade` is
+/// `cfg!(debug_assertions)`-gated, so only a dev build promotes its own
+/// active Free row), tablet injects `false` so it never mirrors the
+/// desktop divergence. The shared store documents the same split
+/// (`kasirmu-core/src/db/audit_security.rs`). Merging the two values is a
+/// decision needing its own ruling, not a consolidation cleanup;
+/// `the_debug_upgrade_policy_is_per_client_by_design` in the tablet auth
+/// tests pins all legs as text.
+pub fn record_security_event(store: &Store, event: &SecurityEvent, debug_upgrade: bool) {
+    match store.record_security_event(event, debug_upgrade) {
         Ok(true) => {}
         Ok(false) => tracing::debug!(
             action = event.action,
@@ -423,6 +413,7 @@ pub async fn staff_login(
                 None,
                 device_id.as_deref(),
             ),
+            ctx.debug_upgrade,
         );
         return Err(BridgeError::Invalid(format!(
             "Too many attempts. Try again in {retry_after}s."
@@ -443,6 +434,7 @@ pub async fn staff_login(
                     None,
                     device_id.as_deref(),
                 ),
+                ctx.debug_upgrade,
             );
             return Err(BridgeError::Invalid("invalid username or PIN".into()));
         }
@@ -464,6 +456,7 @@ pub async fn staff_login(
                 Some(&user.id),
                 device_id.as_deref(),
             ),
+            ctx.debug_upgrade,
         );
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
@@ -487,6 +480,7 @@ pub async fn staff_login(
                 Some(&user.id),
                 device_id.as_deref(),
             ),
+            ctx.debug_upgrade,
         );
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
@@ -508,6 +502,7 @@ pub async fn staff_login(
     record_security_event(
         &store,
         &SecurityEvent::login_success(&user.id, &user.username, device_id.as_deref()),
+        ctx.debug_upgrade,
     );
 
     drop(db);

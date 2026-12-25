@@ -798,6 +798,7 @@ impl TestBridge {
             emitter: self.emitter.clone(),
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
+            debug_upgrade: true,
         }
     }
 }
