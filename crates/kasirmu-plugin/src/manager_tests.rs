@@ -1368,3 +1368,125 @@ fn manager_debug_hash_and_discount_snapshot() {
         "debug leaked internals: {debug}"
     );
 }
+
+// ── Legacy hook + bridge door pins ─────────────────────────────────
+
+#[test]
+fn legacy_discount_and_tax_hooks_return_plugin_results() {
+    let lua = r#"
+function apply_discount(lines)
+    return { percent = 12, label = "member" }
+end
+function calc_line_tax(sku, qty, unit_price_minor, currency)
+    return { rate_bps = 1100, is_inclusive = true }
+end
+"#;
+    let (_dir, root) = create_plugin_dir("legacy-hooks", lua, &["cart:read"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let discount = mgr
+        .apply_discount(&[line("SKU", 1, 1000, "IDR")])
+        .unwrap()
+        .expect("legacy apply_discount result must surface");
+    assert_eq!(discount.percent, 12);
+    assert_eq!(discount.label.as_deref(), Some("member"));
+    let tax = mgr
+        .calc_line_tax("SKU", 2, 1000, "IDR")
+        .unwrap()
+        .expect("legacy calc_line_tax result must surface");
+    assert_eq!(tax.rate_bps, 1100);
+    assert!(tax.is_inclusive);
+}
+
+#[test]
+fn oz_on_off_and_fire_bridge_event_are_owner_scoped() {
+    // oz.on callback fires via fire_bridge_event; oz.off removes only the
+    // owner's callbacks, so a second plugin cannot unsubscribe the first.
+    let dir = kasirmu_test_support::tempdir();
+    for (name, percent) in [("bridge-a", 5), ("bridge-b", 7)] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"script.lua\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\", \"cart:write\"]\n"
+            ),
+        )
+        .unwrap();
+        let lua = if name == "bridge-a" {
+            format!(
+                "oz.on(\"sale.done\", function(args) oz.apply_discount(\"cart\", {percent}) end)\n"
+            )
+        } else {
+            // bridge-b tries to unsubscribe an event it does not own, and
+            // registers its own callback for a different event.
+            format!(
+                "oz.off(\"sale.done\")\noz.on(\"other.event\", function(args) oz.apply_discount(\"cart\", {percent}) end)\n"
+            )
+        };
+        std::fs::write(plugin_dir.join("script.lua"), lua).unwrap();
+    }
+    grant_all_declared(dir.path());
+    let mgr =
+        PluginManager::new_with_signing_policy(dir.path(), SigningPolicy::AllowUnsignedDevMode)
+            .unwrap();
+    mgr.fire_bridge_event("sale.done", mlua::Value::Nil)
+        .unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1, "only bridge-a's callback may fire");
+    assert_eq!(queued[0].percent, 5);
+    mgr.fire_bridge_event("other.event", mlua::Value::Nil)
+        .unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].percent, 7);
+}
+
+#[test]
+fn oz_off_removes_own_bridge_callback() {
+    let lua = r#"
+oz.on("ping", function(args) oz.apply_discount("cart", 9) end)
+oz.off("ping")
+"#;
+    let (_dir, root) = create_plugin_dir("bridge-off", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    mgr.fire_bridge_event("ping", mlua::Value::Nil).unwrap();
+    assert!(
+        mgr.drain_pending_discounts().is_empty(),
+        "oz.off must remove the owner's callback"
+    );
+}
+
+#[test]
+fn hook_may_register_another_hook_while_firing() {
+    // Re-entrancy: fire_event must not hold the hook registry lock while
+    // calling Lua, or a hook that registers another hook deadlocks the till.
+    let lua = r#"
+function second(args)
+    oz.apply_discount("cart", 3)
+end
+function first(args)
+    oz.register_hook("second.event", "second")
+    oz.apply_discount("cart", 2)
+end
+oz.register_hook("first.event", "first")
+"#;
+    let (_dir, root) = create_plugin_dir("reentrant-hook", lua, &["cart:read", "cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let first = mgr.fire_event("first.event", mlua::Value::Nil);
+        let second = mgr.fire_event("second.event", mlua::Value::Nil);
+        let queued = mgr.drain_pending_discounts();
+        let _ = tx.send((first, second, queued));
+    });
+    let (first, second, queued) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("fire_event deadlocked on a hook registering another hook");
+    first.unwrap();
+    second.unwrap();
+    let percents: Vec<i64> = queued.iter().map(|d| d.percent).collect();
+    assert_eq!(percents, vec![2, 3]);
+}

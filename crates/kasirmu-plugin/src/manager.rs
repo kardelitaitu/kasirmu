@@ -833,16 +833,20 @@ impl PluginManager {
     /// no longer loaded, or whose function no longer exists, is skipped with a
     /// warning rather than aborting the event.
     pub fn fire_event(&self, event: &str, args: mlua::Value) -> Result<(), LuaError> {
-        let guard = match self.hook_names.lock() {
-            Ok(g) => g,
+        // Clone the hook list and drop the registry lock BEFORE calling Lua:
+        // a hook may itself call oz.register_hook, which takes the same lock,
+        // so holding it across the call deadlocks the till. Registrations made
+        // during this dispatch apply from the next event, not this one.
+        let hooks = match self.hook_names.lock() {
+            Ok(guard) => match guard.get(event) {
+                Some(hooks) => hooks.clone(),
+                None => return Ok(()),
+            },
             Err(_) => return Ok(()),
-        };
-        let Some(hooks) = guard.get(event) else {
-            return Ok(());
         };
 
         let lua = self.runtime.inner();
-        for hook in hooks {
+        for hook in &hooks {
             let Some(&sandbox_idx) = self.plugin_index.get(&hook.plugin_id) else {
                 tracing::warn!(
                     event,
@@ -860,7 +864,11 @@ impl PluginManager {
                 );
                 continue;
             };
-            let func: mlua::Function = match env.get(hook.func_name.as_str()) {
+            // Raw lookup: env.get follows __index into shared globals, so a
+            // hook name that only exists globally (a stdlib function, a legacy
+            // global) would resolve and fire for this plugin. Hooks live in
+            // the owner's own environment or not at all.
+            let func: mlua::Function = match env.raw_get(hook.func_name.as_str()) {
                 Ok(f) => f,
                 Err(_) => {
                     tracing::warn!(
