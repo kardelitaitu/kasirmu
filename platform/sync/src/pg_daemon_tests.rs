@@ -2781,3 +2781,73 @@ async fn harness_push_transport_error_keeps_item_pending_then_recovers() {
         status.last_error
     );
 }
+
+/// Snapshot-import failure through the harness: the pull answers
+/// AnchorExpired and the fetched snapshot is unimportable (schema
+/// version from the future). The durable anchor must stay at the
+/// stale value — moving it to the oldest retained boundary would
+/// claim the gap was repaired when nothing was imported — and the
+/// cycle error must say recovery failed.
+#[tokio::test]
+async fn harness_snapshot_import_failure_retains_stale_anchor() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 999,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    let db_clone = db.clone();
+    let (anchor, product_count) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (store.get_sync_pull_state().unwrap(), count)
+    })
+    .await
+    .unwrap();
+    assert_eq!(product_count, 0, "a refused snapshot imports nothing");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "a failed import must not move the anchor to the retained boundary"
+    );
+    assert_eq!(anchor.cursor, None);
+    let status = status.read().await;
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery failed")),
+        "the cycle error must report the failed recovery, got {:?}",
+        status.last_error
+    );
+}
