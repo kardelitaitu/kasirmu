@@ -289,7 +289,12 @@ fn delivery_period_at(schedule: &ReportScheduleConfig, now: chrono::DateTime<Utc
 
 /// Ledger key for one recipient in one period. The address is hashed,
 /// never embedded: settings keys surface in exports and logs.
-fn delivery_key(period: &str, recipient: &str) -> String {
+///
+/// Public so the cloud Postgres loop builds byte-identical ledger rows
+/// (tenant-scoped with its `{key}:{tenant}` suffix) instead of
+/// re-implementing the hash and drifting from the desktop shape.
+#[must_use]
+pub fn delivery_key(period: &str, recipient: &str) -> String {
     use sha2::{Digest, Sha256};
 
     let normalized = recipient.trim().to_ascii_lowercase();

@@ -13,6 +13,13 @@
 //!   queries ported from `kasirmu_core::db::reports` / `kasirmu_core::db::popularity`,
 //!   every one tenant-filtered (`AND s.tenant_id = $n` / `AND p.tenant_id = $n`)
 //!
+//! Delivery dedup is per recipient, mirroring the desktop ledger
+//! (e34133a5f): one tenant-scoped `report_delivery:<period>:<sha256>`
+//! settings row per delivered recipient, recorded immediately after
+//! that recipient's send, so a partial failure re-poll sends only to
+//! the undelivered remainder. The `sent_reports` period claim still
+//! guards the crash window.
+//!
 //! The loop walks the active tenants (union of `tenant_plans` /
 //! `offline_queue` / `sync_terminals`, plus `default` always, processed
 //! first) and serializes each tenant's cycle across instances with a
@@ -58,7 +65,8 @@ pub(crate) use queue_worker::{
 };
 #[cfg(test)]
 pub(crate) use settings_store::{
-    get_report_schedule_pg, get_setting_pg, get_smtp_config_pg, get_store_name_pg, scoped_key,
+    get_report_schedule_pg, get_setting_pg, get_smtp_config_pg, get_store_name_pg,
+    prune_stale_deliveries_pg, recipient_delivered_pg, record_recipient_delivered_pg, scoped_key,
     set_setting_pg, set_setting_scoped_pg,
 };
 #[cfg(test)]

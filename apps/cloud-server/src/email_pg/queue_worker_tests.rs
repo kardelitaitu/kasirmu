@@ -116,3 +116,260 @@ fn both_engines_read_the_iso_offset_spelling_the_same_way() {
         "2026-01"
     );
 }
+
+// ── Per-recipient delivery ledger (cloud mirror of desktop e34133a5f) ──
+
+#[test]
+fn parse_recipients_pg_validates_and_dedupes_before_any_send() {
+    let parsed = parse_recipients_pg(&[
+        " Owner@Example.test ".to_string(),
+        "owner@example.test".to_string(),
+        "second@example.test".to_string(),
+    ])
+    .unwrap();
+    let emails: Vec<String> = parsed.iter().map(|m| m.email.to_string()).collect();
+    assert_eq!(emails, ["Owner@Example.test", "second@example.test"]);
+
+    // An invalid later recipient must refuse the whole list up front,
+    // naming the position and never the address (PII).
+    let err = parse_recipients_pg(&[
+        "owner@example.test".to_string(),
+        "not-an-address".to_string(),
+    ])
+    .unwrap_err();
+    assert!(err.contains("#2"), "error names the position: {err}");
+    assert!(
+        !err.contains("not-an-address"),
+        "error must not leak the address: {err}"
+    );
+}
+
+#[test]
+fn delivery_ledger_key_is_hashed_and_tenant_scoped() {
+    let key = delivery_ledger_key_pg("tenant-a", "2026-01-15", " Owner@Example.test ");
+    assert!(key.starts_with("report_delivery:2026-01-15:"), "{key}");
+    assert!(key.ends_with(":tenant-a"), "{key}");
+    assert!(
+        !key.to_ascii_lowercase().contains("owner@example.test"),
+        "recipient PII must not appear in the key: {key}"
+    );
+    // Normalisation matches the desktop ledger, and tenants never share.
+    assert_eq!(
+        key,
+        delivery_ledger_key_pg("tenant-a", "2026-01-15", "owner@example.test")
+    );
+    assert_ne!(
+        key,
+        delivery_ledger_key_pg("tenant-b", "2026-01-15", "owner@example.test")
+    );
+}
+
+#[tokio::test]
+async fn partial_failure_repoll_sends_only_undelivered_pg() {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+
+    let attempts: Rc<RefCell<Vec<String>>> = Rc::default();
+    let ledger: Rc<RefCell<HashSet<String>>> = Rc::default();
+    let recipients = parse_recipients_pg(&[
+        "first@example.test".to_string(),
+        "second@example.test".to_string(),
+    ])
+    .unwrap();
+
+    // First poll: first recipient delivered + recorded, second refused.
+    let attempts_send = attempts.clone();
+    let ledger_record = ledger.clone();
+    let result = deliver_and_close_pg(
+        recipients.clone(),
+        move |mailbox: lettre::message::Mailbox| {
+            let attempts = attempts_send.clone();
+            async move {
+                let email = mailbox.email.to_string();
+                attempts.borrow_mut().push(email.clone());
+                if email.starts_with("second@") {
+                    Err("SMTP refused".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+        },
+        move |email: String| {
+            let ledger = ledger_record.clone();
+            async move {
+                ledger.borrow_mut().insert(email);
+                Ok(())
+            }
+        },
+        || async { Ok(()) },
+    )
+    .await;
+    assert!(result.is_err(), "partial failure must surface");
+    assert_eq!(ledger.borrow().len(), 1, "first delivery is recorded");
+
+    // Re-poll: the ledger filters the delivered recipient out BEFORE
+    // any send, so only the undelivered remainder is attempted.
+    let ledger_lookup = ledger.clone();
+    let undelivered = filter_undelivered_with(recipients, move |email: String| {
+        let ledger = ledger_lookup.clone();
+        async move { Ok(ledger.borrow().contains(&email)) }
+    })
+    .await
+    .unwrap();
+    assert_eq!(undelivered.len(), 1);
+
+    let attempts_send = attempts.clone();
+    let ledger_record = ledger.clone();
+    let sent = deliver_and_close_pg(
+        undelivered,
+        move |mailbox: lettre::message::Mailbox| {
+            let attempts = attempts_send.clone();
+            async move {
+                attempts.borrow_mut().push(mailbox.email.to_string());
+                Ok(())
+            }
+        },
+        move |email: String| {
+            let ledger = ledger_record.clone();
+            async move {
+                ledger.borrow_mut().insert(email);
+                Ok(())
+            }
+        },
+        || async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent, 1);
+    assert_eq!(
+        attempts.borrow().as_slice(),
+        [
+            "first@example.test",
+            "second@example.test",
+            "second@example.test"
+        ],
+        "the delivered recipient is never re-sent"
+    );
+    assert_eq!(ledger.borrow().len(), 2);
+}
+
+#[tokio::test]
+async fn timestamp_failure_repoll_sends_nobody_pg() {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+
+    let attempts: Rc<RefCell<Vec<String>>> = Rc::default();
+    let ledger: Rc<RefCell<HashSet<String>>> = Rc::default();
+    let recipients = parse_recipients_pg(&[
+        "first@example.test".to_string(),
+        "second@example.test".to_string(),
+    ])
+    .unwrap();
+
+    // Every recipient delivered and recorded, then recording the
+    // sent-timestamp fails — the period looks unsent to the scheduler.
+    let attempts_send = attempts.clone();
+    let ledger_record = ledger.clone();
+    let result = deliver_and_close_pg(
+        recipients.clone(),
+        move |mailbox: lettre::message::Mailbox| {
+            let attempts = attempts_send.clone();
+            async move {
+                attempts.borrow_mut().push(mailbox.email.to_string());
+                Ok(())
+            }
+        },
+        move |email: String| {
+            let ledger = ledger_record.clone();
+            async move {
+                ledger.borrow_mut().insert(email);
+                Ok(())
+            }
+        },
+        || async { Err("settings write failed".to_string()) },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(attempts.borrow().len(), 2);
+
+    // Re-poll: remainder is empty, so only the timestamp is recorded —
+    // nobody is sent the report again.
+    let ledger_lookup = ledger.clone();
+    let undelivered = filter_undelivered_with(recipients, move |email: String| {
+        let ledger = ledger_lookup.clone();
+        async move { Ok(ledger.borrow().contains(&email)) }
+    })
+    .await
+    .unwrap();
+    assert!(undelivered.is_empty());
+
+    let attempts_send = attempts.clone();
+    let sent = deliver_and_close_pg(
+        undelivered,
+        move |mailbox: lettre::message::Mailbox| {
+            let attempts = attempts_send.clone();
+            async move {
+                attempts.borrow_mut().push(mailbox.email.to_string());
+                Ok(())
+            }
+        },
+        |_email: String| async { Ok(()) },
+        || async { Ok(()) },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent, 0);
+    assert_eq!(
+        attempts.borrow().len(),
+        2,
+        "timestamp-failure re-poll must not touch SMTP"
+    );
+}
+
+#[tokio::test]
+async fn record_failure_aborts_before_next_recipient_pg() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let attempts: Rc<RefCell<Vec<String>>> = Rc::default();
+    let recipients = parse_recipients_pg(&[
+        "first@example.test".to_string(),
+        "second@example.test".to_string(),
+    ])
+    .unwrap();
+    let attempts_send = attempts.clone();
+    let result = deliver_and_close_pg(
+        recipients,
+        move |mailbox: lettre::message::Mailbox| {
+            let attempts = attempts_send.clone();
+            async move {
+                attempts.borrow_mut().push(mailbox.email.to_string());
+                Ok(())
+            }
+        },
+        |_email: String| async { Err("ledger write failed".to_string()) },
+        || async { Ok(()) },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(
+        attempts.borrow().as_slice(),
+        ["first@example.test"],
+        "continuing would deliver reports the ledger cannot prove"
+    );
+}
+
+#[tokio::test]
+async fn ledger_lookup_failure_errors_instead_of_guessing_pg() {
+    let recipients = parse_recipients_pg(&["first@example.test".to_string()]).unwrap();
+    let result = filter_undelivered_with(recipients, |_email: String| async {
+        Err("DB error: connection reset".to_string())
+    })
+    .await;
+    assert!(
+        result.is_err(),
+        "a failed lookup is unknown, never undelivered"
+    );
+}

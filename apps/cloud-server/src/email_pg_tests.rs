@@ -1495,3 +1495,132 @@ async fn pg_email_report_files_a_late_night_sale_on_the_utc_day_while_the_store_
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"))
         .await;
 }
+
+/// Per-recipient ledger against live Postgres: rows are tenant-scoped
+/// (one tenant's delivery never suppresses another's), pruning only
+/// removes the caller's stale periods, and a cycle whose recipients
+/// are all ledger-delivered records the sent-timestamp without ever
+/// attempting SMTP — even with a crashed attempt's claim standing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_delivery_ledger_scoping_and_all_delivered_close() {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    // Throwaway DB: the shared dev DB's schema state is other lanes'
+    // in-flight work; this test needs a clean PG_INIT.
+    let Some((db_url, db_name, admin_pool)) = throwaway_pg_db(&url, "oz_email_ledger").await else {
+        return;
+    };
+    let pool = match crate::db::DbPool::connect_postgres(&db_url, false, 20, true).await {
+        Ok(crate::db::DbPool::Postgres(pool)) => pool,
+        Ok(_) => unreachable!("connect_postgres with a postgres:// URL returns Postgres"),
+        Err(e) => {
+            eprintln!("PG delivery ledger integration test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    // Underscores in the tenant id pin the LIKE escaping in prune:
+    // unescaped, `pg_ledger_…` would wildcard-match `pgxledgerx…`.
+    let tenant = format!("pg_ledger_{}", uuid::Uuid::now_v7());
+    let other_tenant = tenant.replace('_', "x");
+    let now = Utc::now();
+    let schedule = ReportScheduleConfig {
+        enabled: true,
+        cadence: "daily".into(),
+        report_types: vec!["daily_revenue".into()],
+        recipients: vec!["first@example.test".into(), "second@example.test".into()],
+        send_at_time: now.format("%H:%M").to_string(),
+        timezone: "UTC".into(),
+        lookback_days: 7,
+    };
+    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    let stale_period = "2000-01-01";
+
+    // Ledger: record both recipients for this tenant/period, plus a
+    // stale row for each tenant.
+    for recipient in &schedule.recipients {
+        record_recipient_delivered_pg(&pool, &tenant, &period, recipient)
+            .await
+            .unwrap();
+        assert!(
+            recipient_delivered_pg(&pool, &tenant, &period, recipient)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !recipient_delivered_pg(&pool, &other_tenant, &period, recipient)
+                .await
+                .unwrap(),
+            "one tenant's delivery must not suppress another tenant's report"
+        );
+    }
+    record_recipient_delivered_pg(&pool, &tenant, stale_period, "first@example.test")
+        .await
+        .unwrap();
+    record_recipient_delivered_pg(&pool, &other_tenant, stale_period, "first@example.test")
+        .await
+        .unwrap();
+    let pruned = prune_stale_deliveries_pg(&pool, &tenant, &period)
+        .await
+        .unwrap();
+    assert_eq!(pruned, 1, "only this tenant's stale row is pruned");
+    assert!(
+        recipient_delivered_pg(&pool, &other_tenant, stale_period, "first@example.test")
+            .await
+            .unwrap(),
+        "prune must not touch another tenant's rows"
+    );
+    assert!(
+        recipient_delivered_pg(&pool, &tenant, &period, "first@example.test")
+            .await
+            .unwrap(),
+        "prune keeps the current period"
+    );
+
+    // All-delivered close: unreachable SMTP + a standing claim (crashed
+    // attempt) + full ledger => Ok, timestamp recorded, no SMTP.
+    for (key, value) in [
+        (
+            scoped_key(SMTP_CONFIG_SETTINGS_KEY, &tenant),
+            serde_json::to_string(&SmtpConfig {
+                host: "smtp.invalid".into(),
+                port: 25,
+                username: None,
+                password: None,
+                from: "r@x.yz".into(),
+                use_tls: false,
+            })
+            .unwrap(),
+        ),
+        (
+            scoped_key(REPORT_SCHEDULE_SETTINGS_KEY, &tenant),
+            serde_json::to_string(&schedule).unwrap(),
+        ),
+    ] {
+        set_setting_pg(&pool, &key, &value).await.unwrap();
+    }
+    claim_period_pg(&pool, &tenant, &period, "crashed-attempt")
+        .await
+        .unwrap();
+    try_send_scheduled_tenant_inner_pg(&pool, &tenant)
+        .await
+        .expect("all-delivered remainder must close without SMTP");
+    assert!(
+        get_setting_pg(&pool, &scoped_key(LAST_SENT_KEY, &tenant))
+            .await
+            .unwrap()
+            .is_some(),
+        "the sent-timestamp is recorded on the all-delivered close"
+    );
+
+    // Cleanup: drop the throwaway database wholesale.
+    drop(pool);
+    let admin = admin_pool.get().await.expect("admin client for cleanup");
+    admin
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .expect("drop throwaway email-ledger DB should succeed");
+}

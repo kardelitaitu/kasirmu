@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{Datelike, SecondsFormat, Utc};
 use deadpool_postgres::Pool;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use kasirmu_core::export::ReportScheduleConfig;
 use kasirmu_core::export::email_sender::{
@@ -20,8 +20,11 @@ use kasirmu_core::export::email_sender::{
 use crate::email::send_email;
 
 use super::analytics::generate_filtered_report_email_pg;
+#[cfg(test)]
+use super::settings_store::delivery_ledger_key_pg;
 use super::settings_store::{
     get_report_schedule_pg, get_setting_scoped_pg, get_smtp_config_pg, get_store_name_pg,
+    prune_stale_deliveries_pg, recipient_delivered_pg, record_recipient_delivered_pg,
     set_setting_scoped_pg,
 };
 // ── Background scheduled send loop (Postgres) ──────────────────────
@@ -191,39 +194,106 @@ pub async fn try_send_scheduled_tenant_inner_pg(pool: &Pool, tenant: &str) -> Re
         return Ok(());
     }
 
-    // Scope 2: Claim the scheduled slot BEFORE generating or sending. If a
+    // Scope 2: Validate/dedupe recipients and drop those the
+    // per-recipient delivery ledger already covers for this period,
+    // BEFORE claiming, generating, or sending. A previous attempt may
+    // have delivered some recipients and then failed definitively
+    // (partial SMTP failure, or the final timestamp record), releasing
+    // its claim; the claim + sent-timestamp alone cannot express that,
+    // so the ledger decides who still needs the report. Validating
+    // every recipient up front also means an invalid later address can
+    // no longer strand earlier deliveries behind a released claim.
+    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    let recipients = parse_recipients_pg(&schedule.recipients)?;
+    if recipients.is_empty() {
+        warn!(tenant, "no recipients configured, skipping scheduled send");
+        return Ok(());
+    }
+    smtp_config
+        .validate()
+        .map_err(|e| format!("Invalid SMTP config: {e}"))?;
+    smtp_config
+        .from
+        .trim()
+        .parse::<lettre::message::Mailbox>()
+        .map_err(|e| format!("Invalid from address: {e}"))?;
+    // Housekeeping only: a prune failure must not block the report.
+    if let Err(e) = prune_stale_deliveries_pg(pool, tenant, &period).await {
+        warn!(tenant, "failed to prune stale delivery ledger rows: {e}");
+    }
+    let undelivered = filter_undelivered_pg(pool, tenant, &period, recipients).await?;
+    if undelivered.is_empty() {
+        // Everyone already has this period's report; only the final
+        // timestamp record was lost. Close the period without SMTP —
+        // even if a crashed attempt's claim still stands.
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        set_setting_scoped_pg(pool, LAST_SENT_KEY, &now, tenant).await?;
+        info!(
+            tenant,
+            period, "scheduled report already delivered to all recipients; recorded sent-timestamp"
+        );
+        return Ok(());
+    }
+
+    // Scope 3: Claim the scheduled slot BEFORE generating or sending. If a
     // previous attempt already claimed it — a crash after a successful
     // send but before the stamp, or another instance racing — skip, so a
-    // report can never be sent twice for the same period.
-    let period = period_for_schedule(&schedule, resolve_now_in_timezone(&schedule.timezone));
+    // report can never be sent twice for the same period. (A definitive
+    // failure releases the claim below, and the ledger filter above is
+    // what makes that retry send only to the undelivered remainder.)
     let report_id = uuid::Uuid::now_v7().to_string();
     if !claim_period_pg(pool, tenant, &period, &report_id).await? {
         info!(tenant, period, "report period already claimed; skipping");
         return Ok(());
     }
 
-    // Scope 3: Generate, send, stamp. Any failure releases the claim so
-    // the period retries next cycle; a claim that survives (success, or a
-    // crash anywhere after this line) is exactly what prevents duplicates.
-    let result: Result<(), String> = async {
+    // Scope 4: Generate, send to the undelivered remainder recording
+    // each delivery in the ledger immediately after its send, stamp.
+    // Any failure releases the claim so the period retries next cycle;
+    // a claim that survives (success, or a crash anywhere after this
+    // line) is exactly what prevents duplicates.
+    let result: Result<usize, String> = async {
         let store_name = get_store_name_pg(pool, tenant).await?;
         let report =
             generate_filtered_report_email_pg(pool, &schedule, &store_name, tenant).await?;
-        let recipients = schedule.recipients.clone();
-        send_email(&smtp_config, &report, &recipients).await?;
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        set_setting_scoped_pg(pool, LAST_SENT_KEY, &now, tenant).await?;
-        Ok(())
+        let pool_send = pool.clone();
+        let tenant_send = tenant.to_owned();
+        let period_send = period.clone();
+        let smtp_send = smtp_config.clone();
+        let report_send = report.clone();
+        let pool_stamp = pool.clone();
+        let tenant_stamp = tenant.to_owned();
+        deliver_and_close_pg(
+            undelivered,
+            move |mailbox: lettre::message::Mailbox| {
+                let smtp_config = smtp_send.clone();
+                let report = report_send.clone();
+                async move { send_email(&smtp_config, &report, &[mailbox.email.to_string()]).await }
+            },
+            move |email: String| {
+                let pool = pool_send.clone();
+                let tenant = tenant_send.clone();
+                let period = period_send.clone();
+                async move { record_recipient_delivered_pg(&pool, &tenant, &period, &email).await }
+            },
+            move || {
+                let pool = pool_stamp.clone();
+                let tenant = tenant_stamp.clone();
+                async move {
+                    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+                    set_setting_scoped_pg(&pool, LAST_SENT_KEY, &now, &tenant).await
+                }
+            },
+        )
+        .await
     }
     .await;
 
     match result {
-        Ok(()) => {
+        Ok(sent) => {
             info!(
-                "Scheduled report sent to {} recipients (tenant: {tenant}, cadence: {}, types: {:?}, period: {period})",
-                schedule.recipients.len(),
-                schedule.cadence,
-                schedule.report_types,
+                "Scheduled report sent to {sent} recipients (tenant: {tenant}, cadence: {}, types: {:?}, period: {period})",
+                schedule.cadence, schedule.report_types,
             );
             Ok(())
         }
@@ -234,6 +304,130 @@ pub async fn try_send_scheduled_tenant_inner_pg(pool: &Pool, tenant: &str) -> Re
             Err(e)
         }
     }
+}
+
+/// Validate and de-duplicate the recipient list BEFORE any send.
+///
+/// The old loop parsed each recipient inside the send loop: an invalid
+/// later address (or a mid-loop SMTP failure) left earlier recipients
+/// delivered with the claim released, so the next poll re-sent the
+/// report to them. Duplicates likewise received it twice per cycle.
+/// Errors name the position, never the address — recipient emails are
+/// PII and these strings land in logs.
+pub fn parse_recipients_pg(to: &[String]) -> Result<Vec<lettre::message::Mailbox>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut mailboxes = Vec::new();
+    for (idx, recipient) in to.iter().enumerate() {
+        let trimmed = recipient.trim();
+        if trimmed.is_empty() {
+            return Err(format!("Invalid recipient #{}: empty address", idx + 1));
+        }
+        let mailbox: lettre::message::Mailbox = trimmed
+            .parse()
+            .map_err(|e| format!("Invalid recipient #{}: {e}", idx + 1))?;
+        // Dedupe on the canonical address, case-insensitively, so
+        // "a@x", " a@x " and "A@x" collapse to one delivery.
+        if seen.insert(mailbox.email.to_string().to_ascii_lowercase()) {
+            mailboxes.push(mailbox);
+        }
+    }
+    Ok(mailboxes)
+}
+
+/// Drop recipients the delivery ledger already covers for `period`,
+/// asking `lookup` per recipient.
+///
+/// A lookup failure is an error, never "undelivered": guessing would
+/// re-send the report to people who already have it.
+pub async fn filter_undelivered_with<Lookup, LookupFut>(
+    recipients: Vec<lettre::message::Mailbox>,
+    mut lookup: Lookup,
+) -> Result<Vec<lettre::message::Mailbox>, String>
+where
+    Lookup: FnMut(String) -> LookupFut,
+    LookupFut: std::future::Future<Output = Result<bool, String>>,
+{
+    let mut undelivered = Vec::new();
+    for mailbox in recipients {
+        let delivered = lookup(mailbox.email.to_string())
+            .await
+            .map_err(|e| format!("Delivery ledger lookup: {e}"))?;
+        if !delivered {
+            undelivered.push(mailbox);
+        }
+    }
+    Ok(undelivered)
+}
+
+/// [`filter_undelivered_with`] against the Postgres ledger rows.
+async fn filter_undelivered_pg(
+    pool: &Pool,
+    tenant: &str,
+    period: &str,
+    recipients: Vec<lettre::message::Mailbox>,
+) -> Result<Vec<lettre::message::Mailbox>, String> {
+    let pool = pool.clone();
+    let tenant = tenant.to_owned();
+    let period = period.to_owned();
+    filter_undelivered_with(recipients, move |email: String| {
+        let pool = pool.clone();
+        let tenant = tenant.clone();
+        let period = period.clone();
+        async move { recipient_delivered_pg(&pool, &tenant, &period, &email).await }
+    })
+    .await
+}
+
+/// Send to each recipient in turn, recording every delivery before
+/// the next recipient is attempted, then record the sent-timestamp.
+///
+/// This ordering is the dedup guarantee: record-after-send, per
+/// recipient, immediately. A send failure aborts with the earlier
+/// deliveries already recorded; a record failure also aborts, because
+/// continuing would deliver reports the ledger cannot prove were
+/// delivered. An empty remainder records only the timestamp and never
+/// touches SMTP. Either way the next poll re-sends only to recipients
+/// with no ledger row. (A crash between SMTP accept and the record
+/// can still duplicate that one recipient on a definitive-failure
+/// retry — at-least-once, documented on the ledger in
+/// `super::settings_store`.)
+///
+/// Errors name the recipient position, never the address (PII).
+/// Returns how many recipients this call sent to.
+pub async fn deliver_and_close_pg<Send, SendFut, Record, RecordFut, Stamp, StampFut>(
+    recipients: Vec<lettre::message::Mailbox>,
+    mut send_one: Send,
+    mut record_one: Record,
+    mut record_timestamp: Stamp,
+) -> Result<usize, String>
+where
+    Send: FnMut(lettre::message::Mailbox) -> SendFut,
+    SendFut: std::future::Future<Output = Result<(), String>>,
+    Record: FnMut(String) -> RecordFut,
+    RecordFut: std::future::Future<Output = Result<(), String>>,
+    Stamp: FnMut() -> StampFut,
+    StampFut: std::future::Future<Output = Result<(), String>>,
+{
+    let mut sent = 0;
+    for (idx, mailbox) in recipients.into_iter().enumerate() {
+        let email = mailbox.email.to_string();
+        send_one(mailbox)
+            .await
+            .map_err(|e| format!("SMTP send to recipient #{}: {e}", idx + 1))?;
+        record_one(email)
+            .await
+            .map_err(|e| format!("Record delivery for recipient #{}: {e}", idx + 1))?;
+        sent += 1;
+        info!("Scheduled report sent to recipient #{}", idx + 1);
+    }
+    // Every recipient for the period is now delivered (this poll's
+    // remainder plus any the ledger already held): close the period.
+    // If this record fails, the next poll finds an empty remainder
+    // and records it then, without re-sending to anyone.
+    record_timestamp()
+        .await
+        .map_err(|e| format!("Record sent-timestamp: {e}"))?;
+    Ok(sent)
 }
 
 /// Enumerate the tenants this loop must serve: the union of every
