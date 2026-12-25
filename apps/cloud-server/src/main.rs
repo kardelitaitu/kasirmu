@@ -15,8 +15,8 @@
 //! |---|---|---|
 //! | `OZ_DB_PATH` | `kasir.db` | Path to the SQLite database file |
 //! | `OZ_API_PORT` | `3099` | HTTP server listen port |
-//! | `OZ_ADMIN_KEY` | — | Admin key gating `POST /api/v1/tokens` and the admin surface (ADR sync-auth-hardening P2). **Required in every environment** (ADR-83): startup is refused without it, so the token mint is never open by accident. |
-//! | `OZ_ALLOW_OPEN_MINT` | — | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` for LOCAL DEVELOPMENT ONLY; each such boot logs an ERROR banner and `/health` reports `posture_ok:false`. `0`/`false`/empty do not waive. |
+//! | `OZ_ADMIN_KEY` | — | Admin key gating `POST /api/v1/tokens`, the admin surface (ADR sync-auth-hardening P2) and `GET /metrics` (M4: presented as `X-Admin-Key`, compared in constant time). **Required in every environment** (ADR-83): startup is refused without it, so the token mint is never open by accident. |
+//! | `OZ_ALLOW_OPEN_MINT` | — | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` for LOCAL DEVELOPMENT ONLY; each such boot logs an ERROR banner and `/health` reports `posture_ok:false`. `0`/`false`/empty do not waive. **The waiver does not publish metrics**: with no key configured `/metrics` fails closed (so Prometheus scrapes need the key even in a waived dev boot). |
 //! | `OZ_ALLOW_RLS_UNENFORCED` | — | `1`/`true`/`on` waives the mandatory PostgreSQL tenant-isolation (RLS) posture for the cutover window or local development (`OZ_ALLOW_INERT_RLS` is the legacy alias). Logged at ERROR, reported on `/health`. |
 //! | `OZ_ENFORCE_PLANS` | — | When `1`/`true`/`on`, sync requests from tenants on the `free` plan (or with no plan row) are rejected with `403 plan_required` (ADR sync-plan-gating). When unset, plan gating is off — dev mode keeps working as before. |
 //! | `OZ_REDIRECT_ONLY` | — | Run in redirect-only mode (ADR #11). Requires `OZ_SYNC_REDIRECT_URL`. Skips DB, prune, metrics, API — only serves the migration redirect. |
