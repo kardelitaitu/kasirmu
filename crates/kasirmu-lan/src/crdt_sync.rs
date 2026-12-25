@@ -33,7 +33,7 @@ pub fn delta_belongs_to_store(store_tenant: Option<&str>, batch_tenant: Option<&
     // An empty string is an unstamped tenant, not a tenant named "" — both
     // callers filter empties to None today, and the legacy rule must not
     // depend on every future caller remembering to.
-    fn stamped<'a>(tenant: Option<&'a str>) -> Option<&'a str> {
+    fn stamped(tenant: Option<&str>) -> Option<&str> {
         tenant.filter(|t| !t.is_empty())
     }
     match (stamped(store_tenant), stamped(batch_tenant)) {

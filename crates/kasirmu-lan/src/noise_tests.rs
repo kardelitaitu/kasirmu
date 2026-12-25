@@ -258,16 +258,14 @@ async fn noise_responder_garbage_msg1_is_refused() {
     write_frame(&mut a, &[0xaa; 10]).await.unwrap();
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("garbage msg1 must be refused");
+        .expect_err("garbage msg1 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
     // An empty frame is refused the same way, not read as EOF.
     let (mut a, mut b) = tokio::io::duplex(8192);
     write_frame(&mut a, &[]).await.unwrap();
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("empty msg1 must be refused");
+        .expect_err("empty msg1 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -279,8 +277,7 @@ async fn noise_responder_oversized_msg1_header_is_refused() {
         .unwrap();
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("oversized msg1 must be refused");
+        .expect_err("oversized msg1 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -290,8 +287,7 @@ async fn noise_responder_eof_before_msg1_is_unexpected_eof() {
     drop(a);
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("EOF before msg1");
+        .expect_err("EOF before msg1");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
 
@@ -303,8 +299,7 @@ async fn noise_responder_truncated_msg1_frame_is_invalid_data() {
     drop(a);
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("truncated msg1");
+        .expect_err("truncated msg1");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -320,8 +315,7 @@ async fn noise_responder_write_msg2_to_vanished_peer_is_broken_pipe() {
     let err = responder
         .await
         .unwrap()
-        .err()
-        .expect("msg2 write to a vanished peer");
+        .expect_err("msg2 write to a vanished peer");
     assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
 }
 
@@ -352,8 +346,7 @@ async fn noise_responder_garbage_msg3_is_refused() {
     let err = responder
         .await
         .unwrap()
-        .err()
-        .expect("garbage msg3 must be refused");
+        .expect_err("garbage msg3 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -369,8 +362,7 @@ async fn noise_responder_tampered_msg3_is_refused() {
     let err = responder
         .await
         .unwrap()
-        .err()
-        .expect("tampered msg3 must be refused");
+        .expect_err("tampered msg3 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -378,7 +370,7 @@ async fn noise_responder_tampered_msg3_is_refused() {
 async fn noise_responder_eof_before_msg3_is_unexpected_eof() {
     let (a, _hs, responder) = responder_awaiting_msg3().await;
     drop(a);
-    let err = responder.await.unwrap().err().expect("EOF before msg3");
+    let err = responder.await.unwrap().expect_err("EOF before msg3");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
 
@@ -391,8 +383,7 @@ async fn noise_responder_silent_peer_times_out() {
     let started = std::time::Instant::now();
     let err = noise_handshake_responder(&mut b, PSK)
         .await
-        .err()
-        .expect("silent peer must time out");
+        .expect_err("silent peer must time out");
     assert_eq!(err.kind(), ErrorKind::TimedOut, "got {err}");
     assert!(
         started.elapsed() >= std::time::Duration::from_secs(4),
@@ -426,8 +417,7 @@ async fn noise_initiator_garbage_msg2_is_refused() {
     let err = initiator
         .await
         .unwrap()
-        .err()
-        .expect("garbage msg2 must be refused");
+        .expect_err("garbage msg2 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
     // An empty msg2 frame is refused the same way, not read as EOF.
     let (mut b, initiator) = initiator_awaiting_msg2().await;
@@ -435,8 +425,7 @@ async fn noise_initiator_garbage_msg2_is_refused() {
     let err = initiator
         .await
         .unwrap()
-        .err()
-        .expect("empty msg2 must be refused");
+        .expect_err("empty msg2 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -449,8 +438,7 @@ async fn noise_initiator_oversized_msg2_header_is_refused() {
     let err = initiator
         .await
         .unwrap()
-        .err()
-        .expect("oversized msg2 must be refused");
+        .expect_err("oversized msg2 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -458,7 +446,7 @@ async fn noise_initiator_oversized_msg2_header_is_refused() {
 async fn noise_initiator_eof_before_msg2_is_unexpected_eof() {
     let (b, initiator) = initiator_awaiting_msg2().await;
     drop(b);
-    let err = initiator.await.unwrap().err().expect("EOF before msg2");
+    let err = initiator.await.unwrap().expect_err("EOF before msg2");
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof, "got {err}");
 }
 
@@ -480,8 +468,7 @@ async fn noise_initiator_tampered_msg2_is_refused() {
     let err = initiator
         .await
         .unwrap()
-        .err()
-        .expect("tampered msg2 must be refused");
+        .expect_err("tampered msg2 must be refused");
     assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
 }
 
@@ -493,8 +480,7 @@ async fn noise_initiator_write_to_vanished_peer_is_broken_pipe() {
     drop(b);
     let err = noise_handshake_initiator(&mut a, PSK)
         .await
-        .err()
-        .expect("write to a vanished peer");
+        .expect_err("write to a vanished peer");
     assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
 }
 
@@ -515,8 +501,7 @@ async fn noise_initiator_msg3_write_to_vanished_peer_is_broken_pipe() {
     let err = initiator
         .await
         .unwrap()
-        .err()
-        .expect("msg3 write to a vanished peer");
+        .expect_err("msg3 write to a vanished peer");
     assert_eq!(err.kind(), ErrorKind::BrokenPipe, "got {err}");
 }
 
