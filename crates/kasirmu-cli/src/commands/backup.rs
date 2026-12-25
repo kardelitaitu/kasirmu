@@ -75,6 +75,13 @@ pub(crate) fn run_backup(conn: &Connection, output: &str, verify: bool) -> Resul
 /// missing parent directory and the GUI export creates the output directory
 /// too. A bare filename has no non-empty parent component to create.
 pub(crate) fn ensure_output_parent(path: &str) -> Result<()> {
+    if path.trim().is_empty() {
+        return Err(crate::error::CliError::Validation {
+            field: "output",
+            message: "--output must name a file path".to_string(),
+        }
+        .into());
+    }
     if let Some(parent) = Path::new(path).parent()
         && !parent.as_os_str().is_empty()
     {

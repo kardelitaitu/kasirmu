@@ -73,14 +73,20 @@ fn demo_tender_rows(payment_method: &str, total_minor: i64) -> Vec<(&'static str
 /// error naming the bound and saying nothing was created.
 pub fn validate_seed_days(days: u32) -> Result<()> {
     if days == 0 {
-        anyhow::bail!(
-            "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written."
-        );
+        return Err(crate::error::CliError::Validation {
+            field: "days",
+            message: "seed-demo --days must be at least 1 (0 would seed products but no sales history). Nothing was created, migrated or written.".to_string(),
+        }
+        .into());
     }
     if days > SEED_DEMO_MAX_DAYS {
-        anyhow::bail!(
-            "seed-demo --days must be at most {SEED_DEMO_MAX_DAYS} (ten years); {days} would overflow the date arithmetic and write an unusable history. Nothing was created, migrated or written."
-        );
+        return Err(crate::error::CliError::Validation {
+            field: "days",
+            message: format!(
+                "seed-demo --days must be at most {SEED_DEMO_MAX_DAYS} (ten years); {days} would overflow the date arithmetic and write an unusable history. Nothing was created, migrated or written."
+            ),
+        }
+        .into());
     }
     Ok(())
 }

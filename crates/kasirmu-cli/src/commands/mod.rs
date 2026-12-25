@@ -536,10 +536,14 @@ pub(crate) fn open_for_command(command: &Command, path: &str) -> Result<Connecti
         Command::InitDb(args)
             if kasirmu_core::features::preset_registry(&args.preset).is_none() =>
         {
-            anyhow::bail!(
-                "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
-                args.preset
-            );
+            Err(crate::error::CliError::Validation {
+                field: "preset",
+                message: format!(
+                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was created, migrated or written.",
+                    args.preset
+                ),
+            }
+            .into())
         }
         Command::Migrate(_) | Command::InitDb(_) | Command::SeedDemo(_) => open_db(path),
         // Diagnostics split: vacuum writes, status/check must not. A corrupt
@@ -631,7 +635,11 @@ pub fn run() -> std::result::Result<(), CliError> {
 
     // Each lane opens through the helper that applies its path guard, WAL
     // pragma and all. See open_for_command.
-    let mut conn = open_for_command(&command, &cli.db)?;
+    // `?` here would run `From<anyhow::Error> for CliError`, which maps to
+    // Runtime and erases a typed refusal raised by the pre-open guards (for
+    // example an unknown `init-db --preset`, exit 4). Classify the chain
+    // instead, the same way handler errors are classified below.
+    let mut conn = open_for_command(&command, &cli.db).map_err(CliError::classify)?;
 
     let result: Result<()> = match command {
         Command::Migrate(_) => run_migrate(conn),

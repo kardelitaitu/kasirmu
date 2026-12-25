@@ -349,10 +349,16 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
     // the transaction starts, so nothing is half-seeded.
     let registry = match kasirmu_core::features::preset_registry(&args.preset) {
         Some(registry) => registry,
-        None => anyhow::bail!(
-            "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
-            args.preset
-        ),
+        None => {
+            return Err(crate::error::CliError::Validation {
+                field: "preset",
+                message: format!(
+                    "unknown preset '{}'; expected one of: simple-retail, restaurant, full-store, cafe, franchise, custom. Nothing was changed — init-db refuses a preset this build does not know instead of silently seeding a store with every feature disabled.",
+                    args.preset
+                ),
+            }
+            .into());
+        }
     };
 
     // One transaction for the whole init: a failed step must leave nothing

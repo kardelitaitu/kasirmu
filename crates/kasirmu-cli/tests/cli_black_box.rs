@@ -490,6 +490,30 @@ fn package_export_and_dry_run_import_report_json() {
 }
 
 #[test]
+fn input_refusals_use_the_validation_exit_code() {
+    let store = Store::new();
+
+    let preset = store.run(&["--format", "json", "init-db", "--preset", "nope"]);
+    assert_eq!(code(&preset), 4, "stderr: {}", stderr(&preset));
+    let error: serde_json::Value =
+        serde_json::from_slice(&preset.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "preset", "{error}");
+
+    let days = store.run(&["--format", "json", "seed-demo", "--retail", "--days", "0"]);
+    assert_eq!(code(&days), 4, "stderr: {}", stderr(&days));
+    let error: serde_json::Value =
+        serde_json::from_slice(&days.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "days", "{error}");
+
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let output = store.run(&["--format", "json", "backup", "--output", ""]);
+    assert_eq!(code(&output), 4, "stderr: {}", stderr(&output));
+    let error: serde_json::Value =
+        serde_json::from_slice(&output.stderr).expect("one JSON error document");
+    assert_eq!(error["error"]["field"], "output", "{error}");
+}
+
+#[test]
 fn export_type_refusals_are_validation_errors() {
     let store = Store::new();
     assert_eq!(code(&store.run(&["init-db"])), 0);
