@@ -913,3 +913,111 @@ fn every_list_family_pages() {
     let rows: serde_json::Value = serde_json::from_slice(&users.stdout).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1);
 }
+
+/// The seeded admin, as the CLI itself reports it.
+fn seeded_admin(store: &Store) -> serde_json::Value {
+    let out = store.run(&["user", "list", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    rows.as_array()
+        .expect("user list array")
+        .first()
+        .expect("init-db seeds an admin")
+        .clone()
+}
+
+#[test]
+fn user_update_keeps_omitted_fields_and_can_deactivate() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&[
+        "user",
+        "update",
+        id,
+        "--display-name",
+        "Operator",
+        "--active",
+        "false",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["user"]["display_name"], "Operator");
+    assert_eq!(value["user"]["is_active"], false);
+    assert_eq!(
+        value["user"]["username"], admin["username"],
+        "the omitted username must survive"
+    );
+    assert_eq!(value["user"]["role_id"], admin["role_id"]);
+
+    let get = store.run(&["user", "get", id, "--format", "json"]);
+    assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
+    let fetched: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(fetched["display_name"], "Operator");
+    assert_eq!(fetched["is_active"], false);
+}
+
+#[test]
+fn user_update_unknown_user_exits_three() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let out = store.run(&[
+        "user",
+        "update",
+        "user-missing",
+        "--display-name",
+        "Ghost",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code(&out), 3, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "not_found");
+}
+
+#[test]
+fn user_set_pin_never_echoes_the_plaintext() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&["user", "set-pin", id, "--pin", "9999", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("9999"),
+        "the PIN must never be printed: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(
+        value["user"].get("pin_hash").is_none(),
+        "no credential verifier in the result: {value}"
+    );
+
+    // The read lanes must not expose it either.
+    let get = store.run(&["user", "get", id, "--format", "json"]);
+    let fetched: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert!(fetched.get("pin_hash").is_none());
+    assert!(!String::from_utf8_lossy(&get.stdout).contains("argon2"));
+}
+
+#[test]
+fn user_set_pin_refuses_a_short_pin() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+    let admin = seeded_admin(&store);
+    let id = admin["id"].as_str().unwrap();
+
+    let out = store.run(&["user", "set-pin", id, "--pin", "123", "--format", "json"]);
+    assert_eq!(code(&out), 4, "stderr: {}", stderr(&out));
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "validation");
+    assert_eq!(error["error"]["field"], "pin");
+}

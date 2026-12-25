@@ -33,6 +33,21 @@ pub(crate) fn run_user(conn: &Connection, args: UserArgs) -> Result<()> {
             display_name,
             role_id,
         } => run_user_create(&store, &username, &pin_hash, &display_name, &role_id),
+        UserAction::Update {
+            id,
+            username,
+            display_name,
+            role_id,
+            active,
+        } => run_user_update(
+            &store,
+            &id,
+            username.as_deref(),
+            display_name.as_deref(),
+            role_id.as_deref(),
+            active,
+        ),
+        UserAction::SetPin { id, pin } => run_user_set_pin(&store, &id, &pin),
     }
 }
 
@@ -253,5 +268,79 @@ pub(crate) fn run_user_create(
         })?;
 
     println!("Created user: {} ({})", u.display_name, u.username);
+    Ok(())
+}
+
+/// Update the fields the operator named, keeping every field they omitted.
+///
+/// `Store::update_user` takes the complete row, so the current user is read
+/// first and only the named fields are replaced. That read-then-write is not
+/// atomic; a concurrent edit between the two can lose the other editor's
+/// change to a field this command passed through. Acceptable for a
+/// single-operator CLI, and stated here so the next reader does not assume
+/// compare-and-swap semantics the store does not offer.
+pub(crate) fn run_user_update(
+    store: &Store<'_>,
+    id: &str,
+    username: Option<&str>,
+    display_name: Option<&str>,
+    role_id: Option<&str>,
+    active: Option<bool>,
+) -> Result<()> {
+    let current = store
+        .get_user(id)
+        .context("looking up user")?
+        .ok_or_else(|| CliError::not_found("user", id))?;
+
+    let username = username.unwrap_or(&current.username);
+    let display_name = display_name.unwrap_or(&current.display_name);
+    let role_id = role_id.unwrap_or(&current.role_id);
+    let is_active = active.unwrap_or(current.is_active);
+
+    let user = store
+        .update_user(id, username, display_name, role_id, is_active)
+        .map_err(|error| match error {
+            CoreError::Validation { field, message } => CliError::Validation { field, message },
+            other => CliError::from_core(&other),
+        })?;
+
+    if crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "user": UserJson::from(&user),
+    }))? {
+        return Ok(());
+    }
+    println!("Updated user: {} ({})", user.display_name, user.username);
+    Ok(())
+}
+
+/// Replace a user's PIN, hashing it with the same Argon2id parameters the
+/// desktop app verifies with (`kasirmu_core::auth::hash_pin`).
+///
+/// The plaintext never leaves this function: the stored value is the PHC
+/// string, the text result prints only the id, and the JSON result uses
+/// [`UserJson`], which has no `pin_hash` field.
+pub(crate) fn run_user_set_pin(store: &Store<'_>, id: &str, pin: &str) -> Result<()> {
+    let pin = pin.trim();
+    if !(4..=64).contains(&pin.chars().count()) {
+        return Err(CliError::Validation {
+            field: "pin",
+            message: "PIN must be 4-64 characters".into(),
+        }
+        .into());
+    }
+    let hash = kasirmu_core::auth::hash_pin(pin)
+        .map_err(|error| CliError::Runtime(anyhow::anyhow!("hashing the PIN: {error}")))?;
+    let user = store
+        .update_user_pin(id, &hash)
+        .map_err(|error| CliError::from_core(&error))?;
+
+    if crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "user": UserJson::from(&user),
+    }))? {
+        return Ok(());
+    }
+    println!("Updated PIN for user: {}", user.id);
     Ok(())
 }

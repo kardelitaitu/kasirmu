@@ -3269,3 +3269,81 @@ fn run_sale_status_display_is_canonical_and_parsing_accepts_any_case() {
     assert_eq!(sale.status, SaleStatus::Completed);
     assert_eq!(sale.status.as_stored_str(), "completed");
 }
+
+// ── user update / set-pin ─────────────────────────────────────────
+
+fn make_user(store: &Store<'_>) -> kasirmu_core::User {
+    store
+        .seed_default_roles()
+        .expect("seed built-in roles for the user lane");
+    store
+        .create_user(
+            "jdoe",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "John Doe",
+            "role-staff",
+        )
+        .expect("create the fixture user")
+}
+
+#[test]
+fn user_update_keeps_fields_the_operator_omitted() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    run_user_update(
+        &store,
+        &created.id,
+        None,
+        Some("Shift Lead"),
+        None,
+        Some(false),
+    )
+    .unwrap();
+
+    let user = store.get_user(&created.id).unwrap().expect("user exists");
+    assert_eq!(user.display_name, "Shift Lead");
+    assert_eq!(user.username, "jdoe", "the omitted username must survive");
+    assert_eq!(user.role_id, "role-staff", "the omitted role must survive");
+    assert!(!user.is_active);
+}
+
+#[test]
+fn user_update_unknown_user_is_not_found() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let error = run_user_update(&store, "user-missing", None, Some("Nope"), None, None)
+        .expect_err("a missing user cannot be updated");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::NotFound { .. }));
+    assert_eq!(cli.exit_code(), 3);
+}
+
+#[test]
+fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+    let before = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+
+    run_user_set_pin(&store, &created.id, "9999").unwrap();
+
+    let after = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+    assert_ne!(before, after, "the stored hash must change");
+    assert!(!after.contains("9999"), "the PIN must not be stored raw");
+    assert!(kasirmu_core::auth::verify_pin("9999", &after).unwrap());
+    assert!(!kasirmu_core::auth::verify_pin("4321", &after).unwrap());
+}
+
+#[test]
+fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+
+    let error = run_user_set_pin(&store, &created.id, "123").expect_err("too short");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
+    assert_eq!(cli.exit_code(), 4);
+}

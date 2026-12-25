@@ -497,6 +497,31 @@ pub enum UserAction {
         /// Role id (e.g. "role-owner", "role-staff").
         role_id: String,
     },
+    /// Update a user's non-credential fields; omitted flags keep their value.
+    Update {
+        /// User id.
+        id: String,
+        /// New login username.
+        #[arg(long)]
+        username: Option<String>,
+        /// New display name.
+        #[arg(long = "display-name")]
+        display_name: Option<String>,
+        /// New role id.
+        #[arg(long = "role")]
+        role_id: Option<String>,
+        /// New active flag (`--active true` or `--active false`).
+        #[arg(long, value_name = "true|false")]
+        active: Option<bool>,
+    },
+    /// Replace a user's PIN. The PIN is hashed before it reaches the store.
+    SetPin {
+        /// User id.
+        id: String,
+        /// New PIN (4-64 characters). Never echoed back.
+        #[arg(long)]
+        pin: String,
+    },
 }
 
 #[cfg(test)]
