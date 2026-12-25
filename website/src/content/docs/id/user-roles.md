@@ -74,7 +74,8 @@ daftar yang berwenang:
 - **Kustom** adalah preset keenam — tanpa izin sendiri; admin memilih setiap
   izin secara manual. Sengaja tidak muncul di dropdown staf, dan tidak perlu: peran kustom
   dibuat dan dikelola di layar **Peran** tersendiri, yang dibuka lewat tombol
-  **Peran** di halaman Staf.
+  **Peran** di halaman Staf — lihat [Menyusun peran kustom](#menyusun-peran-kustom)
+  di bawah.
 
 ## Menyusun peran kustom
 

@@ -109,6 +109,10 @@
       {
         "q": "Does kasir.mu accept QRIS?",
         "a": "Yes. Dynamic QRIS works on every plan, right on screen with no extra hardware. E-wallet and card gateway payments are in progress (WIP) from Plus."
+      },
+      {
+        "q": "Is kasir.mu the same as kasirmu or kasir mu?",
+        "a": "Yes, the same. kasir.mu is also often written kasirmu or kasir mu — all names for this POS app."
       }
     ]
   },
@@ -509,6 +513,9 @@
     "deviceRevoked": "Terminal {machine} revoked. It can no longer sign in.",
     "devices": "Registered Terminals",
     "devicesHint": "Terminals authorized with this license key. Manage active POS registers.",
+    "devicesLoading": "Loading terminals…",
+    "devicesLoadError": "Could not load your terminals.",
+    "devicesRetry": "Try again",
     "signInMethods": "Sign-in methods",
     "signInMethodsHint": "Ways you can sign in to this account.",
     "signInMethodsEmpty": "No linked sign-in methods yet. Use Continue with Google on the sign-in page to add one.",
