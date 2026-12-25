@@ -1,11 +1,16 @@
-//! `pg::sales` tests that need no live database.
+//! `pg::sales` tests.
 //!
 //! PgError::Validation paths run BEFORE the pool is touched, so a lazily-built
 //! pool pointed at an unreachable port is enough to prove the server refuses a
-//! payload the local ledger also refuses. The connection-dependent tests live in
-//! `crates/kasirmu-api/src/pg_tests.rs`.
+//! payload the local ledger also refuses. The connection-dependent tests use
+//! the disposable-Postgres throwaway-database harness from `pg_tests.rs`
+//! (`throwaway_test_pool`): each test gets its own freshly-migrated database
+//! on the test cluster and drops it afterwards, so claim races and rollback
+//! assertions cannot collide with a parallel test process. They are ignored
+//! unless the `pg-tests` feature is on, exactly like the `pg_tests.rs` suite,
+//! and under that feature a missing database is a failure, never a skip.
 
-use kasirmu_core::{Currency, Money, Sale, SaleLine, SaleStatus};
+use kasirmu_core::{Currency, Money, Refund, RefundLine, Sale, SaleLine, SaleStatus};
 
 use super::*;
 
@@ -114,4 +119,860 @@ async fn a_negative_service_charge_is_refused_before_the_pool_is_touched() {
         Err(other) => panic!("expected a validation refusal, got: {other:?}"),
         Ok(()) => panic!("a negative service charge must never reach the cloud ledger"),
     }
+}
+
+fn valid_sale() -> Sale {
+    sale_with_charges(0, 0)
+}
+
+fn usd_money(minor: i64) -> Money {
+    Money {
+        minor_units: minor,
+        currency: "USD".parse::<Currency>().unwrap(),
+    }
+}
+
+/// A one-line refund against `sale`'s first line, for `total` minor units.
+fn refund_for(sale: &Sale, total: i64) -> Refund {
+    let refund_id = uuid::Uuid::now_v7().to_string();
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Refund {
+        id: refund_id.clone(),
+        sale_id: sale.id.clone(),
+        total: idr_money(total),
+        reason: "damaged".into(),
+        note: String::new(),
+        processed_by: "staff-1".into(),
+        created_at: now.clone(),
+        lines: vec![RefundLine {
+            id: uuid::Uuid::now_v7().to_string(),
+            refund_id,
+            sale_line_id: sale.lines[0].id.clone(),
+            sku: sale.lines[0].sku.clone(),
+            qty: 1,
+            unit_price: idr_money(total),
+            line_total: idr_money(total),
+            created_at: now,
+        }],
+    }
+}
+
+/// Throwaway database on the disposable test cluster, via the shared
+/// `pg_tests.rs` harness. `None` only when no database could be created;
+/// callers report that without naming a cause they did not observe.
+async fn sales_throwaway(prefix: &str) -> Option<(Pool, String, deadpool_postgres::Pool)> {
+    let url = std::env::var("OZ_TEST_PG_URL")
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    crate::pg::tests::throwaway_test_pool(&url, prefix).await
+}
+
+async fn count_rows(pool: &Pool, sql: &str, param: &str) -> i64 {
+    pool.get()
+        .await
+        .expect("client")
+        .query_one(sql, &[&param])
+        .await
+        .expect("count query")
+        .get::<_, i64>(0)
+}
+
+// ── Pre-pool validation refusals ──────────────────────────────────
+//
+// Every refusal below must be PgError::Validation from an UNREACHABLE
+// pool: if validation ever moved after `pool.get()`, these would surface
+// as PgError::Db connection failures instead, and a refused payload would
+// have consumed a pooled connection on its way to being refused.
+
+#[tokio::test]
+async fn sale_validation_refuses_non_positive_line_qty_before_the_pool() {
+    let pool = unreachable_pool().await;
+    for qty in [0, -2] {
+        let mut sale = valid_sale();
+        sale.lines[0].qty = qty;
+        assert!(
+            matches!(
+                create_sale(&pool, "tenant-test", &sale).await,
+                Err(PgError::Validation(_))
+            ),
+            "qty {qty} must be refused as validation, not written or deferred to the DB CHECK"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sale_validation_refuses_negative_line_amounts_before_the_pool() {
+    let pool = unreachable_pool().await;
+
+    let mut sale = valid_sale();
+    sale.lines[0].line_total = idr_money(-1);
+    assert!(matches!(
+        create_sale(&pool, "tenant-test", &sale).await,
+        Err(PgError::Validation(_))
+    ));
+
+    let mut sale = valid_sale();
+    sale.lines[0].tax_amount = idr_money(-1);
+    assert!(matches!(
+        create_sale(&pool, "tenant-test", &sale).await,
+        Err(PgError::Validation(_))
+    ));
+}
+
+#[tokio::test]
+async fn sale_validation_refuses_negative_totals_before_the_pool() {
+    let pool = unreachable_pool().await;
+    // Each header total is refused on its own: a sale whose lines are
+    // well-formed but whose header disagrees with them is still a payload
+    // no local door could produce.
+    let mutations: [fn(&mut Sale); 3] = [
+        |s: &mut Sale| s.total = idr_money(-1),
+        |s: &mut Sale| s.subtotal = idr_money(-1),
+        |s: &mut Sale| s.tax_total = idr_money(-1),
+    ];
+    for mutate in mutations {
+        let mut sale = valid_sale();
+        mutate(&mut sale);
+        assert!(matches!(
+            create_sale(&pool, "tenant-test", &sale).await,
+            Err(PgError::Validation(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn sale_validation_refuses_negative_tendered_before_the_pool() {
+    let pool = unreachable_pool().await;
+    let mut sale = valid_sale();
+    sale.tendered_minor = Some(-10_000);
+    assert!(matches!(
+        create_sale(&pool, "tenant-test", &sale).await,
+        Err(PgError::Validation(_))
+    ));
+    // No tender recorded at all stays legal at this layer: it must get
+    // PAST validation and fail on the unreachable pool instead.
+    let mut sale = valid_sale();
+    sale.tendered_minor = None;
+    assert!(matches!(
+        create_sale(&pool, "tenant-test", &sale).await,
+        Err(PgError::Db(_))
+    ));
+}
+
+// ── Idempotency claim / release / unguarded ───────────────────────
+
+/// The slot lifecycle the REST door depends on: first claim holds, a
+/// retry replays the ORIGINAL sale id (never its own), another tenant's
+/// identical key is a different slot, a release narrowed to the wrong
+/// sale id cannot evict the holder, and a correct release frees the key
+/// for a genuinely new attempt.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_idempotency_claim_replay_release_cycle() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_claim").await else {
+        eprintln!("PG sales claim test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-claim-{}", uuid::Uuid::now_v7());
+    let key = "checkout-attempt-1";
+
+    assert_eq!(
+        claim_sale_idempotency(&pool, &tenant, key, "sale-original")
+            .await
+            .expect("first claim"),
+        SaleClaim::Held
+    );
+    assert_eq!(
+        claim_sale_idempotency(&pool, &tenant, key, "sale-retry")
+            .await
+            .expect("retry claim"),
+        SaleClaim::Replay("sale-original".into()),
+        "a retry must resolve to the original sale, not the id it supplied"
+    );
+    // Same key, different tenant: an independent slot.
+    assert_eq!(
+        claim_sale_idempotency(&pool, "t-other", key, "sale-other-tenant")
+            .await
+            .expect("other tenant claim"),
+        SaleClaim::Held
+    );
+
+    // Release narrowed to a sale id that does not hold the slot: no-op.
+    release_sale_idempotency(&pool, &tenant, key, "sale-retry")
+        .await
+        .expect("release with wrong sale id");
+    assert_eq!(
+        claim_sale_idempotency(&pool, &tenant, key, "sale-retry")
+            .await
+            .expect("claim after wrong release"),
+        SaleClaim::Replay("sale-original".into()),
+        "a release naming another sale must never evict the holder"
+    );
+
+    // The holder's own release frees the key.
+    release_sale_idempotency(&pool, &tenant, key, "sale-original")
+        .await
+        .expect("holder release");
+    assert_eq!(
+        claim_sale_idempotency(&pool, &tenant, key, "sale-second-attempt")
+            .await
+            .expect("claim after release"),
+        SaleClaim::Held
+    );
+    // Releasing a slot that does not exist is a quiet no-op, not an error:
+    // the failure path that calls release must not mask the original error.
+    release_sale_idempotency(&pool, &tenant, "never-claimed", "sale-x")
+        .await
+        .expect("release of absent slot");
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Two submits racing on one key: exactly one holds, the loser replays
+/// the winner's sale id, and neither sees a unique-violation error. This
+/// is the property that lets the REST door answer one 201 and one 200
+/// with the same receipt instead of double-booking the sale.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_idempotency_concurrent_claims_have_one_holder() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_race").await else {
+        eprintln!("PG sales claim race test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-race-{}", uuid::Uuid::now_v7());
+    let key = "raced-key";
+
+    let (a, b) = tokio::join!(
+        claim_sale_idempotency(&pool, &tenant, key, "sale-a"),
+        claim_sale_idempotency(&pool, &tenant, key, "sale-b"),
+    );
+    let a = a.expect("claim a must not error");
+    let b = b.expect("claim b must not error");
+    let (winner, loser) = match (&a, &b) {
+        (SaleClaim::Held, SaleClaim::Replay(id)) => ("sale-a", id.clone()),
+        (SaleClaim::Replay(id), SaleClaim::Held) => ("sale-b", id.clone()),
+        other => panic!("exactly one claim must hold, got {other:?}"),
+    };
+    assert_eq!(loser, winner, "the loser must replay the winner's sale id");
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sale_idempotency WHERE tenant_id = $1",
+            &tenant
+        )
+        .await,
+        1,
+        "one slot row, however the race landed"
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Unguarded sales are bookkeeping with a NULL key: any number coexist
+/// for one tenant (NULLs never conflict in the unique index), and none
+/// of them blocks or resolves a later keyed claim.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_unguarded_records_never_block_a_claim() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_unguarded").await else {
+        eprintln!("PG sales unguarded test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-unguarded-{}", uuid::Uuid::now_v7());
+
+    record_unguarded_sale(&pool, &tenant, "sale-unguarded-1")
+        .await
+        .expect("first unguarded record");
+    record_unguarded_sale(&pool, &tenant, "sale-unguarded-2")
+        .await
+        .expect("second unguarded record must not conflict with the first");
+    record_unguarded_sale(&pool, &tenant, "sale-unguarded-1")
+        .await
+        .expect("even the same sale recorded twice stays legal bookkeeping");
+
+    assert_eq!(
+        claim_sale_idempotency(&pool, &tenant, "real-key", "sale-guarded")
+            .await
+            .expect("keyed claim after unguarded records"),
+        SaleClaim::Held,
+        "NULL-key rows must never resolve or block a keyed claim"
+    );
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sale_idempotency WHERE tenant_id = $1 AND key IS NULL",
+            &tenant
+        )
+        .await,
+        3
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+// ── Refund materialization ────────────────────────────────────────
+
+/// The refund insert lands header + every line inside the caller's
+/// transaction, stamps the caller's tenant (never one read back from
+/// the sale row), and stores the canonical header currency on lines.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_refund_materializes_header_and_lines() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_refund").await else {
+        eprintln!("PG sales refund test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-refund-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let mut refund = refund_for(&sale, 4_000);
+    refund.lines.push(RefundLine {
+        id: uuid::Uuid::now_v7().to_string(),
+        refund_id: refund.id.clone(),
+        sale_line_id: sale.lines[0].id.clone(),
+        sku: sale.lines[0].sku.clone(),
+        qty: 2,
+        unit_price: idr_money(1_500),
+        line_total: idr_money(3_000),
+        created_at: refund.created_at.clone(),
+    });
+
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    materialize_refund_tx(&tx, &tenant, &refund)
+        .await
+        .expect("materialize refund");
+    // Caller owns the commit: nothing is visible to another connection
+    // until it lands.
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refunds WHERE id = $1",
+            &refund.id
+        )
+        .await,
+        0,
+        "an uncommitted refund must not be visible outside the caller's transaction"
+    );
+    tx.commit().await.expect("commit");
+
+    let client = pool.get().await.expect("client");
+    let header = client
+        .query_one(
+            "SELECT sale_id, total_minor, currency, tenant_id FROM refunds WHERE id = $1",
+            &[&refund.id],
+        )
+        .await
+        .expect("refund header row");
+    assert_eq!(header.get::<_, String>(0), sale.id);
+    assert_eq!(header.get::<_, i64>(1), 4_000);
+    assert_eq!(header.get::<_, String>(2), "IDR");
+    assert_eq!(header.get::<_, String>(3), tenant);
+    let lines = client
+        .query(
+            "SELECT qty, unit_minor, line_minor, currency FROM refund_lines \
+              WHERE refund_id = $1 ORDER BY qty",
+            &[&refund.id],
+        )
+        .await
+        .expect("refund lines");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].get::<_, i64>(2), 4_000);
+    assert_eq!(lines[1].get::<_, i64>(0), 2);
+    assert_eq!(lines[1].get::<_, i64>(2), 3_000);
+    assert!(lines.iter().all(|r| r.get::<_, String>(3) == "IDR"));
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// ADR-79 D-C: a refund arriving before its sale fails with the FK
+/// error and writes nothing — that failure IS the retryable signal, so
+/// it must not be pre-checked into a different error or swallowed.
+/// Once the sale materializes, the identical refund succeeds.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_refund_before_sale_fails_and_writes_nothing() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_refund_fk").await else {
+        eprintln!("PG sales refund FK test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-refund-fk-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    let refund = refund_for(&sale, 10_000);
+
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    assert!(
+        matches!(
+            materialize_refund_tx(&tx, &tenant, &refund).await,
+            Err(PgError::Db(_))
+        ),
+        "refund-before-sale must surface as a DB (FK) error the drain can retry"
+    );
+    tx.rollback().await.expect("rollback");
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refunds WHERE id = $1",
+            &refund.id
+        )
+        .await,
+        0
+    );
+
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+    let tx = client.transaction().await.expect("tx");
+    materialize_refund_tx(&tx, &tenant, &refund)
+        .await
+        .expect("the same refund succeeds once its sale exists");
+    tx.commit().await.expect("commit");
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refunds WHERE id = $1",
+            &refund.id
+        )
+        .await,
+        1
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Every refund refusal is PgError::Validation, writes nothing, and —
+/// because validation runs before any SQL — leaves the caller's
+/// transaction usable for the next item in the batch.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_refund_validation_refusals_write_nothing() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_refund_val").await else {
+        eprintln!("PG sales refund validation test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-refund-val-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let cases: Vec<(&str, Refund)> = {
+        let mut negative_total = refund_for(&sale, 10_000);
+        negative_total.total = idr_money(-1);
+        let mut zero_qty = refund_for(&sale, 10_000);
+        zero_qty.lines[0].qty = 0;
+        let mut negative_unit = refund_for(&sale, 10_000);
+        negative_unit.lines[0].unit_price = idr_money(-1);
+        let mut negative_line_total = refund_for(&sale, 10_000);
+        negative_line_total.lines[0].line_total = idr_money(-1);
+        let mut unit_currency_mismatch = refund_for(&sale, 10_000);
+        unit_currency_mismatch.lines[0].unit_price = usd_money(10_000);
+        let mut total_currency_mismatch = refund_for(&sale, 10_000);
+        total_currency_mismatch.lines[0].line_total = usd_money(10_000);
+        vec![
+            ("negative total", negative_total),
+            ("zero qty", zero_qty),
+            ("negative unit price", negative_unit),
+            ("negative line total", negative_line_total),
+            ("unit currency mismatch", unit_currency_mismatch),
+            ("line-total currency mismatch", total_currency_mismatch),
+        ]
+    };
+
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    for (name, refund) in &cases {
+        assert!(
+            matches!(
+                materialize_refund_tx(&tx, &tenant, refund).await,
+                Err(PgError::Validation(_))
+            ),
+            "{name} must be refused as validation"
+        );
+    }
+    // The same transaction still accepts a well-formed refund: a
+    // validation refusal never poisoned it.
+    let good = refund_for(&sale, 10_000);
+    materialize_refund_tx(&tx, &tenant, &good)
+        .await
+        .expect("valid refund in the same transaction after refusals");
+    tx.commit().await.expect("commit");
+
+    for (name, refund) in &cases {
+        assert_eq!(
+            count_rows(
+                &pool,
+                "SELECT COUNT(*) FROM refunds WHERE id = $1",
+                &refund.id
+            )
+            .await,
+            0,
+            "{name}: a refused refund must write no header"
+        );
+    }
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refunds WHERE id = $1",
+            &good.id
+        )
+        .await,
+        1
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// A line insert failing mid-refund (duplicate line id) must not leave
+/// a header behind — even if the caller commits the aborted
+/// transaction, Postgres turns that commit into a rollback.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_refund_line_failure_leaves_no_header() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_refund_atomic").await
+    else {
+        eprintln!("PG sales refund atomicity test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-refund-atomic-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    let mut refund = refund_for(&sale, 10_000);
+    let mut duplicate = refund.lines[0].clone();
+    duplicate.qty = 2;
+    refund.lines.push(duplicate);
+
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    assert!(matches!(
+        materialize_refund_tx(&tx, &tenant, &refund).await,
+        Err(PgError::Db(_))
+    ));
+    tx.commit().await.expect("commit of aborted tx");
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refunds WHERE id = $1",
+            &refund.id
+        )
+        .await,
+        0,
+        "a refund whose lines failed must not leave a header for reports to net"
+    );
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = $1",
+            &refund.id
+        )
+        .await,
+        0
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+// ── Sale materialization transaction semantics ────────────────────
+
+/// The drain contract: `materialize_sale_tx` never commits on its own.
+/// Rollback discards header and lines together; a validation refusal
+/// inside the transaction leaves it usable; commit persists both.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_materialize_tx_caller_owns_commit_and_rollback() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_mat_tx").await else {
+        eprintln!("PG sales materialize-tx test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-mat-tx-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    materialize_sale_tx(&tx, &tenant, &sale)
+        .await
+        .expect("materialize");
+    tx.rollback().await.expect("rollback");
+    assert_eq!(
+        get_sale(&pool, &tenant, &sale.id).await.expect("get_sale"),
+        None,
+        "a rolled-back materialization must leave no sale"
+    );
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = $1",
+            &sale.id
+        )
+        .await,
+        0,
+        "nor orphan lines"
+    );
+
+    let tx = client.transaction().await.expect("tx");
+    let mut refused = valid_sale();
+    refused.lines[0].qty = 0;
+    assert!(matches!(
+        materialize_sale_tx(&tx, &tenant, &refused).await,
+        Err(PgError::Validation(_))
+    ));
+    materialize_sale_tx(&tx, &tenant, &sale)
+        .await
+        .expect("same transaction accepts the valid sale after a refusal");
+    tx.commit().await.expect("commit");
+    let fetched = get_sale(&pool, &tenant, &sale.id)
+        .await
+        .expect("get_sale")
+        .expect("committed sale exists");
+    assert_eq!(fetched.lines.len(), 1);
+    assert_eq!(fetched.total.minor_units, 10_000);
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// `create_sale` atomicity at both failure points: a duplicate header
+/// id is a DB error that leaves the original untouched, and a line
+/// whose tax-rate FK fails rolls the header back with it. An
+/// empty-lines sale is legal and round-trips with no lines.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_create_sale_is_atomic_and_empty_lines_roundtrip() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_create_atomic").await
+    else {
+        eprintln!("PG sales create atomicity test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-create-atomic-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    assert!(matches!(
+        create_sale(&pool, &tenant, &sale).await,
+        Err(PgError::Db(_))
+    ));
+    let fetched = get_sale(&pool, &tenant, &sale.id)
+        .await
+        .expect("get_sale")
+        .expect("original sale survives the duplicate attempt");
+    assert_eq!(fetched.lines.len(), 1, "no duplicate lines were appended");
+
+    let mut bad_line = valid_sale();
+    bad_line.lines[0].tax_rate_id = Some("tax-rate-that-does-not-exist".into());
+    assert!(matches!(
+        create_sale(&pool, &tenant, &bad_line).await,
+        Err(PgError::Db(_))
+    ));
+    assert_eq!(
+        get_sale(&pool, &tenant, &bad_line.id)
+            .await
+            .expect("get_sale"),
+        None,
+        "a sale whose line insert failed must not leave a header"
+    );
+
+    let mut empty = valid_sale();
+    empty.lines.clear();
+    empty.line_count = 0;
+    empty.total = idr_money(0);
+    empty.subtotal = idr_money(0);
+    empty.tendered_minor = Some(0);
+    create_sale(&pool, &tenant, &empty)
+        .await
+        .expect("empty-lines sale is legal");
+    let fetched = get_sale(&pool, &tenant, &empty.id)
+        .await
+        .expect("get_sale")
+        .expect("empty sale exists");
+    assert!(fetched.lines.is_empty());
+    assert_eq!(fetched.line_count, 0);
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+// ── Stored-row edges on the read / transition paths ───────────────
+
+/// A sale is invisible to another tenant on both the read and the
+/// transition path; an unmapped stored status still serves the row
+/// (Pending fallback) but refuses transitions; a stored currency that
+/// cannot parse fails the read instead of inventing money.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_stored_row_edges_cross_tenant_status_and_currency() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_stored_edges").await else {
+        eprintln!("PG sales stored-edges test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-stored-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+
+    assert_eq!(
+        get_sale(&pool, "t-intruder", &sale.id)
+            .await
+            .expect("get_sale"),
+        None,
+        "another tenant must not read this sale"
+    );
+    assert!(matches!(
+        update_sale_status(&pool, "t-intruder", &sale.id, SaleStatus::Active).await,
+        Err(PgError::NotFound)
+    ));
+
+    // 'refunded' is storable — the sales CHECK constraint admits it
+    // (20260813_init.pg.sql:2643) — but SaleStatus has no such variant,
+    // so it is the unmapped stored status this build can actually meet.
+    let client = pool.get().await.expect("client");
+    client
+        .execute(
+            "UPDATE sales SET status = 'refunded' WHERE id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("stamp unmapped status");
+    let fetched = get_sale(&pool, &tenant, &sale.id)
+        .await
+        .expect("get_sale")
+        .expect("unmapped status must not cost the whole read");
+    assert_eq!(fetched.status, SaleStatus::Pending);
+    assert!(
+        matches!(
+            update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Active).await,
+            Err(PgError::Validation(_))
+        ),
+        "but a transition from an unmapped status is refused, never guessed"
+    );
+
+    client
+        .execute(
+            "UPDATE sales SET status = 'completed', currency = 'ID' WHERE id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("stamp unparseable currency");
+    assert!(
+        matches!(
+            get_sale(&pool, &tenant, &sale.id).await,
+            Err(PgError::Db(_))
+        ),
+        "a two-letter stored currency cannot parse and must fail the read"
+    );
+    client
+        .execute(
+            "UPDATE sales SET currency = 'IDR' WHERE id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("restore currency");
+    client
+        .execute(
+            "UPDATE sale_lines SET currency = 'ID' WHERE sale_id = $1",
+            &[&sale.id],
+        )
+        .await
+        .expect("stamp unparseable line currency");
+    assert!(
+        matches!(
+            get_sale(&pool, &tenant, &sale.id).await,
+            Err(PgError::Db(_))
+        ),
+        "an unparseable LINE currency must fail the read the same way"
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// The void arm of the state machine and the version bump: Pending →
+/// Active → Voided is legal and increments `version` once per
+/// transition; Voided is terminal and Completed cannot be voided
+/// through this door.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_update_status_void_path_and_version_bumps() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_void").await else {
+        eprintln!("PG sales void-path test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-void-{}", uuid::Uuid::now_v7());
+
+    let mut sale = valid_sale();
+    sale.status = SaleStatus::Pending;
+    create_sale(&pool, &tenant, &sale)
+        .await
+        .expect("create_sale");
+    let active = update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Active)
+        .await
+        .expect("pending -> active");
+    assert_eq!(active.version, sale.version + 1);
+    let voided = update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Voided)
+        .await
+        .expect("active -> voided");
+    assert_eq!(voided.status, SaleStatus::Voided);
+    assert_eq!(voided.version, sale.version + 2);
+    assert!(matches!(
+        update_sale_status(&pool, &tenant, &sale.id, SaleStatus::Active).await,
+        Err(PgError::Validation(_))
+    ));
+
+    let completed = valid_sale(); // fixture status is Completed
+    create_sale(&pool, &tenant, &completed)
+        .await
+        .expect("create completed sale");
+    assert!(matches!(
+        update_sale_status(&pool, &tenant, &completed.id, SaleStatus::Voided).await,
+        Err(PgError::Validation(_))
+    ));
+    let fetched = get_sale(&pool, &tenant, &completed.id)
+        .await
+        .expect("get_sale")
+        .expect("completed sale still there");
+    assert_eq!(fetched.status, SaleStatus::Completed);
+    assert_eq!(
+        fetched.version, completed.version,
+        "a refused transition must not bump the version"
+    );
+
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
