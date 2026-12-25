@@ -429,12 +429,6 @@ pub const PEER_NAMED_HAZARD_PREFIXES: &[&str] = &[
     "report_delivery:",
 ];
 
-/// The one predicate the `RemoteSync` arm asks: true when `key` names a
-/// transport destination or switch. The SINGLE definition of that membership, so
-/// no arm, lane or shell carries a copy of this list. The candidate is folded
-/// first ([`normalised_candidate`]) exactly as the two shared lists fold it - a
-/// near-miss spelling of a refused destination is still that destination - and
-/// the list itself stays as declared.
 /// Destination-bearing keys: rows whose value names WHERE data goes
 /// (scheduled-report recipients, cloud-export destination, report
 /// delivery markers). Both untrusted lanes refuse them — `RemoteSync`
@@ -450,6 +444,12 @@ pub fn is_destination_bearing_key(key: &str) -> bool {
         || candidate.starts_with("report_delivery:")
 }
 
+/// The one predicate the `RemoteSync` arm asks: true when `key` names a
+/// transport destination or switch. The SINGLE definition of that membership, so
+/// no arm, lane or shell carries a copy of this list. The candidate is folded
+/// first ([`normalised_candidate`]) exactly as the two shared lists fold it - a
+/// near-miss spelling of a refused destination is still that destination - and
+/// the list itself stays as declared.
 pub fn is_peer_named_hazard_key(key: &str) -> bool {
     let candidate = normalised_candidate(key);
     PEER_NAMED_HAZARD_KEYS.contains(&candidate.as_str())
