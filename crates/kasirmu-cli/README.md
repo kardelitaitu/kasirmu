@@ -110,8 +110,8 @@ and `NOTHING DELETED` at `crates/kasirmu-cli/src/commands/credential_deltas.rs:5
 - The `Cli` database field is `db`, carrying the `default_value` `var/kasir.db`
   at `crates/kasirmu-cli/src/cli.rs:39`.
 - `Export` documents the legacy extension in its help at
-  `crates/kasirmu-cli/src/cli.rs:82`.
-- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:94`.
+  `crates/kasirmu-cli/src/cli.rs:94`.
+- `Import` documents it at `crates/kasirmu-cli/src/cli.rs:106`.
 
 **Why this stamp was rewritten rather than extended.** The 2026-10-11 stamp carried every
 coordinate as bare `cli.rs:32`-style text with no backticks, and `check-cite-lines.py` only
