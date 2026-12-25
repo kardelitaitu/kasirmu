@@ -231,3 +231,60 @@ fn chit_narrow_58mm_formats_within_32_columns() {
         }
     }
 }
+
+// ── HAL-2: blank fields and control-byte injection ─────────────────
+
+#[test]
+fn hal2_kds_blank_table_notes_and_prefix_print_nothing() {
+    let blank = format_kds_chit(
+        Some(7),
+        Some("   "),
+        "Tea x1",
+        1,
+        "   ",
+        "2026-07-30T12:00:00Z",
+        " ",
+    );
+    let absent = format_kds_chit(Some(7), None, "Tea x1", 1, "", "2026-07-30T12:00:00Z", "");
+    assert_eq!(blank.text, absent.text);
+    assert_eq!(blank.data, absent.data);
+    assert!(blank.text.contains("Order: #7"), "{}", blank.text);
+}
+
+#[test]
+fn hal2_kds_neutralises_control_bytes_in_user_text() {
+    // The chit copied caller text verbatim into the ESC/POS stream, so an
+    // item or note carrying GS V 0 cut the paper mid-chit — the same
+    // injection the receipt builder already filters.
+    let chit = format_kds_chit(
+        Some(7),
+        Some("T5\x1d\x56\x00"),
+        "Tea\x1d\x56\x00 x1, Cake\x1b\x70\x00 x2",
+        2,
+        "cut\x1d\x56\x00 now",
+        "2026-07-30T12:00:00Z\x07",
+        "B\x1b",
+    );
+    let cut_commands = chit.data.windows(2).filter(|w| **w == [0x1d, 0x56]).count();
+    assert_eq!(cut_commands, 1, "only the chit's own cut may appear");
+    // FONT_A (ESC M 0) and CUT_FULL (GS V 0) are the two legitimate NULs
+    // in the stream; the injected NULs must not add to them.
+    assert_eq!(chit.data.iter().filter(|b| **b == 0x00).count(), 2);
+    assert!(!chit.data.contains(&0x07), "BEL must not reach the printer");
+    assert!(
+        !chit.data.windows(2).any(|w| w == [0x1b, 0x70]),
+        "drawer kick must not be injectable"
+    );
+    assert!(chit.text.contains("Order: #B7"), "{}", chit.text);
+    assert!(chit.text.contains("Table: T5V"), "{}", chit.text);
+    assert!(chit.text.contains("TeaV x1"), "{}", chit.text);
+    assert!(chit.text.contains("NOTES: cutV now"), "{}", chit.text);
+    assert!(
+        chit.text
+            .chars()
+            .filter(|c| c.is_control())
+            .all(|c| c == '\n'),
+        "plain-text chit must carry no controls but newlines: {:?}",
+        chit.text
+    );
+}

@@ -37,6 +37,21 @@ pub fn format_kds_chit_with_width(
     paper_width: PaperWidth,
 ) -> KdsChit {
     let w = paper_width.chars();
+    // HAL-2: every caller string is sanitised before it reaches a line —
+    // the chit copied them verbatim into the ESC/POS stream, so an item or
+    // note carrying GS V 0 cut the paper mid-chit. Sanitising at entry
+    // keeps the plain-text representation clean for logging/display too.
+    // Blank table/notes/prefix print like absent ones, as on the receipt.
+    let table_number = table_number
+        .map(escpos::sanitize_text)
+        .filter(|t| !t.trim().is_empty());
+    let items_summary = escpos::sanitize_text(items_summary);
+    let notes = escpos::sanitize_text(notes);
+    let notes = notes.trim();
+    let received_at = escpos::sanitize_text(received_at);
+    let received_at = received_at.trim();
+    let ticket_prefix = escpos::sanitize_text(ticket_prefix);
+    let ticket_prefix = ticket_prefix.trim();
     let mut lines: Vec<String> = Vec::with_capacity(20);
 
     // Header
@@ -57,10 +72,8 @@ pub fn format_kds_chit_with_width(
     lines.push(format!("Order: {order_str}"));
 
     // Table number
-    if let Some(table) = table_number
-        && !table.is_empty()
-    {
-        lines.push(format!("Table: {table}"));
+    if let Some(table) = table_number.as_deref() {
+        lines.push(format!("Table: {}", table.trim()));
     }
 
     // Items count
