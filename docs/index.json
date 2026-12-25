@@ -2808,22 +2808,6 @@
    "token": "todo"
   },
   {
-   "path": "docs/plans/_active/todo-docs-agent-retrieval.md",
-   "class": "in-flight",
-   "title": "todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents",
-   "lines": 54,
-   "headings": [
-    "todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents",
-    "Problem (measured 2026-12-25)",
-    "Phase 1 — machine-readable doc index (additive, do first)",
-    "Phase 3 — executable claims (do second)",
-    "Phase 2 — stamp compression (only if still needed after re-measure)",
-    "Explicitly not doing",
-    "Rollback"
-   ],
-   "token": "todo"
-  },
-  {
    "path": "docs/plans/_active/todo-docs-restructure.md",
    "class": "in-flight",
    "title": "docs/plans/active/todo-docs-restructure.md — split docs/ into claims and records",
@@ -3698,6 +3682,23 @@
     "5. Recommendation",
     "6. Scope — Unified fix across Restaurant and Retail",
     "7. Architectural Invariant — Local-First Single Source of Truth"
+   ],
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-docs-agent-retrieval.md",
+   "class": "in-flight",
+   "title": "todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents",
+   "lines": 74,
+   "headings": [
+    "todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents",
+    "Problem (measured 2026-12-25)",
+    "Phase 1 — machine-readable doc index (additive, do first)",
+    "Phase 3 — executable claims (do second)",
+    "Phase 2 — stamp compression (only if still needed after re-measure)",
+    "Explicitly not doing",
+    "Rollback",
+    "Completion record (2026-12-25)"
    ],
    "token": "done-todo"
   },

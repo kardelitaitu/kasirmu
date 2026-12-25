@@ -1,6 +1,6 @@
 # todo-docs-agent-retrieval — make the documentation system cheap for autonomous agents
 
-Status: ACTIVE 2026-12-25. Owner: Muse session with Raden Mas Adikara.
+Status: DONE 2026-12-25 — all phases landed; acceptance commands below ran and passed. Owner: Muse session with Raden Mas Adikara.
 
 ## Problem (measured 2026-12-25)
 
@@ -51,3 +51,23 @@ this is retrieval + execution only.
 ## Rollback
 
 Phase 1: delete generator + index + AGENTS line. Phase 3: remove CI job.
+
+## Completion record (2026-12-25)
+
+- Phase 1: `87df162d6` — generator + `docs/index.json` + AGENTS.md retrieval
+  line; deterministic (identical SHA across generations), `--check` green,
+  CI freshness step added in `48e85e9fe`.
+- Phase 3: `48e85e9fe` — pg_integration runs in cargo-nextest shard 1
+  against the Postgres service. Remaining ignored tests are dated
+  exemptions, not jobs: macOS keyring (security_tests), D-Bus secret
+  service (linux_tests x4), Python cryptography (signature_roundtrip x2),
+  child probe (credential_storage_form), TENANT-UNIQUE-01 known-red
+  (migrations_tests, owner ruling 2026-12-22), redis connect hang
+  (redis_backend_tests). Each carries its reason in the #[ignore] message.
+- Phase 2: batches `04b4a82a0`..`2d3f3d04e` — 129 claim files, ~560k chars
+  of audit stamps relocated verbatim to `docs/records/audits/*-audit-stamps.md`,
+  one-line pointers left behind. Pinned batch recomputed live citations;
+  `check-cite-lines.py` green (0 drifted), record pins untouched.
+  Verified: zero claim files with >1500 chars before the H1.
+- Forward rule: new audit stamps are one-line pointers to a record, never
+  multi-paragraph blocks before the H1.
