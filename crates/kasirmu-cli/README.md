@@ -22,7 +22,7 @@ CLI tool for kasir.mu maintenance — migrations, backup, export, and data CRUD.
 | `kasir user list\|get\|create\|update\|set-pin` | User CRUD (username, pin_hash, display_name, role_id); `update` changes only the fields named (`--username`, `--display-name`, `--role`, `--active true\|false`) and exits 3 for an unknown id; `set-pin` hashes the PIN with argon2id before storage and never echoes it; `create` validates `--pin-hash` as an argon2 PHC hash the verifier can actually accept — `argon2d`/`argon2i`/`argon2id`, salt and hash output present, version 16/19, params accepted by `argon2::Params` (CLI-USER-CREATE-BOGUS-ARGON2-VARIANT-01). On a migrated-only store (empty `roles` table, what `kasir migrate` alone leaves) the role refusal names the remedy — run `kasir init-db --db <path>` to seed the built-in presets (CLI-USER-CREATE-UNSEEDED-ROLES-01) |
 | `kasir backup --output <path> [--verify]` | Online SQLite backup to a file; `--verify` reopens the snapshot read-only, runs the integrity check, keeps the file even on failure, and exits 1 on findings |
 | `kasir restore --input <path>` | Restore DB from a backup file (file copy) |
-| `kasir export-csv <kind>` | CSV report for the current store-local day, written to stdout (scaffold — `kind` e.g. `daily-summary`; there are no `--from`/`--to` window flags) |
+| `kasir export-csv <kind>` | CSV report (`daily-summary` or `sales-by-hour`): today by default, or an inclusive `--from`/`--to` `YYYY-MM-DD` window (both bounds together — a lone bound is exit 4); `--output <path>` writes the file instead of stdout (parent created) and reports `{ok,kind,from,to,output,rows}` in JSON, while stdout mode stays raw CSV; an empty report still carries its header |
 | `kasir export --output <path> --password <pw> [--types <kinds>]` | Encrypted `.kasirpkg` export (Argon2id + AES-256-GCM); `--types` selects data kinds (default `all`; `all` must stand alone — `all,products` is refused, CLI-EXPORT-ALL-MIXED-01) |
 | `kasir import --input <path> --password <pw> [--dry-run]` | Import a `.kasirpkg` file; `--dry-run` reads metadata without writing. Both `export` and `import` also accept the legacy `.ozpkg` extension |
 | `kasir seed-demo [--retail\|--restaurant\|--all] [--days <n>]` | Seed demo data for analytics and report development (default 90 days) |
@@ -47,7 +47,7 @@ and stdout stays empty. `--quiet` suppresses progress on stderr only.
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
 `inventory get`, `stock-variance`, plus `db status|check|vacuum`,
 `migrate --check` and `backup --verify`. `credential-deltas`, `export`,
-`import` and `export-csv` are text-only until their phases land. The JSON key
+`import` stays text-only on stdout; `export-csv --output` reports its JSON summary because stdout is then empty. The JSON key
 sets are frozen by `tests/cli_black_box.rs`; a change is a CLI contract change.
 
 ## Notes
