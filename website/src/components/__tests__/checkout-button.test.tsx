@@ -51,7 +51,7 @@ describe('CheckoutButton Component', () => {
     const root = createRoot(container);
 
     await act(async () => {
-      root.render(<CheckoutButton tier={tier} locale={locale} labels={labelMap(locale, CHECKOUT_LABELS)} />);
+      root.render(<CheckoutButton tier={tier} locale={locale} labels={labelMap(locale, CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
     });
 
     return {
@@ -65,23 +65,21 @@ describe('CheckoutButton Component', () => {
     };
   }
 
-  it('shows a "not available" message when provider is unconfigured (no mailto fallback)', async () => {
+  it('shows unavailable upfront when Paddle is unconfigured, before any sign-in', async () => {
+    // Owner decision 2026-12-25: a buyer must not sign in first only to
+    // discover checkout cannot open. Signed out, no click: disabled CTA,
+    // the unavailable note, and a contact link are already rendered.
     paddleMock.isPaddleConfigured.mockReturnValue(false);
-    paddleMock.hasSession.mockResolvedValue(true);
+    paddleMock.hasSession.mockResolvedValue(false);
     const { container, unmount } = await renderBtn(sampleTier, 'en');
 
-    const link = container.querySelector('a[href^="mailto:"]');
-    expect(link).toBeNull();
-
     const button = container.querySelector('button');
-    await act(async () => {
-      button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-
+    expect(button?.disabled).toBe(true);
+    expect(button?.textContent).not.toContain('Subscribe');
+    expect(container.textContent).toContain("isn't available to purchase online");
+    const link = container.querySelector('a[href="mailto:support@kasir.mu"]');
+    expect(link).not.toBeNull();
     expect(paddleMock.openPaddleCheckout).not.toHaveBeenCalled();
-    const alert = container.querySelector('[role="alert"]');
-    expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain("isn't available to purchase online");
     await unmount();
   });
 
@@ -162,26 +160,36 @@ describe('CheckoutButton Component', () => {
     await unmount();
   });
 
-  it('shows a "not available" message when the price id is still a placeholder (no mailto fallback)', async () => {
-    // Regression: with placeholder price ids, the button must never open a
-    // dead Paddle overlay or hide behind a mailto link — it shows the
-    // actionable "not available to purchase online" message.
+  it('shows unavailable upfront when the price id is still a placeholder, without a session', async () => {
+    // Placeholder price ids must never open a dead Paddle overlay — and
+    // since 2026-12-25 they must not hide behind the sign-in CTA either.
     paddleMock.isPlaceholderPriceId.mockReturnValue(true);
-    paddleMock.hasSession.mockResolvedValue(true);
+    paddleMock.hasSession.mockResolvedValue(false);
     const { container, unmount } = await renderBtn(sampleTier, 'en');
 
-    const link = container.querySelector('a[href^="mailto:"]');
-    expect(link).toBeNull();
-
     const button = container.querySelector('button');
+    expect(button?.disabled).toBe(true);
+    expect(container.textContent).toContain("isn't available to purchase online");
+    expect(container.querySelector('a[href="mailto:support@kasir.mu"]')).not.toBeNull();
+    expect(paddleMock.openPaddleCheckout).not.toHaveBeenCalled();
+    await unmount();
+  });
+
+  it('keeps the Midtrans route purchasable even with a placeholder Paddle price id', async () => {
+    // The placeholder only blocks the Paddle route; id region bills fixed
+    // Rp through Midtrans by tier+period and must stay open.
+    paddleMock.isPlaceholderPriceId.mockReturnValue(true);
+    paddleMock.isPaddleConfigured.mockReturnValue(false);
+    paddleMock.hasSession.mockResolvedValue(true);
+    const { container, unmount } = await renderBtn(sampleTier, 'id');
+
+    expect(container.textContent).not.toContain('belum bisa dibeli online');
+    const button = container.querySelector('button');
+    expect(button?.disabled).toBe(false);
     await act(async () => {
       button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-
-    expect(paddleMock.openPaddleCheckout).not.toHaveBeenCalled();
-    const alert = container.querySelector('[role="alert"]');
-    expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain("isn't available to purchase online");
+    expect(midtransMock.openMidtransCheckout).toHaveBeenCalledWith('pro', 'yearly', undefined, undefined);
     await unmount();
   });
 

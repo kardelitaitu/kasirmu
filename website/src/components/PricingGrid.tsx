@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BillingPeriod, CheckoutTier, PricingTier } from '../content/pricing/types';
+import type { BillingPeriod, CheckoutTier, PricingTier, TierPrice } from '../content/pricing/types';
 import { t, type Labels } from '../i18n/labels';
 import { getExplicitRegion, type Region } from '../lib/region';
 import CheckoutButton, { CHECKOUT_LABELS } from './CheckoutButton';
@@ -33,12 +33,61 @@ export const PRICING_LABELS = [
  *
  * Checkout is register-first (website-plan.md §5): paid cards go through
  * CheckoutButton (redirects to /login until a session exists); the Free
- * (free-forever) card links to the download page; Enterprise has no price id
- * and falls through to the mailto contact fallback inside CheckoutButton.
+ * (free-forever) card links to the download page; Enterprise links to
+ * contact. Exception (owner decision 2026-12-25): when the Paddle route
+ * cannot open (placeholder price id / unconfigured token), CheckoutButton
+ * renders the unavailable state upfront instead of the sign-in CTA.
+ *
+ * Display follows the region that will be CHARGED (owner decision
+ * 2026-12-25): the effective region is the explicit stored region, else
+ * the locale default (id → id/Midtrans IDR, en → global/Paddle USD).
+ * When it differs from the page locale, money (prices, bundle prices,
+ * currency, price ids) merges in from `tiersAlt` by tierKey while card
+ * copy, features, CTA and period suffix stay in the page locale — an EN
+ * page for an id-region buyer shows Rp, never USD it will not charge.
+ *
+ * Tiers carrying bundle data (Plus / Restaurant Starter) render an
+ * accessible toggle swapping price + checkout to the bundle;
+ * `?bundle=restaurant_starter` preselects it.
  */
+/** Money fields from the alt-region price; period suffix stays locale copy. */
+function mergePrice(localePrice: TierPrice, altPrice: TierPrice): TierPrice {
+  return {
+    ...localePrice,
+    // 'Custom'/'Kustom' carries no digit and stays in the page locale.
+    price: /\d/.test(altPrice.price) ? altPrice.price : localePrice.price,
+    priceId: altPrice.priceId,
+    productId: altPrice.productId,
+    variantPrice: altPrice.variantPrice,
+    variantPriceId: altPrice.variantPriceId,
+  };
+}
+
+/** Locale tier with alt-region money merged in (copy/features untouched). */
+function mergeTierMoney(tier: PricingTier, alt: PricingTier): PricingTier {
+  return {
+    ...tier,
+    currency: alt.currency,
+    prices: {
+      monthly: mergePrice(tier.prices.monthly, alt.prices.monthly),
+      yearly: mergePrice(tier.prices.yearly, alt.prices.yearly),
+    },
+    bundle:
+      tier.bundle && alt.bundle
+        ? {
+            ...tier.bundle,
+            prices: {
+              monthly: mergePrice(tier.bundle.prices.monthly, alt.bundle.prices.monthly),
+              yearly: mergePrice(tier.bundle.prices.yearly, alt.bundle.prices.yearly),
+            },
+          }
+        : tier.bundle,
+  };
+}
+
 interface Props {
   tiers: PricingTier[];
-  /** Alternative pricing tiers for the other region (e.g., IDR when showing USD). */
+  /** Other locale's tiers; money source when region != locale currency. */
   tiersAlt?: PricingTier[];
   locale: string;
   downloadHref: string;
@@ -47,18 +96,41 @@ interface Props {
   labels: Labels;
 }
 
-export default function PricingGrid({ tiers, locale, labels, downloadHref, contactHref }: Props) {
+export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadHref, contactHref }: Props) {
   const [billing, setBilling] = useState<BillingPeriod>('yearly');
-  const activeTiers = tiers;
+  // Effective charged region: explicit stored region wins, else the locale
+  // default — the same routing CheckoutButton applies to the provider.
+  const localeRegion: Region = locale === 'id' ? 'id' : 'global';
+  const [effectiveRegion, setEffectiveRegion] = useState<Region>(
+    () => getExplicitRegion() ?? localeRegion,
+  );
+  useEffect(() => {
+    const check = () => setEffectiveRegion(getExplicitRegion() ?? localeRegion);
+    check();
+    window.addEventListener('storage', check);
+    return () => window.removeEventListener('storage', check);
+  }, [localeRegion]);
+  const activeTiers =
+    tiersAlt && effectiveRegion !== localeRegion
+      ? tiers.map((tier) => {
+          const alt = tiersAlt.find((a) => a.tierKey === tier.tierKey);
+          return alt ? mergeTierMoney(tier, alt) : tier;
+        })
+      : tiers;
+  // Bundle toggle selection by bundle id (Plus → restaurant_starter).
+  const [selectedBundles, setSelectedBundles] = useState<Record<string, boolean>>({});
   const trackRef = useRef<HTMLDivElement>(null);
   const monthlyBtnRef = useRef<HTMLButtonElement>(null);
   const yearlyBtnRef = useRef<HTMLButtonElement>(null);
-  // C4.1: A/B test — ?ab=pro_price activates the $7.99 variant for Pro monthly
+  // C4.1: A/B test — ?ab=pro_price activates the $7.99 variant for Pro
+  // monthly. Only that exact value is honoured; anything else is ignored.
+  // ?bundle=<id> preselects a tier's bundle toggle (deep link).
   const [abVariant, setAbVariant] = useState<string | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const ab = params.get('ab');
-    if (ab) setAbVariant(ab);
+    if (params.get('ab') === 'pro_price') setAbVariant('pro_price');
+    const bundle = params.get('bundle');
+    if (bundle) setSelectedBundles((prev) => ({ ...prev, [bundle]: true }));
   }, []);
 
   // Measure pill position based on active button
@@ -129,14 +201,17 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
         {activeTiers.map((tier) => {
           const isFree = tier.tierKey === 'free';
           const isEnterprise = tier.tierKey === 'enterprise';
-          let price = tier.prices[billing];
+          const bundleSelected = Boolean(tier.bundle && selectedBundles[tier.bundle.id]);
+          let price =
+            bundleSelected && tier.bundle ? tier.bundle.prices[billing] : tier.prices[billing];
           // C4.1: A/B test override — when ?ab=pro_price is set and this tier
           // has a variantPriceId, swap the price + priceId for the variant.
-          // D3 (2026-12-25): suppressed on the id locale — that route charges
-          // via Midtrans, which has no variant amount path, so displaying
-          // the variant would misprice (shown Rp 79.000, charged Rp 99.000).
+          // Suppressed unless the effective region is global: the id region
+          // charges via Midtrans, which has no variant amount path, so
+          // displaying the variant would misprice (shown $7.99/Rp 79.000,
+          // charged Rp 99.000) — including EN pages with region id.
           let abActive = false;
-          if (locale !== 'id' && abVariant === 'pro_price' && price.variantPriceId && billing === 'monthly') {
+          if (effectiveRegion === 'global' && abVariant === 'pro_price' && price.variantPriceId && billing === 'monthly') {
             price = { ...price, priceId: price.variantPriceId, price: price.variantPrice ?? price.price };
             abActive = true;
           }
@@ -146,6 +221,7 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
             cta: tier.cta,
             period: billing,
             priceId: price.priceId,
+            bundle: bundleSelected && tier.bundle ? tier.bundle.id : undefined,
             abVariant: abActive && abVariant ? abVariant : undefined,
           };
           return (
@@ -194,6 +270,30 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
               <div className="mt-4 min-h-[64px] flex items-start">
                 <p className="text-sm text-muted leading-relaxed">{tier.description}</p>
               </div>
+              {/* Row 3.5: Vertical-bundle toggle (Plus → Restaurant Starter).
+                  Swaps price + checkout to the bundle for both periods and
+                  both providers; ?bundle=<id> preselects it. */}
+              {tier.bundle && (
+                <button
+                  type="button"
+                  aria-pressed={bundleSelected}
+                  onClick={() =>
+                    setSelectedBundles((prev) => ({
+                      ...prev,
+                      [tier.bundle!.id]: !prev[tier.bundle!.id],
+                    }))
+                  }
+                  className={[
+                    'mt-4 flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors duration-200',
+                    bundleSelected
+                      ? 'border-primary bg-primary/10'
+                      : 'border-ink/15 hover:border-ink/30',
+                  ].join(' ')}
+                >
+                  <span className="text-sm font-semibold">{tier.bundle.label}</span>
+                  <span className="text-xs text-muted">{tier.bundle.note}</span>
+                </button>
+              )}
               {/* Row 4: Features — fills remaining space */}
               <ul className="mt-6 flex-1 space-y-2 text-sm">
                 {tier.features.map((f) => (
@@ -225,7 +325,7 @@ export default function PricingGrid({ tiers, locale, labels, downloadHref, conta
                     {tier.cta}
                   </a>
                 ) : (
-                  <CheckoutButton tier={checkoutTier} locale={locale} labels={labels} variant={tier.highlight ? 'primary' : 'outline'} />
+                  <CheckoutButton tier={checkoutTier} locale={locale} labels={labels} contactHref={contactHref} variant={tier.highlight ? 'primary' : 'outline'} />
                 )}
               </div>
             </article>

@@ -63,6 +63,7 @@ const gridLabels = labelMap(locale, PRICING_LABELS);
       <PricingGrid
         client:load
         tiers={pricing}
+        tiersAlt={locale === 'id' ? enPricing : idPricing}
         locale={locale}
         labels={gridLabels}
         downloadHref={downloadHref}

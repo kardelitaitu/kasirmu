@@ -26,6 +26,29 @@ const mockTiersUSD: PricingTier[] = [
     features: [{ label: '1 Terminal', included: true }],
   },
   {
+    id: 'plus',
+    tierKey: 'plus',
+    name: 'Plus',
+    currency: 'USD',
+    description: 'For single-location shops.',
+    highlight: false,
+    cta: 'Get Plus',
+    prices: {
+      monthly: { price: '$4.99', period: '/month', priceId: 'pri_plus_monthly' },
+      yearly: { price: '$49.90', period: '/year', priceId: 'pri_plus_yearly' },
+    },
+    bundle: {
+      id: 'restaurant_starter',
+      label: 'Restaurant Starter bundle',
+      note: 'POS + Kitchen Display bundle',
+      prices: {
+        monthly: { price: '$7.99', period: '/month', priceId: 'pri_plus_bundle_monthly' },
+        yearly: { price: '$79.90', period: '/year', priceId: 'pri_plus_bundle_yearly' },
+      },
+    },
+    features: [{ label: '2 Terminals', included: true }],
+  },
+  {
     id: 'pro',
     tierKey: 'pro',
     name: 'Pro',
@@ -60,6 +83,29 @@ const mockTiersIDR: PricingTier[] = [
     features: [{ label: '1 Terminal', included: true }],
   },
   {
+    id: 'plus',
+    tierKey: 'plus',
+    name: 'Plus',
+    currency: 'IDR',
+    description: 'Untuk toko satu lokasi.',
+    highlight: false,
+    cta: 'Pilih Plus',
+    prices: {
+      monthly: { price: 'Rp 49.000', period: '/bulan', priceId: 'pri_plus_monthly' },
+      yearly: { price: 'Rp 490.000', period: '/tahun', priceId: 'pri_plus_yearly' },
+    },
+    bundle: {
+      id: 'restaurant_starter',
+      label: 'Paket Restaurant Starter',
+      note: 'Paket POS + Layar Dapur',
+      prices: {
+        monthly: { price: 'Rp 75.000', period: '/bulan', priceId: 'pri_plus_bundle_monthly' },
+        yearly: { price: 'Rp 750.000', period: '/tahun', priceId: 'pri_plus_bundle_yearly' },
+      },
+    },
+    features: [{ label: '2 Terminal', included: true }],
+  },
+  {
     id: 'pro',
     tierKey: 'pro',
     name: 'Pro',
@@ -75,9 +121,18 @@ const mockTiersIDR: PricingTier[] = [
   },
 ];
 
+function setSearch(search: string) {
+  Object.defineProperty(window, 'location', {
+    value: { search },
+    writable: true,
+    configurable: true,
+  });
+}
+
 async function renderGrid(
   locale = 'en',
   tiers = locale === 'id' ? mockTiersIDR : mockTiersUSD,
+  tiersAlt = locale === 'id' ? mockTiersUSD : mockTiersIDR,
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -89,6 +144,7 @@ async function renderGrid(
         locale={locale}
         labels={labelMap(locale, PRICING_LABELS)}
         tiers={tiers}
+        tiersAlt={tiersAlt}
         downloadHref={`/${locale}/download`}
         contactHref={`/${locale}/support`}
       />,
@@ -110,6 +166,7 @@ describe('PricingGrid Component', () => {
   beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
+    setSearch('');
   });
 
   it('renders annual pricing by default ($99 for Pro)', async () => {
@@ -236,6 +293,7 @@ describe('PricingGrid visual parity + a11y (Batch 4 lane C)', () => {
   beforeEach(() => {
     sessionStorage.clear();
     localStorage.clear();
+    setSearch('');
   });
 
   it('names inclusion in words for screen readers, not only glyphs', async () => {
@@ -290,8 +348,138 @@ describe('pricing/download source parity (astro surfaces)', () => {
     }
   });
 
+  it('pricing page passes the alt-region tiers to the grid', () => {
+    const src = read('../../pages/[locale]/pricing.astro');
+    expect(src).toContain('tiersAlt={');
+  });
+
   it('only the ready download platform card lifts on hover', () => {
     const src = read('../../pages/[locale]/download.astro');
     expect(src).toContain("p.ready ? 'hover:border-ink/20 hover:shadow-md hover:-translate-y-0.5'");
+  });
+});
+
+describe('PricingGrid region-following display + bundle (Batch 2 lane A)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setSearch('');
+  });
+
+  const clickMonthly = async (container: HTMLElement, label: string) => {
+    const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+    await act(async () => {
+      btn?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+  };
+
+  it('EN page with region id displays Rp prices (the currency Midtrans charges)', async () => {
+    localStorage.setItem('oz_region', 'id');
+    const { container, unmount } = await renderGrid('en');
+    // Money follows the charged region; card copy stays English.
+    expect(container.textContent).toContain('Rp 990.000');
+    expect(container.textContent).toContain('Rp 490.000');
+    expect(container.textContent).not.toContain('$99');
+    expect(container.textContent).toContain('For growing businesses.');
+    expect(container.textContent).toContain('/year');
+    await unmount();
+  });
+
+  it('ID page with region global displays USD prices (the currency Paddle charges)', async () => {
+    localStorage.setItem('oz_region', 'global');
+    const { container, unmount } = await renderGrid('id');
+    expect(container.textContent).toContain('$99');
+    expect(container.textContent).toContain('$49.90');
+    expect(container.textContent).not.toContain('Rp 990.000');
+    expect(container.textContent).toContain('Untuk bisnis berkembang.');
+    expect(container.textContent).toContain('/tahun');
+    await unmount();
+  });
+
+  it('suppresses the A/B variant on EN page when region is id', async () => {
+    localStorage.setItem('oz_region', 'id');
+    setSearch('?ab=pro_price');
+    const { container, unmount } = await renderGrid('en');
+    await clickMonthly(container, 'Monthly');
+    expect(container.textContent).toContain('Rp 99.000');
+    expect(container.textContent).not.toContain('$7.99');
+    expect(container.textContent).not.toContain('Rp 79.000');
+    await unmount();
+  });
+
+  it('keeps the A/B variant active on EN page when region is global', async () => {
+    localStorage.setItem('oz_region', 'global');
+    setSearch('?ab=pro_price');
+    const { container, unmount } = await renderGrid('en');
+    await clickMonthly(container, 'Monthly');
+    expect(container.textContent).toContain('$7.99');
+    await unmount();
+  });
+
+  it('ignores an unrecognized ?ab= value', async () => {
+    setSearch('?ab=pro_price_evil');
+    const { container, unmount } = await renderGrid('en');
+    await clickMonthly(container, 'Monthly');
+    expect(container.textContent).toContain('$9.99');
+    expect(container.textContent).not.toContain('$7.99');
+    await unmount();
+  });
+
+  it('bundle toggle swaps price, checkout bundle and price id on the Plus card', async () => {
+    const { container, unmount } = await renderGrid('en');
+    const plus = container.querySelector('article[id="plus"]');
+    expect(plus?.textContent).toContain('$49.90');
+    const toggle = Array.from(plus?.querySelectorAll('button') ?? []).find((b) =>
+      b.textContent?.includes('Restaurant Starter bundle'),
+    );
+    expect(toggle).toBeDefined();
+    expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+    expect(plus?.textContent).toContain('$79.90');
+    expect(plus?.querySelector('[data-bundle="restaurant_starter"]')).not.toBeNull();
+    expect(plus?.querySelector('[data-price-id="pri_plus_bundle_yearly"]')).not.toBeNull();
+
+    await clickMonthly(container, 'Monthly');
+    expect(plus?.textContent).toContain('$7.99');
+    expect(plus?.querySelector('[data-price-id="pri_plus_bundle_monthly"]')).not.toBeNull();
+
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(toggle?.getAttribute('aria-pressed')).toBe('false');
+    expect(plus?.textContent).toContain('$4.99');
+    expect(plus?.querySelector('[data-bundle]')).toBeNull();
+    await unmount();
+  });
+
+  it('bundle prices follow the charged region too (EN page, region id)', async () => {
+    localStorage.setItem('oz_region', 'id');
+    const { container, unmount } = await renderGrid('en');
+    const plus = container.querySelector('article[id="plus"]');
+    const toggle = Array.from(plus?.querySelectorAll('button') ?? []).find((b) =>
+      b.textContent?.includes('Restaurant Starter bundle'),
+    );
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(plus?.textContent).toContain('Rp 750.000');
+    expect(plus?.querySelector('[data-bundle="restaurant_starter"]')).not.toBeNull();
+    await unmount();
+  });
+
+  it('?bundle=restaurant_starter preselects the bundle toggle', async () => {
+    setSearch('?bundle=restaurant_starter');
+    const { container, unmount } = await renderGrid('en');
+    const plus = container.querySelector('article[id="plus"]');
+    const toggle = Array.from(plus?.querySelectorAll('button') ?? []).find((b) =>
+      b.textContent?.includes('Restaurant Starter bundle'),
+    );
+    expect(toggle?.getAttribute('aria-pressed')).toBe('true');
+    expect(plus?.textContent).toContain('$79.90');
+    await unmount();
   });
 });

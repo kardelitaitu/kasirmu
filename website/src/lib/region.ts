@@ -12,15 +12,17 @@ export type Region = 'global' | 'id';
 
 const STORAGE_KEY = 'oz_region';
 
-export function getRegion(): Region {
-  if (typeof window === 'undefined') return 'global';
-  return (localStorage.getItem(STORAGE_KEY) as Region) || 'global';
-}
-
 export function getExplicitRegion(): Region | null {
   if (typeof window === 'undefined') return null;
   const stored = localStorage.getItem(STORAGE_KEY);
   return stored === 'id' || stored === 'global' ? stored : null;
+}
+
+export function getRegion(): Region {
+  // Validate through getExplicitRegion: a stale/corrupt stored value must
+  // fall back to 'global', never leak through a cast into pricing display
+  // or payment routing.
+  return getExplicitRegion() ?? 'global';
 }
 
 export function setRegion(region: Region): void {

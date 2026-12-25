@@ -14,9 +14,12 @@ import { getExplicitRegion } from '../lib/region';
  * id-locale pages open the Midtrans Snap overlay (fixed Rp, QRIS/VA/
  * e-wallet); every other locale opens Paddle (USD cards).
  *
- * When the locale's checkout provider is unconfigured (PADDLE_CLIENT_TOKEN
- * unset / placeholder price id for Paddle markets, license API unset for
- * id) the button shows an error on click instead of the checkout overlay.
+ * When the Paddle route is unconfigured (PADDLE_CLIENT_TOKEN unset /
+ * placeholder price id) the unavailable state renders UPFRONT — disabled
+ * CTA, note, contact link — before any sign-in (owner decision
+ * 2026-12-25): a buyer must not register first only to discover checkout
+ * cannot open. The Midtrans route bills by tier+period and is unaffected
+ * by Paddle placeholders.
  *
  * ## Register-first custom_data contract (ADR #23 Deviation 2)
  *
@@ -48,6 +51,8 @@ interface Props {
   locale: string;
   /** Visual weight: the highlighted plan is solid, other plans outline. */
   variant?: 'primary' | 'outline';
+  /** Contact link shown with the upfront Paddle-unavailable state. */
+  contactHref?: string;
   /** Strings this button reads; see `CHECKOUT_LABELS`. */
   labels: Labels;
 }
@@ -57,15 +62,12 @@ export const CHECKOUT_LABELS = [
   'checkout.error',
   'checkout.signInToSubscribe',
   'checkout.unavailable',
+  'support.emailLabel',
 ] as const;
 
-export default function CheckoutButton({ tier, locale, labels, variant = 'primary' }: Props) {
+export default function CheckoutButton({ tier, locale, labels, variant = 'primary', contactHref }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
-  // Distinct from `error`: set when the tier's checkout is not purchasable
-  // online yet (placeholder price id / unconfigured provider) — a different,
-  // actionable message instead of the generic "try again".
-  const [unavailable, setUnavailable] = useState(false);
   // SSR-safe session state: hasSession() is async (cookie-first through
   // session.ts / the Worker's /__oz/session), so it cannot run during the
   // Astro server render. `signedIn` starts false — matching the SSR "Sign in"
@@ -112,7 +114,6 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     }
     setLoading(true);
     setError(false);
-    setUnavailable(false);
     try {
       if (useMidtrans) {
         // The snap token request is session-authed; the license server
@@ -126,12 +127,9 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
         return;
       }
       // Paddle path: the checkout can only open with a real price id and a
-      // configured token. If either is missing (placeholder price / unset
-      // PADDLE_CLIENT_TOKEN), surface the "not available to purchase yet"
-      // message instead of opening a dead overlay or dropping the user into
-      // a dead sign-in loop.
+      // configured token. The unavailable state already rendered upfront
+      // (paddleUnavailable below), so this is a defensive guard only.
       if (!priceId || isPlaceholderPriceId(priceId) || !isPaddleConfigured()) {
-        setUnavailable(true);
         return;
       }
       const email = await getSessionEmail();
@@ -150,8 +148,46 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     }
   };
 
+  // Upfront unavailable (2026-12-25): Paddle route + missing/placeholder
+  // price id or unconfigured token renders disabled with a note and contact
+  // link immediately — no sign-in CTA hiding a dead checkout. Midtrans
+  // route never lands here; it bills fixed Rp by tier+period.
+  const paddleUnavailable =
+    !useMidtrans && (!priceId || isPlaceholderPriceId(priceId) || !isPaddleConfigured());
+
+  if (paddleUnavailable) {
+    return (
+      <div
+        className="space-y-2"
+        data-checkout-tier={tier.tierKey}
+        data-price-id={priceId}
+        data-bundle={tier.bundle}
+      >
+        <button
+          type="button"
+          disabled
+          aria-label={`${tier.cta} — ${tier.name}`}
+          className="flex h-11 w-full cursor-not-allowed items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-muted whitespace-nowrap opacity-60"
+        >
+          {tier.cta}
+        </button>
+        <p className="text-xs text-muted">{t(labels, 'checkout.unavailable')}</p>
+        {contactHref && (
+          <a href={contactHref} className="inline-flex min-h-11 items-center text-sm font-semibold text-link hover:underline">
+            {t(labels, 'support.emailLabel')}
+          </a>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-2">
+    <div
+      className="space-y-2"
+      data-checkout-tier={tier.tierKey}
+      data-price-id={priceId}
+      data-bundle={tier.bundle}
+    >
       <button
         type="button"
         aria-label={`${tier.cta} — ${tier.name}`}
@@ -165,11 +201,6 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
       >
         {loading ? '…' : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}
       </button>
-      {unavailable && (
-        <p className="text-xs text-link" role="alert">
-          {t(labels, 'checkout.unavailable')}
-        </p>
-      )}
       {error && (
         <p className="text-xs text-link" role="alert">
           {t(labels, 'checkout.error')}
