@@ -1769,7 +1769,7 @@
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
    "class": "claims",
    "title": "ADR #48: Location Timezone Representation & asof Semantics",
-   "lines": 135,
+   "lines": 146,
    "headings": [
     "ADR #48: Location Timezone Representation & asof Semantics",
     "1. Context & Motivation",
@@ -1778,7 +1778,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "keywords": "already any apps asia boundary client column commands convert core crates data decided desktop dst effective exchange future indonesia instant jakarta lokasi migration must name pajak placeholder regional resolver sites src tax three write",
+   "keywords": "already apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration must name pajak political pos rate regional resolve sites src table tax three write",
    "audited": "2026-09-29"
   },
   {
@@ -10725,10 +10725,12 @@
    "path": "docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
-   "lines": 18,
+   "lines": 26,
    "headings": [
-    "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md"
+    "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
+    "2026-12-25 — re-derived, Implemented confirmed"
    ],
+   "keywords": "regional status",
    "audited": "2026-09-29"
   },
   {
