@@ -336,7 +336,7 @@
       },
       {
         "q": "What is the Restaurant Starter bundle?",
-        "a": "It combines the Plus plan with the Kitchen Display (KDS) for restaurants, at a bundle price instead of buying them separately. Toggle it on the Plus card above to see the bundle price for monthly or yearly billing."
+        "a": "It combines the Plus plan with the Kitchen Display (KDS) for restaurants, at one bundle price. Toggle it on the Plus card above to see the bundle price for monthly or yearly billing."
       },
       {
         "q": "What are the Free plan limits?",
@@ -521,6 +521,7 @@
     "terminalUnlimited": "Unlimited terminals",
     "terminalCount": "1 terminal included",
     "terminalCountLive": "{count} terminals",
+    "terminalCountLiveOne": "{count} terminal",
     "unbindHint": "To migrate to new hardware, enter your license key into the new kasir.mu terminal app.",
     "revokeDevice": "Revoke",
     "registerTerminal": "Register terminal",
@@ -538,7 +539,8 @@
     "pausedUntilHint": "Your subscription resumes automatically on {date}.",
     "resumeNow": "Resume now",
     "resuming": "Resuming…",
-    "resumeConfirm": "Resume your subscription now? Billing and access restart today, and the remaining pause time is credited to your expiry date.",
+    "resumeConfirm": "Resume your subscription now? Access restarts today, and the time you spent paused is added back to your expiry date.",
+    "resumeDone": "Subscription resumed. Access is active again.",
     "resumeConfirmYes": "Yes, resume now",
     "resumeFailed": "We could not resume your subscription. Please try again.",
     "resumeErrorNoSubscription": "We could not find a subscription to resume.",

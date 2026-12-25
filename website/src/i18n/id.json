@@ -340,7 +340,7 @@
       },
       {
         "q": "Apa itu Paket Pemula Restoran?",
-        "a": "Paket ini menggabungkan paket Plus dengan Layar Dapur (KDS) untuk restoran, dengan harga bundel alih-alih membeli terpisah. Aktifkan pada kartu Plus di atas untuk melihat harga bundel bulanan atau tahunan."
+        "a": "Paket ini menggabungkan paket Plus dengan Layar Dapur (KDS) untuk restoran, dengan satu harga bundel. Aktifkan pada kartu Plus di atas untuk melihat harga bundel bulanan atau tahunan."
       },
       {
         "q": "Apa batasan paket Gratis?",
@@ -525,6 +525,7 @@
     "terminalUnlimited": "Terminal tanpa batas",
     "terminalCount": "Termasuk 1 terminal",
     "terminalCountLive": "{count} terminal",
+    "terminalCountLiveOne": "{count} terminal",
     "unbindHint": "Untuk migrasi ke perangkat baru, masukkan kunci lisensi Anda ke aplikasi terminal kasir.mu yang baru.",
     "revokeDevice": "Cabut",
     "registerTerminal": "Hubungkan terminal",
@@ -542,7 +543,8 @@
     "pausedUntilHint": "Langganan Anda berlanjut otomatis pada {date}.",
     "resumeNow": "Lanjutkan sekarang",
     "resuming": "Melanjutkan…",
-    "resumeConfirm": "Lanjutkan langganan Anda sekarang? Penagihan dan akses dimulai lagi hari ini, dan sisa masa tangguh ditambahkan ke tanggal kedaluwarsa Anda.",
+    "resumeConfirm": "Lanjutkan langganan Anda sekarang? Akses dimulai lagi hari ini, dan waktu yang Anda habiskan dalam masa tangguh ditambahkan kembali ke tanggal kedaluwarsa Anda.",
+    "resumeDone": "Langganan dilanjutkan. Akses aktif kembali.",
     "resumeConfirmYes": "Ya, lanjutkan sekarang",
     "resumeFailed": "Kami tidak dapat melanjutkan langganan Anda. Silakan coba lagi.",
     "resumeErrorNoSubscription": "Kami tidak menemukan langganan untuk dilanjutkan.",

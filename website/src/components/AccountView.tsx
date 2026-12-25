@@ -248,6 +248,7 @@ export const ACCOUNT_LABELS = [
   'account.resumeNow',
   'account.resuming',
   'account.resumeConfirm',
+  'account.resumeDone',
   'account.resumeConfirmYes',
   'account.resumeFailed',
   'account.resumeErrorNoSubscription',
@@ -303,6 +304,7 @@ export const ACCOUNT_LABELS = [
   'account.subscriptionPending',
   'account.terminalCount',
   'account.terminalCountLive',
+  'account.terminalCountLiveOne',
   'account.terminalSlots',
   'account.terminalUnlimited',
   'account.tier',
@@ -402,6 +404,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
   const [refreshState, setRefreshState] = useState<'idle' | 'checking' | 'pending'>('idle');
   const [resuming, setResuming] = useState(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
+  const [resumeDone, setResumeDone] = useState(false);
   const resumeInFlight = useRef(false);
   const mountedRef = useRef(true);
 
@@ -661,6 +664,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     resumeInFlight.current = true;
     setResuming(true);
     setResumeError(null);
+    setResumeDone(false);
     try {
       const token = await getSessionToken();
       if (!token) { if (mountedRef.current) setState('anon'); return; }
@@ -684,7 +688,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         return;
       }
       const fresh = await fetchMe(API).catch(() => null);
-      if (mountedRef.current && fresh) { setMe(fresh); setState('ready'); }
+      if (mountedRef.current) { setResumeDone(true); if (fresh) { setMe(fresh); setState('ready'); } }
     } catch {
       if (mountedRef.current) setResumeError(localizedNetworkError(labels));
     } finally {
@@ -1015,6 +1019,7 @@ export default function AccountView({ locale, labels, pricing }: Props) {
         onSubscribe={(priceId, tierKey, bundle) => void subscribe(priceId, tierKey, bundle)}
         resuming={resuming}
         resumeError={resumeError}
+        resumeDone={resumeDone}
         onResume={() => void resumeSubscription()}
       /></DeferredSection>
     </div>

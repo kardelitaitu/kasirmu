@@ -39,11 +39,24 @@ export default function AccountSignInMethods({ locale = 'en', labels, identities
   const unlinkButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusedFor = useRef<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  // Inline-confirm focus (audit 2026-12-25): same <body> drop as devices.
+  // Confirm takes focus on open; Cancel returns it to the trigger.
+  const confirmButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const returnFocusTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (confirmingId) confirmButtonRefs.current[confirmingId]?.focus();
+    else if (returnFocusTo.current) {
+      const target = unlinkButtonRefs.current[returnFocusTo.current];
+      returnFocusTo.current = null;
+      target?.focus();
+    }
+  }, [confirmingId]);
 
   useEffect(() => {
     if (!unlinkedMethod || focusedFor.current === unlinkedMethod.id) return;
     if ((identities ?? []).some((m) => m.id === unlinkedMethod.id)) return;
     focusedFor.current = unlinkedMethod.id;
+    setConfirmingId((cur) => (cur === unlinkedMethod.id ? null : cur));
     // The next method still offering Unlink, else the section heading — never the
     // status line, which is a live region and would be read twice under focus.
     const next = (identities ?? [])
@@ -73,8 +86,8 @@ export default function AccountSignInMethods({ locale = 'en', labels, identities
               </div>
               {confirmingId === method.id ? (
                 <span className="ml-2 inline-flex flex-shrink-0 items-center gap-1">
-                  <button type="button" onClick={() => { setConfirmingId(null); onUnlink(method); }} disabled={unlinkingId === method.id} className="inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger disabled:opacity-50">{t(labels, 'account.unlinkConfirm')}</button>
-                  <button type="button" onClick={() => setConfirmingId(null)} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
+                  <button type="button" ref={(el) => { confirmButtonRefs.current[method.id] = el; }} onClick={() => { if (unlinkingId !== method.id) onUnlink(method); }} aria-disabled={unlinkingId === method.id} className={`inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger ${unlinkingId === method.id ? 'opacity-50' : ''}`}>{unlinkingId === method.id ? t(labels, 'account.unlinking') : t(labels, 'account.unlinkConfirm')}</button>
+                  <button type="button" onClick={() => { if (unlinkingId !== method.id) { returnFocusTo.current = method.id; setConfirmingId(null); } }} aria-disabled={unlinkingId === method.id} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
                 </span>
               ) : (
               <button

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
 import { licenseApiUrl } from '../../lib/runtime-config';
 import { isPaddleConfigured } from '../paddle';
@@ -55,15 +55,32 @@ interface Props {
   onSubscribe: (priceId: string, tierKey: string, bundle?: string) => void;
   resuming: boolean;
   resumeError: string | null;
+  /** True after a successful resume; drives the status announcement. */
+  resumeDone: boolean;
   onResume: () => void;
 }
 
 export default function AccountSubscription({
   locale, labels, subscription, subscribable, plusBundle, bundleYearly,
   bundleCheckoutAvailable, useMidtrans, subscribing, subscribeError,
-  refreshState, onSubscribe, resuming, resumeError, onResume,
+  refreshState, onSubscribe, resuming, resumeError, resumeDone, onResume,
 }: Props) {
   const [confirmingResume, setConfirmingResume] = useState(false);
+  // Focus management for the inline confirm: opening it replaces the focused
+  // trigger, so without this focus drops to <body> (WCAG 2.4.3, audit
+  // 2026-12-25). Confirm takes focus on open, Cancel returns it to the
+  // trigger, and success lands on the section heading beside the status line.
+  const resumeTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const resumeConfirmRef = useRef<HTMLButtonElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const returnFocusRef = useRef(false);
+  useEffect(() => {
+    if (confirmingResume) resumeConfirmRef.current?.focus();
+    else if (returnFocusRef.current) { returnFocusRef.current = false; resumeTriggerRef.current?.focus(); }
+  }, [confirmingResume]);
+  useEffect(() => {
+    if (resumeDone) { setConfirmingResume(false); headingRef.current?.focus(); }
+  }, [resumeDone]);
   const displayStatus = subscription ? displaySubscriptionStatus(subscription) : null;
   return (
     <>
@@ -72,7 +89,10 @@ export default function AccountSubscription({
           className="rounded-xl border border-ink/10 bg-surface/40 p-6 shadow-sm"
           aria-label={t(labels, 'account.subscription')}
         >
-          <h2 className="text-lg font-semibold">{t(labels, 'account.subscription')}</h2>
+          <h2 ref={headingRef} tabIndex={-1} className="text-lg font-semibold">{t(labels, 'account.subscription')}</h2>
+          {resumeDone && (
+            <p className="mt-2 text-sm text-success" role="status">{t(labels, 'account.resumeDone')}</p>
+          )}
           <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-muted">{t(labels, 'account.tier')}</dt>
@@ -118,16 +138,17 @@ export default function AccountSubscription({
                   <div className="mt-2 flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={onResume}
-                      disabled={resuming}
-                      className="inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"
+                      ref={resumeConfirmRef}
+                      onClick={() => { if (!resuming) onResume(); }}
+                      aria-disabled={resuming}
+                      className={`inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 ${resuming ? 'opacity-60' : ''}`}
                     >
                       {resuming ? t(labels, 'account.resuming') : t(labels, 'account.resumeConfirmYes')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setConfirmingResume(false)}
-                      disabled={resuming}
+                      onClick={() => { if (!resuming) { returnFocusRef.current = true; setConfirmingResume(false); } }}
+                      aria-disabled={resuming}
                       className="inline-flex min-h-11 items-center rounded-md border border-ink/15 bg-surface px-4 py-2.5 text-sm font-medium text-ink disabled:opacity-50"
                     >
                       {t(labels, 'account.cancelAction')}
@@ -137,6 +158,7 @@ export default function AccountSubscription({
               ) : (
                 <button
                   type="button"
+                  ref={resumeTriggerRef}
                   onClick={() => setConfirmingResume(true)}
                   disabled={resuming}
                   className="mt-3 inline-flex min-h-11 items-center rounded-md bg-accent px-4 py-2.5 text-sm font-semibold text-on-primary transition hover:opacity-90 disabled:opacity-60"

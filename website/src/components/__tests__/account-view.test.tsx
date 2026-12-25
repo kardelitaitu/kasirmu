@@ -1385,6 +1385,7 @@ describe('AccountView — Devices & Invoices', () => {
     const { container, root } = await renderAccount('en');
     try {
       assertText(container, '1 terminal');
+      assertNoText(container, '1 terminals');
       assertText(container, 'Last sign-in');
       const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Revoke');
       act(() => { btn!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
@@ -1398,6 +1399,30 @@ describe('AccountView — Devices & Invoices', () => {
       const alert = container.querySelector('[role="alert"]');
       expect(alert?.textContent).toContain('Could not revoke');
       expect(alert?.textContent).not.toContain('500');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+
+  it('revoke and unlink confirms take focus and Cancel returns it to the trigger', async () => {
+    sessionStorage.setItem('oz_session', 'tok-confirm-focus');
+    mockFetch((url) => {
+      if (url.includes('/devices')) return okJson({ devices: [{ id: 'mac-1', machine_id: 'MACHINE-001', created: '2026-08-01T00:00:00Z', revoked_at: null }] });
+      if (url.includes('/identities')) return okJson({ identities: [{ id: 'g1', provider: 'google', email: 'test@example.com' }] });
+      return okJson({ tenant: { email: 'test@example.com', emailVerified: true, status: 'active' }, license: STUB_LICENSE, subscription: null });
+    });
+    const { container, root } = await renderAccount('en');
+    const btn = (text: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+    try {
+      act(() => { btn('Revoke')!.focus(); });
+      clickButton(container, 'Revoke');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm revoke');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Revoke');
+      act(() => { btn('Unlink')!.focus(); });
+      clickButton(container, 'Unlink');
+      expect(document.activeElement?.textContent?.trim()).toBe('Confirm unlink');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Unlink');
     } finally { act(() => root.unmount()); container.remove(); }
   });
 
@@ -2485,6 +2510,36 @@ describe('AccountView — paused subscription resume', () => {
       await settle(); await settle();
       assertText(container, 'Active');
       assertNoText(container, 'Resume now');
+    } finally { act(() => root.unmount()); container.remove(); }
+  });
+
+
+  it('confirm copy credits elapsed pause, focus is managed, success announces', async () => {
+    sessionStorage.setItem('oz_session', 'tok-resume-focus');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    stubResume(async () => { await gate; return okJson({ status: 'active', resumed: true }); });
+    const { container, root } = await renderAccount('en');
+    const btn = (text: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === text);
+    try {
+      act(() => { btn('Resume now')!.focus(); });
+      clickButton(container, 'Resume now');
+      // Honest credit: elapsed pause added back, not the remaining pause.
+      assertText(container, 'the time you spent paused is added back to your expiry date');
+      assertNoText(container, 'remaining pause');
+      expect(document.activeElement?.textContent?.trim()).toBe('Yes, resume now');
+      clickButton(container, 'Cancel');
+      expect(document.activeElement?.textContent?.trim()).toBe('Resume now');
+      clickButton(container, 'Resume now');
+      clickButton(container, 'Yes, resume now');
+      await settle();
+      // Busy state must not drop focus to <body>.
+      expect(document.activeElement).not.toBe(document.body);
+      release();
+      await settle(); await settle();
+      const status = Array.from(container.querySelectorAll('[role="status"]')).find((n) => n.textContent?.includes('resumed'));
+      expect(status?.textContent).toContain('Subscription resumed');
+      expect(document.activeElement?.textContent?.trim()).toBe('Subscription');
     } finally { act(() => root.unmount()); container.remove(); }
   });
 

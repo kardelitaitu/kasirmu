@@ -42,6 +42,20 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
   const revokeButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const focusedFor = useRef<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  // Inline-confirm focus (audit 2026-12-25): opening the confirm replaces the
+  // focused Revoke button and focus fell to <body>. Confirm takes focus on
+  // open; Cancel returns it to the trigger. Success recovery is the effect
+  // above (next Revoke button / heading).
+  const confirmButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const returnFocusTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (confirmingId) confirmButtonRefs.current[confirmingId]?.focus();
+    else if (returnFocusTo.current) {
+      const target = revokeButtonRefs.current[returnFocusTo.current];
+      returnFocusTo.current = null;
+      target?.focus();
+    }
+  }, [confirmingId]);
 
   useEffect(() => {
     if (!revokedMachine || focusedFor.current === revokedMachine) return;
@@ -51,6 +65,7 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
     const pressed = (devices ?? []).find((d) => d.machine_id === revokedMachine);
     if (pressed && !pressed.revoked_at) return;
     focusedFor.current = revokedMachine;
+    setConfirmingId((cur) => (pressed && cur === pressed.id ? null : cur));
     // The next terminal still offering Revoke keeps the keyboard where the work
     // is; the section heading is the stable fallback. Focus deliberately does
     // NOT go to the status line: that is a live region, and moving focus into it
@@ -74,9 +89,9 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
           <h2 ref={headingRef} tabIndex={-1} className="text-lg font-semibold">
             {t(labels, 'account.devices')}
           </h2>
-          <span className="rounded-full bg-accent/15 px-2.5 py-0.5 text-xs font-semibold text-link">
+          <span className="rounded-full bg-accent/10 px-2.5 py-0.5 text-xs font-semibold text-link">
             {devices !== null
-              ? t(labels, 'account.terminalCountLive').replace('{count}', String(devices.filter((d) => !d.revoked_at).length))
+              ? t(labels, devices.filter((d) => !d.revoked_at).length === 1 ? 'account.terminalCountLiveOne' : 'account.terminalCountLive').replace('{count}', String(devices.filter((d) => !d.revoked_at).length))
               : licenseTierKey === 'pro' || licenseTierKey === 'enterprise' || licenseTierKey === 'premium'
                 ? t(labels, 'account.terminalUnlimited')
                 : t(labels, 'account.terminalCount')}
@@ -119,8 +134,8 @@ export default function AccountDevices({ locale, labels, devices, licenseTierKey
                 </span>
                 {!d.revoked_at && d.id && confirmingId === d.id && (
                   <>
-                    <button type="button" onClick={() => { setConfirmingId(null); onRevoke(d); }} disabled={revokingId === d.id} className="inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger disabled:opacity-50">{t(labels, 'account.revokeConfirm')}</button>
-                    <button type="button" onClick={() => setConfirmingId(null)} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
+                    <button type="button" ref={(el) => { if (d.id) confirmButtonRefs.current[d.id] = el; }} onClick={() => { if (revokingId !== d.id) onRevoke(d); }} aria-disabled={revokingId === d.id} className={`inline-flex min-h-11 items-center rounded border border-danger/40 bg-danger/10 px-2 py-1 text-xs font-semibold text-danger ${revokingId === d.id ? 'opacity-50' : ''}`}>{revokingId === d.id ? '…' : t(labels, 'account.revokeConfirm')}</button>
+                    <button type="button" onClick={() => { if (revokingId !== d.id) { returnFocusTo.current = d.id ?? null; setConfirmingId(null); } }} aria-disabled={revokingId === d.id} className="inline-flex min-h-11 items-center rounded border border-ink/15 bg-surface px-2 py-1 text-xs font-medium text-ink">{t(labels, 'account.cancelAction')}</button>
                   </>
                 )}
                 {!d.revoked_at && d.id && confirmingId !== d.id && (
