@@ -48,6 +48,16 @@ function makeTree() {
   // Token anchoring.
   writeFileSync(join(root, 'docs/plans/_done/done-plan-probe.md'), '# Done plan\n');
   writeFileSync(join(root, 'docs/guides/floor-plan-drag.md'), '# Floor plan drag\n');
+  // Keyword probe: body-only terms, heading terms, stopwords, hashes,
+  // fenced code, comments, tf threshold, plural merging.
+  writeFileSync(join(root, 'docs/guides/keyworded.md'), [
+    '# Keyworded floors', '',
+    'The coverage floor and floors bind. Coverage coverage coverage.',
+    'A bluetooth printer pairs; bluetooth again. Singleton zebra.',
+    'The the the and and of of. Hash e3e5fcf54 e3e5fcf54.',
+    '', '```', 'fencedterm fencedterm', '```', '',
+    '<!-- commentterm commentterm -->', '',
+  ].join('\n'));
   // Footer-only audit evidence.
   writeFileSync(join(root, 'docs/guides/footered.md'),
     '# Footered\n\n> last audited 29-09-26 by docs-auditor\n');
@@ -83,6 +93,27 @@ describe('generate-docs-index', () => {
       const register = idx.docs.find((d) => d.path.endsWith('register.md'));
       assert.equal(register.headings.length, 41);
       assert.equal(register.headings[40], 'Entry 40');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('extracts novel body keywords: no heading terms, stopwords, hashes, code or comments', () => {
+    const root = makeTree();
+    try {
+      const idx = generate(root);
+      const kw = idx.docs.find((d) => d.path.endsWith('keyworded.md')).keywords;
+      assert.equal(typeof kw, 'string');
+      const terms = kw.split(' ');
+      assert.ok(terms.includes('coverage'), kw);
+      assert.ok(terms.includes('bluetooth'), kw);
+      assert.ok(!terms.includes('floors') && !terms.includes('floor'), 'heading term excluded: ' + kw);
+      assert.ok(!terms.includes('keyworded'), 'title term excluded: ' + kw);
+      assert.ok(!terms.includes('zebra'), 'tf=1 excluded: ' + kw);
+      assert.ok(!terms.includes('the') && !terms.includes('and'), 'stopwords excluded: ' + kw);
+      assert.ok(!terms.some((x) => x.includes('e3e5')), 'hash excluded: ' + kw);
+      assert.ok(!terms.includes('fencedterm') && !terms.includes('commentterm'), kw);
+      assert.deepEqual(terms, [...terms].sort(), 'alpha-sorted for stable diffs');
+      const generated = idx.docs.find((d) => d.class === 'generated');
+      if (generated) assert.equal(generated.keywords, undefined);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

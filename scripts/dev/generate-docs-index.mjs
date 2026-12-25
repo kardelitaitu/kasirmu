@@ -71,6 +71,63 @@ function auditedDate(text) {
   return null;
 }
 
+// Body keywords (2026-12-25, Doc Auditor item 5): retrieval failed on
+// body-only terms (dynamic QRIS, coverage floors, bluetooth pairing) that
+// no heading carries. Measured on the audit lookups: TF-IDF penalizes
+// exactly the mid-frequency domain terms agents search, and naive TF
+// wastes ~69% of slots on terms already in path/title/headings. So:
+// body-only NOVEL terms, plain TF, tf>=2, light stemming, alpha-sorted
+// space-joined string (score reshuffles with an unchanged set diff to
+// zero; array form costs ~2x bytes). Pure per-doc function -- no corpus
+// df, so one doc's edit never churns another doc's entry. K by class:
+// claims carry the retrieval value, records are mass.
+const KEYWORD_K = { claims: 32, 'in-flight': 16, records: 8, generated: 0 };
+const STOPWORDS = new Set(('the and for with that this from are was were has have had not but all can will would should could ' +
+  'into than then them they their there these those when where which while about after before between through during ' +
+  'each other more most only also just like over under such same own too very once here what whom whose being been ' +
+  'does did doing done get gets got make made take see use used using way ways per via etc one two first second ' +
+  'new now out off our you your its it is as at by on in of to a an or if so no yes').split(' '));
+
+function stem(w) {
+  if (w.endsWith('ies') && w.length > 4) return w.slice(0, -3) + 'y';
+  if (w.endsWith('es') && w.length > 4) return w.slice(0, -2);
+  if (w.endsWith('s') && !w.endsWith('ss') && w.length > 3) return w.slice(0, -1);
+  return w;
+}
+
+function bodyKeywords(rel, text, title, headings, cls) {
+  const k = KEYWORD_K[cls] ?? 0;
+  if (!k) return null;
+  const known = new Set();
+  for (const s of [rel, title, ...headings]) {
+    for (const w of s.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? []) known.add(stem(w));
+  }
+  // Strip frontmatter, fenced code, HTML comments, URLs, link targets.
+  let body = text.replace(/^---\n[\s\S]*?\n---\n/, '');
+  body = body.replace(/```[\s\S]*?```/g, ' ');
+  body = body.replace(/<!--[\s\S]*?-->/g, ' ');
+  body = body.replace(/https?:\/\/\S+/g, ' ');
+  body = body.replace(/\]\([^)]*\)/g, ']');
+  const counts = new Map(); // stem -> {n, forms: Map surface->n}
+  for (const w of body.toLowerCase().match(/[a-z][a-z0-9]*/g) ?? []) {
+    if (w.length < 3 || STOPWORDS.has(w)) continue;
+    if (/\d/.test(w)) continue; // hashes, versions, ids
+    const s = stem(w);
+    if (known.has(s)) continue;
+    let e = counts.get(s);
+    if (!e) { e = { n: 0, forms: new Map() }; counts.set(s, e); }
+    e.n += 1;
+    e.forms.set(w, (e.forms.get(w) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()]
+    .filter(([, e]) => e.n >= 2)
+    .sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : 1))
+    .slice(0, k)
+    .map(([, e]) => [...e.forms.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0])
+    .sort();
+  return ranked.length ? ranked.join(' ') : null;
+}
+
 function parseDoc(rel, text) {
   const lines = text.split('\n');
   const headings = [];
@@ -99,6 +156,8 @@ function parseDoc(rel, text) {
     lines: lines.length,
     headings,
   };
+  const keywords = bodyKeywords(rel, text, title, headings, entry.class);
+  if (keywords) entry.keywords = keywords;
   const audited = auditedDate(text);
   if (audited) entry.audited = audited;
   // Lifecycle token is a filename PREFIX, anchored to the basename: the
