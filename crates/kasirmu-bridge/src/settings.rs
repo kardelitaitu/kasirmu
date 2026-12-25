@@ -57,7 +57,7 @@ use platform_core::settings::keys::{LAN_SERVER_PSK, LOCAL_API_SECRET, normalised
 use platform_core::terminal_profile::TerminalProfile;
 use rusqlite::OptionalExtension;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, SettingsEnqueueTarget};
 use crate::error::BridgeError;
 
 /// The credential deny list — the ONE shared source of truth, owned by
@@ -983,13 +983,31 @@ pub async fn set_setting_scoped(
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        run_set_setting_for_user(&db, key, value, &terminal_id, Some(&session.user_id))?
+        let effective =
+            run_set_setting_for_user(&db, key, value, &terminal_id, Some(&session.user_id))?;
+        // Tablet policy (SettingsEnqueueTarget::StoreQueue): the item is
+        // offered on the store queue its manual sync cycle drains, under
+        // the staged "default" tenant. Warn-and-continue: the local write
+        // already committed.
+        if ctx.settings_enqueue == SettingsEnqueueTarget::StoreQueue {
+            let store = kasirmu_core::db::Store::new(&db);
+            if let Err(e) = enqueue_settings_updates(
+                &store,
+                &HashMap::from([(key.to_string(), effective.clone())]),
+                &terminal_id,
+                "default",
+            ) {
+                tracing::warn!(key = %key, error = %e, "failed to enqueue settings.update sync item");
+            }
+        }
+        effective
     }; // db, store, conn dropped here — safe to .await below
 
-    // Enqueue `settings.update` sync items on the GLOBAL db — the sync
+    // Desktop policy (SettingsEnqueueTarget::GlobalQueue): enqueue
+    // `settings.update` sync items on the GLOBAL db — the desktop sync
     // daemon only watches the global queue, so a store-scoped write must
-    // fan out from here (SYNC-10 enqueue side).
-    {
+    // fan out from here (SYNC-10 enqueue side), tenant = the store id.
+    if ctx.settings_enqueue == SettingsEnqueueTarget::GlobalQueue {
         let conn = ctx.db.lock().await;
         let store = kasirmu_core::db::Store::new(&conn);
         if let Err(e) = enqueue_settings_updates(
@@ -1057,13 +1075,20 @@ pub async fn set_settings_scoped(
         let written =
             run_set_settings_batch_for_user(&tx, &entries, &terminal_id, Some(&session.user_id))?;
         tx.commit()?;
+        // Tablet policy: store queue, "default" tenant — see
+        // set_setting_scoped. Enqueue the values AS WRITTEN.
+        if ctx.settings_enqueue == SettingsEnqueueTarget::StoreQueue {
+            let store = kasirmu_core::db::Store::new(&db);
+            if let Err(e) = enqueue_settings_updates(&store, &written, &terminal_id, "default") {
+                tracing::warn!(key_count = written.len(), error = %e, "failed to enqueue settings.update sync items");
+            }
+        }
         written
     };
 
-    // Enqueue `settings.update` sync items on the GLOBAL db — the sync
-    // daemon only watches the global queue, so a store-scoped write must
-    // fan out from here (SYNC-10 enqueue side).
-    {
+    // Desktop policy: GLOBAL db queue, tenant = the store id — see
+    // set_setting_scoped (SYNC-10 enqueue side).
+    if ctx.settings_enqueue == SettingsEnqueueTarget::GlobalQueue {
         let conn = ctx.db.lock().await;
         let store = kasirmu_core::db::Store::new(&conn);
         if let Err(e) = enqueue_settings_updates(&store, &written, &terminal_id, &session.store_id)

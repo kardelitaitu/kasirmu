@@ -314,6 +314,16 @@ fn hardware_settings_dto_serialize() {
         printer_paper_size: "80mm".into(),
         scanner_device_id: "scanner-01".into(),
         scanner_input_mode: "keyboard".into(),
+        scale_connection: "none".into(),
+        scale_device_path: "".into(),
+        scale_baud_rate: 9600,
+        scale_zero_on_boot: false,
+        sound_volume: 80,
+        dark_mode: false,
+        kitchen_printer_connection: "disabled".into(),
+        kitchen_printer_device_path: "".into(),
+        schema_version: 1,
+        scale_auto_zero: false,
     };
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["printerConnection"], "usb");
@@ -409,6 +419,16 @@ fn hardware_settings_dto_serde_roundtrip() {
         printer_paper_size: "58mm".into(),
         scanner_device_id: "scanner-2".into(),
         scanner_input_mode: "serial".into(),
+        scale_connection: "serial".into(),
+        scale_device_path: "/dev/ttyS1".into(),
+        scale_baud_rate: 9600,
+        scale_zero_on_boot: true,
+        sound_volume: 55,
+        dark_mode: true,
+        kitchen_printer_connection: "network".into(),
+        kitchen_printer_device_path: "192.168.1.50".into(),
+        schema_version: 1,
+        scale_auto_zero: true,
     };
     let json = serde_json::to_value(&dto).unwrap();
     let back: HardwareSettingsDto = serde_json::from_value(json).unwrap();
@@ -652,18 +672,19 @@ fn tablet_manager_refusal_sentence_drift_pin() {
     // `platform/core/src/settings/raw.rs` — and the manager door in
     // `run_set_setting` runs BEFORE the credential door, so this probe value is
     // refused by the door under test whichever way the predicates are ordered.
-    // This lane has no manager-name lookup, so it passes `None` and the producer
-    // substitutes its generic label. `\u{2014}` is the em dash inside that
+    // The bridge funnel owns the manager-name lookup, so the refusal names
+    // the owner (Local API / LAN server) rather than the generic label the
+    // tablet copy produced. `\u{2014}` is the em dash inside that
     // sentence, spelled as an escape exactly as the bridge's byte-identical
     // literals at `crates/kasirmu-bridge/src/settings_tests.rs` spell theirs.
     for (key, expected) in [
         (
             "local_api.enabled",
-            "local_api.enabled is managed by the dedicated controls \u{2014} use those",
+            "local_api.enabled is managed by the Local API controls \u{2014} use those",
         ),
         (
             "lan_server.bind",
-            "lan_server.bind is managed by the dedicated controls \u{2014} use those",
+            "lan_server.bind is managed by the LAN server controls \u{2014} use those",
         ),
     ] {
         let err = run_set_setting(&conn, key, "not-a-value-just-a-probe", "term-1").unwrap_err();
@@ -1306,7 +1327,9 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
 
     // (C) Each lane asks the producer and wraps the answer in its own
     // Invalid. Counts are what the files hold: bridge at two doors,
-    // tablet at one, platform-core defining it once.
+    // platform-core defining it once, and the tablet at ZERO — its
+    // settings doors delegate to the bridge funnel, so a tablet-side
+    // ask reappearing here is a second lane being born.
     for (label, source, wrap, asks) in [
         (
             "platform/core/src/settings/raw.rs",
@@ -1324,7 +1347,7 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
             "apps/mobile-tauri/src/commands/settings.rs",
             TABLET_SETTINGS_RS,
             "AppError::Invalid(refusal)",
-            1usize,
+            0usize,
         ),
     ] {
         let lines = swept_code_lines(source);
@@ -1367,7 +1390,7 @@ fn both_shell_lanes_take_the_manager_refusal_from_its_one_producer() {
     };
     assert_eq!(
         message,
-        &ManagerProducer::manager_owned_key_refusal("lan_server.bind", None)
+        &ManagerProducer::manager_owned_key_refusal("lan_server.bind", Some("LAN server"))
             .expect("the producer refuses lan_server.bind"),
         "the tablet lane did not pass the producer sentence through unchanged: {message:?}"
     );
@@ -1504,8 +1527,13 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
             // spelling would satisfy the unscoped case, because
             // `kasirmu_bridge::settings::get_setting_scoped(` contains
             // `kasirmu_bridge::settings::get_setting` as a prefix.
+            // The scoped tablet door delegates to the bridge's scoped
+            // door, whose own body is swept in this same loop and must
+            // reach `run_get_setting`; naming either bridge door is the
+            // checked hop, reading the table is not.
             let reaches_the_refusal = body.contains("run_get_setting")
-                || body.contains("kasirmu_bridge::settings::get_setting(");
+                || body.contains("kasirmu_bridge::settings::get_setting(")
+                || body.contains("kasirmu_bridge::settings::get_setting_scoped(");
             assert!(
                 reaches_the_refusal,
                 "{label}: `{signature}` no longer reaches the refused door —                  it either reads the table itself or the door was renamed. Body: {body}"
@@ -2290,5 +2318,91 @@ async fn set_setting_refuses_the_hard_coded_updater_actor_and_writes_nothing() {
     assert!(
         read_back.is_none(),
         "the write was reported refused yet landed in settings: {read_back:?}"
+    );
+}
+
+// ── Divergence pins before settings deletion ─────────────────────────────
+// Each asserts the bridge behaviour the tablet fork lacks; written against
+// the tablet-native bodies first, where they fail.
+
+#[test]
+fn pin_hardware_settings_dto_carries_every_renderer_key() {
+    // ui/src/api/settings.ts HardwareSettingsDto declares fifteen keys; the
+    // tablet DTO carried five, so a save silently dropped scale, kitchen
+    // printer, sound and dark-mode values the card sent.
+    let payload = serde_json::json!({
+        "printerConnection": "usb",
+        "printerDevicePath": "/dev/usb/lp0",
+        "printerPaperSize": "80mm",
+        "scannerDeviceId": "scanner-01",
+        "scannerInputMode": "keyboard",
+        "scaleConnection": "serial",
+        "scaleDevicePath": "/dev/ttyS1",
+        "scaleBaudRate": 9600,
+        "scaleZeroOnBoot": true,
+        "kitchenPrinterConnection": "network",
+        "kitchenPrinterDevicePath": "192.168.1.50",
+        "schemaVersion": 1,
+        "soundVolume": 55,
+        "darkMode": true,
+        "scaleAutoZero": true
+    });
+    let dto: HardwareSettingsDto = serde_json::from_value(payload).unwrap();
+    let back = serde_json::to_value(&dto).unwrap();
+    assert_eq!(back["scaleConnection"], "serial");
+    assert_eq!(back["kitchenPrinterDevicePath"], "192.168.1.50");
+    assert_eq!(back["soundVolume"], 55);
+    assert_eq!(back["darkMode"], true);
+    assert_eq!(back["scaleAutoZero"], true);
+}
+
+#[tokio::test]
+async fn pin_set_credit_settings_scoped_refuses_a_negative_ceiling() {
+    // CREDIT-CEILING-NEGATIVE-01: checkout enforces the ceiling only when
+    // max_limit_minor > 0, so a negative value disables the control while
+    // the screen shows it as a saved limit. The bridge door refuses it.
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let app = owner_app(store_state(conn));
+    let err = set_credit_settings_scoped(
+        "owner-token".into(),
+        CreditSettingsDto {
+            enabled: true,
+            reminder_interval_hours: 24,
+            max_limit_minor: -1,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Invalid(_)),
+        "negative ceiling refused as Invalid, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn pin_set_setting_refuses_a_spoofed_user_id_without_a_live_session() {
+    // BR-S6: the deprecated unscoped door takes a caller-supplied user_id.
+    // The bridge requires that id to belong to a live session; the tablet
+    // copy checked only the named user's permission, so naming the owner
+    // was enough.
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let app = tauri::test::mock_builder()
+        .manage(store_state(conn))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let err = set_setting(
+        "store.name".into(),
+        "Spoofed".into(),
+        "user-owner".into(),
+        app.state(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::InvalidSession),
+        "spoofed user_id without a live session refused as InvalidSession, got {err:?}"
     );
 }

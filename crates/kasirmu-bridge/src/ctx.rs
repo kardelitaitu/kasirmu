@@ -71,6 +71,25 @@ pub trait EventSink: Send + Sync {
     }
 }
 
+/// Which offline queue a scoped settings write offers its
+/// `settings.update` replication item to — a per-client policy, like
+/// `debug_upgrade`, not a behaviour to collapse.
+///
+/// The desktop daemon drains the GLOBAL queue, so the desktop shell
+/// enqueues there under the session's store id as tenant. The tablet's
+/// manual sync cycle (`sync_run_scoped`) drains the STORE queue, so the
+/// tablet enqueues on the store connection under its staged `"default"`
+/// tenant — the shape its settings doors have always written, pinned by
+/// the tablet suite's store-queue test. One bridge body, two queue
+/// policies, chosen by the shell that builds the context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsEnqueueTarget {
+    /// Global connection, tenant = the session's store id (desktop).
+    GlobalQueue,
+    /// Session store connection, tenant = `"default"` (tablet).
+    StoreQueue,
+}
+
 /// Everything a headless command body needs, borrowed from `AppState`.
 pub struct BridgeCtx<'a> {
     /// Global identity DB (single connection, tokio Mutex).
@@ -113,6 +132,10 @@ pub struct BridgeCtx<'a> {
     /// `Store::record_security_event` unchanged; see
     /// `auth::record_security_event`.
     pub debug_upgrade: bool,
+    /// Per-client settings-replication queue policy; see
+    /// [`SettingsEnqueueTarget`]. Desktop passes `GlobalQueue`, tablet
+    /// passes `StoreQueue`.
+    pub settings_enqueue: SettingsEnqueueTarget,
 }
 
 /// Map a gate denial to the client's `permissionDenied` wire shape.

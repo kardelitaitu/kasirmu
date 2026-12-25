@@ -2081,8 +2081,9 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
 
     // (C) Each lane asks the producer and wraps the answer in its own Invalid.
     // The expected counts are what the two files contain: the bridge asks at both
-    // of its doors (now in `settings/core.rs` after the 2026-09-27 split), the
-    // tablet at its one door.
+    // of its doors (now in `settings/core.rs` after the 2026-09-27 split); the
+    // tablet asks at ZERO doors since its settings bodies were deleted in
+    // favour of this funnel — a tablet-side ask reappearing is a second lane.
     for (label, source, wrap, asks) in [
         (
             "crates/kasirmu-bridge/src/settings.rs + settings/core.rs",
@@ -2094,7 +2095,7 @@ fn both_shell_lanes_take_the_credential_refusal_from_its_one_producer() {
             "apps/mobile-tauri/src/commands/settings.rs",
             TABLET_SETTINGS_RS,
             "AppError::Invalid(refusal)",
-            1usize,
+            0usize,
         ),
     ] {
         let lines = code_lines(source);

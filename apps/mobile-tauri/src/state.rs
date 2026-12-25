@@ -590,6 +590,7 @@ impl AppState {
             scanner_cancel: &self.scanner_cancel,
             topology_apply_lock: &self.topology_apply_lock,
             debug_upgrade: false,
+            settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::StoreQueue,
         }
     }
 }
