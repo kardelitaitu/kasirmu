@@ -884,12 +884,17 @@ describe('NodeTopologyEditor — wire crossing under cards', () => {
     } as never);
     renderEditor();
     await waitFor(() => expect(getWireCount()).toBe(1));
-    const overlayPath = document.querySelector('.node-wires-crossing path') as Element;
 
     const hitbox = document.querySelector('.wire-hitbox') as Element;
     fireEvent.click(hitbox);
 
-    expect(overlayPath.getAttribute('class')).toContain('node-wires-crossing-selected');
+    // Re-query inside the wait: selection re-renders the overlay segment,
+    // so a node captured before the click can be the detached old one.
+    await waitFor(() =>
+      expect(
+        document.querySelector('.node-wires-crossing path')?.getAttribute('class'),
+      ).toContain('node-wires-crossing-selected'),
+    );
   });
 
   it('dims the under-card overlay segment with the base wire in hover-focus mode', async () => {
