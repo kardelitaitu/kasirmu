@@ -454,6 +454,31 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 | `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP, case-insensitive (`helpers.go:188`). `off` returns `remoteIP` unchanged (legacy pre-fix behaviour); `xff` (default) takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers the single-valued `CF-Connecting-IP` header when it parses as an IP, else falls back to `xff`. Unset or empty → `xff`; any unrecognized value also maps to `xff` (fail-safe, never `off`) so a typo cannot silently collapse every client onto the loopback budget. |
 | `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`helpers.go:206`). Unset or empty → `2`; a non-integer value → `2`; any value `< 1` is clamped to `1`, so a zero or negative value — which `normalizeClientIP` would otherwise treat as "return `remoteIP`" — still yields a usable hop count rather than silently disabling the fix. |
 
+**Worker BFF egress and rate-limit attribution (cutover gate).** When customer
+auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
+discarded by the Worker, which sets it to the edge-observed `CF-Connecting-IP`
+(the real client, single entry) before fetching this server — so a spoofed
+browser header cannot choose its limiter bucket. What happens next depends on
+the downstream hops, and the two shapes need different hop counts (pinned in
+`client_ip_worker_test.go`):
+
+- **Pass-through** (the shape measured locally): the single real-client entry
+  arrives unchanged and any hop count clamps to it. Default `hops=2` is correct.
+- **Appending**: the edge appends the Worker egress and Caddy appends the edge,
+  giving `[client, worker, edge]`. The client is then 3 hops from the right;
+  at `hops=2` every BFF client collapses onto the Worker-egress bucket (the
+  one-bucket outage shape). This shape requires `LICENSE_TRUSTED_HOPS=3`.
+
+Do **not** flip `LICENSE_CLIENTIP_MODE=cf` for the BFF: on the
+Worker-to-licence hop `CF-Connecting-IP` names the Worker egress, not the
+browser. Before BFF cutover, prove the shape from the bounded `[client-ip]`
+observer log lines (raw chain + resolved IP, first 50 distinct clients):
+drive two distinct client IPs through the Worker path and confirm the raw
+chain length and that the resolved IPs differ and equal the clients. If the
+chain arrives with three entries, set `LICENSE_TRUSTED_HOPS=3` and restart
+before customer auth joins the Worker path; direct (non-BFF) traffic is
+unaffected because its shorter chain clamps to the oldest entry.
+
 Read from the rate limiter and the Paddle webhook:
 
 | Variable | Default | Effect |
