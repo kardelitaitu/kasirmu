@@ -8,6 +8,15 @@
 # nothing.)
 set -e
 
+# Non-login shells (SSH, GUI git clients) miss Homebrew on macOS, so the
+# Python probe below aborted commits with "no Python >= 3.12" on a machine
+# that has it (measured 2026-12-25, three lanes). Prepend the standard
+# install dirs when they exist -- same precedent as scripts/dev/doctor.sh.
+for _d in /opt/homebrew/bin /usr/local/bin; do
+    [ -d "$_d" ] && PATH="$_d:$PATH"
+done
+export PATH
+
 # Locate Python portably, preferring a MODERN one. The gates need >= 3.10
 # syntax (PEP 604 unions in annotations) and most of them >= 3.12 outright
 # (AGENTS.md section 5), but a bare `python3` is 3.9 on the current macOS dev
