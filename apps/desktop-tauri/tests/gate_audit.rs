@@ -220,6 +220,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         ],
     ),
     ("memo", 5, &["MEMO_STOP", "MEMO_WRITE"]),
+    // Bridge `money` is the shared MoneyDto wire type (Specta H2): no commands,
+    // no gate calls. Pinned 0 so the absence is recorded, not inferred.
+    ("money", 0, &[]),
     // 4 -> 5 in fd4a0ff6e "feat(sync): add dead_letter_count to PgDaemonStatus and
     // gate list_remote_failures_scoped" -- one newly gated command, same key.
     ("offline", 5, &["SYNC_MANAGE"]),
