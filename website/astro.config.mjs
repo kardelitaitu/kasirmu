@@ -106,6 +106,16 @@ export default defineConfig({
                 priority: 18,
               },
               {
+                // Account-island helpers extracted from paddle/PasswordField
+                // so AccountView initial closure drops checkout-lib and
+                // password-ui; own group so they are not captured into
+                // checkout-lib (shared with the dynamic checkout import)
+                // nor into shared-lib (marketing pages pay for that).
+                name: 'account-lib',
+                test: /\/src\/lib\/(checkout-config|password-labels|auth-flow)\.ts$/,
+                priority: 18,
+              },
+              {
                 name: 'password-ui',
                 test: /\/src\/components\/(PasswordField|PasswordStrength)\.tsx$/,
                 priority: 16,

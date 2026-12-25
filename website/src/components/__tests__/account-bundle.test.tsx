@@ -34,6 +34,13 @@ const paddle = vi.hoisted(() => ({
 }));
 vi.mock('../midtrans', () => midtrans);
 vi.mock('../paddle', () => paddle);
+vi.mock('../../lib/checkout-config', () => paddle);
+vi.mock('../../lib/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/session')>()),
+  clearSession: paddle.clearSession,
+  getSessionEmail: paddle.getSessionEmail,
+}));
+
 
 function stubMe(subscription?: Record<string, unknown>): void {
   // A plain object (not an undici Response) so res.json() resolves on a

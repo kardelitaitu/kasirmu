@@ -29,9 +29,11 @@
  * result (callers use it to refresh the dashboard, see AccountView).
  */
 
-import { licenseApiUrl } from '../lib/runtime-config';
 import { createSingleFlight } from '../lib/checkout';
-import { EMAIL_STORAGE_KEY, getSessionToken, SESSION_STORAGE_KEY } from '../lib/session';
+import { PADDLE_CLIENT_TOKEN as TOKEN } from '../lib/checkout-config';
+
+export { isPaddleConfigured, isPlaceholderPriceId } from '../lib/checkout-config';
+export { clearSession, getSessionEmail } from '../lib/session';
 
 /** Event payload handed to Paddle.Initialize's eventCallback (v2). */
 export interface PaddleEvent {
@@ -84,7 +86,6 @@ function paddleEventCallback(event: PaddleEvent): void {
   }
 }
 
-const TOKEN = import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN as string | undefined;
 const ENVIRONMENT =
   (import.meta.env.PUBLIC_PADDLE_ENVIRONMENT as string | undefined) === 'sandbox' ? 'sandbox' : 'production';
 
@@ -93,22 +94,6 @@ const ENVIRONMENT =
 // state — and this module imports them like every other call site, so the key a
 // logout clears cannot drift from the key a login wrote.
 
-/**
- * Only a real Paddle price id (`pri_` + 26 lowercase alphanumerics) can open
- * checkout. Everything else — `pri_placeholder_…`, a product id (`pro_…`)
- * pasted into the price field, a made-up variant id — is "no checkout": a
- * real client token + a non-price id would open the overlay and fail with a
- * Paddle error instead of the graceful unavailable/mailto path. Paddle is
- * not enabled yet (design phase), so today every pricing id lands here.
- */
-export function isPlaceholderPriceId(priceId: string | undefined): boolean {
-  return Boolean(priceId && !/^pri_[a-z0-9]{26}$/.test(priceId));
-}
-
-/** True when a client token is configured at build time (checkout can open). */
-export function isPaddleConfigured(): boolean {
-  return Boolean(TOKEN);
-}
 
 /**
  * Load the v2 SDK script once, resolving when window.Paddle is ready.
@@ -213,22 +198,6 @@ async function openOverlay(
 }
 
 /**
- * Clear the full local session: the token AND the cached email. The
- * email cache must die with the token — otherwise the next account on
- * the same browser would get the previous user's email prefilled in
- * checkout, attaching the subscription to the wrong tenant (the
- * webhook reads customData.email).
- */
-export function clearSession(): void {
-  try {
-    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    window.sessionStorage.removeItem(EMAIL_STORAGE_KEY);
-  } catch {
-    // Storage unavailable (private mode) — nothing to clear.
-  }
-}
-
-/**
  * Whether the user is signed in, cookie-first.
  *
  * Re-exported from session.ts — the SINGLE owner of session state — so every
@@ -238,38 +207,3 @@ export function clearSession(): void {
  * signed out.
  */
 export { hasSession } from '../lib/session';
-
-/**
- * The signed-in user's email: cached in sessionStorage (set by AuthForm
- * after verify), else fetched from /me. Returns null when not signed in
- * or the API is unreachable.
- *
- * R1: the token is resolved cookie-first via getSessionToken (the Worker's
- * /__oz/session httpOnly cookie, falling back to sessionStorage for
- * no-Worker dev), so a cookie-signed-in session — where sessionStorage may
- * have been cleared — still resolves the email for checkout prefill.
- */
-export async function getSessionEmail(): Promise<string | null> {
-  try {
-    const cached = window.sessionStorage.getItem(EMAIL_STORAGE_KEY);
-    if (cached) return cached;
-    const token = await getSessionToken();
-    // Resolved per call, NOT at module scope: `licenseApiUrl()` reads
-    // window.__OZ_CONFIG__, which /__oz/runtime-config.js can assign after this
-    // module is evaluated (the script is deferred). A module-scope capture would
-    // freeze the pre-config undefined and silently skip the fetch, prefilling
-    // checkout with no email — the same late-config failure midtrans.ts had.
-    const api = licenseApiUrl();
-    if (!token || !api) return null;
-    const res = await fetch(`${api}/api/v1/web/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { tenant?: { email?: string } };
-    const email = data.tenant?.email ?? null;
-    if (email) window.sessionStorage.setItem(EMAIL_STORAGE_KEY, email);
-    return email;
-  } catch {
-    return null;
-  }
-}

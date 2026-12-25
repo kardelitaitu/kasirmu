@@ -21,20 +21,8 @@ import {
  * rule the server enforces.
  */
 
-/**
- * Keys this meter reads. Owned here because this is the component that reads
- * them; every island that renders a password field spreads this list into its
- * own alongside `PASSWORD_FIELD_LABELS`.
- */
-export const PASSWORD_STRENGTH_LABELS = [
-  'password.hint',
-  'password.meterLabel',
-  'password.minLength',
-  'password.strengthGood',
-  'password.strengthStrong',
-  'password.strengthTooShort',
-  'password.strengthWeak',
-] as const;
+/** Keys this meter reads; owned by lib/password-labels (see there). */
+export { PASSWORD_STRENGTH_LABELS } from '../lib/password-labels';
 
 interface Props {
   /** Strings this meter reads; the owning island passes its own map. */

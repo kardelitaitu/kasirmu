@@ -1,19 +1,17 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { t, type Labels } from '../i18n/labels';
 import type { PricingTier } from '../content/pricing';
-import { clearSession, getSessionEmail, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout } from './paddle';
-import { openMidtransCheckout } from './midtrans';
+import { isPaddleConfigured, isPlaceholderPriceId } from '../lib/checkout-config';
 import { type Region, getRegion, getExplicitRegion, setRegion } from '../lib/region';
 import { licenseApiUrl } from '../lib/runtime-config';
 import { useRuntimeConfigArrival } from '../lib/use-runtime-config';
-import { getSessionToken } from '../lib/session';
+import { clearSession, getSessionToken } from '../lib/session';
 import { authFetch, localizedNetworkError, localizedServerError, AUTH_FLOW_LABELS } from '../lib/auth-flow';
 import AccountProfile from './account/AccountProfile';
 import type { Device } from './account/AccountDevices';
 import type { PasswordMsg } from './account/AccountPassword';
 import type { SignInMethod } from './account/AccountSignInMethods';
-import { PASSWORD_FIELD_LABELS } from './PasswordField';
-import { PASSWORD_STRENGTH_LABELS } from './PasswordStrength';
+import { PASSWORD_FIELD_LABELS, PASSWORD_STRENGTH_LABELS } from '../lib/password-labels';
 
 // Below-fold sections split into the account-deferred chunk (manualChunks
 // in astro.config.mjs forces the grouping; without it Rollup's shared-chunk
@@ -603,7 +601,11 @@ export default function AccountView({ locale, labels, pricing }: Props) {
     // other region through Paddle. useMidtrans follows the saved region
     // preference (see state init), same as the pricing-page CheckoutButton.
     try {
+      // Checkout wrappers are dynamic-imported on click: statically importing
+      // paddle/midtrans put the whole checkout-lib chunk in this island's
+      // initial closure for an overlay most visits never open.
       if (useMidtrans) {
+        const { openMidtransCheckout } = await import('./midtrans');
         // The bundle (C3.2) rides the snap request (custom_field4) so the
         // webhook mints the bundle-widened quota block.
         await openMidtransCheckout(tierKey, 'yearly', (completed) => pollAfterCheckout(completed), bundle);
@@ -612,6 +614,10 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       // P5: reuse the email already loaded on mount (me.tenant.email) instead
       // of triggering a second /me fetch via getSessionEmail. The subscribe
       // button only renders after state === 'ready', so me is live here.
+      const [{ openPaddleCheckout }, { getSessionEmail }] = await Promise.all([
+        import('./paddle'),
+        import('../lib/session'),
+      ]);
       const email = me?.tenant?.email ?? (await getSessionEmail());
       if (!email) throw new Error('no session email');
       // After the overlay closes, refresh /me so a completed purchase shows

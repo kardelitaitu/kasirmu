@@ -21,19 +21,8 @@ import { t, type Labels } from '../i18n/labels';
 const inputClass =
   'min-h-11 w-full rounded-md border border-ink/10 bg-surface px-3 py-2 text-base text-ink transition sm:text-sm';
 
-/**
- * Keys this field reads. Owned here because this is the component that reads
- * them; every island that renders a password field spreads this list into its
- * own (`AUTH_FORM_LABELS`, `SIGNUP_FORM_LABELS`, `ACCOUNT_LABELS`).
- */
-export const PASSWORD_FIELD_LABELS = [
-  'password.confirmLabel',
-  'password.confirmPlaceholder',
-  'password.hide',
-  'password.matchStatusLabel',
-  'password.mismatch',
-  'password.show',
-] as const;
+/** Keys this field reads; owned by lib/password-labels (see there). */
+export { PASSWORD_FIELD_LABELS } from '../lib/password-labels';
 
 interface Props {
   /** Strings this field reads; the owning island passes its own map. */

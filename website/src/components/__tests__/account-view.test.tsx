@@ -31,6 +31,13 @@ const paddle = vi.hoisted(() => ({
 const midtrans = vi.hoisted(() => ({ openMidtransCheckout: vi.fn() }));
 vi.mock('../paddle', () => paddle);
 vi.mock('../midtrans', () => midtrans);
+vi.mock('../../lib/checkout-config', () => paddle);
+vi.mock('../../lib/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/session')>()),
+  clearSession: paddle.clearSession,
+  getSessionEmail: paddle.getSessionEmail,
+}));
+
 
 function mockFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; status: number; json: () => Promise<unknown> }): void {
   vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: RequestInit) => handler(url, init)));

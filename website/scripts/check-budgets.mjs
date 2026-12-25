@@ -62,7 +62,7 @@ export function pageJsRefs(htmlByRel) {
   const out = {};
   for (const [rel, html] of Object.entries(htmlByRel)) {
     const refs = new Set();
-    for (const m of html.matchAll(/(?:src|href)="\/?(_astro\/[\w.-]+\.js)"/g)) refs.add(m[1]);
+    for (const m of html.matchAll(/(?:src|href|component-url|renderer-url)="\/?(_astro\/[\w.-]+\.js)"/g)) refs.add(m[1]);
     out[rel] = [...refs];
   }
   return out;

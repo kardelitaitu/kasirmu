@@ -183,23 +183,20 @@ describe('the session storage key has exactly one owner', () => {
     // resolution (it is the token THIS login just minted, not an "is the user
     // signed in?" query) — but even an exempt read must not invent its own
     // spelling of where the token lives.
-    for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx', 'components/paddle.ts']) {
+    for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
       const source = readFileSync(join(SRC, file), 'utf-8');
       expect(source, `${file} reads or writes the token`).toMatch(/sessionStorage\.(get|set|remove)Item/);
-      expect(source, `${file} must import the key owner`).toContain(
-        file === 'components/paddle.ts'
-          ? "SESSION_STORAGE_KEY } from '../lib/session'"
-          : 'SESSION_STORAGE_KEY',
-      );
+      expect(source, `${file} must import the key owner`).toContain('SESSION_STORAGE_KEY');
     }
   });
 
   it('logout cleanup clears the same key the auth flows write', () => {
-    // paddle.clearSession removing a different string than AuthForm writes
-    // would leave a signed-in token behind after logout.
-    const paddle = readFileSync(join(SRC, 'components/paddle.ts'), 'utf-8');
-    expect(paddle).toContain('sessionStorage.removeItem(SESSION_STORAGE_KEY)');
-    expect(paddle).not.toMatch(/export const SESSION_KEY/);
+    // clearSession (lib/session.ts, re-exported by paddle) removing a
+    // different string than AuthForm writes would leave a signed-in token
+    // behind after logout.
+    const owner = readFileSync(join(SRC, OWNER), 'utf-8');
+    expect(owner).toContain('sessionStorage.removeItem(SESSION_STORAGE_KEY)');
+    expect(owner).not.toMatch(/export const SESSION_KEY/);
   });
 
   /**
@@ -227,7 +224,7 @@ describe('the session storage key has exactly one owner', () => {
     });
 
     it('is what every module that touches the cached email imports', () => {
-      for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx', 'components/paddle.ts']) {
+      for (const file of ['components/AuthForm.tsx', 'components/SignupForm.tsx']) {
         const source = readFileSync(join(SRC, file), 'utf-8');
         expect(source, `${file} must import the key owner`).toContain('EMAIL_STORAGE_KEY');
         expect(source, `${file} must not spell the key itself`).not.toMatch(/['"]oz_email['"]/);
