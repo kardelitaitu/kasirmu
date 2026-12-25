@@ -2297,3 +2297,90 @@ async fn harness_retryable_page_failure_retains_anchor_across_ticks() {
     assert_eq!(stock, 50, "the quarantined delta never lands");
     assert_eq!(status.read().await.dead_letter_count, 1);
 }
+
+/// Cursor-stall stop through the harness: page 2 hands back the SAME
+/// cursor page 1 handed back. The daemon must stop paginating instead of
+/// re-fetching the same page forever in one tick — the third scripted
+/// page must never be requested or applied — while keeping the progress
+/// both applied pages made (anchor + persisted cursor).
+#[tokio::test]
+async fn harness_cursor_stall_stops_the_pull() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+
+    let page = |id: &str, delta: i64, created_at: &str, next_cursor: Option<&str>| {
+        let mut item = remote_stock_adjustment(id, delta, created_at);
+        item.tenant_id = "tenant-a".into();
+        Ok(PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    };
+    let stalled = "2026-01-02T00:00:00.000Z|pg-harness-stall-1";
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            page(
+                "pg-harness-stall-1",
+                10,
+                "2026-01-02T00:00:00.000Z",
+                Some(stalled),
+            ),
+            page(
+                "pg-harness-stall-2",
+                5,
+                "2026-01-03T00:00:00.000Z",
+                Some(stalled),
+            ),
+            // Must never be requested: without the stall guard the loop
+            // would consume this page (and keep going).
+            page("pg-harness-stall-3", 100, "2026-01-04T00:00:00.000Z", None),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2026-01-01T00:00:00.000Z".to_string()), None),
+            (
+                Some("2026-01-02T00:00:00.000Z".to_string()),
+                Some(stalled.to_string())
+            ),
+        ],
+        "the repeated cursor stops the pull after page 2"
+    );
+    let db_clone = db.clone();
+    let (anchor, stock) = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        let store = Store::new(&conn);
+        (
+            store.get_sync_pull_state().unwrap(),
+            store.get_stock("prod-coffee").unwrap(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(stock, 65, "both fetched pages applied; the third never did");
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "progress from the applied pages is kept"
+    );
+    assert_eq!(
+        anchor.cursor.as_deref(),
+        Some(stalled),
+        "the stalled cursor is persisted, so the next tick resumes from it"
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 2);
+    assert!(
+        status.last_error.is_none(),
+        "a stall stop is logged, not a failed cycle, got {:?}",
+        status.last_error
+    );
+}
