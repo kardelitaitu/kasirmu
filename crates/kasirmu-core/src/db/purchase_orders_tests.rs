@@ -1383,7 +1383,7 @@ fn receive_refuses_a_receipt_whose_sum_would_overflow() {
 ///
 /// The concurrent half is NOT reachable through the only caller:
 /// `purchasing::receive_purchase_order` holds `ctx.lock_global()` (a
-/// `MutexGuard` over the shared connection, kasirmu-bridge/src/ctx.rs:607)
+/// `MutexGuard` over the shared connection, kasirmu-bridge/src/ctx.rs:612)
 /// across the whole call, so both doors serialize inside one process. The
 /// unguarded UPDATE is therefore a latent weakness, not a live defect, and it is
 /// left in place deliberately: adding
