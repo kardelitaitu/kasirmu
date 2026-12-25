@@ -764,7 +764,7 @@ impl Store<'_> {
         // sales_crud.rs create_sale + two update_sale_status calls) has no
         // transaction spanning completion and is NOT wired - it keeps relying
         // on the handler. See the note there.
-        Store::enqueue_sale_outbox_in_tx(&tx, sale, cur_str)?;
+        Store::enqueue_sale_outbox_in_tx(&tx, sale)?;
 
         // ── AUDIT LOG IN-TX (PCI 10.2.1) ──────────────────────────────
         // Same seat and same contract as the main checkout door
@@ -838,7 +838,7 @@ impl Store<'_> {
                     &payment_id,
                     &sale.id,
                     split,
-                    cur_str,
+                    sale.currency,
                     &now,
                 )?;
             }

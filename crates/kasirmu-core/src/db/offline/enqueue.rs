@@ -489,10 +489,16 @@ impl Store<'_> {
     /// re-derives exactly. `SaleSyncEnqueuer` (the legacy lane) still
     /// emits the thin shape; both parse on every apply side, which is
     /// why the guard keys on the sale id and not on the string.
+    ///
+    /// Currency comes from the sale's typed `Currency`, canonicalised
+    /// by [`currency_str`] at this producer — parity with the refund
+    /// producer (`7a18d19a6`). There is no caller-supplied `&str`
+    /// spelling to copy verbatim, and garbage bytes refuse here,
+    /// rolling the settlement back, instead of dead-lettering on
+    /// every other terminal.
     pub fn enqueue_sale_outbox_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sale: &crate::Sale,
-        currency: &str,
     ) -> Result<(), CoreError> {
         let (tenant_id, store_id): (String, Option<String>) = tx.query_row(
             "SELECT COALESCE(tenant_id, 'default'), store_id FROM sales WHERE id = ?1",
@@ -513,7 +519,8 @@ impl Store<'_> {
             .as_deref()
             .and_then(|loc_id| crate::regional::load_active_market_profile(tx, loc_id).ok());
 
-        let mut payload_map = sale.complete_sale_sync_payload(currency);
+        let currency = currency_str(sale.currency, "currency")?;
+        let mut payload_map = sale.complete_sale_sync_payload(&currency);
         if let Some(profile) = market_profile {
             payload_map["market_profile"] =
                 serde_json::to_value(profile).unwrap_or(serde_json::Value::Null);
@@ -643,12 +650,17 @@ impl Store<'_> {
     /// `payments.id` otherwise - both are carried, the key only when present.
     ///
     /// Tenant comes from the sale row: `payments` has no tenant column.
+    ///
+    /// Currency arrives as the typed `Currency` and is canonicalised
+    /// by [`currency_str`] at this producer — parity with the refund
+    /// producer (`7a18d19a6`); garbage bytes refuse here instead of
+    /// dead-lettering downstream.
     pub fn enqueue_payment_recorded_outbox_in_tx(
         tx: &rusqlite::Transaction<'_>,
         payment_id: &str,
         sale_id: &str,
         split: &crate::PaymentSplitArg,
-        currency: &str,
+        currency: crate::money::Currency,
         created_at: &str,
     ) -> Result<(), CoreError> {
         let tenant_id: String = tx.query_row(
@@ -661,7 +673,7 @@ impl Store<'_> {
             "sale_id": sale_id,
             "method": split.method,
             "amount_minor": split.amount_minor,
-            "currency": currency,
+            "currency": currency_str(currency, "currency")?,
             "created_at": created_at,
             "gateway_reference": split.gateway_reference,
             "gateway_status": split.gateway_status,

@@ -56,13 +56,14 @@ pub(super) fn enqueue_origin(conn: &rusqlite::Connection) -> Result<Option<Strin
 /// Canonicalise a currency's raw bytes for a sync payload.
 ///
 /// `Currency`'s bytes are pub, so a caller can mint `Currency(*b"usd")`
-/// bypassing `FromStr` normalisation; `create_refund` canonicalises
-/// what it compares, sums, and stores (`fc7ed67f6`), and the outbox
-/// payload must carry that same canonical code rather than the
-/// caller's spelling verbatim. Garbage bytes have no canonical code:
-/// they are a hard error here (the same rejection `create_refund`
-/// performs before it writes the row) rather than a payload the
-/// applier dead-letters after the refund has already committed
+/// bypassing `FromStr` normalisation; the outbox payload must carry
+/// the canonical code rather than the caller's spelling verbatim.
+/// Every currency-bearing producer routes through here — refund
+/// (`7a18d19a6`), sale, and payment — so no payload leaves with a
+/// spelling another terminal would read as a different currency.
+/// Garbage bytes have no canonical code: they are a hard error here,
+/// inside the producer's transaction, rather than a payload the
+/// applier dead-letters after the mutation has already committed
 /// locally.
 pub(super) fn currency_str(
     currency: crate::money::Currency,
