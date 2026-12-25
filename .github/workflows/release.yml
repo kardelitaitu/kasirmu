@@ -1046,6 +1046,16 @@ jobs:
             echo "::error::no macOS updater payload in release assets — the manifest's darwin URLs would 404"
             exit 1
           fi
+          # The CLI is a first-class release artifact (Phase 4): one archive per
+          # supported target, each with its own checksum. A `cli-package` leg
+          # that uploads nothing is an error there, but a download-pattern or
+          # staging regression would otherwise publish a release with no `kasir`.
+          cli_archives=$(find release-assets -maxdepth 1 -type f \( -name 'kasir-*-linux-x86_64.tar.gz' -o -name 'kasir-*-macos-universal.tar.gz' -o -name 'kasir-*-windows-x86_64.zip' \) | wc -l)
+          cli_checksums=$(find release-assets -maxdepth 1 -type f -name 'kasir-*.sha256' | wc -l)
+          if [ "$cli_archives" -ne 3 ] || [ "$cli_checksums" -ne 3 ]; then
+            echo "::error::expected 3 CLI archives + 3 checksums, found $cli_archives + $cli_checksums"
+            exit 1
+          fi
           echo "Release inventory OK: $(ls release-assets | wc -l) asset(s)"
 
       # RELEASE-09: create as DRAFT; published only after the inventory gate.
@@ -1059,7 +1069,7 @@ jobs:
             release-assets/*
 
       # RELEASE-06: provenance attestation for the exact released artifacts.
-      # Covers the DESKTOP asset classes this job stages: the AppImage/deb,
+      # Covers the DESKTOP asset classes this job stages — the AppImage/deb,
       # NSIS/MSI and DMG installers, the macOS updater payload (*.app.tar.gz)
       # the manifest's darwin URLs point at, both updater manifests,
       # SHA256SUMS.txt and the four install scripts. The Android APK and
@@ -1067,7 +1077,9 @@ jobs:
       # job finishes, so android.yml runs its own attestation step over both
       # files (scripts/verify/verify-release-workflow.py grades that coverage too).
       # Leaving any class out ships a file that can be swapped without breaking
-      # provenance for the rest.
+      # provenance for the rest. The CLI archives and their checksums are in the
+      # same release and are attested here too; the checksum files themselves
+      # are covered by the attested SHA256SUMS.txt.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1085,6 +1097,8 @@ jobs:
             release-assets/uninstall.ps1
             release-assets/install.sh
             release-assets/uninstall.sh
+            release-assets/kasir-*.tar.gz
+            release-assets/kasir-*.zip
 
       # RELEASE-08/09: verify the release contains the required assets, then
       # flip draft → published. Runs after attestation so the asset list is final.
@@ -1099,6 +1113,12 @@ jobs:
           for required in latest.json beta.json SHA256SUMS.txt install.ps1 uninstall.ps1 install.sh uninstall.sh; do
             grep -qx "$required" /tmp/attached.txt || { echo "::error::release asset missing after upload: $required"; exit 1; }
           done
+          attached_cli=$(grep -Ec '^kasir-.*\.(tar\.gz|zip)$' /tmp/attached.txt || true)
+          attached_cli_sums=$(grep -Ec '^kasir-.*\.sha256$' /tmp/attached.txt || true)
+          if [ "$attached_cli" -ne 3 ] || [ "$attached_cli_sums" -ne 3 ]; then
+            echo "::error::release carries $attached_cli CLI archive(s) and $attached_cli_sums checksum(s), expected 3 + 3"
+            exit 1
+          fi
 
           # Every URL in latest.json must name an asset that is ACTUALLY attached.
           #

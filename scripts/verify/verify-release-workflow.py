@@ -116,9 +116,10 @@ _UPDATER_ARCHIVE_RE = re.compile(
     # The CLI release archive is the second legitimate `.tar.gz`: Phase 4 of
     # plan-cli-production-readiness ships `kasir-<version>-<target>.tar.gz`
     # plus its sidecar SHA-256. Only the build/package spellings this workflow
-    # emits are exempt; any other `.tar` still fails the rule.
+    # emits are exempt (the inventory names each target, e.g.
+    # `kasir-*-linux-x86_64.tar.gz`); any other `.tar` still fails the rule.
     r"|\$NAME\.tar\.gz"
-    r"|kasir-\*\.tar\.gz")
+    r"|kasir-[^\s'\"]*\.tar\.gz")
 
 
 def strip_updater_archive(line: str) -> str:
