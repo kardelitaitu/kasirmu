@@ -261,13 +261,13 @@ pub async fn delete_category_scoped(
 /// 1. **Case 2, not case 3.** This door resolves a session (`resolve_scope`
 ///    below) and names **no** permission, so it is on the debt ledger. Its twin
 ///    is not a same-name match — the bridge calls it `list_scoped`
-///    (`crates/kasirmu-bridge/src/categories.rs:160`), which is why an unmapped
+///    (`crates/kasirmu-bridge/src/categories.rs:147`), which is why an unmapped
 ///    parity run prints **`1 / 1`** — the lone pair being the shared gate
 ///    helper — and lists all five doors as `shell-only` facing five
 ///    bridge-only twins. Delegating would flip the ledger row to `Gated` and
 ///    **erase debt** rather than pay it (§1).
 /// 2. **An EXTRA gate.** The twin adds `permissions::PRODUCTS_READ`
-///    (`crates/kasirmu-bridge/src/categories.rs:164-167`, marked `F-017`) which this
+///    (`crates/kasirmu-bridge/src/categories.rs:151-154`, marked `F-017`) which this
 ///    shell has never enforced, and §4 forbids adding a gate inside an
 ///    extraction as plainly as removing one. It is easy to miss because the
 ///    write doors' gates do match by name.
