@@ -96,13 +96,13 @@ const UA_MATRIX: { platform: string; userAgent: string; ready: boolean }[] = [
     platform: 'windows',
     userAgent:
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-    ready: true,
+    ready: false,
   },
   {
     platform: 'macos',
     userAgent:
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-    ready: false,
+    ready: true,
   },
   {
     platform: 'android',
@@ -155,15 +155,17 @@ test.describe('download platform detection', () => {
         await expect(page.locator('[data-detected-platform="true"]')).toHaveCount(1);
 
         if (ready) {
+          // Only the macOS arm64 asset is downloadable today, linked
+          // directly (not the releases list).
           await expect(first.getByRole('link', { name: /download/i })).toHaveAttribute(
             'href',
-            /github\.com/,
+            /github\.com\/kardelitaitu\/kasirmu\/releases\/download\/v[\d.]+\/kasir\.mu_[\d.]+_aarch64\.dmg$/,
           );
         } else {
           // Coming-soon: notify-me lands on contact prefilled for the platform.
           await first.getByRole('link', { name: /coming soon/i }).click();
           await page.waitForURL(new RegExp(`/en/contact/\\?platform=${platform}`));
-          const label = { macos: 'macOS', android: 'Android', linux: 'Linux' }[platform];
+          const label = { windows: 'Windows', android: 'Android', linux: 'Linux' }[platform];
           await expect(page.getByText(`Interested in ${label}`)).toBeVisible();
           await expect(page.locator('textarea')).toHaveValue(
             new RegExp(`interested in kasir\\.mu for ${label}`),

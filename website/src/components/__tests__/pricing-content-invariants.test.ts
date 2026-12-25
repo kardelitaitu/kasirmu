@@ -412,9 +412,12 @@ describe('marketing claim invariants', () => {
   });
 
   it('hero and meta do not claim Android is available today', () => {
-    // Windows is the available platform; Android is coming soon (download
-    // and Android pages say so). Hero/meta copy must agree.
+    // macOS (Apple Silicon) is the available platform; Windows and
+    // Android are coming soon (download and Android pages say so).
+    // Hero/meta copy must agree.
+    expect(DICTS.en.hero.subtitle).toContain('macOS (Apple Silicon) today');
     expect(DICTS.en.hero.subtitle).toContain('Android coming soon');
+    expect(DICTS.id.hero.subtitle).toContain('macOS (Apple Silicon)');
     expect(DICTS.id.hero.subtitle).toContain('Android segera hadir');
   });
 });

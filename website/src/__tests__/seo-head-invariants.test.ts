@@ -78,10 +78,11 @@ describe('Organization structured data', () => {
 
 describe('SoftwareApplication structured data', () => {
   it('claims only platforms that ship today', () => {
-    // Visible copy says Windows today, Android/macOS/Linux coming soon;
-    // schema must not assert the coming-soon platforms as available.
+    // Visible copy says macOS (Apple Silicon) today, Windows/Android/
+    // Linux coming soon; schema must not assert the coming-soon
+    // platforms as available.
     const os = BASE.match(/"operatingSystem":\s*"([^"]*)"/)?.[1] ?? '';
-    expect(os).toBe('Windows');
+    expect(os).toBe('macOS');
   });
 });
 

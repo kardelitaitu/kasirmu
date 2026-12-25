@@ -4,9 +4,9 @@
  *
  * The report-only CSP in public/_headers is the enforcing policy minus
  * script 'unsafe-inline'. The surviving executable inline bodies are
- * the pre-paint scripts (theme, region x2, header signed-in hint) and
- * the Astro island bootstrap x3 — 7 production bodies, measured
- * 2026-12-25. A hand-maintained hash list would silently block scripts
+ * the pre-paint scripts (theme, region x2, header signed-in hint,
+ * download platform detection) and the Astro island bootstrap x3 —
+ * 8 production bodies, measured 2026-12-26. A hand-maintained hash list would silently block scripts
  * after any edit to those bodies or a bundler upgrade, so this step
  * computes sha256 over the exact inline bodies in dist HTML and
  * injects them into dist/_headers' Report-Only script-src. The
@@ -40,7 +40,7 @@ import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 import { cspPromote, parseCspMode, resolveCspPromote } from './csp-mode.mjs';
 
 /** Distinct executable inline bodies in production dist HTML. Pin: bump deliberately. */
-export const EXPECTED_PRODUCTION_BODIES = 7;
+export const EXPECTED_PRODUCTION_BODIES = 8;
 
 const EXECUTABLE_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript']);
 
@@ -68,6 +68,7 @@ export function classifyInlineBody(body) {
   if (body.includes('applyTheme') || body.includes('kasirmu_theme')) return 'theme-prepaint';
   if (body.includes('applyRegion') || body.includes('oz_region')) return 'region-prepaint';
   if (body.includes('oz_signed_in') || body.includes('data-auth-nav')) return 'header-hint';
+  if (body.includes('data-detected-platform')) return 'platform-prepaint';
   if (
     body.includes('self.Astro') ||
     body.includes('astro:load') ||
@@ -239,6 +240,10 @@ function selfTest() {
     hashInlineBody('abc') === "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='",
   );
   check('classifies survivors', classifyInlineBody('oz_signed_in') === 'header-hint');
+  check(
+    'classifies platform pre-paint',
+    classifyInlineBody('data-detected-platform') === 'platform-prepaint',
+  );
   check('unexpected class', classifyInlineBody('alert(1)') === 'unexpected');
   check('count pin reddens', !evaluateInlineBodies(new Map(), 7).ok);
   const headers = "  Content-Security-Policy-Report-Only: script-src 'self' https://x.example";

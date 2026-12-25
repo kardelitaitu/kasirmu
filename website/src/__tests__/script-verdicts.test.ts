@@ -222,6 +222,7 @@ describe('csp-hashes verdicts', () => {
     expect(classifyInlineBody('applyTheme kasirmu_theme')).toBe('theme-prepaint');
     expect(classifyInlineBody('applyRegion oz_region')).toBe('region-prepaint');
     expect(classifyInlineBody('oz_signed_in data-auth-nav')).toBe('header-hint');
+    expect(classifyInlineBody('data-detected-platform')).toBe('platform-prepaint');
     expect(classifyInlineBody('(self.Astro||{}).load=1')).toBe('astro-bootstrap');
     expect(classifyInlineBody('alert(1)')).toBe('unexpected');
   });

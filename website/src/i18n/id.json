@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "Aplikasi kasir ringan dan mudah untuk kafe, restoran, dan ritel — tetap jalan tanpa internet. Gratis untuk Windows, Android segera hadir."
+    "description": "Aplikasi kasir ringan untuk kafe, restoran, dan ritel — tetap jalan tanpa internet. Gratis untuk macOS (Apple Silicon); Windows dan Android segera hadir."
   },
   "nav": {
     "home": "Beranda",
@@ -40,7 +40,7 @@
   "pageDesc": {
     "features": "Kasir yang tetap jalan tanpa internet: penjualan, shift, dan stok berjalan penuh walau koneksi mati.",
     "pricing": "Lima paket — Gratis selamanya, Plus, Pro, Premium, dan Enterprise. Tahunan = 2 bulan gratis.",
-    "download": "Unduh aplikasi kasir gratis untuk Windows — ringan dan mudah dipasang. Android dan tablet segera hadir.",
+    "download": "Unduh aplikasi kasir gratis untuk macOS (Apple Silicon) — ringan dan mudah dipasang. Windows, Android, dan tablet segera hadir.",
     "support": "Dapatkan bantuan kasir.mu — dukungan email dan jawaban untuk pertanyaan paling umum.",
     "cara": "Panduan cara pakai kasir.mu langkah demi langkah: instalasi, transaksi pertama, QRIS, stok, dan jualan offline.",
     "perbandingan": "Perbandingan jujur kasir.mu vs aplikasi kasir lain: Moka, Majoo, Olsera, Qasir, dan Pawoon — harga, fitur, dan offline.",
@@ -96,7 +96,7 @@
       },
       {
         "q": "Apakah kasir.mu jalan di tablet atau HP Android murah?",
-        "a": "Belum — aplikasi Android native segera hadir. Saat ini kasir.mu berjalan di Windows, termasuk PC spesifikasi rendah, dan antarmukanya sudah ramah sentuh untuk tablet."
+        "a": "Belum — aplikasi Android native segera hadir. Saat ini kasir.mu berjalan di macOS (Apple Silicon), Windows segera hadir, dan antarmukanya sudah ramah sentuh untuk tablet."
       },
       {
         "q": "Apakah aplikasi kasir ini mudah dipakai orang gaptek?",
@@ -184,7 +184,7 @@
   "hero": {
     "badge": "Tidak didanai Y Combinator",
     "title": "Aplikasi Kasir yang Ringan, Mudah, dan Gratis",
-    "subtitle": "Sistem POS kelas perusahaan yang tetap murah: jalan di Windows dan PC tua saat ini (Android segera hadir), ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
+    "subtitle": "Sistem POS kelas perusahaan yang tetap murah: jalan di macOS (Apple Silicon) saat ini (Windows dan Android segera hadir), ringan, dan tetap jualan tanpa internet — tanpa biaya tambahan yang tersembunyi.",
     "ctaPrimary": "Unduh Gratis",
     "ctaSecondary": "Lihat Harga",
     "carousel": {
@@ -214,7 +214,7 @@
       },
       {
         "title": "Tanpa Perangkat Mahal",
-        "description": "Dibangun dengan teknologi modern (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada PC Windows dan hardware kasir spesifikasi rendah; tablet Android segera hadir."
+        "description": "Dibangun dengan teknologi modern (Rust & SQLite tertanam) yang sangat ringan dan efisien. Berjalan mulus pada Mac Apple Silicon hari ini; Windows dan tablet Android segera hadir."
       },
       {
         "title": "Multi-Toko & Multi-Kasir",
@@ -363,8 +363,8 @@
     "platformsTitle": "Pilih platform Anda",
     "requirementsTitle": "Persyaratan sistem",
     "requirements": [
-      "Windows 10 / 11 (64-bit) — tersedia sekarang",
-      "macOS 12+ — segera hadir",
+      "macOS 12+ (Apple Silicon) — tersedia sekarang",
+      "Windows 10 / 11 (64-bit) — segera hadir",
       "Linux (x86_64, glibc 2.31+) — segera hadir",
       "Android 8.0 Oreo atau lebih baru — segera hadir",
       "RAM 4 GB · Disk kosong 1 GB"
@@ -377,7 +377,7 @@
     "steps": [
       {
         "title": "Unduh & Pasang",
-        "body": "Unduh paket instalasi sesuai sistem operasi komputer kasir Anda."
+        "body": "Unduh disk image macOS (Apple Silicon) lalu seret kasir.mu ke Applications."
       },
       {
         "title": "Mulai gratis, tanpa pendaftaran",
@@ -388,9 +388,11 @@
         "body": "Mulai catat transaksi secara instan, tanpa takut koneksi internet putus."
       }
     ],
-    "trialCallout": "Anda datang dari halaman kafe/restoran — unduh untuk Windows dan mulai gratis; pilih paket di aplikasi.",
+    "trialCallout": "Anda datang dari halaman kafe/restoran — unduh untuk macOS dan mulai gratis; pilih paket di aplikasi.",
     "trialCalloutEnterprise": "Referensi — kunci trial Anda membuka trial Pro 30 hari.",
-    "notifyMe": "Tanya kami"
+    "notifyMe": "Tanya kami",
+    "macosUnsigned": "Build macOS ini pilot yang belum ditandatangani dan belum dinotarisasi. Saat pertama dibuka, klik kanan (Control-klik) kasir.mu di Applications lalu pilih Open dan konfirmasi. Mac Intel belum didukung. Verifikasi unduhan dengan berkas checksum .sha256.",
+    "checksumLink": "Unduh checksum SHA-256 (.sha256)"
   },
   "login": {
     "title": "Masuk ke akun Anda",
@@ -626,7 +628,7 @@
       },
       {
         "label": "Berjalan di",
-        "value": "Windows hari ini; Android, macOS, dan Linux segera hadir"
+        "value": "macOS (Apple Silicon) hari ini; Windows, Android, dan Linux segera hadir"
       },
       {
         "label": "Harga",
@@ -672,7 +674,7 @@
       {
         "title": "Jejak memori yang ringan",
         "body": "Kliennya aplikasi native kecil, bukan browser yang dibundel, sehingga pemakaian memori dihitung puluhan megabita, bukan ratusan.",
-        "value": "Mesin kasir yang sudah ada tetap terpakai — PC spesifikasi rendah, tablet murah, atau mini PC tanpa kipas."
+        "value": "Mesin kasir yang sudah ada tetap terpakai — hari ini berarti Mac Apple Silicon, Windows dan Android segera hadir."
       },
       {
         "title": "Performa yang stabil saat jam sibuk",
@@ -699,7 +701,7 @@
       },
       {
         "feature": "Klien native yang kecil",
-        "value": "Jalan di perangkat kasir murah atau yang sudah Anda miliki."
+        "value": "Jalan di Mac Apple Silicon hari ini, Windows dan Android segera hadir."
       },
       {
         "feature": "Server efisien, tanpa tumpukan kontainer",
@@ -722,7 +724,7 @@
       },
       {
         "title": "Perangkat Anda tetap terpakai",
-        "body": "PC spesifikasi rendah, tablet yang sudah Anda miliki, atau mini PC tanpa kipas sudah cukup. Kami tidak akan membuat mesin kasir yang masih bekerja jadi usang."
+        "body": "Mac Apple Silicon sudah cukup hari ini, Windows dan Android segera hadir. Kami tidak akan membuat mesin kasir yang masih bekerja jadi usang."
       },
       {
         "title": "Tanpa biaya tersembunyi per fitur",
@@ -747,7 +749,7 @@
     "boilerplateShortTitle": "Satu baris",
     "boilerplateShort": "kasir.mu adalah aplikasi kasir ringan untuk kafe, restoran, dan ritel di Indonesia yang tetap bisa berjualan tanpa koneksi internet.",
     "boilerplateLongTitle": "Satu paragraf singkat",
-    "boilerplateLong": "kasir.mu adalah aplikasi kasir dan inventaris native untuk ritel dan kuliner di Indonesia. Aplikasinya berjalan di mesin kasir itu sendiri, sehingga penjualan, shift, dan stok tetap bisa dipakai saat internet mati, lalu tersinkron ke register lain, cabang lain, dan cloud begitu koneksi kembali. Berjalan di Windows hari ini, termasuk PC spesifikasi rendah, dengan Android segera hadir.",
+    "boilerplateLong": "kasir.mu adalah aplikasi kasir dan inventaris native untuk ritel dan kuliner di Indonesia. Aplikasinya berjalan di mesin kasir itu sendiri, sehingga penjualan, shift, dan stok tetap bisa dipakai saat internet mati, lalu tersinkron ke register lain, cabang lain, dan cloud begitu koneksi kembali. Berjalan di macOS (Apple Silicon) hari ini, dengan Windows dan Android segera hadir.",
     "assetsTitle": "Logo dan gambar",
     "assetsIntro": "Unduh aset yang memang disajikan situs ini. Untuk set logo vektor lengkap dan ekspor ikon aplikasi, minta langsung ke kami.",
     "assetMark": "Logo mark (SVG)",
@@ -925,7 +927,7 @@
       "lede": "Mulai jualan hari ini tanpa bayar sepeser pun. Paket Gratis kasir.mu memberi Anda aplikasi kasir ringan dan mudah yang tetap jualan tanpa internet — satu toko, satu register, riwayat 3 bulan.",
       "points": [
         "Rp0 selamanya — tanpa kartu kredit, tanpa masa trial yang tiba-tiba berakhir",
-        "Ringan: berjalan mulus di PC Windows tua hari ini; HP dan tablet segera hadir",
+        "Ringan: berjalan mulus di Mac Apple Silicon hari ini; Windows, HP, dan tablet segera hadir",
         "Mudah: kasir bisa jualan dalam 3 langkah tanpa pelatihan",
         "Tanpa internet: tetap jualan saat internet mati"
       ],
@@ -957,7 +959,7 @@
       ],
       "howTitle": "Mulai jualan dalam tiga langkah",
       "how": [
-        "Unduh penginstal Windows dan jalankan — pemasangan hanya untuk akun pengguna Anda sendiri, jadi tidak butuh hak administrator.",
+        "Unduh disk image macOS lalu seret kasir.mu ke Applications — saat pertama dibuka, klik kanan (Control-klik) lalu pilih Open.",
         "Buka aplikasi dan isi nama usaha serta mata uang bawaan; keduanya bisa diubah kapan saja di pengaturan.",
         "Langsung catat penjualan: paket Gratis dimulai pada peluncuran pertama — satu toko, satu register, dan riwayat penjualan 3 bulan."
       ]
@@ -1011,9 +1013,9 @@
     },
     "android": {
       "title": "Aplikasi Kasir Android & Tablet: Ringan untuk HP Murah",
-      "description": "kasir.mu segera hadir di Android dan tablet: aplikasi kasir ringan yang mudah dipakai di HP murah, tetap jalan offline. Unduh versi Windows hari ini.",
+      "description": "kasir.mu segera hadir di Android dan tablet: aplikasi kasir ringan yang mudah dipakai di HP murah, tetap jalan offline. Unduh versi macOS hari ini.",
       "h1": "Kasir Android & Tablet, Segera Hadir",
-      "lede": "Hari ini kasir.mu berjalan di Windows; aplikasi Android dan tablet native sedang dikerjakan. Kabar baiknya: antarmukanya sudah ramah sentuhan — target sentuh besar, tata letak menumpuk di layar potret — jadi tim Anda siap sebelum APK-nya tiba.",
+      "lede": "Hari ini kasir.mu berjalan di macOS (Apple Silicon); Windows serta aplikasi Android dan tablet native sedang dikerjakan. Kabar baiknya: antarmukanya sudah ramah sentuhan — target sentuh besar, tata letak menumpuk di layar potret — jadi tim Anda siap sebelum APK-nya tiba.",
       "points": [
         "Ringan: dirancang untuk HP dan tablet Android murah dengan RAM kecil",
         "Mudah: tombol besar, alur 3 langkah, tanpa pelatihan khusus",
@@ -1021,13 +1023,13 @@
         "Ramah tablet: tata letak responsif dari desktop hingga potret"
       ],
       "statusTitle": "Status hari ini",
-      "status": "Windows tersedia sekarang. Android 8.0+ segera hadir — unduh versi Windows untuk mencoba alurnya, atau hubungi kami untuk kabar rilis Android.",
-      "ctaDownload": "Unduh versi Windows",
+      "status": "macOS (Apple Silicon) tersedia sekarang. Android 8.0+ segera hadir — unduh versi macOS untuk mencoba alurnya, atau hubungi kami untuk kabar rilis Android.",
+      "ctaDownload": "Unduh versi macOS",
       "ctaSupport": "Tanya soal Android",
       "faq": [
         {
           "q": "Kapan aplikasi kasir Android-nya rilis?",
-          "a": "Segera hadir — minimum Android 8.0 Oreo. Versi Windows tersedia hari ini dengan alur yang sama."
+          "a": "Segera hadir — minimum Android 8.0 Oreo. Versi macOS (Apple Silicon) tersedia hari ini dengan alur yang sama."
         },
         {
           "q": "Apakah jalan di tablet murah?",
@@ -1069,7 +1071,7 @@
       "tierAnchor": "pro",
       "ctaPrimary": "Lihat paket Pro",
       "leadWithTrial": true,
-      "trialCta": "Unduh gratis untuk Windows",
+      "trialCta": "Unduh gratis untuk macOS",
       "features": [
         {
           "title": "Layar dapur (KDS)",
@@ -1110,7 +1112,7 @@
         },
         {
           "q": "Bisa coba fitur berbayarnya dulu?",
-          "a": "Unduh aplikasi Windows dari halaman ini dan mulai gratis; paket berbayar membuka kapasitas dan fitur lanjutan."
+          "a": "Unduh aplikasi macOS dari halaman ini dan mulai gratis; paket berbayar membuka kapasitas dan fitur lanjutan."
         },
         {
           "q": "Bagaimana melihat jam tersibuk?",
@@ -1214,7 +1216,7 @@
         },
         {
           "q": "Apakah perlu scanner barcode atau mesin kasir khusus?",
-          "a": "Tidak. kasir.mu jalan di PC Windows atau tablet yang sudah Anda punya, dan printer struknya printer biasa 58/80mm (ESC/POS). Scanner barcode dan laci kasir RJ-11 tetap bisa dipakai kalau sudah ada."
+          "a": "Tidak. kasir.mu jalan di Mac Apple Silicon yang sudah Anda punya, dan printer struknya printer biasa 58/80mm (ESC/POS). Scanner barcode dan laci kasir RJ-11 tetap bisa dipakai kalau sudah ada."
         },
         {
           "q": "Bisa terima QRIS?",

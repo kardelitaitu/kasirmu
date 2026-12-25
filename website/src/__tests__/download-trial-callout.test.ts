@@ -22,8 +22,9 @@ const DOWNLOAD_SRC = readFileSync(
 
 // Extract the inline script from the page source
 function extractScript(): string {
-  // Match the first bundled <script> block (externalised for CSP promotion;
-  // no inline executable script may return to this page)
+  // Match the first bundled <script> block (the trial callout stays
+  // externalised for CSP promotion; the platform detection below is the
+  // page's one counted pre-paint inline body)
   const scriptMatch = DOWNLOAD_SRC.match(/<script>([\s\S]*?)<\/script>/);
   if (!scriptMatch) throw new Error('Could not extract bundled script from download.astro');
   return scriptMatch[1].trim();
@@ -236,16 +237,18 @@ describe('Download version single source', () => {
 
 describe('Download platform detection', () => {
   const PLATFORM_SCRIPT = (() => {
-    const scripts = [...DOWNLOAD_SRC.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    const scripts = [...DOWNLOAD_SRC.matchAll(/<script(?: is:inline)?>([\s\S]*?)<\/script>/g)];
     const found = scripts.map((m) => m[1]).find((b) => b.includes('data-detected-platform'));
     if (!found) throw new Error('platform detection script not found');
-    return found.replace(/\(navigator as [^)]+\)/, 'navigator').trim();
+    // Plain JS: is:inline bodies ship unprocessed, so no TS cast may hide here.
+    expect(found).not.toContain(' as ');
+    return found.trim();
   })();
 
   function setupGrid(): void {
     document.body.innerHTML =
       '<div id="platform-grid">' +
-      ['windows', 'macos', 'linux', 'android']
+      ['macos', 'windows', 'linux', 'android']
         .map((p) => `<div data-platform="${p}"><a href="#">x</a></div>`)
         .join('') +
       '</div>';
@@ -258,10 +261,24 @@ describe('Download platform detection', () => {
 
   beforeEach(() => { setupGrid(); setNav({ userAgentData: undefined, platform: '', userAgent: '' }); });
 
-  it('SSR source order is windows, macos, linux, android with no iOS card', () => {
+  it('SSR source order is macos, windows, linux, android with no iOS card', () => {
     const order = [...DOWNLOAD_SRC.matchAll(/platform: '(\w+)'/g)].map((m) => m[1]);
-    expect(order).toEqual(['windows', 'macos', 'linux', 'android']);
+    expect(order).toEqual(['macos', 'windows', 'linux', 'android']);
     expect(DOWNLOAD_SRC).not.toMatch(/\bios\b/i);
+  });
+
+  it('detection is pre-paint inline directly after the grid, before the unsigned note', () => {
+    // CLS pin (e2e/cls.spec.ts download): a deferred/bundled detection
+    // paints SSR order first, then the prepend shifts the detected card
+    // (0.0408 at 1280px / 0.1077 at 390px after the macOS flip). The
+    // parser-blocking inline script must stay between grid and note.
+    const grid = DOWNLOAD_SRC.indexOf('id="platform-grid"');
+    const script = DOWNLOAD_SRC.indexOf('<script is:inline>');
+    const note = DOWNLOAD_SRC.indexOf('download.macosUnsigned');
+    expect(grid).toBeGreaterThan(-1);
+    expect(script).toBeGreaterThan(grid);
+    expect(note).toBeGreaterThan(script);
+    expect(DOWNLOAD_SRC.slice(script, note)).toContain('data-detected-platform');
   });
 
   it('Windows UA emphasises the Windows card first', () => {
@@ -296,9 +313,32 @@ describe('Download platform detection', () => {
     expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(0);
   });
 
-  it('release and checksum links are version-anchored, no invented hash', () => {
-    expect(DOWNLOAD_SRC).toContain('github.com/kardelitaitu/kasirmu/releases');
-    expect(DOWNLOAD_SRC).not.toContain('href={checksumUrl}');
+  it('macOS card links the direct arm64 asset; checksum is its .sha256 sibling', () => {
+    // v0.0.43 publishes only kasir.mu_<version>_aarch64.dmg plus the
+    // matching .dmg.sha256 — no Windows/Android/Linux download exists.
+    expect(DOWNLOAD_SRC).toContain(
+      'releases/download/v${appVersion}/kasir.mu_${appVersion}_aarch64.dmg',
+    );
+    expect(DOWNLOAD_SRC).toContain('const checksumUrl = `${macosDownloadUrl}.sha256`;');
+    expect(DOWNLOAD_SRC).toContain('href={macosDownloadUrl}');
+    expect(DOWNLOAD_SRC).toContain('href={checksumUrl}');
+    expect(DOWNLOAD_SRC).toContain(
+      'releases/tag/v${appVersion}',
+    );
+    expect(DOWNLOAD_SRC).not.toContain('SHA256SUMS');
     expect(DOWNLOAD_SRC).not.toMatch(/[0-9a-f]{64}/);
+  });
+
+  it('only macOS is ready; Windows/Android/Linux stay notify-only', () => {
+    const ready = [...DOWNLOAD_SRC.matchAll(/platform: '(\w+)', ready: (true|false)/g)].map(
+      (m) => [m[1], m[2]],
+    );
+    expect(ready).toEqual([
+      ['macos', 'true'],
+      ['windows', 'false'],
+      ['linux', 'false'],
+      ['android', 'false'],
+    ]);
+    expect(DOWNLOAD_SRC).toContain("label: 'macOS 12+ (Apple Silicon)'");
   });
 });

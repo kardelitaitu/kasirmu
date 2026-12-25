@@ -1,6 +1,6 @@
 {
   "meta": {
-    "description": "The lightweight, easy, free POS app for cafes, restaurants, and retail. Runs on Windows today, Android coming soon — keeps selling with no internet."
+    "description": "Lightweight, easy, free POS for cafes, restaurants, and retail. Runs on macOS (Apple Silicon) today, Windows and Android coming soon — sells offline."
   },
   "nav": {
     "home": "Home",
@@ -40,7 +40,7 @@
   "pageDesc": {
     "features": "Point of sale that keeps working without internet: sales, shifts, and stock stay usable with zero connectivity.",
     "pricing": "Five plans — Free forever, Plus, Pro, Premium, and Enterprise. Yearly = 2 months free.",
-    "download": "Download the free POS app for Windows — lightweight and easy to install. Android and tablets are coming soon.",
+    "download": "Download the free POS app for macOS (Apple Silicon) — lightweight and easy to install. Windows, Android and tablets are coming soon.",
     "support": "Get help with kasir.mu — email support and answers to the most common questions.",
     "cara": "Step-by-step kasir.mu how-to guides: install, first sale, QRIS, stock, and selling offline.",
     "perbandingan": "Honest kasir.mu vs other POS apps comparison: Moka, Majoo, Olsera, Qasir, and Pawoon — price, features, and offline.",
@@ -96,7 +96,7 @@
       },
       {
         "q": "Does kasir.mu run on cheap Android tablets or phones?",
-        "a": "Not yet — the native Android app is coming soon. Today kasir.mu runs on Windows, including low-spec PCs, and the interface is already touch-friendly for tablets."
+        "a": "Not yet — the native Android app is coming soon. Today kasir.mu runs on macOS (Apple Silicon), with Windows coming soon, and the interface is already touch-friendly for tablets."
       },
       {
         "q": "Is this POS app easy for non-technical staff?",
@@ -184,7 +184,7 @@
   "hero": {
     "badge": "Not backed by Y Combinator",
     "title": "The Lightweight, Easy, Free POS",
-    "subtitle": "Corporate-grade POS that stays cheap: runs on Windows and old PCs today (Android coming soon), stays fast, and keeps selling without internet — with no hidden add-on fees.",
+    "subtitle": "Corporate-grade POS that stays cheap: runs on macOS (Apple Silicon) today (Windows and Android coming soon), stays fast, and keeps selling without internet — with no hidden add-on fees.",
     "ctaPrimary": "Download free",
     "ctaSecondary": "See Pricing",
     "carousel": {
@@ -214,7 +214,7 @@
       },
       {
         "title": "No Hardware Barrier",
-        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on low-spec Windows PCs, laptops, and legacy POS hardware; Android tablets are coming soon."
+        "description": "Built on a state-of-the-art tech stack (lean Rust & embedded SQLite) for extreme efficiency. Runs blazing fast on Apple Silicon Macs today; Windows and Android tablets are coming soon."
       },
       {
         "title": "Multi-Store & Multi-Terminal",
@@ -363,8 +363,8 @@
     "platformsTitle": "Choose your platform",
     "requirementsTitle": "System requirements",
     "requirements": [
-      "Windows 10 / 11 (64-bit) — available now",
-      "macOS 12+ — coming soon",
+      "macOS 12+ (Apple Silicon) — available now",
+      "Windows 10 / 11 (64-bit) — coming soon",
       "Linux (x86_64, glibc 2.31+) — coming soon",
       "Android 8.0 Oreo or newer — coming soon",
       "4 GB RAM · 1 GB free disk"
@@ -377,7 +377,7 @@
     "steps": [
       {
         "title": "Download & Install",
-        "body": "Download the installer tailored for your store or cashier terminal OS."
+        "body": "Download the macOS (Apple Silicon) disk image and drag kasir.mu to Applications."
       },
       {
         "title": "Start free, no registration",
@@ -388,9 +388,11 @@
         "body": "Keep selling instantly — everything is saved on your own device, so a dropped connection never stops a sale."
       }
     ],
-    "trialCallout": "You came from a restaurant/cafe page — download for Windows and start free; choose your plan in the app.",
+    "trialCallout": "You came from a restaurant/cafe page — download for macOS and start free; choose your plan in the app.",
     "trialCalloutEnterprise": "Referral — your trial key unlocks a 30-day Pro trial.",
-    "notifyMe": "ask us"
+    "notifyMe": "ask us",
+    "macosUnsigned": "The macOS build is an unsigned pilot and is not yet notarized. On first launch, right-click (Control-click) kasir.mu in Applications and choose Open, then confirm. Intel Macs are not supported yet. Verify the download against the .sha256 checksum file.",
+    "checksumLink": "Download the SHA-256 checksum (.sha256)"
   },
   "login": {
     "title": "Sign in to your account",
@@ -626,7 +628,7 @@
       },
       {
         "label": "Runs on",
-        "value": "Windows today; Android, macOS, and Linux coming soon"
+        "value": "macOS (Apple Silicon) today; Windows, Android, and Linux coming soon"
       },
       {
         "label": "Pricing",
@@ -672,7 +674,7 @@
       {
         "title": "Light footprint",
         "body": "The client is a small native application rather than a bundled browser, and memory use is measured in tens of megabytes instead of hundreds.",
-        "value": "Keep the register hardware you already own — a low-spec PC, a cheap tablet, a fanless mini PC."
+        "value": "Keep the register hardware you already own — today that means an Apple Silicon Mac, with Windows and Android coming soon."
       },
       {
         "title": "Predictable performance at peak",
@@ -699,7 +701,7 @@
       },
       {
         "feature": "Small native client",
-        "value": "Runs on the cheap or existing POS hardware you already have."
+        "value": "Runs on an Apple Silicon Mac today, with Windows and Android coming soon."
       },
       {
         "feature": "Efficient server, no container sprawl",
@@ -722,7 +724,7 @@
       },
       {
         "title": "You keep your hardware",
-        "body": "A low-spec PC, a tablet you already own, or a fanless mini PC is enough. A working register will never be made obsolete by us."
+        "body": "An Apple Silicon Mac is enough today, with Windows and Android coming soon. A working register will never be made obsolete by us."
       },
       {
         "title": "No hidden per-feature fees",
@@ -747,7 +749,7 @@
     "boilerplateShortTitle": "One line",
     "boilerplateShort": "kasir.mu is a lightweight point-of-sale application for Indonesian cafes, restaurants, and retail that keeps selling without an internet connection.",
     "boilerplateLongTitle": "Short paragraph",
-    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on Windows today, including low-spec hardware, with Android coming soon.",
+    "boilerplateLong": "kasir.mu is a native point-of-sale and inventory application for Indonesian retail and hospitality. It runs on the register itself, so sales, shifts, and stock keep working when the internet does not, and it syncs across registers, branches, and the cloud once a connection returns. It runs on macOS (Apple Silicon) today, with Windows and Android coming soon.",
     "assetsTitle": "Logos and images",
     "assetsIntro": "Download the assets this site serves. For the full vector logo set and the app icon exports, ask us and we will send them.",
     "assetMark": "Brand mark (SVG)",
@@ -925,7 +927,7 @@
       "lede": "Start selling today without paying a cent. The kasir.mu Free plan gives you a lightweight, easy POS app that keeps selling without internet — one store, one register, 3-month history.",
       "points": [
         "Rp0 forever — no credit card, no trial that suddenly ends",
-        "Lightweight: runs smoothly on old Windows PCs today; phones and tablets are coming soon",
+        "Lightweight: runs smoothly on Apple Silicon Macs today; Windows, phones and tablets are coming soon",
         "Easy: cashiers can sell in 3 steps with no training",
         "Works offline: keeps selling when the internet dies"
       ],
@@ -957,7 +959,7 @@
       ],
       "howTitle": "Get selling in three steps",
       "how": [
-        "Download the Windows installer and run it — it installs for your own user account, so it needs no administrator rights.",
+        "Download the macOS disk image and drag kasir.mu to Applications — on first launch, right-click (Control-click) it and choose Open.",
         "Open the app and set your business name and default currency; both can be changed later in settings.",
         "Ring up a sale straight away: the free plan starts on first launch — one store, one register, and 3 months of sales history."
       ]
@@ -1011,9 +1013,9 @@
     },
     "android": {
       "title": "Android & Tablet POS App: Lightweight for Cheap Phones",
-      "description": "kasir.mu is coming to Android and tablets: a lightweight, easy POS app for cheap phones that keeps selling offline. Download the Windows version today.",
+      "description": "kasir.mu is coming to Android and tablets: a lightweight, easy POS app for cheap phones that keeps selling offline. Download the macOS version today.",
       "h1": "Android & Tablet POS, Coming Soon",
-      "lede": "Today kasir.mu runs on Windows; the native Android and tablet app is on the way. The good news: the interface is already touch-friendly — big targets, stacked portrait layouts — so your team is ready before the APK lands.",
+      "lede": "Today kasir.mu runs on macOS (Apple Silicon); Windows and the native Android and tablet app are on the way. The good news: the interface is already touch-friendly — big targets, stacked portrait layouts — so your team is ready before the APK lands.",
       "points": [
         "Lightweight: built for cheap Android phones and tablets with little RAM",
         "Easy: big buttons, 3-step flow, no special training",
@@ -1021,13 +1023,13 @@
         "Tablet-optimized: responsive layout from desktop to portrait"
       ],
       "statusTitle": "Status today",
-      "status": "Windows is available now. Android 8.0+ is coming soon — download the Windows version to try the flow, or contact us for Android release news.",
-      "ctaDownload": "Download the Windows version",
+      "status": "macOS (Apple Silicon) is available now. Android 8.0+ is coming soon — download the macOS version to try the flow, or contact us for Android release news.",
+      "ctaDownload": "Download the macOS version",
       "ctaSupport": "Ask about Android",
       "faq": [
         {
           "q": "When does the Android POS app ship?",
-          "a": "Coming soon — minimum Android 8.0 Oreo. The Windows version is available today with the same flow."
+          "a": "Coming soon — minimum Android 8.0 Oreo. The macOS (Apple Silicon) version is available today with the same flow."
         },
         {
           "q": "Does it run on cheap tablets?",
@@ -1069,7 +1071,7 @@
       "tierAnchor": "pro",
       "ctaPrimary": "See the Pro plan",
       "leadWithTrial": true,
-      "trialCta": "Download free for Windows",
+      "trialCta": "Download free for macOS",
       "features": [
         {
           "title": "Kitchen display (KDS)",
@@ -1110,7 +1112,7 @@
         },
         {
           "q": "Can I try the paid features first?",
-          "a": "Download the Windows app from this page and start free; paid plans unlock higher capacity and advanced features."
+          "a": "Download the macOS app from this page and start free; paid plans unlock higher capacity and advanced features."
         },
         {
           "q": "How do I see which hours are busiest?",
@@ -1214,7 +1216,7 @@
         },
         {
           "q": "Do I need a barcode scanner or a special cash register?",
-          "a": "No. kasir.mu runs on the Windows PC or tablet you already have, and receipt printers are ordinary 58/80mm ESC/POS models. A barcode scanner and an RJ-11 cash drawer work too, if you have them."
+          "a": "No. kasir.mu runs on the Apple Silicon Mac you already have, and receipt printers are ordinary 58/80mm ESC/POS models. A barcode scanner and an RJ-11 cash drawer work too, if you have them."
         },
         {
           "q": "Can my customers pay with QRIS?",

@@ -17,19 +17,21 @@ const pageTitle = t(locale, 'download.title');
 // a {version} placeholder so the literal lives in exactly one place.
 const appVersion = pkg.version;
 const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
-// Version-anchored tag/checksum URLs 404 until the release publishes
-// (v0.0.43 unpublished at 2026-12-25; check:links caught it), so links go
-// to the releases list, which always resolves. Re-anchor to
-// releases/tag/v{appVersion} + releases/download/v{appVersion}/SHA256SUMS.txt
-// (RELEASE-06/08 manifest) once publishing is part of the version bump.
-const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
-// Only Windows ships today; the other three are on the roadmap and render a
-// "coming soon" badge instead of a download link. Flip `ready` to true when
-// a platform's installers start publishing (website-plan.md §8).
+// v0.0.43 publishes exactly two assets: the unsigned macOS arm64 disk
+// image and its .sha256 checksum. The macOS card links straight to the
+// asset; the version section links the release tag. No other platform
+// has a downloadable build yet, and Intel Macs are not covered.
+const releaseUrl = `https://github.com/kardelitaitu/kasirmu/releases/tag/v${appVersion}`;
+const macosDownloadUrl = `https://github.com/kardelitaitu/kasirmu/releases/download/v${appVersion}/kasir.mu_${appVersion}_aarch64.dmg`;
+const checksumUrl = `${macosDownloadUrl}.sha256`;
+// Only macOS (Apple Silicon) ships today; the other three are on the
+// roadmap and render a "coming soon" notify link instead of a download.
+// Flip `ready` to true when a platform's installers start publishing
+// (website-plan.md §8).
 type Platform = 'windows' | 'macos' | 'linux' | 'android';
 const platforms: { name: string; label: string; platform: Platform; ready: boolean }[] = [
-  { name: 'Windows', label: 'Windows 10/11', platform: 'windows', ready: true },
-  { name: 'macOS', label: 'macOS 12+', platform: 'macos', ready: false },
+  { name: 'macOS', label: 'macOS 12+ (Apple Silicon)', platform: 'macos', ready: true },
+  { name: 'Windows', label: 'Windows 10/11', platform: 'windows', ready: false },
   { name: 'Linux', label: 'Linux (glibc 2.31+)', platform: 'linux', ready: false },
   { name: 'Android', label: t(locale, 'download.platformAndroid'), platform: 'android', ready: false },
 ];
@@ -97,7 +99,7 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
             <div class="mt-auto pt-5">
               {p.ready ? (
                 <a
-                  href={releaseUrl}
+                  href={macosDownloadUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   class="flex h-11 w-full items-center justify-center rounded-md bg-accent px-4 text-sm font-semibold text-on-primary transition-all duration-[120ms] ease-[cubic-bezier(0.2,0,0,1)] hover:opacity-90 hover:scale-[1.03] active:scale-[0.97]"
@@ -119,17 +121,29 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
     </div>
 
     <!-- Platform detection (progressive enhancement): SSR order stays
-         Windows/macOS/Linux/Android for SEO and no-JS. When the visitor's
-         platform is known, its card moves first (grid order) and gains an
-         accent ring — class changes only, no scroll, no copy. Coming-soon
-         platforms keep their notify CTA, now emphasised. Platforms with
-         no card (ADR-79 G7.1) are never detected into one. -->
-    <script>
+         macOS/Windows/Linux/Android for SEO and no-JS. When the visitor's
+         platform is known, its card moves first and gains an accent ring
+         — no scroll, no copy. Coming-soon platforms keep their notify
+         CTA, now emphasised. Platforms with no card (ADR-79 G7.1) are
+         never detected into one.
+
+         This is `is:inline` and sits directly after the grid on purpose
+         (the Header pre-paint precedent): as a bundled module it was
+         deferred, so the browser painted the SSR order and the prepend
+         then moved the detected card in full view. That was invisible
+         while Windows was SSR-first and the common detected card was
+         already first; after the macOS flip it measured CLS 0.0408 at
+         1280px and 0.1077 at 390px (both themes, one platform-card
+         shift, e2e/cls.spec.ts download, 2026-12-26). Parser-blocking
+         inline runs the moment the grid is in the DOM, before first
+         paint, so the reorder is never a visible shift for any
+         platform. Plain JS only — `is:inline` bodies are not
+         TypeScript-processed. The body is one of the counted CSP
+         pre-paint survivors (scripts/csp-hashes.mjs platform-prepaint). -->
+    <script is:inline>
       (() => {
         const ua = navigator.userAgent ?? '';
-        const hinted =
-          (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
-            ?.platform ?? '';
+        const hinted = navigator.userAgentData?.platform ?? '';
         const legacy = navigator.platform ?? '';
         const hay = `${hinted} ${legacy} ${ua}`;
         let detected = '';
@@ -147,6 +161,21 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
         card.setAttribute('data-detected-platform', 'true');
       })();
     </script>
+
+    <!-- Unsigned-pilot Gatekeeper note + checksum for the one live asset.
+         SSR-static (no script touches it) and below the grid, whose total
+         height the card reorder cannot change, so it never shifts. -->
+    <p class="mx-auto mt-6 max-w-3xl text-center text-sm text-muted">
+      {t(locale, 'download.macosUnsigned')}{' '}
+      <a
+        href={checksumUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="font-semibold text-link underline-offset-2 transition-colors duration-200 hover:text-primary-hover hover:underline"
+      >
+        {t(locale, 'download.checksumLink')}
+      </a>
+    </p>
 
     <div class="mt-14 grid gap-8 md:grid-cols-2">
       <section aria-label={t(locale, 'download.version')}>

@@ -83,9 +83,10 @@ const desc = description ?? t(locale, 'meta.description');
         "@type": "SoftwareApplication",
         "name": "kasir.mu",
         "applicationCategory": "BusinessApplication",
-        // Only Windows ships today; Android/macOS/Linux are coming soon in
-        // the visible copy, so schema must not claim them as available.
-        "operatingSystem": "Windows",
+        // Only macOS (Apple Silicon) ships today; Windows/Android/Linux
+        // are coming soon in the visible copy, so schema must not claim
+        // them as available.
+        "operatingSystem": "macOS",
         "offers": {
           "@type": "Offer",
           "price": offerPrice,
