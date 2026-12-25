@@ -457,7 +457,7 @@ fn is_install_placeholder_location(id: &str, name: &str) -> bool {
 /// The transactional body, split out so the commit/rollback pairing above
 /// stays in one place and every early return here rolls back.
 fn provision_device_inner(
-    tx: &Connection,
+    tx: &rusqlite::Transaction<'_>,
     args: &ProvisionDeviceArgs,
 ) -> Result<ProvisionDeviceResult, CoreError> {
     let store = Store::new(tx);
@@ -566,6 +566,11 @@ fn provision_device_inner(
         )?,
     };
     create_workspaces_in_tx(tx, &location_id, args.location_kind)?;
+    // LOCATIONS-QUOTA-AXIS-INERT-01: the provisioned location is a real
+    // counted location, so its `location.created` row rides this same tx —
+    // a provisioning rollback takes the queue row with it. No tenant_id in
+    // the payload (D9), even on the linked arm.
+    super::locations::enqueue_location_profile_in_tx(tx, "location.created", &location_id)?;
 
     // ── Step 4: the owner, in this transaction ───────────────────
     // Reuses the bridge bootstrap's validation + hashing so an owner created

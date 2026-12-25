@@ -10,13 +10,13 @@ next: none | perf: N/A
 //! startup by the `platform-startup` crate. Additional locations can be
 //! added / removed via these methods.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::Store;
 use crate::db::receipt_code::{EntityIndexKind, format_base62_index};
 use crate::downgrade::QuotaDimension;
 use crate::subscription::SubscriptionTier;
-use crate::{CoreError, LocationProfile};
+use crate::{CoreError, LocationProfile, SyncPriority};
 
 impl Store<'_> {
     /// List all location profiles ordered by `created_at`.
@@ -230,17 +230,7 @@ impl Store<'_> {
         // Same parser as the other two doors so all three agree on the
         // vocabulary; a blank value is refused too, because this flat column
         // has no lower layer to inherit from (unlike the regional overrides).
-        let currency = profile
-            .currency
-            .trim()
-            .parse::<crate::Currency>()
-            .map_err(|_| CoreError::Validation {
-                field: "currency",
-                message: format!(
-                    "currency must be a 3-letter ISO-4217 code, got {:?}",
-                    profile.currency.trim()
-                ),
-            })?;
+        let currency = parse_location_currency(&profile.currency)?;
         let tx = self.conn.unchecked_transaction()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let index_id =
@@ -253,7 +243,7 @@ impl Store<'_> {
                 profile.name,
                 profile.address,
                 profile.tax_id,
-                currency.to_string(),
+                currency,
                 profile.timezone,
                 i32::from(profile.is_primary),
                 profile.created_at,
@@ -280,6 +270,10 @@ impl Store<'_> {
                 .into());
             }
         }
+        // LOCATIONS-QUOTA-AXIS-INERT-01: the outbox row rides this tx, so a
+        // quota veto above (or any later failure) rolls it back with the row.
+        ensure_primary_location_queued_in_tx(&tx, &profile.id)?;
+        enqueue_location_profile_in_tx(&tx, "location.created", &profile.id)?;
         tx.commit()?;
         Ok(profile.clone())
     }
@@ -351,19 +345,9 @@ impl Store<'_> {
         // this flat profile field, which has no lower layer to inherit from.
         // `Currency::from_str` already rejects a blank or wrong-length value
         // with the typed error below, so no separate blank check is needed.
-        let currency = currency
-            .trim()
-            .parse::<crate::Currency>()
-            .map_err(|_| CoreError::Validation {
-                field: "currency",
-                message: format!(
-                    "currency must be a 3-letter ISO-4217 code, got {:?}",
-                    currency.trim()
-                ),
-            })?
-            .to_string();
-        let (old_currency, old_timezone): (String, String) = self
-            .conn
+        let currency = parse_location_currency(currency)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let (old_currency, old_timezone): (String, String) = tx
             .query_row(
                 "SELECT currency, timezone FROM locations WHERE id = ?1",
                 params![id],
@@ -378,26 +362,32 @@ impl Store<'_> {
             })?;
 
         if old_currency != currency || old_timezone != timezone {
-            crate::regional::verify_regional_mutation_allowed(self.conn, id)?;
+            crate::regional::verify_regional_mutation_allowed(&tx, id)?;
         }
 
-        let affected = self.conn.execute(
+        let affected = tx.execute(
             "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
              currency = ?4, timezone = ?5, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?6",
             params![name, address, tax_id, currency, timezone, id],
         )?;
         if affected == 0 {
+            tx.rollback()?;
             return Err(CoreError::NotFound {
                 entity: "location_profile",
                 id: id.to_owned(),
             });
         }
-        self.get_location_profile(id)?
-            .ok_or_else(|| CoreError::NotFound {
-                entity: "location_profile",
-                id: id.to_owned(),
-            })
+        ensure_primary_location_queued_in_tx(&tx, id)?;
+        enqueue_location_profile_in_tx(&tx, "location.updated", id)?;
+        let updated = tx.query_row(
+            "SELECT id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at
+             FROM locations WHERE id = ?1",
+            params![id],
+            Self::row_to_location_profile,
+        )?;
+        tx.commit()?;
+        Ok(updated)
     }
 
     /// Promote a store to primary, demoting the current primary.
@@ -468,25 +458,161 @@ impl Store<'_> {
         // shape for customers; this is the locations door, and two tests had
         // been PINNING the raw error as expected behaviour, which is how it
         // survived.
-        let deleted = self
-            .conn
-            .execute("DELETE FROM locations WHERE id = ?1", params![id]);
+        let tx = self.conn.unchecked_transaction()?;
+        ensure_primary_location_queued_in_tx(&tx, id)?;
+        let deleted = tx.execute("DELETE FROM locations WHERE id = ?1", params![id]);
         if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
             && e.code == rusqlite::ErrorCode::ConstraintViolation
         {
-            return Err(CoreError::Validation {
-                field: "id",
-                message: format!(
-                    "location {id} is still referenced and cannot be deleted; workspace \
-                     instances, user access grants, memos, inventory or tax scopes pin it. \
-                     Remove or reassign those rows first"
-                ),
-            });
+            tx.rollback()?;
+            return Err(location_delete_refusal(id));
         }
         deleted?;
+        Store::enqueue_offline_in_tx(
+            &tx,
+            "location.deleted",
+            &serde_json::json!({ "id": id }).to_string(),
+            "default",
+            SyncPriority::Normal,
+        )?;
+        tx.commit()?;
         self.persist_over_quota_markers()?;
         Ok(())
     }
+    /// Pull-side applier for `location.created` / `location.updated`: insert
+    /// or update the profile by id inside the caller's transaction (the sync
+    /// applier owns the tx so the row and its queue receipt commit together).
+    /// Returns `true` when the row was written, `false` when the monotonic
+    /// `updated_at` guard made it a no-op (stale or replayed item — a replay
+    /// must be harmless, not an error that wedges the pull anchor).
+    ///
+    /// Primary policy: a remote profile NEVER demotes the local primary, and
+    /// a remote `is_primary` is stored only when no local primary exists
+    /// (else stored as `0`) — each terminal keeps its own primary; the flag
+    /// in the payload describes the ORIGIN terminal. Deliberately enqueues
+    /// nothing: echoing an applied row back into the queue would loop.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] for an empty id or a malformed
+    /// currency (same parser as the local writers), and [`CoreError::Db`] on
+    /// database failure.
+    pub fn upsert_location_profile_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        profile: &LocationProfile,
+    ) -> Result<bool, CoreError> {
+        if profile.id.trim().is_empty() {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: "location id must not be empty".into(),
+            });
+        }
+        let currency = parse_location_currency(&profile.currency)?;
+        let existing: Option<(i32, String)> = tx
+            .query_row(
+                "SELECT is_primary, updated_at FROM locations WHERE id = ?1",
+                params![profile.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let primary_elsewhere: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM locations WHERE is_primary = 1 AND id <> ?1)",
+            params![profile.id],
+            |r| r.get(0),
+        )?;
+        match existing {
+            Some((existing_primary, existing_updated)) => {
+                if !stamp_is_newer(&profile.updated_at, &existing_updated) {
+                    return Ok(false);
+                }
+                let is_primary =
+                    existing_primary != 0 || (profile.is_primary && !primary_elsewhere);
+                tx.execute(
+                    "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
+                     currency = ?4, timezone = ?5, is_primary = ?6, updated_at = ?7
+                     WHERE id = ?8",
+                    params![
+                        profile.name,
+                        profile.address,
+                        profile.tax_id,
+                        currency,
+                        profile.timezone,
+                        i32::from(is_primary),
+                        profile.updated_at,
+                        profile.id,
+                    ],
+                )?;
+            }
+            None => {
+                let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                let index_id =
+                    self.allocate_entity_index(tx, "default", EntityIndexKind::Location, &now)?;
+                tx.execute(
+                    "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at, index_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        profile.id,
+                        profile.name,
+                        profile.address,
+                        profile.tax_id,
+                        currency,
+                        profile.timezone,
+                        i32::from(profile.is_primary && !primary_elsewhere),
+                        profile.created_at,
+                        profile.updated_at,
+                        index_id,
+                    ],
+                )?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// Pull-side applier for `location.deleted`, inside the caller's
+    /// transaction. Returns `true` when a row was deleted, `false` when the
+    /// id was already gone (replay-safe). Deleting the local primary is
+    /// refused with the same [`CoreError::Validation`] as the local door:
+    /// the origin terminal could not have deleted ITS primary either, so a
+    /// delete naming this terminal's primary is cross-terminal state this
+    /// install must not silently lose its boot location to. Enqueues
+    /// nothing (no echo loop).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Validation`] if the location is the primary or
+    /// still referenced, and [`CoreError::Db`] on database failure.
+    pub fn delete_location_profile_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+    ) -> Result<bool, CoreError> {
+        let is_primary: Option<i32> = tx
+            .query_row(
+                "SELECT is_primary FROM locations WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match is_primary {
+            None => Ok(false),
+            Some(1) => Err(CoreError::Validation {
+                field: "id",
+                message: "cannot delete the primary location".into(),
+            }),
+            Some(_) => {
+                let deleted = tx.execute("DELETE FROM locations WHERE id = ?1", params![id]);
+                if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
+                    && e.code == rusqlite::ErrorCode::ConstraintViolation
+                {
+                    return Err(location_delete_refusal(id));
+                }
+                deleted?;
+                Ok(true)
+            }
+        }
+    }
+
     // ── Row mapper ───────────────────────────────────────────────
 
     fn row_to_location_profile(row: &rusqlite::Row) -> rusqlite::Result<LocationProfile> {
@@ -502,6 +628,119 @@ impl Store<'_> {
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })
+    }
+}
+
+/// The one currency door for `locations.currency` writers in this module:
+/// parse + canonicalise, refusing blank/malformed with a field-named error.
+fn parse_location_currency(raw: &str) -> Result<String, CoreError> {
+    raw.trim()
+        .parse::<crate::Currency>()
+        .map(|c| c.to_string())
+        .map_err(|_| CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "currency must be a 3-letter ISO-4217 code, got {:?}",
+                raw.trim()
+            ),
+        })
+}
+
+/// LOCATIONS-QUOTA-AXIS-INERT-01 producer: enqueue one `location.*` row for
+/// the profile AS STORED (read back inside the caller's tx, so canonicalised
+/// currency / stamped `updated_at` are what syncs). Payload is exactly the
+/// `LocationProfile` fields — no `tenant_id` key (D9: the tenant is known at
+/// the authenticated sync request, never stamped on the terminal) and no
+/// version key. The queue row's own tenant column stays `"default"`, the
+/// same stamp every other core producer uses.
+pub(crate) fn enqueue_location_profile_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    action: &str,
+    id: &str,
+) -> Result<(), CoreError> {
+    let profile = tx.query_row(
+        "SELECT id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at
+         FROM locations WHERE id = ?1",
+        params![id],
+        Store::row_to_location_profile,
+    )?;
+    let payload = serde_json::to_string(&profile).unwrap_or_default();
+    Store::enqueue_offline_in_tx(tx, action, &payload, "default", SyncPriority::Normal)?;
+    Ok(())
+}
+
+/// Backfill for installs whose primary was seeded (provisioning placeholder /
+/// migration) before the location producer existed and so never emitted:
+/// when any location mutation is enqueued, also enqueue `location.created`
+/// for the current primary unless the queue already proves it was emitted —
+/// a pending OR synced `location.created`/`location.updated` row for that id.
+/// The queue is the durable record; there is no marker column to drift. A
+/// `failed` row deliberately does not count, so the next mutation re-emits
+/// (bounded by mutation frequency, and the apply side upserts, so a repeat
+/// is harmless). The install placeholder row itself is never emitted: it is
+/// demoted by provisioning and counting it would over-count every install.
+fn ensure_primary_location_queued_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    exclude_id: &str,
+) -> Result<(), CoreError> {
+    let primary_id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM locations WHERE is_primary = 1 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(primary_id) = primary_id.filter(|id| id != exclude_id) else {
+        return Ok(());
+    };
+    let queued: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM offline_queue
+         WHERE action IN ('location.created', 'location.updated')
+           AND status IN ('pending', 'synced')
+           AND json_extract(payload, '$.id') = ?1)",
+        params![primary_id],
+        |r| r.get(0),
+    )?;
+    if queued {
+        Ok(())
+    } else {
+        enqueue_location_profile_in_tx(tx, "location.created", &primary_id)
+    }
+}
+
+/// The named refusal for deleting a still-referenced location (shared by the
+/// local delete and the pull-side delete helper).
+fn location_delete_refusal(id: &str) -> CoreError {
+    CoreError::Validation {
+        field: "id",
+        message: format!(
+            "location {id} is still referenced and cannot be deleted; workspace \
+             instances, user access grants, memos, inventory or tax scopes pin it. \
+             Remove or reassign those rows first"
+        ),
+    }
+}
+
+/// Is `remote` strictly newer than `local`? Both spellings in the wild are
+/// parsed — RFC 3339 (producer payloads) and the SQLite `CURRENT_TIMESTAMP`
+/// default a provisioned row carries (`YYYY-MM-DD HH:MM:SS`, UTC) — because
+/// a raw string compare ranks every `T`-separated stamp after every
+/// space-separated one on the same day. Unparseable stamps fall back to the
+/// string order rather than erroring the pull.
+fn stamp_is_newer(remote: &str, local: &str) -> bool {
+    fn parse(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .ok()
+            .or_else(|| {
+                chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f")
+                    .ok()
+                    .map(|n| n.and_utc())
+            })
+    }
+    match (parse(remote), parse(local)) {
+        (Some(r), Some(l)) => r > l,
+        _ => remote > local,
     }
 }
 
