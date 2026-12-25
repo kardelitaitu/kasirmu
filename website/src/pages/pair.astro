@@ -5,7 +5,6 @@
 // This document only chooses the language, so its own content is the fallback
 // for a reader whose browser will not run the redirect below.
 import LocaleFallback from '../components/LocaleFallback.astro';
-import { LANGUAGE_STORAGE_KEY } from '../lib/language';
 import { t } from '../i18n';
 ---
 <!doctype html>
@@ -18,9 +17,11 @@ import { t } from '../i18n';
          the language the document claims. -->
     <title>{`kasir.mu — ${t('id', 'pair.title')}`}</title>
     <meta name="robots" content="noindex" />
-    <!-- The key arrives via define:vars because an is:inline script is never
-         bundled, so it cannot import the owner (lib/language.ts) directly. -->
-    <script is:inline define:vars={{ LANGUAGE_STORAGE_KEY }}>
+    <!-- Bundled (not is:inline) for the CSP promotion path: imports the
+         key owner directly. Deferred module; fallback may paint briefly
+         on a cold cache. -->
+    <script>
+      import { LANGUAGE_STORAGE_KEY } from '../lib/language';
       const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
       const lang = (saved || navigator.language || 'id').toLowerCase();
       const locale = lang.startsWith('id') ? 'id' : 'en';

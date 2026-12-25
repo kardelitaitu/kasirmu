@@ -83,14 +83,15 @@ describe('the language storage key has exactly one owner', () => {
     expect(switcher, 'the switcher must import the owner').toContain("from '../lib/language'");
     expect(switcher).toContain('setPreferredLanguage(');
 
-    // The two hand-rolled redirect stubs cannot import anything: their scripts
-    // are `is:inline`, so Astro never bundles them. They take the key from the
-    // owner through define:vars instead — still one spelling, in lib/language.ts.
+    // The two redirect stubs import the key in their bundled scripts
+    // (externalised for the CSP promotion path) — still one spelling,
+    // in lib/language.ts, and no inline script left on either stub.
     for (const file of ['pages/index.astro', 'pages/pair.astro']) {
       const source = readFileSync(join(SRC, file), 'utf-8');
-      expect(source, `${file} must be handed the owner's key`).toContain(
-        'define:vars={{ LANGUAGE_STORAGE_KEY }}',
+      expect(source, `${file} must import the owner's key`).toContain(
+        "import { LANGUAGE_STORAGE_KEY } from '../lib/language';",
       );
+      expect(source, `${file} must not carry an inline script`).not.toContain('<script is:inline');
       expect(source, `${file} must not spell the key itself`).not.toMatch(/['"]oz_language['"]/);
     }
   });

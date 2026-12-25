@@ -7,7 +7,6 @@
 // canonicalises to /id/, so listing it would contradict itself.
 // (CF-IPCountry sniffing would require a Cloudflare Function — out of v1.)
 import LocaleFallback from '../components/LocaleFallback.astro';
-import { LANGUAGE_STORAGE_KEY } from '../lib/language';
 
 // Defined once. These two strings were spelled out seven times below — four
 // copies of the title and three of the description, one per social tag — so
@@ -51,9 +50,12 @@ const DESCRIPTION =
     <meta name="twitter:description" content={DESCRIPTION} />
     <meta name="twitter:image" content="https://kasir.mu/og-image.png" />
     <meta name="twitter:image:alt" content={TITLE} />
-    <!-- The key arrives via define:vars because an is:inline script is never
-         bundled, so it cannot import the owner (lib/language.ts) directly. -->
-    <script is:inline define:vars={{ LANGUAGE_STORAGE_KEY }}>
+    <!-- Bundled (not is:inline) for the CSP promotion path: the script
+         imports the key owner (lib/language.ts) directly. Module scripts
+         are deferred, so the fallback below may paint for a frame on a
+         cold cache; the chunk is tiny and immutable-cached. -->
+    <script>
+      import { LANGUAGE_STORAGE_KEY } from '../lib/language';
       // Privacy-friendly: stored user preference first, browser language fallback.
       // The last resort is 'id', not 'en': it only triggers when navigator.language
       // is empty (essentially never), and 'id' is what the rendered fallback,

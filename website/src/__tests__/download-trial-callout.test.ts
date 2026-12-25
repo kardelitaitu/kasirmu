@@ -6,7 +6,7 @@ import { join } from 'node:path';
 /**
  * Tests for the Download page segmented-trial callout script.
  *
- * The download page has a 12-line inline script that reads `?v=` from the URL
+ * The download page has a bundled script that reads `?v=` from the URL
  * and conditionally shows a trial callout:
  *   - Pro trial for `kafe`/`restoran`/`restaurant`/`cafe`
  *   - Enterprise trial for `enterprise_referral`
@@ -22,9 +22,10 @@ const DOWNLOAD_SRC = readFileSync(
 
 // Extract the inline script from the page source
 function extractScript(): string {
-  // Match between <script is:inline> and </script> — multiline with indentation
-  const scriptMatch = DOWNLOAD_SRC.match(/<script is:inline>([\s\S]*?)<\/script>/);
-  if (!scriptMatch) throw new Error('Could not extract inline script from download.astro');
+  // Match the first bundled <script> block (externalised for CSP promotion;
+  // no inline executable script may return to this page)
+  const scriptMatch = DOWNLOAD_SRC.match(/<script>([\s\S]*?)<\/script>/);
+  if (!scriptMatch) throw new Error('Could not extract bundled script from download.astro');
   return scriptMatch[1].trim();
 }
 
@@ -55,7 +56,7 @@ describe('Download page trial callout source', () => {
     expect(DOWNLOAD_SRC).toContain('data-enterprise=');
   });
 
-  it('has the inline script that reads URL params', () => {
+  it('has the bundled script that reads URL params', () => {
     expect(DOWNLOAD_SRC).toContain('new URLSearchParams(window.location.search)');
   });
 
@@ -235,10 +236,10 @@ describe('Download version single source', () => {
 
 describe('Download platform detection', () => {
   const PLATFORM_SCRIPT = (() => {
-    const scripts = [...DOWNLOAD_SRC.matchAll(/<script is:inline>([\s\S]*?)<\/script>/g)];
+    const scripts = [...DOWNLOAD_SRC.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     const found = scripts.map((m) => m[1]).find((b) => b.includes('data-detected-platform'));
     if (!found) throw new Error('platform detection script not found');
-    return found.trim();
+    return found.replace(/\(navigator as [^)]+\)/, 'navigator').trim();
   })();
 
   function setupGrid(): void {

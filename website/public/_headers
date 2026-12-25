@@ -6,14 +6,30 @@
 # the real rules below it. The global headers live on the final `/*` rule.
 #
 # CSP notes:
-# - 'unsafe-inline' for script-src is required by inline scripts:
-#   theme + region pre-paint (SiteHead), header hint, root locale
-#   redirect, SW registration + docs copy/TOC (define:vars locale
-#   variants), download detection, Astro island bootstrap. Measured
-#   2026-12-25 in dist: ~17 distinct executable inline bodies
-#   (JSON-LD / application-json are data blocks, exempt from
-#   script-src). A sha256 hash allowlist is feasible (~17 hashes)
-#   but brittle: every copy/locale-variant change rehashes.
+# - 'unsafe-inline' for script-src is now required only by the
+#   pre-paint survivors + Astro island bootstrap. Externalised
+#   2026-12-25 (H1): download trial/platform, root + /pair locale
+#   redirects, enterprise-trial form, SW registration, docs
+#   copy/TOC/sidebar, carousel, theme-toggle sync — bundled scripts
+#   with data-* copy, plus vite assetsInlineLimit: 0 in
+#   astro.config.mjs (Astro otherwise inlines small processed
+#   scripts back into the HTML). Measured 2026-12-25 in dist after:
+#   8 distinct executable inline bodies (was 23; 890 -> 422 total
+#   occurrences), of which 1 is the /dev/ prototype page. The 7
+#   production bodies: theme pre-paint, header signed-in hint,
+#   region pre-paint x2 locale variants, Astro island bootstrap x3
+#   variants. (JSON-LD / application-json are data blocks, exempt
+#   from script-src.)
+# - HASH ALLOWLIST ASSESSMENT (2026-12-25): promotion is now
+#   feasible — 7 sha256 hashes cover production. What breaks it:
+#   the 3 island-bootstrap hashes change on any Astro/bundler
+#   upgrade, and region/theme/header hashes change on any edit to
+#   those pre-paint bodies (locale variants double the region
+#   count). A hand-maintained static list would silently block
+#   scripts after such a change, so promotion should generate the
+#   hashes at build time into dist/_headers and assert them in
+#   verify-deploy, staged through report-only first. Until then
+#   'unsafe-inline' stays in the enforcing policy.
 # - REPORT-ONLY TRIAL (2026-12-25): the Report-Only policy below is
 #   the enforcing policy minus script 'unsafe-inline', reporting to
 #   worker /__oz/csp-report (minimal log: directive/blocked/doc

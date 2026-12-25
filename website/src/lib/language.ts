@@ -16,9 +16,9 @@ export type Language = 'en' | 'id';
  * `oz_language` is spelled.
  *
  * Importable callers write through `setPreferredLanguage` below. The two
- * hand-rolled redirect stubs (`pages/index.astro`, `pages/pair.astro`) read it
- * without importing anything at all: their scripts are `is:inline`, so Astro
- * never bundles them, and they receive this key through `define:vars` instead.
+ * redirect stubs (`pages/index.astro`, `pages/pair.astro`) import this key
+ * in their bundled scripts (externalised 2026-12-25 for the CSP
+ * report-only promotion path; they previously took it via `define:vars`).
  *
  * Before that the key was written out at four sites in four files — this
  * declaration plus the switcher and both redirect stubs — and this module had no

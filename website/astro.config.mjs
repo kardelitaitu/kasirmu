@@ -82,6 +82,11 @@ export default defineConfig({
   vite: {
     plugins: [tailwindcss()],
     build: {
+      // CSP promotion: never inline bundled scripts into HTML. Astro/Vite
+      // otherwise inlines small processed scripts, which would keep them
+      // under script-src 'unsafe-inline' despite being "bundled". External
+      // chunks are content-hashed and immutable-cached (/_astro/*).
+      assetsInlineLimit: 0,
       rollupOptions: {
         output: {
           // Force below-fold account sections into one deferred chunk.
