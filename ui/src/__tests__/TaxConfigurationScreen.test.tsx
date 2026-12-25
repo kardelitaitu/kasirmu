@@ -713,7 +713,10 @@ describe('TaxConfigurationScreen rounding provenance (E1-8)', () => {
       setRoundingModesMock({ 'tax-1': 'truncate', 'tax-2': null });
       renderWithFluentSync(<ToastProvider><TaxConfigurationScreen /></ToastProvider>, taxFtl);
       await waitForTable();
-      expect(screen.getByText('Rounding: truncate (statutory)')).toBeInTheDocument();
+      // The rounding map is its own read, landing after the table paints.
+      await waitFor(() => {
+        expect(screen.getByText('Rounding: truncate (statutory)')).toBeInTheDocument();
+      });
 
       roundingDown = true;
       await userEvent.click(screen.getByRole('button', { name: /add tax rate/i }));
@@ -728,9 +731,11 @@ describe('TaxConfigurationScreen rounding provenance (E1-8)', () => {
       // The read failed, so nothing may be written over the answered map:
       // tax-1 keeps its directive, and only the genuinely-null tax-2 renders
       // the preference. And the failure is recorded, not swallowed.
+      await waitFor(() => {
+        expect(errorSpy.mock.calls.some((c: unknown[]) => String(c[0]).includes('rounding'))).toBe(true);
+      });
       expect(screen.getByText('Rounding: truncate (statutory)')).toBeInTheDocument();
       expect(screen.getAllByText(/store preference/i).length).toBe(1);
-      expect(errorSpy.mock.calls.some((c: unknown[]) => String(c[0]).includes('rounding'))).toBe(true);
 
       // The write path is the stake: a wiped map seeds '' (the preference arm)
       // into the editor, so saving any other field after a failed rounding

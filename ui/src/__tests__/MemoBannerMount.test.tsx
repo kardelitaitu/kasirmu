@@ -236,7 +236,10 @@ async function expectBannerOnSurface(surfaceProbe: () => HTMLElement) {
   await waitFor(() => {
     expect(surfaceProbe()).toBeInTheDocument();
   });
-  expect(screen.getByText('Restock aisle 3')).toBeInTheDocument();
+  // The memo read resolves on its own fetch, after the surface paints.
+  await waitFor(() => {
+    expect(screen.getByText('Restock aisle 3')).toBeInTheDocument();
+  });
   // The scope badge was dropped (owner direction, 2026-09-08); the bubble
   // now exposes the memo through the open trigger + the (x) ack. The app's
   // bundles run with useIsolating: false, so no directional marks surround
