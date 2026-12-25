@@ -1875,6 +1875,27 @@
       "_note": "FLIPPED TO REQUIRED 2026-09-25 (C62), because the flip condition this entry wrote for itself was MET and the point of writing it down was to act on it rather than let the advisory state calcify. Original advisory reason, kept because it is still the right call at the time it was made: findings sat in docs/plans/_active/manager-codebase-review-checklist.md while a concurrent session was actively writing that file (the count grew 2 -> 7 over that session), and check.sh's step() exits 1 on first failure, so a leg red for reasons outside the runner's control would have broken every local pre-push. HOW THE CONDITION WAS MET: the audit register's 82 pre-rebrand paths were repointed to the real files (c6ebcc165), and the four remaining hits were quoted-or-illustrative paths -- a mistyped root cited as command evidence, a brief that named a directory which no longer exists, a path used as an ILLUSTRATIVE EXAMPLE of a non-test file, and my own C62/C70 prose quoting the dead names as the FINDING. Those four are not citations to fix; they are deliberate absences, and they now carry the NEGATIVE_MARKERS wording this checker documents for exactly that case ('does not exist', 'no longer exists', 'never existed'). Measured immediately before the flip: 9 unresolved references -> 0. The gate now has a check.sh runner ('docs dead refs') as the condition required, and the CI step drops continue-on-error so a future dead path fails the job rather than annotating it."
     },
     {
+      "id": "plan-citations",
+      "label": "Plan citations",
+      "status": "required",
+      "self_test": "python3 scripts/verify/verify-plan-citations.py --self-test",
+      "runners": {
+        "check.sh": [
+          "plan citations",
+          "plan citations self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Plan citations",
+          "Plan citations self-test"
+        ]
+      },
+      "_note": "Wired 2026-12-25 (Doc Auditor item 4). The checker lived unwired in .agents/scripts/ with its default corpus the archived refactor ledger, red by design (stale paths are historical record, journal Round 233); wiring that corpus would permanently red CI or force falsifying the archive. Moved to scripts/verify/ so roster meta-gates see it, default corpus retargeted to docs/plans/_active/*.md, plan-citation: ok pragma added (counted, dead-ref precedent), unknown flags exit 2. Baseline green day one: after the done-but-active plans were archived the same day the _active denominator was 0 citations, so this gate guards future citations -- a plan row citing a moved path fails the rename change itself, which is why CI sits in ungated static-gates, not path-routed ci-docs-drift. Coverage limits, not to be overclaimed: same-line citations in open rows only, fixed prefix list, existence only, working-tree grading."
+    },
+    {
       "id": "shell-syntax",
       "label": "shell syntax",
       "status": "required",

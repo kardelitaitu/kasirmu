@@ -2094,6 +2094,16 @@ jobs:
       - name: Citation drift self-test
         run: node scripts/checks/check-citation-drift.mjs --self-test
 
+      # Plan citations: open rows in docs/plans/_active cite repo paths as
+      # receipts. Ungated job on purpose -- the event that creates a stale
+      # citation is a rename/delete outside docs/, which the ci-docs-drift
+      # path router would not fire on.
+      # Gate: scripts/gates.json -> "plan-citations".
+      - name: Plan citations
+        run: python3 scripts/verify/verify-plan-citations.py
+      - name: Plan citations self-test
+        run: python3 scripts/verify/verify-plan-citations.py --self-test
+
       # ── Comment citations: the class the two citation gates could not see ──
       #
       # WHY IT EXISTS. TOOLING-BLANKTARGETGATE-01 (80713e962) shipped

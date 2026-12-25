@@ -1686,6 +1686,12 @@ step "ci docs drift self-test" "$PYTHON scripts/verify/verify-ci-docs-drift.py -
 # Measured before flipping: 9 unresolved -> 0.
 # Gate: scripts/gates.json -> "dead-refs".
 step "docs dead refs" "$PYTHON .agents/skills/docs-auditor/scripts/check-dead-refs.py" "$PYTHON" .agents/skills/docs-auditor/scripts/check-dead-refs.py
+# Open plan rows cite repo paths as receipts; a renamed/deleted path expires
+# the row's premise. Default corpus docs/plans/_active/*.md; historical or
+# to-be-created citations carry a counted plan-citation: ok pragma.
+# Gate: scripts/gates.json -> "plan-citations".
+step "plan citations" "$PYTHON scripts/verify/verify-plan-citations.py" "$PYTHON" scripts/verify/verify-plan-citations.py
+step "plan citations self-test" "$PYTHON scripts/verify/verify-plan-citations.py --self-test" "$PYTHON" scripts/verify/verify-plan-citations.py --self-test
 # The same class of claim, in RUST. check-dead-refs.py scans markdown and nothing else,
 # so a doc comment naming a file path was unchecked: measured 2026-10-23, 72 such
 # references in this tree pointed at nothing. 43 test modules claimed they were relocated

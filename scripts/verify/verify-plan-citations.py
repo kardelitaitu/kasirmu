@@ -19,9 +19,20 @@ once by hand this session and one of them had already rotted (a peer deleted a f
 the rest), and a tool that reports stale line numbers on every row would drown the path findings in
 noise this ledger's own convention already disowns: names carry, lines rot.
 
+Wired 2026-12-25 (Doc Auditor item 4): moved from .agents/scripts/ to
+scripts/verify/ so the roster meta-gates can see it, and the default corpus
+retargeted from the archived refactor ledger (red by design: its stale paths
+are historical record, journal Round 233) to docs/plans/_active/*.md. A row
+whose cited path is historical or to-be-created carries
+<!-- plan-citation: ok: reason --> on the row line or the line above; the
+suppression is counted in the output, never silent. Baseline at wiring:
+_active denominator was 0 citations after the done-but-active plans were
+archived the same day, so this gate guards future citations -- the next
+plan row citing a moved path fails the rename change itself (static-gates).
+
 Usage:
-    python .agents/scripts/verify-plan-citations.py [path/to/plan.md ...]
-    python .agents/scripts/verify-plan-citations.py --self-test
+    python3 scripts/verify/verify-plan-citations.py [path/to/plan.md ...]
+    python3 scripts/verify/verify-plan-citations.py --self-test
 """
 from __future__ import annotations
 
@@ -29,11 +40,11 @@ import pathlib
 import re
 import sys
 
-# Three levels up, not two: this file lives in `.agents/scripts/`, so `parent.parent`
-# is `.agents` and every citation gets graded against the wrong directory — which is what
-# silently happened when the script moved here from `.agents/`, and it reports present
-# paths as STALE rather than failing loudly. The self-test cannot catch it: `self_test()`
-# overwrites ROOT with its own temp tree, so it is green while a real run is wrong.
+# Three levels up: this file lives in `scripts/verify/`, so `parent.parent`
+# is `scripts` and every citation would be graded against the wrong directory
+# (the bug that bit when it lived in `.agents/scripts/`; same depth, same fix).
+# The self-test cannot catch a wrong ROOT: `self_test()` overwrites ROOT with
+# its own temp tree, so it is green while a real run is wrong.
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
 ROW_RE = re.compile(r"^[ \t]*[-*][ \t]+\[[ \t]\][ \t]+(.*)$", re.M)
@@ -58,7 +69,7 @@ def classify(text: str, start: int, end: int) -> str:
 def check(plan: pathlib.Path) -> tuple[int, int, int, list[str]]:
     body = plan.read_text(encoding="utf-8", errors="replace")
     rows = ROW_RE.findall(body)
-    cited = present = absent_cues = 0
+    cited = present = absent_cues = suppressed = 0
     stale: list[str] = []
     for m in CITE_RE.finditer(body):
         # Only count citations that live inside an OPEN row; a closed row is a historical record
@@ -78,8 +89,13 @@ def check(plan: pathlib.Path) -> tuple[int, int, int, list[str]]:
         if classify(body, m.start(), m.end()) == "asserted-absent":
             absent_cues += 1
             continue
+        prev_start = body.rfind("\n", 0, line_start - 1) + 1 if line_start else 0
+        prev_line = body[prev_start:line_start]
+        if "plan-citation: ok" in line or "plan-citation: ok" in prev_line:
+            suppressed += 1
+            continue
         stale.append(path)
-    return len(rows), cited, present, (absent_cues, stale)  # type: ignore[return-value]
+    return len(rows), cited, present, (absent_cues, suppressed, stale)  # type: ignore[return-value]
 
 
 def self_test() -> int:
@@ -115,22 +131,29 @@ def self_test() -> int:
                 "- [ ] **C · asserted absence.** `ui/src/none.ts` does not exist, so no barrel hides a caller.",
                 "- [x] **D · closed row.** Its `ui/src/gone2.ts` is history and not graded.",
                 "- [ ] **E · not a path.** Mentions `some_local_var` and `docs/a *.ts` glob.",
+                "- [ ] **F · historical.** Was `ui/src/old.ts`. <!-- plan-citation: ok: renamed 2026-09-17 -->",
+                "<!-- plan-citation: ok: to-be-created -->",
+                "- [ ] **G · to create.** Add `ui/src/new.ts` for the seam.",
+                "- [ ] **H · pragma must not leak.** Writes `ui/src/gone3.ts` plainly.",
             ]),
             encoding="utf-8",
         )
-        n_rows, n_cited, n_present, (n_cues, stale) = check(plan)
+        n_rows, n_cited, n_present, (n_cues, n_supp, stale) = check(plan)
         # 3, not 5: row D is closed, and row E's two backticked tokens are a bare identifier and a
         # glob, so neither is a repo path. The first version of this line asserted 4, which was a
         # guess about the fixture rather than a reading of it -- the same error the ledger records
         # at T28, where two of three control expectations were beliefs. Wrong expectation, right
         # tool: the assertion failed and the number printed beside it explained why.
-        case(f"population is reported (rows={n_rows}, citations={n_cited})", n_rows == 4 and n_cited == 3)
+        case(f"population is reported (rows={n_rows}, citations={n_cited})", n_rows == 7 and n_cited == 6)
         case("a present path is counted and not reported", n_present == 1 and "ui/src/real.ts" not in stale)
-        case("an absent path in a positive sentence IS reported", stale == ["ui/src/gone.ts"])
+        case("an absent path in a positive sentence IS reported", stale == ["ui/src/gone.ts", "ui/src/gone3.ts"])
         case("an absent path in a negated sentence is excluded, and the exclusion is counted",
              "ui/src/none.ts" not in stale and n_cues == 1)
         case("a closed row is not graded", "ui/src/gone2.ts" not in stale)
         case("non-path backticks are ignored", not any("some_local_var" in s for s in stale))
+        case("plan-citation: ok suppresses and is counted, same-line and line-above",
+             n_supp == 2 and "ui/src/old.ts" not in stale and "ui/src/new.ts" not in stale)
+        case("pragma does not leak to the next row", "ui/src/gone3.ts" in stale)
     return ok, bad  # type: ignore[return-value]
 
 
@@ -140,19 +163,23 @@ def main() -> int:
         print(f"\nverify-plan-citations self-test: {ok + bad} assertions, {bad} failed")
         return 1 if bad else 0
 
-    plans = [pathlib.Path(a) for a in sys.argv[1:] if not a.startswith("-")] or [
-        ROOT / ".agents" / "reviews" / "done-todo-refactor-oz-pos-app-agents-3.md"
-    ]
+    unknown = [a for a in sys.argv[1:] if a.startswith("-")]
+    if unknown:
+        print(f"unknown flag(s): {' '.join(unknown)} -- usage: verify-plan-citations.py [plan.md ...] | --self-test")
+        return 2
+    plans = [pathlib.Path(a) for a in sys.argv[1:]] or sorted(
+        (ROOT / "docs" / "plans" / "_active").glob("*.md")
+    )
     worst = 0
     for plan in plans:
         if not plan.exists():
             print(f"{plan}: not found")
             worst = 1
             continue
-        n_rows, n_cited, n_present, (n_cues, stale) = check(plan)
+        n_rows, n_cited, n_present, (n_cues, n_supp, stale) = check(plan)
         print(f"\n{plan.name}")
         print(f"  open rows: {n_rows}   repo-path citations inside them: {n_cited}")
-        print(f"  present: {n_present}   asserted-absent (excluded by negation cue): {n_cues}")
+        print(f"  present: {n_present}   asserted-absent: {n_cues}   plan-citation-ok suppressed: {n_supp}")
         print(f"  coverage: {n_cited} citations is the denominator -- rows that cite no backticked "
               f"path contribute nothing here, so a clean run is not a clean ledger")
         if stale:
