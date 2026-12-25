@@ -106,7 +106,8 @@ impl QrisPayload {
     /// # Errors
     /// - [`QrisError::TooShort`] — fewer than 8 characters
     /// - [`QrisError::CrcMismatch`] — CRC does not match
-    /// - [`QrisError::MissingTag`] — a mandatory tag is absent
+    /// - [`QrisError::MissingTag`] — a mandatory tag (00, 01, 52, 53, 58,
+    ///   59, 60, 63, or 54 on a dynamic payload) is absent
     /// - [`QrisError::InvalidTagValue`] — a tag value the spec does not allow
     /// - [`QrisError::DuplicateTag`] — a tag appears more than once
     /// - [`QrisError::NoMerchantAccount`] — no tags 26–51 found

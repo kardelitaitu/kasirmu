@@ -35,7 +35,7 @@ pub const TAG_CURRENCY: u8 = 53;
 /// Transaction Amount — decimal string, e.g. `"50000"`. Absent in static QR.
 pub const TAG_AMOUNT: u8 = 54;
 
-/// Tip or Convenience Fee Indicator — `"02"` = fixed amount, `"03"` = percentage.
+/// Tip or Convenience Fee Indicator — `"01"` = consumer-prompted, `"02"` = fixed, `"03"` = percentage.
 pub const TAG_TIP_INDICATOR: u8 = 55;
 
 /// Convenience Fee (fixed) — decimal string, e.g. `"1000"`. Present when tag 55 = `"02"`.
