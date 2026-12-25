@@ -1581,3 +1581,62 @@ async fn http_harness_snapshot_auth_expired_refreshes_key_and_retries_once() {
         "the refreshed key is persisted for the next cycle"
     );
 }
+
+/// Snapshot-import failure on the HTTP lane (mirror of the PG
+/// harness pin): the pull answers AnchorExpired and the fetched
+/// snapshot is unimportable (schema version from the future). The
+/// durable anchor must stay at the stale value — moving it to the
+/// oldest retained boundary would claim the gap was repaired when
+/// nothing was imported — and the cycle error must say recovery
+/// failed, so the next tick retries instead of skipping the gap.
+#[tokio::test]
+async fn http_harness_snapshot_import_failure_retains_stale_anchor() {
+    use crate::transport::SyncTransport;
+
+    let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })],
+    );
+    let mut snapshot = snapshot_fixture();
+    snapshot.version = 999;
+    script.set_snapshot(Ok(snapshot));
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [(Some("2025-12-01T00:00:00.000Z".to_string()), None)],
+        "the expired anchor is pulled once; a failed recovery does not re-pull"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 0);
+    assert!(
+        s.last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("snapshot recovery failed")),
+        "the cycle error must report the failed recovery, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "a refused snapshot imports nothing");
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2025-12-01T00:00:00.000Z"),
+        "a failed import must not move the anchor to the retained boundary"
+    );
+    assert_eq!(anchor.cursor, None);
+}
