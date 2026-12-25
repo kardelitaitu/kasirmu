@@ -42,6 +42,20 @@ const v = (dict(locale).landing as Record<LandingKey, LandingContent>)[landing];
 const pricingHref = getRelativeLocaleUrl(locale, 'pricing');
 const downloadHref = getRelativeLocaleUrl(locale, 'download');
 const supportHref = getRelativeLocaleUrl(locale, 'support');
+
+// The keyword landings + comparison page are one search-intent cluster, but
+// they only ever linked to pricing/download/support — inbound body links
+// came solely from the home chips and one guide each (footer aside). The
+// vertical landings already cross-link ("other business types"); mirror
+// that here so the cluster passes relevance between its own pages.
+const cluster = [
+  { key: 'gratis', slug: 'kasir-gratis', label: 'footer.link.kasirGratis' },
+  { key: 'murah', slug: 'kasir-murah', label: 'footer.link.kasirMurah' },
+  { key: 'qris', slug: 'kasir-qris', label: 'footer.link.kasirQris' },
+  { key: 'android', slug: 'aplikasi-kasir-android', label: 'footer.link.kasirAndroid' },
+  { key: 'perbandingan', slug: 'perbandingan', label: 'footer.link.perbandingan' },
+] as const;
+const related = cluster.filter((c) => c.key !== landing);
 ---
 
 <section class="mx-auto max-w-4xl px-4 py-16">
@@ -140,5 +154,21 @@ const supportHref = getRelativeLocaleUrl(locale, 'support');
       ))}
     </div>
   </div>
+
+  <nav aria-label={t(locale, 'perbandingan.relatedTitle')} class="mt-14 text-center">
+    <h2 class="text-xl font-semibold">{t(locale, 'perbandingan.relatedTitle')}</h2>
+    <div class="mt-6 flex flex-wrap justify-center gap-3">
+      {
+        related.map((c) => (
+          <a
+            href={getRelativeLocaleUrl(locale, c.slug)}
+            class="inline-flex min-h-11 items-center rounded-full border border-ink/10 bg-surface/40 px-5 py-2.5 text-sm text-muted transition-colors duration-200 hover:border-ink/20 hover:text-ink"
+          >
+            {t(locale, c.label)}
+          </a>
+        ))
+      }
+    </div>
+  </nav>
 </section>
 <script type="application/ld+json" is:inline set:html={JSON.stringify(faqPageSchema(v.faq))} />
