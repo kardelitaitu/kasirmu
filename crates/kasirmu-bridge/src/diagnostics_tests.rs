@@ -30,10 +30,16 @@ fn test_sanitize_log_text_redacts_tokens_and_passwords() {
 
 #[test]
 fn test_validate_output_path_rejects_traversal() {
-    assert!(validate_output_path("../escape.zip").is_err());
-    assert!(validate_output_path("backups/../../escape.zip").is_err());
-    assert!(validate_output_path("normal_export.zip").is_ok());
-    assert!(validate_output_path("/var/log/diagnostics.zip").is_ok());
+    // BR-S1: diagnostics shares the export output policy — traversal,
+    // existing files and protected database paths are refused.
+    let validate = |path: &str| crate::data::helpers::validate_new_output_path(path, &[]);
+    assert!(validate("../escape.zip").is_err());
+    assert!(validate("backups/../../escape.zip").is_err());
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-path");
+    let fresh = scratch.path().join("diagnostics.zip");
+    assert!(validate(&fresh.to_string_lossy()).is_ok());
+    std::fs::write(&fresh, b"taken").unwrap();
+    assert!(validate(&fresh.to_string_lossy()).is_err());
 }
 
 #[test]

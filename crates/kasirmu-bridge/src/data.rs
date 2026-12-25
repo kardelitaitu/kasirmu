@@ -59,7 +59,8 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // so the command bodies below import them rather than re-exporting.
 use helpers::{
     EXPORT_ARMS, created_at_in_window, default_backup_path, export_date_window, human_size,
-    resolve_export_types, validate_contained_path,
+    protected_db_paths, resolve_export_types, validate_contained_path, validate_new_output_path,
+    validate_overwrite_output_path, write_new_file,
 };
 
 // ── Commands ──────────────────────────────────────────────────────
@@ -364,11 +365,25 @@ async fn export_data_direct(
     ctx: &BridgeCtx<'_>,
     args: ExportDataArgs,
 ) -> Result<ExportDataResult, BridgeError> {
-    // C-1: Contain output path — reject path traversal.
-    validate_contained_path(&args.output_path)?;
     use kasirmu_core::kasirpkg::KasirpkgPayload;
 
     let conn = ctx.lock_global().await;
+    // BR-S1: the output must be a new file and never a database file.
+    // The live database paths come from SQLite itself (every attached
+    // file), so the protected set cannot drift from what is open.
+    {
+        let mut protected = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("PRAGMA database_list")
+            && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(2))
+        {
+            for file in rows.flatten() {
+                if !file.is_empty() {
+                    protected.extend(protected_db_paths(Path::new(&file)));
+                }
+            }
+        }
+        validate_new_output_path(&args.output_path, &protected)?;
+    }
     let store = Store::new(&conn);
 
     // BRIDGE-EXPORT-TYPES-UNKNOWN-01: `types` used to be matched arm-by-arm with a bare
@@ -549,8 +564,7 @@ async fn export_data_direct(
             .map_err(|e| BridgeError::Internal(format!("creating directory: {e}")))?;
     }
 
-    std::fs::write(&args.output_path, &kasirpkg_bytes)
-        .map_err(|e| BridgeError::Internal(format!("writing export file: {e}")))?;
+    write_new_file(&args.output_path, &kasirpkg_bytes)?;
 
     let size_bytes = kasirpkg_bytes.len() as u64;
     Ok(ExportDataResult {
@@ -1416,10 +1430,11 @@ pub async fn create_backup_to(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::DATA_EXPORT)
         .await?;
-    // C-1: Contain output path — reject path traversal. The desktop path the
-    // operator chose is benign, but a bridged cache path is constructed by JS
-    // and must not escape the app cache via `..`.
-    validate_contained_path(target_path)?;
+    // C-1 + BR-S1: reject `..` traversal and symlink targets. The bridged
+    // cache path is constructed by JS and must not escape the app cache or
+    // be redirected through a link onto another file; an existing regular
+    // cache file may be replaced (leftover from a failed copy-out).
+    validate_overwrite_output_path(target_path)?;
     let target = Path::new(target_path);
     // Preflight disk space before creating backup snapshot (Phase 3 data layer).
     //

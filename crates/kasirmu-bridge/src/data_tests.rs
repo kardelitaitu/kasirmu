@@ -412,7 +412,12 @@ async fn gated_export_emits_zero_export_events_after_passing_the_check() {
             &bridge.ctx(),
             &token,
             ExportDataArgs {
-                output_path: out.to_string_lossy().into_owned(),
+                // A second name: BR-S1 refuses overwriting the warm-up file.
+                output_path: dir
+                    .path()
+                    .join("gated-2.oze")
+                    .to_string_lossy()
+                    .into_owned(),
                 password: "pw".into(),
                 types: vec!["settings".into()],
                 date_from: None,
@@ -745,6 +750,103 @@ async fn export_without_session_produces_a_package_and_no_session_is_needed() {
     assert!(result.size_bytes > 0, "the package must carry bytes");
     assert_eq!(result.types, vec!["settings".to_string()]);
     assert!(out.exists(), "the file must be written");
+}
+
+/// BR-S1 path policy: an export must never truncate an existing file.
+/// Before the policy, `fs::write` overwrote any writable path the caller
+/// named, including the live database.
+#[tokio::test]
+async fn export_refuses_to_overwrite_an_existing_file() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-existing");
+    let out = dir.path().join("victim.txt");
+    std::fs::write(&out, b"precious").unwrap();
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: out.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("export onto an existing file must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"precious", "file untouched");
+}
+
+/// BR-S1 path policy: a symlink target is refused even when it points at a
+/// file that does not exist yet, so the write cannot be redirected.
+#[cfg(unix)]
+#[tokio::test]
+async fn export_refuses_a_symlink_target() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-symlink");
+    let victim = dir.path().join("victim.txt");
+    std::fs::write(&victim, b"precious").unwrap();
+    let link = dir.path().join("link.oze");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: link.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("export through a symlink must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"precious",
+        "target untouched"
+    );
+}
+
+/// BR-S1 path policy: the live database sidecars are protected by NAME, so
+/// a not-yet-existing `-wal` path is refused before SQLite ever creates it.
+/// An ATTACHed file database stands in for the live store file.
+#[tokio::test]
+async fn export_refuses_a_database_sidecar_path() {
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    seed_revoked_device(&bridge).await;
+    let dir = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-export-sidecar");
+    let db_file = dir.path().join("live.db");
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.lock_global().await;
+        conn.execute(
+            "ATTACH DATABASE ?1 AS sidecar_fixture",
+            [db_file.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+    }
+    let wal = dir.path().join("live.db-wal");
+    assert!(!wal.exists());
+    let err = export_data_without_session(
+        &bridge.ctx(),
+        ExportDataArgs {
+            output_path: wal.to_string_lossy().into_owned(),
+            password: "pw".into(),
+            types: vec!["settings".into()],
+            date_from: None,
+            date_to: None,
+        },
+    )
+    .await
+    .expect_err("export onto a database sidecar path must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
+    assert!(!wal.exists(), "no sidecar file may be created by export");
 }
 
 /// The twin is READ-ONLY: `import_preview` and `import_data` stay gated.

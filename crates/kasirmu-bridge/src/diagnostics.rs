@@ -11,7 +11,6 @@
 //! - [`sanitize_log_text`](crate::diagnostics::sanitize_log_text): Redacts authorization tokens,
 //!   bearer headers, PINs, and passwords.
 
-use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
@@ -142,19 +141,6 @@ pub fn sanitize_log_text(input: &str) -> String {
     out
 }
 
-/// Reject paths with parent directory traversal `..`.
-fn validate_output_path(path: &str) -> Result<(), BridgeError> {
-    let p = Path::new(path);
-    for component in p.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err(BridgeError::Invalid(format!(
-                "path traversal rejected: '..' not allowed in '{path}'"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Generate a complete diagnostic `.zip` archive containing system telemetry,
 /// sync statistics, and sanitized recent rolling logs.
 #[allow(clippy::too_many_arguments)]
@@ -169,7 +155,12 @@ pub async fn export_diagnostics(
     rust_version: &str,
     target: &str,
 ) -> Result<DiagnosticExportResult, BridgeError> {
-    validate_output_path(output_path)?;
+    // BR-S1: a diagnostics zip is a caller-named output like the export
+    // package — new file only, never a database file or symlink target.
+    crate::data::helpers::validate_new_output_path(
+        output_path,
+        &crate::data::helpers::protected_db_paths(db_path),
+    )?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
@@ -184,11 +175,15 @@ pub async fn export_diagnostics(
         })?;
     }
 
-    let file = File::create(out_file).map_err(|e| {
-        BridgeError::Internal(format!(
-            "failed to create diagnostic zip file at '{output_path}': {e}"
-        ))
-    })?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out_file)
+        .map_err(|e| {
+            BridgeError::Internal(format!(
+                "failed to create diagnostic zip file at '{output_path}': {e}"
+            ))
+        })?;
 
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::FileOptions::<()>::default()
