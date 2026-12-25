@@ -230,3 +230,74 @@ describe('Download version single source', () => {
     expect(idJson.download.versionValue).toBeUndefined();
   });
 });
+
+// ─── Platform detection + release links ──────────────────────────────
+
+describe('Download platform detection', () => {
+  const PLATFORM_SCRIPT = (() => {
+    const scripts = [...DOWNLOAD_SRC.matchAll(/<script is:inline>([\s\S]*?)<\/script>/g)];
+    const found = scripts.map((m) => m[1]).find((b) => b.includes('data-detected-platform'));
+    if (!found) throw new Error('platform detection script not found');
+    return found.trim();
+  })();
+
+  function setupGrid(): void {
+    document.body.innerHTML =
+      '<div id="platform-grid">' +
+      ['windows', 'macos', 'linux', 'android']
+        .map((p) => `<div data-platform="${p}"><a href="#">x</a></div>`)
+        .join('') +
+      '</div>';
+  }
+  function setNav(props: Record<string, unknown>): void {
+    for (const [k, v] of Object.entries(props)) {
+      Object.defineProperty(navigator, k, { value: v, configurable: true });
+    }
+  }
+
+  beforeEach(() => { setupGrid(); setNav({ userAgentData: undefined, platform: '', userAgent: '' }); });
+
+  it('SSR source order is windows, macos, linux, android with no iOS card', () => {
+    const order = [...DOWNLOAD_SRC.matchAll(/platform: '(\w+)'/g)].map((m) => m[1]);
+    expect(order).toEqual(['windows', 'macos', 'linux', 'android']);
+    expect(DOWNLOAD_SRC).not.toMatch(/\bios\b/i);
+  });
+
+  it('Windows UA emphasises the Windows card first', () => {
+    setNav({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', platform: 'Win32' });
+    eval(PLATFORM_SCRIPT);
+    const card = document.querySelector('[data-platform="windows"]')!;
+    expect(card.getAttribute('data-detected-platform')).toBe('true');
+    expect(card.classList.contains('order-first')).toBe(true);
+    expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(1);
+  });
+
+  it('userAgentData platform wins for macOS', () => {
+    setNav({ userAgentData: { platform: 'macOS' }, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)' });
+    eval(PLATFORM_SCRIPT);
+    expect(document.querySelector('[data-platform="macos"]')!.getAttribute('data-detected-platform')).toBe('true');
+  });
+
+  it('Android UA (also containing Linux) detects android, not linux', () => {
+    setNav({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8)', platform: 'Linux armv8l' });
+    eval(PLATFORM_SCRIPT);
+    expect(document.querySelector('[data-platform="android"]')!.getAttribute('data-detected-platform')).toBe('true');
+    expect(document.querySelector('[data-platform="linux"]')!.getAttribute('data-detected-platform')).toBeNull();
+  });
+
+  it('desktop Linux detects linux; unknown UA emphasises nothing', () => {
+    setNav({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux x86_64' });
+    eval(PLATFORM_SCRIPT);
+    expect(document.querySelector('[data-platform="linux"]')!.getAttribute('data-detected-platform')).toBe('true');
+    setupGrid();
+    setNav({ userAgent: 'SomeBot/1.0', platform: '' });
+    eval(PLATFORM_SCRIPT);
+    expect(document.querySelectorAll('[data-detected-platform]')).toHaveLength(0);
+  });
+
+  it('release and checksum links are version-anchored, no invented hash', () => {
+    expect(DOWNLOAD_SRC).toContain('releases/tag/v${appVersion}');
+    expect(DOWNLOAD_SRC).toContain('releases/download/v${appVersion}/SHA256SUMS.txt');
+    expect(DOWNLOAD_SRC).not.toMatch(/[0-9a-f]{64}/);
+  });
+});

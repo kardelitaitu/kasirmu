@@ -17,7 +17,12 @@ const pageTitle = t(locale, 'download.title');
 // a {version} placeholder so the literal lives in exactly one place.
 const appVersion = pkg.version;
 const subtitle = t(locale, 'download.subtitle').replace('{version}', appVersion);
-const releaseUrl = 'https://github.com/kardelitaitu/kasirmu/releases';
+const releaseUrl = `https://github.com/kardelitaitu/kasirmu/releases/tag/v${appVersion}`;
+// SHA256SUMS.txt is a required release asset (release.yml RELEASE-06/08:
+// generated over the exact assets and inventory-gated), so the checksum
+// manifest for this version resolves at a stable download URL. No hash is
+// rendered here — the manifest is the source of truth, fetched by the user.
+const checksumUrl = `https://github.com/kardelitaitu/kasirmu/releases/download/v${appVersion}/SHA256SUMS.txt`;
 // Only Windows ships today; the other three are on the roadmap and render a
 // "coming soon" badge instead of a download link. Flip `ready` to true when
 // a platform's installers start publishing (website-plan.md §8).
@@ -72,10 +77,11 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
     </div>
 
     <h2 class="mt-14 text-lg font-semibold">{t(locale, 'download.platformsTitle')}</h2>
-    <div class="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+    <div id="platform-grid" class="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
       {
         platforms.map((p, i) => (
           <div
+            data-platform={p.platform}
             style={`transition-delay: ${i * 80}ms`}
             class:list={[
               'platform-card group flex flex-col rounded-xl border border-ink/10 bg-surface/40 p-6 text-center transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]',
@@ -110,6 +116,31 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
       }
     </div>
 
+    <!-- Platform detection (progressive enhancement): SSR order stays
+         Windows/macOS/Linux/Android for SEO and no-JS. When the visitor's
+         platform is known, its card moves first (grid order) and gains an
+         accent ring — class changes only, no scroll, no copy. Coming-soon
+         platforms keep their notify CTA, now emphasised. Platforms with
+         no card (ADR-79 G7.1) are never detected into one. -->
+    <script is:inline>
+      (() => {
+        const ua = navigator.userAgent ?? '';
+        const hinted = navigator.userAgentData?.platform ?? '';
+        const legacy = navigator.platform ?? '';
+        const hay = `${hinted} ${legacy} ${ua}`;
+        let detected = '';
+        if (/android/i.test(hay)) detected = 'android';
+        else if (/win/i.test(hay)) detected = 'windows';
+        else if (/mac/i.test(hay)) detected = 'macos';
+        else if (/linux|x11/i.test(hay)) detected = 'linux';
+        if (!detected) return;
+        const card = document.querySelector(`#platform-grid [data-platform="${detected}"]`);
+        if (!card) return;
+        card.classList.add('order-first', 'ring-2', 'ring-accent', 'border-accent/60');
+        card.setAttribute('data-detected-platform', 'true');
+      })();
+    </script>
+
     <div class="mt-14 grid gap-8 md:grid-cols-2">
       <section aria-label={t(locale, 'download.version')}>
         <h2 class="text-lg font-semibold">{t(locale, 'download.version')}</h2>
@@ -119,10 +150,18 @@ const trialEnterpriseText = t(locale, 'download.trialCalloutEnterprise');
           href={releaseUrl}
           target="_blank"
           rel="noopener noreferrer"
-          class="footer-link relative mt-2 inline-block text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
+          class="footer-link relative mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
         >
           {t(locale, 'download.releaseLink')} →
           <span class="footer-underline absolute -bottom-0.5 left-0 h-px w-0 bg-primary transition-all duration-200 ease-[cubic-bezier(0.2,0,0,1)]"></span>
+        </a>
+        <a
+          href={checksumUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="mt-1 flex min-h-11 items-center text-sm font-semibold text-link transition-colors duration-200 hover:text-primary-hover"
+        >
+          SHA256SUMS.txt
         </a>
       </section>
       <section aria-label={t(locale, 'download.requirementsTitle')}>
