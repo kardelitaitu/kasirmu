@@ -871,12 +871,14 @@ fn every_peer_named_hazard_key_is_refused_by_remote_sync() {
             !IngestPolicy::RemoteSync.admits(key),
             "{key:?} is a peer-named hazard and must be refused by RemoteSync"
         );
-        // The asymmetry is the point: a package restore legitimately carries these,
-        // so the refusal must NOT leak onto the package lane. Asserting both halves
-        // keeps a future 'tidy-up' from folding the list into a shared predicate.
-        assert!(
+        // The asymmetry, narrowed in Wave 2: transport hazard keys still
+        // ride in a package (a restore legitimately carries them), but
+        // destination-bearing keys no longer do — a carried package must
+        // not repoint report email / cloud export on the receiver.
+        assert_eq!(
             IngestPolicy::PortablePackage.admits(key),
-            "{key:?} must still ride in a package: the hazard refusal belongs to ONE lane"
+            !keys::is_destination_bearing_key(key),
+            "{key:?} package admission must follow the destination rule"
         );
     }
 }
@@ -1897,5 +1899,100 @@ fn validated_value_canonicalises_currency_and_credit_but_tax_is_exact() {
         Settings::validated_value("local_api.enabled", "true", "term-a").unwrap(),
         "true",
         "nor manager keys — ordering of the refusals is the caller's contract"
+    );
+}
+
+// ── Settings bounds (Wave 2): open namespace, bounded rows ──────────
+
+#[test]
+fn set_tracked_refuses_oversized_value_and_bad_key_shape() {
+    let conn = fresh_with_delta();
+    let big = "A".repeat(64 * 1024 + 1);
+    let err = Settings::set_tracked(&conn, "future.note", &big, "term-a")
+        .expect_err("value past the cap must refuse");
+    assert!(
+        err.to_string().contains("future.note"),
+        "error names key: {err}"
+    );
+    assert!(
+        !err.to_string().contains(&big[..64]),
+        "error must not carry value"
+    );
+    assert_eq!(Settings::get(&conn, "future.note").unwrap(), None);
+    for key in ["bad key!", "bad/key", &"k".repeat(129)] {
+        Settings::set_tracked(&conn, key, "x", "term-a")
+            .expect_err("key past length/charset bounds must refuse");
+    }
+    // The legitimately large logo keeps its larger allowance.
+    let logo = "A".repeat(200_000);
+    Settings::set_tracked(&conn, keys::STORE_LOGO, &logo, "term-a").unwrap();
+}
+
+#[test]
+fn untrusted_ingest_skips_oversized_rows_per_item() {
+    let conn = fresh();
+    let big = "B".repeat(64 * 1024 + 1);
+    for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+        assert!(!Settings::set_with_policy(&conn, "future.note", &big, policy).unwrap());
+        assert!(Settings::set_with_policy(&conn, "future.note", "small", policy).unwrap());
+    }
+}
+
+#[test]
+fn key_flood_refuses_new_namespace_keys_but_admits_updates() {
+    let conn = fresh_with_delta();
+    for i in 0..2048 {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, 'x')",
+            rusqlite::params![format!("flood.k{i}")],
+        )
+        .unwrap();
+    }
+    Settings::set_tracked(&conn, "flood.one_more", "x", "term-a")
+        .expect_err("namespace at cap must refuse a new key");
+    Settings::set_tracked(&conn, "flood.k0", "updated", "term-a")
+        .expect("updating an existing key is not a flood");
+    Settings::set_tracked(&conn, "other.key", "x", "term-a")
+        .expect("a different namespace still has room");
+}
+
+#[test]
+fn total_bytes_cap_refuses_growth_but_admits_shrink() {
+    let conn = fresh_with_delta();
+    let chunk = "C".repeat(2 * 1024 * 1024);
+    for i in 0..8 {
+        Settings::set(&conn, &format!("bulk.k{i}"), &chunk).unwrap();
+    }
+    Settings::set_tracked(&conn, "bulk.one_more", "x", "term-a")
+        .expect_err("total bytes at cap must refuse growth");
+    Settings::set_tracked(&conn, "bulk.k0", "small", "term-a")
+        .expect("shrinking an existing row is always admitted");
+}
+
+#[test]
+fn portable_package_refuses_destination_bearing_keys() {
+    let conn = fresh();
+    for key in [
+        "report_schedule",
+        "cloud_export_config",
+        "report_delivery:2026-01",
+        " Report_Schedule ",
+    ] {
+        assert!(
+            !IngestPolicy::PortablePackage.admits(key),
+            "package must refuse destination key {key:?}"
+        );
+        assert!(
+            !Settings::set_with_policy(&conn, key, "planted", IngestPolicy::PortablePackage)
+                .unwrap()
+        );
+    }
+    Settings::set(&conn, "report_schedule", "own").unwrap();
+    assert!(
+        Settings::load_exportable(&conn)
+            .unwrap()
+            .iter()
+            .all(|(k, _)| k != "report_schedule"),
+        "destination keys do not leave in a package either"
     );
 }

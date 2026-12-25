@@ -6497,15 +6497,13 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
     for (n, value) in [("a", "-1"), ("b", "5,000"), ("c", ""), ("d", "unlimited")] {
         for legacy in [false, true] {
             let item = remote_settings_kv(&format!("cred-{n}-{legacy}"), "credit.max_limit", value);
-            let err = if legacy {
-                queue.apply_remote(&store, &item).unwrap_err()
+            // credit.* is a peer-named hazard family: refused at the
+            // policy gate and consumed, whatever the value shape.
+            if legacy {
+                queue.apply_remote(&store, &item).unwrap();
             } else {
-                queue.apply_remote_atomic(&store, &item).unwrap_err()
-            };
-            assert!(
-                matches!(err, CoreError::Validation { field: "value", .. }),
-                "credit.max_limit={value:?} legacy={legacy} must refuse, got {err:?}"
-            );
+                queue.apply_remote_atomic(&store, &item).unwrap();
+            }
         }
     }
     assert_eq!(
@@ -6514,6 +6512,9 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
             .as_deref(),
         Some("5000")
     );
+    // Wave 1 hazard families: credit.* is peer-refused outright, so
+    // even a well-formed peer ceiling no longer lands (canonicalisation
+    // of padded integers remains a local-door behaviour).
     queue
         .apply_remote_atomic(
             &store,
@@ -6524,8 +6525,8 @@ fn remote_settings_refuse_negative_or_garbage_credit_limit() {
         Settings::get(store.conn(), "credit.max_limit")
             .unwrap()
             .as_deref(),
-        Some("7500"),
-        "a padded integer lands canonicalised"
+        Some("5000"),
+        "a peer-named credit ceiling is refused, well-formed or not"
     );
 }
 

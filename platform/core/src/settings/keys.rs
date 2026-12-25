@@ -435,6 +435,21 @@ pub const PEER_NAMED_HAZARD_PREFIXES: &[&str] = &[
 /// first ([`normalised_candidate`]) exactly as the two shared lists fold it - a
 /// near-miss spelling of a refused destination is still that destination - and
 /// the list itself stays as declared.
+/// Destination-bearing keys: rows whose value names WHERE data goes
+/// (scheduled-report recipients, cloud-export destination, report
+/// delivery markers). Both untrusted lanes refuse them — `RemoteSync`
+/// via the hazard lists above, `PortablePackage` via this predicate —
+/// because a carried package must not silently repoint report email or
+/// cloud export on the receiving install; the operator re-enters
+/// destinations through the dedicated controls. Folded like every
+/// predicate in this family.
+pub fn is_destination_bearing_key(key: &str) -> bool {
+    let candidate = normalised_candidate(key);
+    candidate == "report_schedule"
+        || candidate == "cloud_export_config"
+        || candidate.starts_with("report_delivery:")
+}
+
 pub fn is_peer_named_hazard_key(key: &str) -> bool {
     let candidate = normalised_candidate(key);
     PEER_NAMED_HAZARD_KEYS.contains(&candidate.as_str())

@@ -1255,12 +1255,15 @@ fn write_delta_sql_injection_resilience() {
 fn set_tracked_sql_injection_resilience() {
     let conn = fresh_with_delta();
     let malicious = "'; DROP TABLE setting_updated; --";
-    Settings::set_tracked(&conn, malicious, malicious, "term-sql").unwrap();
-    // Delta table should still exist.
+    // Wave 2 key bounds refuse the injection-shaped KEY outright;
+    // the same string as a VALUE under a legitimate key is stored
+    // literally (parameterized, never executed).
+    Settings::set_tracked(&conn, malicious, malicious, "term-sql")
+        .expect_err("injection-shaped key is out of bounds");
+    Settings::set_tracked(&conn, "safe.check", malicious, "term-sql").unwrap();
     assert!(Settings::get_version(&conn, "safe.check", "term-sql").is_ok());
-    // The malicious value should be stored literally.
     assert_eq!(
-        Settings::get(&conn, malicious).unwrap(),
+        Settings::get(&conn, "safe.check").unwrap(),
         Some(malicious.into())
     );
 }
