@@ -12,7 +12,18 @@
 //! The desktop local API deliberately does NOT embed this module: a
 //! loopback POS must not gain unsolicited outbound network paths.
 //! Scripts against the desktop surface poll (guide §7.4).
+//!
+//! Invariant (SSRF): a webhook POST only ever reaches a public unicast
+//! address. Every send goes through [`validate_destination`], which parses the
+//! URL, refuses userinfo and non-http(s) schemes, resolves the host, and
+//! rejects the request when ANY answer is private, loopback, link-local,
+//! CGNAT, ULA, multicast or a documentation/broadcast range. The validated
+//! addresses are then pinned into a per-request client (no re-resolution), and
+//! that client follows no redirects — a 302 is a delivery failure, so a
+//! public host cannot bounce a request onto an internal one.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -97,10 +108,16 @@ impl EndpointRow {
     }
 }
 
-/// Validate a webhook target URL: http(s) only, non-empty host, no
-/// embedded whitespace, bounded length. (SSRF note: loopback/private
-/// targets are allowed — merchants may self-host receivers behind the
-/// same host; the admin-key gate is the trust boundary.)
+/// Validate a webhook target URL shape: http(s) only, non-empty host, no
+/// embedded whitespace, bounded length. This is the registration-time check
+/// so a typo fails at create time — it is NOT the SSRF gate.
+///
+/// Whether the destination may actually be contacted is decided per send by
+/// [`validate_destination`], which resolves the host and refuses private,
+/// loopback, link-local, CGNAT, ULA, multicast and metadata addresses. A
+/// private literal therefore registers but every delivery is refused (loudly,
+/// as a blocked outbox row) — shape checks alone cannot make that call, since
+/// a public name can resolve to a private address later.
 pub fn validate_url(url: &str) -> Result<(), String> {
     if url.len() > 2048 {
         return Err("url too long (max 2048 chars)".into());
@@ -588,57 +605,367 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     acc == 0
 }
 
+/// One signed POST, parsed from an outbox payload but not yet addressed to a
+/// vetted destination. Split out so the wire path can be tested without
+/// weakening validate_destination.
+struct DeliveryPlan {
+    url: String,
+    event: String,
+    event_id: String,
+    body: String,
+    signature: String,
+}
+
+/// Parse an outbox payload into the request that will be signed and sent.
+fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| format!("webhook payload parse: {e}"))?;
+    let url = parsed["url"]
+        .as_str()
+        .ok_or("webhook payload missing url")?;
+    let secret = parsed["secret"]
+        .as_str()
+        .ok_or("webhook payload missing secret")?;
+    let event = parsed["event"]
+        .as_str()
+        .ok_or("webhook payload missing event")?;
+    let event_id = parsed["event_id"].as_str().unwrap_or("").to_owned();
+
+    let body = serde_json::json!({
+        "id": parsed["event_id"],
+        "type": event,
+        "occurred_at": parsed["occurred_at"],
+        "tenant_id": parsed["tenant_id"],
+        "data": parsed["data"],
+    })
+    .to_string();
+    let signature = signature(secret, body.as_bytes());
+
+    Ok(DeliveryPlan {
+        url: url.to_owned(),
+        event: event.to_owned(),
+        event_id,
+        body,
+        signature,
+    })
+}
+
+// -- Destination policy (SSRF) -----------------------------------------
+
+/// Response bytes read (and discarded) from a receiver. Delivery is decided by
+/// the status alone: the body is never logged, stored, or echoed, because for a
+/// tenant-chosen endpoint it is at best an oracle and may carry internal data.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
+/// A fresh resolution of host:port into raw addresses.
+type ResolveFuture =
+    Pin<Box<dyn std::future::Future<Output = std::io::Result<Vec<IpAddr>>> + Send>>;
+
+/// Production resolver: the system one. Unit tests inject a fake through the
+/// same seam so no real DNS is touched.
+fn resolve_system(host: &str, port: u16) -> ResolveFuture {
+    let host = host.to_owned();
+    Box::pin(async move {
+        Ok(tokio::net::lookup_host((host.as_str(), port))
+            .await?
+            .map(|sa| sa.ip())
+            .collect())
+    })
+}
+
+/// Where a vetted request may connect: the URL host plus the exact addresses
+/// that passed is_public_unicast. The client is pinned to these so a DNS answer
+/// that changes between validation and connect cannot swap in a private target.
+#[derive(Debug)]
+struct Destination {
+    host: String,
+    addrs: Vec<SocketAddr>,
+}
+
+/// Why an outbound webhook destination was refused.
+///
+/// Deliberately carries no address and no resolved value: this string becomes
+/// the outbox last_error and the delivery log line, and neither may echo an
+/// internal IP back. The code is the whole message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockedDestination {
+    /// The URL did not parse, or has no usable port.
+    UnparseableUrl,
+    /// Scheme is not http/https.
+    Scheme,
+    /// The URL embeds credentials (userinfo).
+    UserInfo,
+    /// The URL has no host component.
+    MissingHost,
+    /// The hostname did not resolve at all.
+    Unresolvable,
+    /// At least one resolved address is not public unicast.
+    NonPublicAddress,
+}
+
+impl BlockedDestination {
+    /// Stable machine-readable code (safe to log and to store).
+    fn code(self) -> &'static str {
+        match self {
+            Self::UnparseableUrl => "unparseable_url",
+            Self::Scheme => "scheme_not_http",
+            Self::UserInfo => "userinfo_present",
+            Self::MissingHost => "missing_host",
+            Self::Unresolvable => "unresolvable_host",
+            Self::NonPublicAddress => "non_public_address",
+        }
+    }
+}
+
+impl std::fmt::Display for BlockedDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "webhook destination blocked: {}", self.code())
+    }
+}
+
+/// True when the request may leave the server: a global unicast address.
+///
+/// The check is on the parsed IpAddr, never on a host string: the URL parser
+/// normalises numeric forms (http://2130706433/ is 127.0.0.1) and a prefix test
+/// on text is spoofable. IPv4-mapped IPv6 (::ffff:a.b.c.d) is judged as the
+/// embedded IPv4, and the IPv4-embedding transition prefixes (6to4, NAT64) are
+/// judged by the target they encode.
+fn is_public_unicast(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public_v4(v4),
+            None => is_public_v6(v6),
+        },
+    }
+}
+
+/// Non-public IPv4: this-host, private, CGNAT, loopback, link-local,
+/// documentation, benchmark, multicast and reserved space.
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(
+        // 0.0.0.0/8 "this network"
+        a == 0
+        // 10.0.0.0/8
+        || a == 10
+        // 100.64.0.0/10 CGNAT
+        || (a == 100 && (b & 0xc0) == 64)
+        // 127.0.0.0/8 loopback
+        || a == 127
+        // 169.254.0.0/16 link-local (cloud metadata)
+        || (a == 169 && b == 254)
+        // 172.16.0.0/12
+        || (a == 172 && (b & 0xf0) == 16)
+        // 192.0.0.0/24 IETF protocol assignments
+        || (a == 192 && b == 0 && c == 0)
+        // 192.0.2.0/24 TEST-NET-1
+        || (a == 192 && b == 0 && c == 2)
+        // 192.168.0.0/16
+        || (a == 192 && b == 168)
+        // 198.18.0.0/15 benchmark
+        || (a == 198 && (b == 18 || b == 19))
+        // 198.51.100.0/24 TEST-NET-2
+        || (a == 198 && b == 51 && c == 100)
+        // 203.0.113.0/24 TEST-NET-3
+        || (a == 203 && b == 0 && c == 113)
+        // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved (covers broadcast)
+        || a >= 224
+    )
+}
+
+/// Non-public IPv6: unspecified, loopback, ULA, link-local, multicast and the
+/// documentation prefix, plus transition prefixes whose embedded IPv4 target is
+/// non-public.
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() {
+        return false;
+    }
+    let s = ip.segments();
+    if (s[0] & 0xfe00) == 0xfc00 {
+        return false; // fc00::/7 unique local
+    }
+    if (s[0] & 0xffc0) == 0xfe80 {
+        return false; // fe80::/10 link-local
+    }
+    if (s[0] & 0xff00) == 0xff00 {
+        return false; // ff00::/8 multicast
+    }
+    if s[0] == 0x2001 && s[1] == 0x0db8 {
+        return false; // 2001:db8::/32 documentation
+    }
+    // 2002::/16 6to4: the IPv4 target sits in bits 16..48.
+    if s[0] == 0x2002 {
+        let v4 = Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
+        return is_public_v4(v4);
+    }
+    // 64:ff9b::/96 NAT64: the IPv4 target sits in the last 32 bits.
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
+        let v4 = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+        return is_public_v4(v4);
+    }
+    true
+}
+
+/// True when host is an IP literal (no DNS involved, so nothing to pin).
+fn host_is_literal(host: &str) -> bool {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .is_ok()
+}
+
+/// Parse, vet and resolve one webhook URL.
+///
+/// Order matters: shape first (cheap, no I/O), then DNS, then address
+/// classification. The resolver is a parameter so tests never touch real DNS.
+async fn validate_destination<F>(
+    raw_url: &str,
+    resolve: F,
+) -> Result<Destination, BlockedDestination>
+where
+    F: Fn(&str, u16) -> ResolveFuture,
+{
+    let url = reqwest::Url::parse(raw_url).map_err(|_| BlockedDestination::UnparseableUrl)?;
+    match url.scheme() {
+        "http" | "https" => {}
+        _ => return Err(BlockedDestination::Scheme),
+    }
+    // Credentials in the URL would be forwarded to the target and are never
+    // part of the webhook contract.
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(BlockedDestination::UserInfo);
+    }
+    let host = url
+        .host_str()
+        .ok_or(BlockedDestination::MissingHost)?
+        .to_owned();
+    if host.is_empty() {
+        return Err(BlockedDestination::MissingHost);
+    }
+    // Any port is allowed: merchants legitimately receive on non-default ports.
+    // The address checks, not the port, are the boundary.
+    let port = url
+        .port_or_known_default()
+        .ok_or(BlockedDestination::UnparseableUrl)?;
+
+    // A literal host needs no DNS: classify it directly. The URL parser has
+    // already normalised numeric IPv4 forms, so this sees 127.0.0.1 for
+    // http://2130706433/.
+    let literal: Option<IpAddr> = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .ok();
+    let ips: Vec<IpAddr> = match literal {
+        Some(ip) => vec![ip],
+        None => resolve(&host, port)
+            .await
+            .map_err(|_| BlockedDestination::Unresolvable)?,
+    };
+    if ips.is_empty() {
+        return Err(BlockedDestination::Unresolvable);
+    }
+    // ANY non-public answer fails the send: a mixed answer set is exactly how a
+    // rebind hides a private target behind a first-address-only check.
+    if ips.iter().any(|ip| !is_public_unicast(*ip)) {
+        return Err(BlockedDestination::NonPublicAddress);
+    }
+    let mut addrs: Vec<SocketAddr> = ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    addrs.sort();
+    addrs.dedup();
+    Ok(Destination { host, addrs })
+}
+
+/// Send a plan to an already-vetted target: no redirects, pinned addresses,
+/// bounded and unlogged response body.
+async fn send_pinned(plan: &DeliveryPlan, target: &Destination) -> Result<(), String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        // No automatic redirects. A 302 is re-issued by the client to a target
+        // that never passed validate_destination, which is exactly the
+        // public-to-private bounce this policy exists to stop.
+        .redirect(reqwest::redirect::Policy::none())
+        // A proxy would resolve the host outside our pin, restoring the rebind
+        // window. Webhook delivery resolves and connects directly.
+        .no_proxy();
+    if !host_is_literal(&target.host) {
+        // Pin every vetted address for this host; the client must not resolve
+        // again.
+        builder = builder.resolve_to_addrs(&target.host, &target.addrs);
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("webhook client build: {e}"))?;
+
+    let mut resp = client
+        .post(&plan.url)
+        .header("Content-Type", "application/json")
+        .header("X-OZ-Event", &plan.event)
+        .header("X-OZ-Event-Id", &plan.event_id)
+        .header("X-OZ-Signature", &plan.signature)
+        .body(plan.body.clone())
+        .send()
+        .await
+        .map_err(|e| format!("webhook POST {} failed: {e}", plan.url))?;
+
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(format!(
+            "webhook {} responded {status} (redirects are not followed)",
+            plan.url
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!("webhook {} responded {status}", plan.url));
+    }
+    // Read at most MAX_RESPONSE_BYTES and discard it. Success is decided by the
+    // status; the body is neither logged nor stored, and a read error after a
+    // 2xx must not retry an already-delivered event.
+    let mut total = 0usize;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        total += chunk.len();
+        if total >= MAX_RESPONSE_BYTES {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Resolve-and-send core with the resolver injected (tests pass a fake; the
+/// public entry point passes resolve_system).
+async fn deliver_webhook_with<F>(payload: &str, resolve: F) -> Result<(), String>
+where
+    F: Fn(&str, u16) -> ResolveFuture,
+{
+    let plan = plan_delivery(payload)?;
+    let target = match validate_destination(&plan.url, resolve).await {
+        Ok(target) => target,
+        Err(reason) => {
+            // Loud, and useless to an attacker: the code, never the address.
+            tracing::warn!(
+                event_id = %plan.event_id,
+                reason = %reason,
+                "webhook delivery blocked by destination policy"
+            );
+            return Err(reason.to_string());
+        }
+    };
+    send_pinned(&plan, &target).await
+}
+
 /// Deliver one `webhook` outbox entry (ADR #43 D7 dispatcher arm).
 ///
 /// The payload is self-contained (url/secret/event/data embedded at
 /// fan-out time), so delivery needs no registry lookup — endpoint
 /// deletion stops NEW events, never in-flight retries.
+///
+/// Every send is vetted by validate_destination first; a refused destination
+/// returns "webhook destination blocked: <code>", which the outbox stores in
+/// its last_error and logs, and which carries no resolved address.
 pub fn deliver_webhook(payload: &str) -> DeliverFuture {
     let payload = payload.to_owned();
-    Box::pin(async move {
-        let parsed: serde_json::Value =
-            serde_json::from_str(&payload).map_err(|e| format!("webhook payload parse: {e}"))?;
-        let url = parsed["url"]
-            .as_str()
-            .ok_or("webhook payload missing url")?;
-        let secret = parsed["secret"]
-            .as_str()
-            .ok_or("webhook payload missing secret")?;
-        let event = parsed["event"]
-            .as_str()
-            .ok_or("webhook payload missing event")?;
-
-        let body = serde_json::json!({
-            "id": parsed["event_id"],
-            "type": event,
-            "occurred_at": parsed["occurred_at"],
-            "tenant_id": parsed["tenant_id"],
-            "data": parsed["data"],
-        })
-        .to_string();
-        let sig = signature(secret, body.as_bytes());
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| format!("webhook client build: {e}"))?;
-        let resp = client
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("X-OZ-Event", event)
-            .header("X-OZ-Event-Id", parsed["event_id"].as_str().unwrap_or(""))
-            .header("X-OZ-Signature", sig)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| format!("webhook POST {url} failed: {e}"))?;
-        let status = resp.status();
-        if status.is_success() || status.is_redirection() {
-            Ok(())
-        } else {
-            Err(format!("webhook {url} responded {status}"))
-        }
-    })
+    Box::pin(async move { deliver_webhook_with(&payload, resolve_system).await })
 }
 
 /// Outbox dispatcher for the SQLite drainer: route by topic.
