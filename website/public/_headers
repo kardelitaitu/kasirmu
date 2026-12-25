@@ -59,6 +59,13 @@
   X-Robots-Tag: noindex
 /og-image.png
   Cache-Control: public, max-age=604800
+# Per-article OG cards (dist/og/, generated in postbuild by
+# scripts/og-images.mjs). URLs are slug-based, NOT fingerprinted, so the
+# same 7-day bound as og-image.png applies — never immutable: a retitled
+# article must refresh its card within the week without a manual bust.
+# Must sit before the final /* rule, whose max-age=0 would otherwise win.
+/og/*
+  Cache-Control: public, max-age=604800
 /favicon.svg
   Cache-Control: public, max-age=604800
 /*
