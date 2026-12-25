@@ -180,7 +180,7 @@ field in `apps/license-server/main.go`.
 | **Free** | Warung / kios trying kasir.mu — limited to 3 months of sales history | Cash POS + receipt printing |
 | **Plus** | Single-location shops ready to grow from manual to smart | **Daily Sales Dashboard** (Laporan Harian) |
 | **Pro** ⭐ | Cafes, toko, growing businesses ready for full analytics & KDS | Analytics + KDS + multi-terminal |
-| **Premium** | Multi-location chains needing loyalty & automation | Loyalty program + 5 locations + 1h support |
+| **Premium** | Multi-location chains needing loyalty & automation | Loyalty program + 5 locations |
 | **Enterprise** | Large organizations needing white-label, custom hardware & dedicated support | Account manager + custom HAL drivers |
 
 ### Numeric Limits
@@ -375,13 +375,17 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Feature | Free | Plus | Pro | Premium | Enterprise |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Community forum | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Email / chat support | ✗ | ✓ | ✓ | ✓ | ✓ |
-| Priority support | ✗ | ✗ | ✗ | ✓ | ✓ |
-| Support response SLA | — | 24h | 8h | 1h (24/7) | account manager |
+| Email support | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Support queue | one queue, order of arrival | one queue, order of arrival | one queue, order of arrival | one queue, order of arrival | account manager (contract SLA) |
 | Software updates | minor + major | minor + major | minor + major | minor + major | minor + major |
 | White-label branding | ✗ | ✗ | ✗ | ✗ | ✓ |
 | Offline grace period | 7 days | 14 days | 14 days | 30 days | 60 days (contract overrides available) |
 | Enterprise services (dedicated hosting, ERP adaptors, account manager) | ✗ | ✗ | ✗ | ✗ | ✓ |
+
+> Support is one queue for Free through Premium: messages are answered in the
+> order they arrive, usually within one business day, and no plan jumps the
+> queue. No plan includes a faster support lane until one is staffed as a real
+> service. Enterprise support terms, including any SLA, are set by contract.
 
 ---
 
@@ -449,7 +453,7 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 | **Toko / Minimarket** | Inventory + multi-terminal | Pro | Multi-terminal, stock visibility (warehouse workspaces need Premium) |
 | **Salon / Laundry** | Staff & receipt management | Plus/Pro | Staff management, product bundles |
 | **Restoran / Rumah Makan** | KDS + loyalty | Pro → Premium | KDS, loyalty points, scheduled reports |
-| **Retail chain** | Multi-location ops | Premium | 5 locations, analytics, priority support |
+| **Retail chain** | Multi-location ops | Premium | 5 locations, analytics, loyalty |
 
 ### Vertical Landing Pages (Month 1-3 priority)
 Create dedicated landing pages per vertical — higher-converting than a generic pricing page:
@@ -573,7 +577,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 ### Long-Term (Month 6-12)
 18. ⏳ **A/B test Pro at $7.99 vs $9.99** — NOT LIVE: no variant price exists on either provider; variant display is suppressed on the Midtrans/ID route until variant pricing is plumbed end-to-end (real Paddle price + a Midtrans variant amount path)
 19. ✅ **Enterprise self-serve trial / Premium store-limit bridge** — `POST /api/v1/license/enterprise-trial` validates approval codes from PocketBase collection, mints 30-day Enterprise trial license key; admin endpoints (`/api/v1/admin/enterprise-codes`) for code generation/listing; `/enterprise-trial` Astro page with EN/ID i18n; `enterprise_self_serve` vertical in `trialSegmentation`
-20. ✅ **Launch add-on marketplace** — addon catalog (4 addons: advanced_analytics, priority_support, extra_storage, custom_hal) with Paddle price IDs; `TenantSubscription::addons()` + `has_addon()` in Rust; `AddonsMarketplace` component with card grid; admin API (`/api/v1/admin/license-addons`) for managing addon purchases on license keys; addons field wired through `SubscriptionCapabilitiesDto` to front-end
+20. ✅ **Launch add-on marketplace** — addon catalog (4 addons: advanced_analytics, priority_support, extra_storage, custom_hal) with Paddle price IDs; `TenantSubscription::addons()` + `has_addon()` in Rust; `AddonsMarketplace` component with card grid; admin API (`/api/v1/admin/license-addons`) for managing addon purchases on license keys; addons field wired through `SubscriptionCapabilitiesDto` to front-end — note: the faster-support packaging claim was withdrawn on 2026-12-26 until staffed; the `priority_support` identifier is retained for compatibility
 21. ✅ **Build churn prevention automation** — win-back emails (7d + 30d post-expiry), exit survey modal, usage monitoring alerts at 80% limits
 
 ---

@@ -3246,7 +3246,7 @@
    "path": "docs/guides/product/ROADMAP.md",
    "class": "claims",
    "title": "kasir.mu — Roadmap",
-   "lines": 844,
+   "lines": 845,
    "headings": [
     "kasir.mu — Roadmap",
     "Overview",
@@ -3333,7 +3333,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi src status step stock stok struk support tablet targets tauri tests time toko tsx type v1 v2 v4 void windows yml",
+   "keywords": "across apps audit auto automated barcode base button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi src status step stock stok struk tablet targets tauri tests time toko tsx type v1 v2 v4 void windows yml",
    "audited": "2026-10-11"
   },
   {
@@ -3389,7 +3389,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 945,
+   "lines": 949,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3491,7 +3491,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr ids jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -4685,7 +4685,7 @@
    "path": "docs/plans/_active/todo-pricing-model.md",
    "class": "in-flight",
    "title": "Pricing Model: Indonesia and Global",
-   "lines": 130,
+   "lines": 132,
    "headings": [
     "Pricing Model: Indonesia and Global",
     "Objective",
@@ -4697,7 +4697,7 @@
     "Experiments and decisions to make later",
     "Success metrics"
    ],
-   "keywords": "annual basic billing book custom customers free growth harga kuota location lokasi month paid payment pelanggan pembayaran price quota register scale support",
+   "keywords": "annual basic billing book custom customers free growth harga indonesian kuota location lokasi month paid payment pelanggan pembayaran price quota register scale",
    "token": "todo"
   },
   {

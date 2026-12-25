@@ -802,6 +802,8 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 ## On-Features — Optional Paid Add-ons
 
 These features are available as opt-in services, billed per usage or per store.
+Support is not an optional paid add-on until a staffed faster lane exists;
+Enterprise SLA terms are contractual.
 
 | Add-on | Description | Phase Available |
 |--------|-------------|-----------------|
@@ -812,7 +814,6 @@ These features are available as opt-in services, billed per usage or per store.
 | **Loyalty Program** | Customer points, rewards tiers, and redemption engine | Phase 6 |
 | **Marketplace Sync** | Bi-directional inventory sync with Tokopedia/Shopee/TikTok | Phase 10 |
 | **WhatsApp Gateway** | Automated e-receipts and notifications via WhatsApp API | Phase 13 |
-| **Priority Support** | SLA-backed support tickets, dedicated onboarding, and setup assistance | Any phase |
 
 ---
 
