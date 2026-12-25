@@ -20,10 +20,59 @@ async fn wait_for_messages(mock: &MockNotificationClient, expected: usize) {
     }
 }
 
+/// A fresh limiter per handler: production handlers share the global
+/// limiter, but tests must not — under plain `cargo test` the
+/// queue-filling / permit-holding tests otherwise drop or starve
+/// unrelated sends in the same process.
+fn fresh_limiter() -> Arc<NotificationLimiter> {
+    NotificationLimiter::new(MAX_CONCURRENT_NOTIFICATIONS, MAX_QUEUED_NOTIFICATIONS)
+}
+
+fn order_handler(
+    mock: Arc<MockNotificationClient>,
+    phone: Option<&str>,
+) -> OrderConfirmationHandler {
+    OrderConfirmationHandler::with_limiter(mock, phone.map(str::to_string), fresh_limiter())
+}
+
+fn stock_handler(
+    mock: Arc<MockNotificationClient>,
+    threshold: i64,
+    phone: &str,
+) -> StockLowAlertHandler {
+    StockLowAlertHandler::with_limiter(mock, threshold, phone, fresh_limiter())
+}
+
+fn receipt_handler(mock: Arc<MockNotificationClient>, phone: &str) -> PaymentReceiptHandler {
+    PaymentReceiptHandler::with_limiter(mock, phone, fresh_limiter())
+}
+
+async fn wait_for_attempts(attempts: &std::sync::atomic::AtomicUsize, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while attempts.load(std::sync::atomic::Ordering::SeqCst) < expected
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst) >= expected,
+        "attempts {} < {expected}",
+        attempts.load(std::sync::atomic::Ordering::SeqCst)
+    );
+}
+
+async fn wait_queued(limiter: &Arc<NotificationLimiter>, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while limiter.queued_count() != expected && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(limiter.queued_count(), expected);
+}
+
 #[tokio::test]
 async fn order_confirmation_sends_message() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
+    let handler = order_handler(mock.clone(), Some("+6281234567890"));
 
     let event = SaleCompleted {
         sale_id: "sale-1".into(),
@@ -55,7 +104,7 @@ async fn order_confirmation_sends_message() {
 #[tokio::test]
 async fn order_confirmation_skips_when_no_phone() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = OrderConfirmationHandler::new(mock.clone(), None::<String>);
+    let handler = order_handler(mock.clone(), None);
 
     let event = SaleCompleted {
         sale_id: "sale-no-phone".into(),
@@ -70,14 +119,14 @@ async fn order_confirmation_skips_when_no_phone() {
     handler.handle(&event).unwrap();
 
     // No messages should have been sent.
-    wait_for_messages(&mock, 0).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(mock.sent_count(), 0);
 }
 
 #[tokio::test]
 async fn stock_low_alert_sends_when_below_threshold() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6289876543210");
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
 
     let event = StockAdjusted {
         sku: "COFFEE".into(),
@@ -100,7 +149,7 @@ async fn stock_low_alert_sends_when_below_threshold() {
 #[tokio::test]
 async fn stock_low_alert_skips_when_above_threshold() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6281234567890");
+    let handler = stock_handler(mock.clone(), 5, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "TEA".into(),
@@ -110,7 +159,7 @@ async fn stock_low_alert_skips_when_above_threshold() {
     };
 
     handler.handle(&event).unwrap();
-    wait_for_messages(&mock, 0).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
 
     // No alert — stock is still plenty.
     assert_eq!(mock.sent_count(), 0);
@@ -119,7 +168,7 @@ async fn stock_low_alert_skips_when_above_threshold() {
 #[tokio::test]
 async fn stock_low_alert_at_exact_threshold() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6281234567890");
+    let handler = stock_handler(mock.clone(), 5, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "MILK".into(),
@@ -138,7 +187,7 @@ async fn stock_low_alert_at_exact_threshold() {
 #[tokio::test]
 async fn stock_low_alert_zero_stock_fires() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 3, "+6281234567890");
+    let handler = stock_handler(mock.clone(), 3, "+6281234567890");
 
     let event = StockAdjusted {
         sku: "SUGAR".into(),
@@ -158,7 +207,7 @@ async fn stock_low_alert_zero_stock_fires() {
 #[tokio::test]
 async fn payment_receipt_sends_message() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let handler = receipt_handler(mock.clone(), "+628111222333");
 
     let event = SaleCompleted {
         sale_id: "sale-receipt-1".into(),
@@ -189,8 +238,14 @@ async fn payment_receipt_sends_message() {
 #[tokio::test]
 async fn multiple_handlers_on_same_event() {
     let mock = Arc::new(MockNotificationClient::new());
-    let order_handler = OrderConfirmationHandler::new(mock.clone(), Some("+628111111111"));
-    let receipt_handler = PaymentReceiptHandler::new(mock.clone(), "+628222222222");
+    let limiter = fresh_limiter();
+    let order_handler = OrderConfirmationHandler::with_limiter(
+        mock.clone(),
+        Some("+628111111111"),
+        Arc::clone(&limiter),
+    );
+    let receipt_handler =
+        PaymentReceiptHandler::with_limiter(mock.clone(), "+628222222222", limiter);
 
     let event = SaleCompleted {
         sale_id: "sale-multi".into(),
@@ -218,7 +273,7 @@ async fn handler_logs_error_when_client_fails() {
     mock.set_should_fail(true);
     mock.set_fail_message("network timeout");
 
-    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
+    let handler = order_handler(mock.clone(), Some("+6281234567890"));
 
     let event = SaleCompleted {
         sale_id: "sale-fail".into(),
@@ -233,13 +288,18 @@ async fn handler_logs_error_when_client_fails() {
     handler.handle(&event).unwrap();
 
     // The spawned task will have logged the error — message not recorded.
-    wait_for_messages(&mock, 0).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(mock.sent_count(), 0);
+    // The failed send released its dedupe claim: redelivery sends.
+    mock.set_should_fail(false);
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
 }
 
 #[derive(Debug)]
 struct FlakyRateLimitClient {
-    attempts: std::sync::atomic::AtomicUsize,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
     succeed_on_attempt: usize,
     retry_after_seconds: u64,
 }
@@ -291,12 +351,13 @@ impl NotificationClient for FlakyRateLimitClient {
 #[tokio::test(start_paused = true)]
 async fn send_template_retries_on_rate_limit_and_succeeds() {
     let client = Arc::new(FlakyRateLimitClient {
-        attempts: std::sync::atomic::AtomicUsize::new(0),
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         succeed_on_attempt: 3,
         retry_after_seconds: 0,
     });
 
     let res = send_template_with_retry(
+        &fresh_limiter(),
         &(client.clone() as Arc<dyn NotificationClient>),
         "+62812345",
         "order_confirmed",
@@ -313,12 +374,13 @@ async fn send_template_retries_on_rate_limit_and_succeeds() {
 #[tokio::test(start_paused = true)]
 async fn send_template_gives_up_after_max_retries() {
     let client = Arc::new(FlakyRateLimitClient {
-        attempts: std::sync::atomic::AtomicUsize::new(0),
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         succeed_on_attempt: 10,
         retry_after_seconds: 0,
     });
 
     let res = send_template_with_retry(
+        &fresh_limiter(),
         &(client.clone() as Arc<dyn NotificationClient>),
         "+62812345",
         "order_confirmed",
@@ -338,9 +400,9 @@ async fn blank_phones_skip_instead_of_sending() {
     // Some("  ") is the env-var-set-but-blank shape; it used to attempt
     // a send to a blank recipient on every sale/stock event.
     let mock = Arc::new(MockNotificationClient::new());
-    let order = OrderConfirmationHandler::new(mock.clone(), Some("  "));
-    let receipt = PaymentReceiptHandler::new(mock.clone(), "");
-    let stock = StockLowAlertHandler::new(mock.clone(), 5, " ");
+    let order = order_handler(mock.clone(), Some("  "));
+    let receipt = receipt_handler(mock.clone(), "");
+    let stock = stock_handler(mock.clone(), 5, " ");
     let sale = SaleCompleted {
         sale_id: "sale-blank".into(),
         store_id: None,
@@ -366,7 +428,7 @@ async fn blank_phones_skip_instead_of_sending() {
 #[tokio::test]
 async fn negative_stock_is_out_of_stock_and_reason_is_sanitized() {
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = StockLowAlertHandler::new(mock.clone(), 5, "+6289876543210");
+    let handler = stock_handler(mock.clone(), 5, "+6289876543210");
     handler
         .handle(&StockAdjusted {
             sku: "COFFEE".into(),
@@ -393,22 +455,33 @@ async fn negative_stock_is_out_of_stock_and_reason_is_sanitized() {
     );
 }
 
-#[test]
-fn handler_outside_tokio_runtime_does_not_panic() {
+#[tokio::test]
+async fn handler_outside_tokio_runtime_does_not_panic() {
     // The event bus is synchronous; if a publisher fires from a thread
     // with no Tokio runtime, tokio::spawn panics into the publisher.
-    // Fire-and-forget must degrade to a logged drop, never a crash.
+    // Fire-and-forget must degrade to a logged drop, never a crash —
+    // and the dropped send must release its dedupe claim so a
+    // redelivery on a runtime thread still sends.
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = PaymentReceiptHandler::new(mock, "+6281234567890");
-    let sale = SaleCompleted {
-        sale_id: "sale-no-runtime".into(),
-        store_id: None,
-        line_items: vec![],
-        total_minor: 100,
-        currency: "IDR".into(),
-        customer_id: None,
-    };
-    handler.handle(&sale).unwrap();
+    let handler = Arc::new(receipt_handler(mock.clone(), "+6281234567890"));
+    let event = sale_event("sale-no-runtime", 100);
+    let thread_handler = Arc::clone(&handler);
+    let thread_event = event.clone();
+    std::thread::spawn(move || thread_handler.handle(&thread_event).unwrap())
+        .join()
+        .unwrap();
+    assert_eq!(mock.sent_count(), 0);
+
+    handler.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+}
+
+#[test]
+fn spawn_outside_tokio_runtime_is_not_accepted() {
+    let limiter = fresh_limiter();
+    assert!(!spawn_notification(&limiter, async {}));
+    assert_eq!(limiter.queued_count(), 0);
 }
 
 fn sale_event(sale_id: &str, total_minor: i64) -> SaleCompleted {
@@ -427,7 +500,7 @@ async fn duplicate_sale_event_sends_once_per_handler() {
     // At-least-once bus delivery must not WhatsApp the store twice for
     // one sale; a distinct sale still sends.
     let mock = Arc::new(MockNotificationClient::new());
-    let handler = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
+    let handler = order_handler(mock.clone(), Some("+6281234567890"));
     let event = sale_event("sale-dup-1", 700);
     handler.handle(&event).unwrap();
     handler.handle(&event).unwrap();
@@ -440,12 +513,12 @@ async fn duplicate_sale_event_sends_once_per_handler() {
 #[tokio::test]
 async fn duplicate_receipt_and_stock_events_send_once() {
     let mock = Arc::new(MockNotificationClient::new());
-    let receipt = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let receipt = receipt_handler(mock.clone(), "+628111222333");
     let event = sale_event("sale-dup-receipt", 700);
     receipt.handle(&event).unwrap();
     receipt.handle(&event).unwrap();
 
-    let stock = StockLowAlertHandler::new(mock.clone(), 5, "+6289876543210");
+    let stock = stock_handler(mock.clone(), 5, "+6289876543210");
     let adjusted = StockAdjusted {
         sku: "COFFEE".into(),
         delta: -1,
@@ -473,7 +546,7 @@ async fn failed_send_releases_dedupe_claim_for_redelivery() {
     // permanently suppressed notification.
     let mock = Arc::new(MockNotificationClient::new());
     mock.set_should_fail(true);
-    let handler = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let handler = receipt_handler(mock.clone(), "+628111222333");
     let event = sale_event("sale-dup-retry", 700);
     handler.handle(&event).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -489,12 +562,13 @@ async fn rate_limit_backoff_has_a_floor_when_retry_after_is_zero() {
     // Retry-After: 0 used to retry immediately, hammering a provider
     // that just said it is rate-limiting us.
     let client = Arc::new(FlakyRateLimitClient {
-        attempts: std::sync::atomic::AtomicUsize::new(0),
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         succeed_on_attempt: 2,
         retry_after_seconds: 0,
     });
     let started = tokio::time::Instant::now();
     let res = send_template_with_retry(
+        &fresh_limiter(),
         &(client as Arc<dyn NotificationClient>),
         "+62812345",
         "order_confirmed",
@@ -514,15 +588,20 @@ async fn rate_limit_backoff_has_a_floor_when_retry_after_is_zero() {
 #[tokio::test]
 async fn backoff_does_not_hold_a_concurrency_permit() {
     // Fill every permit with sends that rate-limit and back off; a
-    // fresh send must still go out instead of queueing behind sleeps.
+    // fresh send on the same limiter must still go out instead of
+    // queueing behind sleeps.
+    let limiter = fresh_limiter();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     for _ in 0..MAX_CONCURRENT_NOTIFICATIONS {
         let client = Arc::new(FlakyRateLimitClient {
-            attempts: std::sync::atomic::AtomicUsize::new(0),
+            attempts: Arc::clone(&attempts),
             succeed_on_attempt: 2,
             retry_after_seconds: 3,
         }) as Arc<dyn NotificationClient>;
-        spawn_notification(async move {
+        let task_limiter = Arc::clone(&limiter);
+        assert!(spawn_notification(&limiter, async move {
             let _ = send_template_with_retry(
+                &task_limiter,
                 &client,
                 "+62812345",
                 "order_confirmed",
@@ -531,13 +610,16 @@ async fn backoff_does_not_hold_a_concurrency_permit() {
                 "test_permit",
             )
             .await;
-        });
+        }));
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Every permit-holder has attempted once and is now backing off.
+    wait_for_attempts(&attempts, MAX_CONCURRENT_NOTIFICATIONS).await;
     let mock = Arc::new(MockNotificationClient::new());
     let client = mock.clone() as Arc<dyn NotificationClient>;
-    spawn_notification(async move {
+    let task_limiter = Arc::clone(&limiter);
+    assert!(spawn_notification(&limiter, async move {
         let _ = send_template_with_retry(
+            &task_limiter,
             &client,
             "+6281234567890",
             "order_confirmed",
@@ -546,7 +628,10 @@ async fn backoff_does_not_hold_a_concurrency_permit() {
             "test_permit_fresh",
         )
         .await;
-    });
+    }));
+    // wait_for_messages gives up after 2 s, before the 3 s backoffs
+    // end: arriving at all proves the fresh send did not queue
+    // behind the sleeps.
     wait_for_messages(&mock, 1).await;
     assert_eq!(
         mock.sent_count(),
@@ -559,20 +644,354 @@ async fn backoff_does_not_hold_a_concurrency_permit() {
 async fn spawn_queue_is_bounded_and_drops_overflow() {
     // An event burst must not spawn unbounded tasks waiting on the
     // semaphore; overflow is dropped (and logged), never queued.
+    // Acceptance is reported synchronously, so the admitted count is
+    // exact rather than sampled after a sleep.
+    let limiter = fresh_limiter();
     let executed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    let mut accepted = 0;
     for _ in 0..74 {
         let executed = Arc::clone(&executed);
         let mut gate_rx = gate_rx.clone();
-        spawn_notification(async move {
+        if spawn_notification(&limiter, async move {
             let _ = gate_rx.wait_for(|open| *open).await;
             executed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        });
+        }) {
+            accepted += 1;
+        }
     }
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(accepted, MAX_QUEUED_NOTIFICATIONS);
     gate_tx.send(true).unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let ran = executed.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(ran <= 64, "queue admitted {ran} tasks, cap is 64");
-    assert!(ran >= 60, "queue admitted only {ran} tasks");
+    wait_for_attempts(&executed, MAX_QUEUED_NOTIFICATIONS).await;
+    wait_queued(&limiter, 0).await;
+    assert_eq!(
+        executed.load(std::sync::atomic::Ordering::SeqCst),
+        MAX_QUEUED_NOTIFICATIONS
+    );
+}
+
+/// Occupy the only queue slot of a cap-1 limiter with a gated task;
+/// opening the returned gate lets it finish and frees the slot.
+fn fill_single_queue_slot(limiter: &Arc<NotificationLimiter>) -> tokio::sync::watch::Sender<bool> {
+    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    let mut gate_rx = gate_rx;
+    assert!(spawn_notification(limiter, async move {
+        let _ = gate_rx.wait_for(|open| *open).await;
+    }));
+    gate_tx
+}
+
+#[tokio::test]
+async fn queue_full_drop_releases_dedupe_claim_for_redelivery() {
+    // A send dropped because the spawn queue is full never ran, so
+    // its dedupe claim must be released: redelivery after the queue
+    // drains sends instead of being suppressed for the whole dedupe
+    // window. All three handlers share the spawn path; pin each.
+    let mock = Arc::new(MockNotificationClient::new());
+    let limiter = NotificationLimiter::new(MAX_CONCURRENT_NOTIFICATIONS, 1);
+    let gate = fill_single_queue_slot(&limiter);
+    let receipt =
+        PaymentReceiptHandler::with_limiter(mock.clone(), "+628111222333", Arc::clone(&limiter));
+    let event = sale_event("sale-queue-full", 700);
+    receipt.handle(&event).unwrap();
+    assert_eq!(mock.sent_count(), 0);
+    gate.send(true).unwrap();
+    wait_queued(&limiter, 0).await;
+    receipt.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let limiter = NotificationLimiter::new(MAX_CONCURRENT_NOTIFICATIONS, 1);
+    let gate = fill_single_queue_slot(&limiter);
+    let order = OrderConfirmationHandler::with_limiter(
+        mock.clone(),
+        Some("+6281234567890"),
+        Arc::clone(&limiter),
+    );
+    let event = sale_event("sale-queue-full-order", 700);
+    order.handle(&event).unwrap();
+    assert_eq!(mock.sent_count(), 0);
+    gate.send(true).unwrap();
+    wait_queued(&limiter, 0).await;
+    order.handle(&event).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let limiter = NotificationLimiter::new(MAX_CONCURRENT_NOTIFICATIONS, 1);
+    let gate = fill_single_queue_slot(&limiter);
+    let stock =
+        StockLowAlertHandler::with_limiter(mock.clone(), 5, "+6289876543210", Arc::clone(&limiter));
+    let adjusted = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    stock.handle(&adjusted).unwrap();
+    assert_eq!(mock.sent_count(), 0);
+    gate.send(true).unwrap();
+    wait_queued(&limiter, 0).await;
+    stock.handle(&adjusted).unwrap();
+    wait_for_messages(&mock, 1).await;
+    assert_eq!(mock.sent_count(), 1);
+}
+
+#[derive(Debug)]
+struct ToggleAcceptedClient {
+    accepted: std::sync::atomic::AtomicBool,
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl ToggleAcceptedClient {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            accepted: std::sync::atomic::AtomicBool::new(false),
+            attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        })
+    }
+
+    fn attempt_count(&self) -> usize {
+        self.attempts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationClient for ToggleAcceptedClient {
+    async fn send_template(
+        &self,
+        _to: &str,
+        _template_name: &str,
+        _parameters: &[TemplateParameter],
+        _language: Option<&str>,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(NotificationStatus {
+            message_id: None,
+            accepted: self.accepted.load(std::sync::atomic::Ordering::SeqCst),
+            status: "pacing_hold".into(),
+        })
+    }
+
+    async fn send_text(
+        &self,
+        _to: &str,
+        _body: &str,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        unimplemented!()
+    }
+
+    fn verify_webhook_signature(
+        &self,
+        _payload: &[u8],
+        _sig: &str,
+    ) -> crate::NotificationResult<bool> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
+    // An Ok status with accepted == false (template pacing hold) is
+    // not a sent message: the claim must be released so redelivery
+    // retries, for every handler. Once accepted, duplicates are
+    // suppressed again.
+    let client = ToggleAcceptedClient::new();
+    let receipt =
+        PaymentReceiptHandler::with_limiter(client.clone(), "+628111222333", fresh_limiter());
+    let event = sale_event("sale-not-accepted", 700);
+    receipt.handle(&event).unwrap();
+    wait_for_attempts(&client.attempts, 1).await;
+    client
+        .accepted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    receipt.handle(&event).unwrap();
+    wait_for_attempts(&client.attempts, 2).await;
+    receipt.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.attempt_count(), 2);
+
+    let client = ToggleAcceptedClient::new();
+    let order = OrderConfirmationHandler::with_limiter(
+        client.clone(),
+        Some("+6281234567890"),
+        fresh_limiter(),
+    );
+    let event = sale_event("sale-not-accepted-order", 700);
+    order.handle(&event).unwrap();
+    wait_for_attempts(&client.attempts, 1).await;
+    client
+        .accepted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    order.handle(&event).unwrap();
+    wait_for_attempts(&client.attempts, 2).await;
+    order.handle(&event).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.attempt_count(), 2);
+
+    let client = ToggleAcceptedClient::new();
+    let stock =
+        StockLowAlertHandler::with_limiter(client.clone(), 5, "+6289876543210", fresh_limiter());
+    let adjusted = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    stock.handle(&adjusted).unwrap();
+    wait_for_attempts(&client.attempts, 1).await;
+    client
+        .accepted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    stock.handle(&adjusted).unwrap();
+    wait_for_attempts(&client.attempts, 2).await;
+    stock.handle(&adjusted).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.attempt_count(), 2);
+}
+
+#[test]
+fn dedupe_claim_expires_at_window_boundary() {
+    let dedupe = EventDedupe::default();
+    let t0 = Instant::now();
+    assert!(dedupe.claim_at("key", t0));
+    assert!(!dedupe.claim_at("key", t0 + DEDUPE_WINDOW - Duration::from_secs(1)));
+    // At the boundary the fingerprint has expired: a genuinely
+    // repeated identical event alerts again.
+    assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW));
+    assert!(!dedupe.claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1)));
+    dedupe.release("key");
+    assert!(dedupe.claim_at("key", t0 + DEDUPE_WINDOW + Duration::from_secs(1)));
+}
+
+#[test]
+fn dedupe_capacity_evicts_oldest_claim_first() {
+    let dedupe = EventDedupe::default();
+    let t0 = Instant::now();
+    for i in 0..DEDUPE_CAPACITY {
+        assert!(dedupe.claim_at(&format!("key-{i}"), t0));
+    }
+    assert!(!dedupe.claim_at("key-0", t0));
+    // One past capacity evicts the oldest claim, not a recent one.
+    assert!(dedupe.claim_at("key-overflow", t0));
+    assert!(dedupe.claim_at("key-0", t0));
+    assert!(!dedupe.claim_at("key-2", t0));
+    assert!(!dedupe.claim_at("key-overflow", t0));
+}
+
+#[tokio::test]
+async fn dedupe_key_distinguishes_event_content() {
+    // Same identity, different content is a different notification:
+    // suppressing it would lose a real alert.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = order_handler(mock.clone(), Some("+6281234567890"));
+    order.handle(&sale_event("sale-key", 700)).unwrap();
+    order.handle(&sale_event("sale-key", 800)).unwrap();
+    let mut with_line = sale_event("sale-key", 700);
+    with_line.line_items.push(SaleCompletedLine {
+        sku: "COFFEE".into(),
+        qty: 1,
+        unit_price_minor: 700,
+        tax_minor: 0,
+        tax_rate_id: None,
+    });
+    order.handle(&with_line).unwrap();
+    wait_for_messages(&mock, 3).await;
+    assert_eq!(mock.sent_count(), 3);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let receipt = receipt_handler(mock.clone(), "+628111222333");
+    receipt.handle(&sale_event("sale-key", 700)).unwrap();
+    let mut other_currency = sale_event("sale-key", 700);
+    other_currency.currency = "USD".into();
+    receipt.handle(&other_currency).unwrap();
+    wait_for_messages(&mock, 2).await;
+    assert_eq!(mock.sent_count(), 2);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let stock = stock_handler(mock.clone(), 5, "+6289876543210");
+    let adjusted = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    stock.handle(&adjusted).unwrap();
+    stock
+        .handle(&StockAdjusted {
+            reason: "damage".into(),
+            ..adjusted.clone()
+        })
+        .unwrap();
+    stock
+        .handle(&StockAdjusted {
+            delta: -2,
+            ..adjusted.clone()
+        })
+        .unwrap();
+    wait_for_messages(&mock, 3).await;
+    assert_eq!(mock.sent_count(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_limit_backoff_is_capped_at_max_delay() {
+    // A provider asking for an hour must not park the retry for an
+    // hour; the backoff caps at MAX_RETRY_DELAY_SECS.
+    let client = Arc::new(FlakyRateLimitClient {
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        succeed_on_attempt: 2,
+        retry_after_seconds: 3600,
+    });
+    let started = tokio::time::Instant::now();
+    let res = send_template_with_retry(
+        &fresh_limiter(),
+        &(client as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_cap",
+    )
+    .await;
+    assert!(res.is_ok());
+    assert_eq!(started.elapsed(), Duration::from_secs(MAX_RETRY_DELAY_SECS));
+}
+
+#[tokio::test]
+async fn closed_semaphore_surfaces_as_api_error() {
+    let limiter = fresh_limiter();
+    limiter.semaphore.close();
+    let mock = Arc::new(MockNotificationClient::new());
+    let client = mock.clone() as Arc<dyn NotificationClient>;
+    let res = send_template_with_retry(
+        &limiter,
+        &client,
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_closed",
+    )
+    .await;
+    assert!(
+        matches!(&res, Err(NotificationError::Api(message)) if message.contains("semaphore closed")),
+        "{res:?}"
+    );
+    assert_eq!(mock.sent_count(), 0);
+}
+
+#[test]
+fn production_handlers_share_one_global_limiter() {
+    // The concurrency/queue caps only bound the whole process if
+    // every production handler shares the one global limiter; tests
+    // opt out explicitly via with_limiter.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = OrderConfirmationHandler::new(mock.clone(), Some("+6281234567890"));
+    let receipt = PaymentReceiptHandler::new(mock.clone(), "+628111222333");
+    let stock = StockLowAlertHandler::new(mock, 5, "+6289876543210");
+    assert!(Arc::ptr_eq(&order.limiter, &receipt.limiter));
+    assert!(Arc::ptr_eq(&receipt.limiter, &stock.limiter));
+    assert!(Arc::ptr_eq(&order.limiter, &NotificationLimiter::global()));
 }
