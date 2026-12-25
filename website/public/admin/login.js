@@ -1,12 +1,27 @@
+// Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
+// loads first and installs these helpers as window globals; the bare `var`
+// declarations below only tell the checker their shapes — a no-initializer
+// var never overwrites the installed global at runtime.
+/** @type {(key: string) => string} */
+var t;
+/** @type {(btn: any, seconds: any, fmt: any, restore?: any) => any} */
+var startLockoutCountdown;
+/** @type {(node: any, seconds: any, fmt: any, onEnd?: any) => any} */
+var startCountdown;
+/** @type {(body: any) => string} */
+var exchangeUrlFrom;
+/** @type {(btn: any) => boolean} */
+var isLockoutActive;
+
 // API base: use relative path when hosted on kasir.mu subdomains (Worker API proxy)
 // to eliminate CORS and in-handler origin restrictions. Fall back to direct backend URL locally.
 // The leading dot is load-bearing: 'kasir.mu'.endsWith('kasir.mu') is also true, so the bare
 // marketing host used to take the relative branch — where the /api/v1/ proxy does not exist and
 // every call 404s. Only *.kasir.mu (admin/dashboard) has the proxy.
 const isSubdomain = window.location.hostname.endsWith('.kasir.mu');
-const API = isSubdomain
+const LOGIN_API = isSubdomain
   ? ''
-  : ((window.__OZ_CONFIG__ && window.__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu');
+  : (((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu');
 
 let currentMode = 'otp'; // default to 'otp' since admin accounts start without a password
 // B18: the OTP cooldown timer is no longer a module global — it lives on
@@ -68,7 +83,7 @@ function setAuthMode(mode) {
     loginBtn: document.getElementById('login-btn'),
     cd: document.getElementById('otp-cooldown'),
   };
-  if (!window.AdminUtils.setAuthMode(mode, els, { isSubmitting: () => isSubmitting })) return;
+  if (!(/** @type {any} */ (window)).AdminUtils.setAuthMode(mode, els, { isSubmitting: () => isSubmitting })) return;
   currentMode = mode;
   hideError();
   hideSuccess();
@@ -89,7 +104,7 @@ function startOtpCooldown(seconds = 60) {
 
 // ── Exchange token for a one-time code (hardening F1) ──────────
 async function exchangeForCode(token) {
-  const res = await fetch(API + '/api/v1/web/exchange-issue', {
+  const res = await fetch(LOGIN_API + '/api/v1/web/exchange-issue', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }
   });
@@ -116,22 +131,22 @@ async function handleLogin() {
   hideSuccess();
 
   try {
-    const email = document.getElementById('email').value.trim();
+    const email = /** @type {HTMLInputElement} */ (document.getElementById('email')).value.trim();
     if (!email) {
       showError(t('login.enterEmail'));
-      document.getElementById('email').focus();
+      /** @type {HTMLInputElement} */ (document.getElementById('email')).focus();
       return;
     }
 
     if (currentMode === 'otp') {
-      const otpGroup = document.getElementById('otp-group');
+      const otpGroup = /** @type {HTMLElement} */ (document.getElementById('otp-group'));
       const isCodePromptVisible = otpGroup && !otpGroup.classList.contains('hidden');
 
       if (!isCodePromptVisible) {
         // Step 1: Request OTP code
         setLoading(true, t('login.sendingCode'));
         try {
-          const res = await fetch(API + '/api/v1/web/request-otp', {
+          const res = await fetch(LOGIN_API + '/api/v1/web/request-otp', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email })
@@ -139,7 +154,7 @@ async function handleLogin() {
           const body = await res.json();
           if (res.status === 200) {
             otpGroup.classList.remove('hidden');
-            document.getElementById('login-btn').textContent = t('login.verifyCode');
+            /** @type {HTMLElement} */ (document.getElementById('login-btn')).textContent = t('login.verifyCode');
             showSuccess(t('login.codeSent'));
             startOtpCooldown(60);
             setLoading(false);
@@ -171,15 +186,15 @@ async function handleLogin() {
       }
 
       // Step 2: Verify OTP code
-      const code = document.getElementById('otp-code').value.trim();
+      const code = /** @type {HTMLInputElement} */ (document.getElementById('otp-code')).value.trim();
       if (!code) {
         showError(t('login.enterCode'));
-        document.getElementById('otp-code').focus();
+        /** @type {HTMLInputElement} */ (document.getElementById('otp-code')).focus();
         return;
       }
       setLoading(true, t('login.verifyingCode'));
       try {
-        const res = await fetch(API + '/api/v1/web/verify-otp', {
+        const res = await fetch(LOGIN_API + '/api/v1/web/verify-otp', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email, code })
@@ -202,22 +217,22 @@ async function handleLogin() {
         }
         showError(body.error || t('login.invalidOrExpiredCode'));
       } catch (err) {
-        showError(err && err.exchangeFailed ? t('login.exchangeFailed') : t('login.couldNotConnect'));
+        showError(err && (/** @type {any} */ (err)).exchangeFailed ? t('login.exchangeFailed') : t('login.couldNotConnect'));
       }
       setLoading(false);
       return;
     }
 
     // Password login
-    const password = document.getElementById('password').value;
+    const password = /** @type {HTMLInputElement} */ (document.getElementById('password')).value;
     if (!password) {
       showError(t('login.enterPassword'));
-      document.getElementById('password').focus();
+      /** @type {HTMLInputElement} */ (document.getElementById('password')).focus();
       return;
     }
     setLoading(true, t('login.signingIn'));
     try {
-      const res = await fetch(API + '/api/v1/web/login', {
+      const res = await fetch(LOGIN_API + '/api/v1/web/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
@@ -289,10 +304,10 @@ if (tabOtp) tabOtp.addEventListener('click', () => setAuthMode('otp'));
 if (tabPwd) tabPwd.addEventListener('click', () => setAuthMode('password'));
 
 // Theme toggle (theme.js is loaded in <head>)
-const themeToggle = document.getElementById('theme-toggle');
-if (themeToggle) {
-  themeToggle.addEventListener('click', () => {
-    if (window.__ozAdminTheme) { window.__ozAdminTheme.toggle(); }
+const loginThemeToggle = document.getElementById('theme-toggle');
+if (loginThemeToggle) {
+  loginThemeToggle.addEventListener('click', () => {
+    if ((/** @type {any} */ (window)).__ozAdminTheme) { (/** @type {any} */ (window)).__ozAdminTheme.toggle(); }
   });
 }
 

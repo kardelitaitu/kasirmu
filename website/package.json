@@ -25,6 +25,7 @@
     "check:sizes:self-test": "node scripts/check-file-sizes.mjs --self-test",
     "check:budgets": "node scripts/check-budgets.mjs",
     "check:budgets:self-test": "node scripts/check-budgets.mjs --self-test",
+    "check:admin": "tsc -p tsconfig.admin.json",
     "astro": "astro",
     "deploy": "bash ../scripts/release/wrangler-deploy.sh",
     "preview": "astro preview",

@@ -11,7 +11,7 @@
     module.exports = factory(); // Node/vitest
   } else {
     var utils = factory();      // browser
-    root.AdminUtils = utils;
+    (/** @type {any} */ (root)).AdminUtils = utils;
     // Also set individual globals so admin.js (which calls bare function
     // names like el(), escapeHtml()) works without changes.
     Object.keys(utils).forEach(function (k) { root[k] = utils[k]; });
@@ -948,7 +948,7 @@
   function exchangeUrlFrom(body) {
     if (!body || typeof body.code !== 'string' || body.code === '') {
       var err = new Error('exchange-issue returned no code');
-      err.exchangeFailed = true;
+      (/** @type {any} */ (err)).exchangeFailed = true;
       throw err;
     }
     return '/?code=' + encodeURIComponent(body.code);
@@ -1060,8 +1060,8 @@
       document.removeEventListener('keydown', trapHandler); // B28: same lifecycle as esc — no leak
       // The opener may have been removed meanwhile (renderTenants
       // re-renders the table) — only restore into a live element.
-      if (prevFocus && prevFocus.focus && document.contains(prevFocus)) {
-        prevFocus.focus();
+      if (prevFocus && (/** @type {HTMLElement} */ (prevFocus)).focus && document.contains(prevFocus)) {
+        (/** @type {HTMLElement} */ (prevFocus)).focus();
       }
     }
     function escHandler(e) { if (e.key === 'Escape') close(); }
@@ -1116,7 +1116,7 @@
   // node (same pattern as startLockoutCountdown), so visibility can
   // follow countdownActive(node).
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @param {number} seconds
    * @param {function(number): string} fmt
    * @param {function(): void} [onEnd]
@@ -1150,14 +1150,14 @@
   }
 
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    */
   function stopCountdown(node) {
     if (node && node._ozCdTimer) { clearInterval(node._ozCdTimer); node._ozCdTimer = null; }
   }
 
   /**
-   * @param {HTMLElement|null} node
+   * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @returns {boolean}
    */
   function countdownActive(node) {
@@ -1221,7 +1221,7 @@
   // label afterwards. The handle now lives on the button, so a new
   // countdown always supersedes the previous one.
   /**
-   * @param {HTMLElement|null} btn
+   * @param {(HTMLButtonElement & {_ozLockoutTimer?: any})|null} btn
    * @param {number} seconds
    * @param {function(number): string} fmt
    * @param {function(): string} restore
@@ -1338,7 +1338,7 @@
     var arr = function (v) { return Array.isArray(v) ? v : []; };
     var num = function (v) { var n = Number(v); return Number.isFinite(n) ? n : 0; };
     var k = (m.kpis && typeof m.kpis === 'object') ? m.kpis : {};
-    var kpis = {};
+    var kpis = /** @type {AdminKpis} */ ({});
     Object.keys(k).forEach(function (key) { kpis[key] = k[key]; });
     // B35 (fuzz-found): the copy above passes EVERY key raw and only the
     // old 7-key list was coerced — fxRate/mrrIdr/lifetimeUsd/lifetimeIdr
@@ -1381,7 +1381,7 @@
   // the problem" so they never overwrite the access-denied screen.
   function authDeniedError(path) {
     const err = new Error(path + ' (auth denied)');
-    err.authDenied = true;
+    (/** @type {any} */ (err)).authDenied = true;
     return err;
   }
 
@@ -1600,7 +1600,6 @@
     'status.paused': 'Paused',
     'status.unused': 'Unused',
     'login.resendPrompt': 'Did not receive code? Click below to resend.',
-    'login.signingIn': 'Signing in…',
     'login.resendIn': 'Resend code in ',
     'login.tryAgainIn': 'Try again in ',
     'login.seconds': 's',

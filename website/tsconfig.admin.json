@@ -1,0 +1,26 @@
+{
+  // Type checking for the plain-script admin panel (public/admin/*.js).
+  // These files are served as-is (cache-busted by postbuild), loaded as
+  // classic scripts sharing window globals — no bundler, no modules — so
+  // this config only checks, never emits. admin.js/login.js declare the
+  // admin-utils globals they call bare, via JSDoc at the top of each file.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "CommonJS",
+    "moduleResolution": "node",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    // Legacy plain scripts leave most parameters unannotated; implicit-any
+    // would demand hundreds of JSDoc params for little signal. Everything
+    // else in strict stays on: strictNullChecks, useUnknownInCatchVariables,
+    // noImplicitThis, alwaysStrict — undefined names, wrong arity and
+    // null derefs are caught. Tighten per-function with JSDoc over time.
+    "noImplicitAny": false,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["public/admin/**/*.js"]
+}

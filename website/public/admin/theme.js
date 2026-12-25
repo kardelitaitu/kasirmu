@@ -23,15 +23,15 @@
   }
 
   // Expose the toggle API for admin.js.
-  window.__ozAdminTheme = {
+  (/** @type {any} */ (window)).__ozAdminTheme = {
     get: function () { return root.getAttribute('data-theme') || 'dark'; },
     set: function (theme) {
       apply(theme);
       try { localStorage.setItem(KEY, theme); } catch (e) { /* ignore */ }
     },
     toggle: function () {
-      var next = (window.__ozAdminTheme.get() === 'light') ? 'dark' : 'light';
-      window.__ozAdminTheme.set(next);
+      var next = ((/** @type {any} */ (window)).__ozAdminTheme.get() === 'light') ? 'dark' : 'light';
+      (/** @type {any} */ (window)).__ozAdminTheme.set(next);
       return next;
     },
   };

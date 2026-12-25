@@ -1,4 +1,71 @@
-    const API = (window.__OZ_CONFIG__ && window.__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
+// Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
+// loads first and installs these helpers as window globals; the bare `var`
+// declarations below only tell the checker their shapes — a no-initializer
+// var never overwrites the installed global at runtime.
+/** @type {(tag: string, cls?: string | null, text?: any) => any} */
+var el = (/** @type {any} */ (globalThis)).el;
+/** @type {(key: string) => string} */
+var t;
+/** @type {(val: any) => string} */
+var fmtIdr;
+/** @type {(val: any) => string} */
+var fmtUsd;
+/** @type {() => any} */
+var createSeqGuard = (/** @type {any} */ (globalThis)).createSeqGuard;
+/** @type {(id: any, data: any, series: any, opts?: any) => any} */
+var svgChart;
+/** @type {(id: any, data: any, labelKey: any, valueKey: any, colors?: any) => any} */
+var svgDonut;
+/** @type {(label: any, value: any, sub?: any, variant?: any) => any} */
+var statC;
+/** @type {(heading: any, headers: any, rows: any) => any} */
+var tableCard;
+/** @type {(tenant: any, onDetails: any) => any} */
+var tenantRow;
+/** @type {(data: any) => any} */
+var tenantDetailRows;
+/** @type {(email: any, onConfirm: any, opts?: any) => any} */
+var revokeConfirmModal;
+/** @type {(id: any, data: any, opts?: any) => any} */
+var svgBarChart;
+/** @type {(id: any, data: any, opts?: any) => any} */
+var svgStackedBars;
+/** @type {(svgEl: any, rows: any, series: any, fmt?: any, kind?: any) => any} */
+var bindChartTooltip;
+/** @type {(raw: any) => any} */
+var normalizeStats;
+/** @type {(btn: any, fn: any) => any} */
+var busyWrap;
+/** @type {(fetchImpl?: any, timeoutMs?: any) => Promise<any>} */
+var fetchFxRate;
+/** @type {(iso: any) => string} */
+var fxTimeLabel;
+/** @type {(lines: any) => any} */
+var logView;
+/** @type {(deploys: any) => any} */
+var cfDeployRows;
+/** @type {(iso: any, nowMs?: any) => string} */
+var relTime;
+/** @type {(buckets: any, opts?: any) => any} */
+var sparkline;
+/** @type {(s: any) => any} */
+var nfStatusCard;
+/** @type {(checks: any) => any} */
+var uptimeRows;
+/** @type {(modalRoot: any, box: any) => any} */
+var mountModal;
+/** @type {(container: any, msg: any, ttlMs?: any) => any} */
+var flashMessage;
+/** @type {(fetchImpl: any, url: any, opts?: any, timeoutMs?: any) => Promise<any>} */
+var fetchWithTimeout;
+/** @type {(btns: any, activeBtn: any) => any} */
+var setNavActive;
+/** @type {(status: any) => boolean} */
+var isAuthDenied;
+/** @type {(path: any) => Error} */
+var authDeniedError;
+
+    const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
     let currentTab = 'dashboard';
     // Health-tab auto-refresh interval handles; cleared when the health
     // tab is left so tab switches never leave orphan timers firing.
@@ -46,7 +113,7 @@
         p.appendChild(link);
         p.appendChild(document.createTextNode(t('auth.signInAgainAfter')));
         card.appendChild(p);
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '';
         content.appendChild(card);
         // Throw so callers don't overwrite the access-denied screen with a
@@ -83,7 +150,7 @@
         // don't overwrite it with a generic error. Only show the retry UI
         // for network / server errors. A BACKGROUND refresh keeps the
         // last good view mounted instead of replacing it with an error.
-        if (loadError && loadError.authDenied) { return; }
+        if (loadError && (/** @type {any} */ (loadError)).authDenied) { return; }
         if (background) { return; }
         c.innerHTML =
           '<div class="card" style="text-align:center;padding:2rem">' +
@@ -412,7 +479,7 @@
     function setTabContent(name, node) {
       tabCache[name] = node;
       if (currentTab === name) {
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '';
         content.appendChild(node);
       }
@@ -428,14 +495,14 @@
       if (currentTab === 'health' && name !== 'health') stopHealthAuto();
       currentTab = name;
       if (!tabCache[name]) {
-        const content = document.getElementById('content');
+        const content = /** @type {HTMLElement} */ (document.getElementById('content'));
         content.innerHTML = '<div class="skeleton" style="height:8rem"></div>';
         if (name === 'dashboard') renderDashboard(false);
         if (name === 'tenants') renderTenants(false);
         if (name === 'health') buildHealthTab();
         return;
       }
-      const content = document.getElementById('content');
+      const content = /** @type {HTMLElement} */ (document.getElementById('content'));
       content.innerHTML = '';
       content.appendChild(tabCache[name]);
       refreshTab(name);
@@ -445,7 +512,7 @@
     document.querySelectorAll('.nav-btn').forEach(tab => {
       tab.addEventListener('click', () => {
         setNavActive(document.querySelectorAll('.nav-btn'), tab);
-        showTab(tab.dataset.tab);
+        showTab(/** @type {HTMLElement} */ (tab).dataset.tab);
       });
     });
 
@@ -471,7 +538,7 @@
         const qs = '?page=' + tenantsPage + '&perPage=' + tenantsPerPage +
           (tenantsSearch ? '&search=' + encodeURIComponent(tenantsSearch) : '');
         data = await api('/api/v1/admin/tenants' + qs);
-      } catch (err) { if (!tenantsGuard.isCurrent(seq)) { return; } if (err && err.authDenied) { return; } if (background) { return; } c.appendChild(el('p', 'empty', t('common.failedToLoadTenants'))); setTabContent('tenants', c); return; }
+      } catch (err) { if (!tenantsGuard.isCurrent(seq)) { return; } if (err && (/** @type {any} */ (err)).authDenied) { return; } if (background) { return; } c.appendChild(el('p', 'empty', t('common.failedToLoadTenants'))); setTabContent('tenants', c); return; }
       if (!tenantsGuard.isCurrent(seq)) { return; } // a newer request superseded this one
       tenants = data.tenants || [];
       tenantsTotal = data.total || 0;
@@ -539,7 +606,7 @@
 
     // ── Tenant detail (from ADR #42 Phase 3) ────────────────────────
     async function showTenantDetail(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       modal.innerHTML = '<div class="modal-back"><div class="modal"><h3>' + t('common.loading') + '</h3></div></div>';
       // Phase 4: re-probe on every detail open — the boot-time probe goes
       // stale across a server redeploy, and a panel that stayed open
@@ -670,14 +737,14 @@
           del.addEventListener('click', () => {
             closeModal();
             const rc = revokeConfirmModal(tenant.email, async () => {
-              const modalRoot = document.getElementById('modal-root');
+              const modalRoot = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
               try {
                 await api('/api/v1/admin/tenants/' + id, JSON.stringify({ confirm_email: tenant.email }), 'DELETE');
                 modalRoot.innerHTML = '';
                 flash(t('tenant.deleted') + ' ' + t('common.successfully'));
                 renderTenants();
               } catch (err) {
-                if (err && err.authDenied) { modalRoot.innerHTML = ''; return; }
+                if (err && (/** @type {any} */ (err)).authDenied) { modalRoot.innerHTML = ''; return; }
                 flash(t('tenant.delete') + ' ' + t('common.failed'));
               }
             }, { title: t('tenant.deleteTitle'), hint: t('tenant.deleteHint'), confirmLabel: t('tenant.deleteConfirm'), extraWarn: t('tenant.deleteWarn') });
@@ -687,13 +754,13 @@
           box.appendChild(del);
         }
       } catch (err) {
-        if (err && err.authDenied) { modal.innerHTML = ''; return; }
+        if (err && (/** @type {any} */ (err)).authDenied) { modal.innerHTML = ''; return; }
         modal.innerHTML = '<div class="modal-back"><div class="modal"><p class="empty">' + t('common.failedToLoadTenantDetail') + '</p></div></div>';
       }
     }
 
     async function doAction(id, action, label, body, close) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       try { await api('/api/v1/admin/tenants/' + id + '/' + action, body); if (close) { close(); } else { modal.innerHTML = ''; } flash(label + t('common.successfully')); renderTenants(); } catch { flash(label + t('common.failed')); }
     }
 
@@ -702,7 +769,7 @@
     // ESC/backdrop — the established close-then-mount pattern) ────────
 
     function editContactPrompt(id, data) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.editTitle')));
       const tenant = data.tenant || {};
@@ -730,10 +797,10 @@
           flash(t('tenant.contactUpdated') + ' ' + t('common.successfully'));
           renderTenants();
         } catch (err) {
-          if (err && err.authDenied) { closeModal(); return; }
+          if (err && (/** @type {any} */ (err)).authDenied) { closeModal(); return; }
           // api() throws Error('<path> (<status>)') — surface the collision
           // case inline instead of a generic toast.
-          errLine.textContent = /409/.test(String(err && err.message)) ? t('tenant.emailTaken') : t('common.failed');
+          errLine.textContent = /409/.test(String(err && (/** @type {any} */ (err)).message)) ? t('tenant.emailTaken') : t('common.failed');
           errLine.style.display = 'block';
         }
       }));
@@ -742,7 +809,7 @@
     }
 
     function grantPrompt(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.grantTitle')));
       const hint = el('p', 'small', t('tenant.grantHint')); hint.style.marginBottom = '.6rem';
@@ -775,7 +842,7 @@
     }
 
     function renewPrompt(id) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
       box.appendChild(el('h3', null, t('tenant.renewTitle')));
       const quick = el('button', 'btn btn-ok', t('tenant.renew365')); quick.style.cssText = 'width:100%';
@@ -800,7 +867,7 @@
     }
 
     function upgradePrompt(id, data) {
-      const modal = document.getElementById('modal-root');
+      const modal = /** @type {HTMLElement} */ (document.getElementById('modal-root'));
       const box = el('div', 'modal');
       box.setAttribute('role', 'dialog');
       box.setAttribute('aria-modal', 'true');
@@ -1206,16 +1273,16 @@
     function flash(msg) { flashMessage(document.body, msg); } // B34: announced via role=alert (admin-utils)
 
     // ── Boot ────────────────────────────────────────────────────────
-    document.getElementById('logout-btn').addEventListener('click', () => {
+    /** @type {HTMLElement} */ (document.getElementById('logout-btn')).addEventListener('click', () => {
       window.location.href = '/__oz/logout';
     });
 
     // Theme toggle (light/dark) — theme.js sets data-theme on <html> and
-    // exposes window.__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.
+    // exposes (/** @type {any} */ (window)).__ozAdminTheme.{get,set,toggle}; the icons flip via CSS.
     const themeToggle = document.getElementById('theme-toggle');
     if (themeToggle) {
       themeToggle.addEventListener('click', () => {
-        if (window.__ozAdminTheme) { window.__ozAdminTheme.toggle(); }
+        if ((/** @type {any} */ (window)).__ozAdminTheme) { (/** @type {any} */ (window)).__ozAdminTheme.toggle(); }
       });
     }
 
