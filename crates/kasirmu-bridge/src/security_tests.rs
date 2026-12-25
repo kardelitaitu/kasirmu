@@ -282,3 +282,507 @@ fn resolve_at_rest_keys_surfaces_a_malformed_parked_entry() {
         "the error must name the parked entry, got: {err}"
     );
 }
+
+// ── Slice 13c: scoped key-rotation doors + fake-keyring status ──────
+//
+// The scoped doors are exercised ONLY on their refusal legs here: a
+// passing gate would reach the platform keyring (which blocks in an
+// unsigned macOS test binary — see the `#[ignore]`d case above), and
+// rotating a real key from a test is never acceptable. Every refusal
+// below therefore also pins gate ORDER: session first, then the exact
+// `security:manage` permission, and only then the keyring. The pure
+// status/rotation steps are driven on in-memory and scripted fakes.
+
+use crate::testing::{TestBridge, temp_conn};
+use kasirmu_core::Store;
+use kasirmu_core::session::SessionContext;
+
+/// A bridge whose global DB holds one seeded user with `role_id`, plus a
+/// live session for them under the token `"tok"`. `active = false` seeds
+/// the user deactivated, for the inactive-user refusal.
+fn security_bridge(user_id: &str, role_id: &str, active: bool) -> TestBridge {
+    let conn = temp_conn();
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?1, 'hash', ?1, ?2, ?3, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        rusqlite::params![user_id, role_id, i64::from(active)],
+    )
+    .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    tb.sessions().write().unwrap().insert(
+        "tok".into(),
+        SessionContext::new(
+            user_id.into(),
+            role_id.into(),
+            "term-1".into(),
+            "store-a".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    tb
+}
+
+/// Assert a scoped-door result is the exact `security:manage` denial for
+/// `role_name` — the message is the discriminator, because a gate wired
+/// to any other permission key would deny with that key's name instead.
+fn assert_security_manage_denied<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    role_name: &str,
+) {
+    match result {
+        Err(BridgeError::PermissionDenied(message)) => assert_eq!(
+            message,
+            format!(
+                "permission denied: 'security:manage' — role '{role_name}' lacks this permission"
+            ),
+            "the denial must name the exact gate"
+        ),
+        other => panic!("expected the security:manage denial for {role_name}, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn scoped_doors_reject_invalid_and_expired_sessions_before_the_keyring() {
+    let tb = TestBridge::new().with_conn(temp_conn());
+    let ctx = tb.ctx();
+    for token in ["bogus-token", ""] {
+        assert!(
+            matches!(
+                get_key_rotation_info_scoped(&ctx, token).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "status door must reject token {token:?} as a session failure"
+        );
+        assert!(
+            matches!(
+                rotate_encryption_key_scoped(&ctx, token).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "rotate door must reject token {token:?} as a session failure"
+        );
+    }
+
+    // An expired session for the one role that WOULD pass the permission
+    // gate still dies at session resolution — never at the keyring.
+    tb.sessions().write().unwrap().insert(
+        "expired-tok".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "term-1".into(),
+            "store-a".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            Some(1),
+            0,
+        ),
+    );
+    assert!(matches!(
+        get_key_rotation_info_scoped(&ctx, "expired-tok").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        rotate_encryption_key_scoped(&ctx, "expired-tok").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn scoped_doors_deny_every_preset_below_the_wildcard_exactly() {
+    // `security:manage` is granted by no preset list — only the wildcard
+    // carries it. Admin is the strongest case: it holds neighbouring
+    // sensitive keys (memo:stop, operator:impersonate) and must still
+    // deny here, on BOTH doors, naming the exact key.
+    for (role_id, role_name) in [
+        ("role-admin", "Admin"),
+        ("role-manager", "Manager"),
+        ("role-staff", "Staff"),
+        ("role-auditor", "Auditor"),
+    ] {
+        let tb = security_bridge("user-actor", role_id, true);
+        let ctx = tb.ctx();
+        assert_security_manage_denied(get_key_rotation_info_scoped(&ctx, "tok").await, role_name);
+        assert_security_manage_denied(rotate_encryption_key_scoped(&ctx, "tok").await, role_name);
+    }
+}
+
+#[tokio::test]
+async fn scoped_doors_deny_unknown_and_inactive_users_before_the_permission() {
+    // A live session naming a user row that does not exist: the gate
+    // fails closed as a denial naming the missing user, on both doors —
+    // a forged session role claim buys nothing.
+    let tb = TestBridge::new().with_conn(temp_conn());
+    tb.sessions().write().unwrap().insert(
+        "ghost-tok".into(),
+        SessionContext::new(
+            "user-ghost".into(),
+            "role-owner".into(),
+            "term-1".into(),
+            "store-a".into(),
+            "inst-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    for result in [
+        get_key_rotation_info_scoped(&tb.ctx(), "ghost-tok")
+            .await
+            .map(|_| ()),
+        rotate_encryption_key_scoped(&tb.ctx(), "ghost-tok")
+            .await
+            .map(|_| ()),
+    ] {
+        match result {
+            Err(BridgeError::PermissionDenied(message)) => {
+                assert_eq!(message, "user not found");
+            }
+            other => panic!("expected the unknown-user denial, got {other:?}"),
+        }
+    }
+
+    // A deactivated user is denied as inactive — that message, not the
+    // missing-permission one, proves the activity check runs first.
+    let tb = security_bridge("user-actor", "role-admin", false);
+    for result in [
+        get_key_rotation_info_scoped(&tb.ctx(), "tok")
+            .await
+            .map(|_| ()),
+        rotate_encryption_key_scoped(&tb.ctx(), "tok")
+            .await
+            .map(|_| ()),
+    ] {
+        match result {
+            Err(BridgeError::PermissionDenied(message)) => {
+                assert_eq!(message, "user is inactive");
+            }
+            other => panic!("expected the inactive-user denial, got {other:?}"),
+        }
+    }
+}
+
+/// A keyring whose two status reads and rotation are scripted, so the
+/// error mapping and read order of `key_rotation_status` are pinned
+/// without a platform store.
+struct ScriptedKeyring {
+    created_at: Result<Option<String>, String>,
+    secret: Result<Option<String>, String>,
+    rotate_error: Option<String>,
+}
+
+impl ScriptedKeyring {
+    fn status(
+        created_at: Result<Option<String>, String>,
+        secret: Result<Option<String>, String>,
+    ) -> Self {
+        Self {
+            created_at,
+            secret,
+            rotate_error: None,
+        }
+    }
+}
+
+impl Keyring for ScriptedKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.secret
+            .clone()
+            .map_err(kasirmu_security::SecurityError::KeyUnavailable)
+    }
+
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        Ok(())
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        Ok(false)
+    }
+
+    fn key_created_at(
+        &self,
+        _name: &str,
+    ) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.created_at
+            .clone()
+            .map_err(kasirmu_security::SecurityError::KeyUnavailable)
+    }
+
+    fn rotate_key(
+        &self,
+        _name: &str,
+    ) -> Result<kasirmu_security::RotationInfo, kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            self.rotate_error
+                .clone()
+                .unwrap_or_else(|| "scripted rotation failure".into()),
+        ))
+    }
+}
+
+#[test]
+fn key_rotation_status_surfaces_keyring_failures_as_internal_in_read_order() {
+    // The timestamp read runs first: when both reads fail, ITS error is
+    // the one that surfaces, mapped to Internal with the shell's text.
+    let both_fail = ScriptedKeyring::status(
+        Err("timestamp store gone".into()),
+        Err("secret store gone".into()),
+    );
+    match key_rotation_status(&both_fail) {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "key unavailable: timestamp store gone");
+        }
+        other => panic!("expected the timestamp failure as Internal, got {other:?}"),
+    }
+
+    // With the timestamp readable, a failing secret read is the error —
+    // `has_key` must never be guessed as false on a broken store.
+    let secret_fails = ScriptedKeyring::status(Ok(None), Err("secret store gone".into()));
+    match key_rotation_status(&secret_fails) {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "key unavailable: secret store gone");
+        }
+        other => panic!("expected the secret failure as Internal, got {other:?}"),
+    }
+}
+
+#[test]
+fn key_rotation_status_tolerates_a_malformed_timestamp_without_leaking_the_key() {
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    keyring
+        .set_secret(ENCRYPTION_KEY_NAME, "fake-key-material")
+        .unwrap();
+    keyring
+        .set_secret(
+            &format!("{ENCRYPTION_KEY_NAME}-created-at"),
+            "not-a-timestamp",
+        )
+        .unwrap();
+
+    let status = key_rotation_status(&keyring).unwrap();
+    assert!(status.has_key);
+    assert_eq!(status.created_at.as_deref(), Some("not-a-timestamp"));
+    assert_eq!(
+        status.age_days, None,
+        "an unparseable timestamp yields an unknown age, not an error"
+    );
+    assert!(
+        !format!("{status:?}").contains("fake-key-material"),
+        "the status must never carry key material"
+    );
+}
+
+#[test]
+fn key_rotation_status_reports_age_and_inconsistent_rows_verbatim() {
+    let ten_days_ago = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+    let aged = ScriptedKeyring::status(Ok(Some(ten_days_ago.clone())), Ok(Some("fake-key".into())));
+    let status = key_rotation_status(&aged).unwrap();
+    assert!(status.has_key);
+    assert_eq!(status.created_at.as_deref(), Some(ten_days_ago.as_str()));
+    assert_eq!(status.age_days, Some(10));
+
+    // A timestamp with NO secret behind it is surfaced as-is: has_key
+    // follows the secret, the age follows the timestamp, neither is
+    // "repaired" into agreement with the other.
+    let orphan_stamp = ScriptedKeyring::status(Ok(Some(ten_days_ago)), Ok(None));
+    let status = key_rotation_status(&orphan_stamp).unwrap();
+    assert!(!status.has_key);
+    assert_eq!(status.age_days, Some(10));
+
+    // A future timestamp (clock skew at rotation time) reports a
+    // negative age rather than clamping to zero.
+    let future = (chrono::Utc::now() + chrono::Duration::days(2)).to_rfc3339();
+    let skewed = ScriptedKeyring::status(Ok(Some(future)), Ok(Some("fake-key".into())));
+    let status = key_rotation_status(&skewed).unwrap();
+    assert_eq!(status.age_days, Some(-1), "whole days truncate toward zero");
+}
+
+#[test]
+fn rotate_key_on_a_fake_archives_the_previous_key() {
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    keyring
+        .set_secret(ENCRYPTION_KEY_NAME, "previous-fake-key")
+        .unwrap();
+
+    let info = rotate_key(&keyring).unwrap();
+    assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
+    assert_eq!(info.key_bytes, 32);
+    assert!(!info.created_at.is_empty());
+
+    let current = keyring.get_secret(ENCRYPTION_KEY_NAME).unwrap().unwrap();
+    assert_ne!(current, "previous-fake-key");
+    assert_eq!(current.len(), 64, "a 256-bit key rides as 64 hex chars");
+    assert_eq!(
+        keyring
+            .get_secret(&format!("{ENCRYPTION_KEY_NAME}-prev"))
+            .unwrap()
+            .as_deref(),
+        Some("previous-fake-key"),
+        "the outgoing key is archived, not destroyed"
+    );
+    assert!(key_rotation_status(&keyring).unwrap().has_key);
+}
+
+#[test]
+fn rotate_key_failure_maps_to_internal_with_the_keyring_text() {
+    let keyring = ScriptedKeyring {
+        created_at: Ok(None),
+        secret: Ok(None),
+        rotate_error: Some("credential store locked".into()),
+    };
+    match rotate_key(&keyring) {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "key unavailable: credential store locked");
+        }
+        other => panic!("expected the rotation failure as Internal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn with_keyring_create_failure_never_runs_the_operation() {
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran_in_op = std::sync::Arc::clone(&ran);
+    let result: Result<(), BridgeError> = with_keyring(
+        || Err(BridgeError::Internal("create boom".into())),
+        move |_keyring| {
+            ran_in_op.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        },
+    )
+    .await;
+    match result {
+        Err(BridgeError::Internal(message)) => assert_eq!(message, "create boom"),
+        other => panic!("expected the create failure verbatim, got {other:?}"),
+    }
+    assert!(
+        !ran.load(std::sync::atomic::Ordering::SeqCst),
+        "a keyring that could not be built must not be operated on"
+    );
+}
+
+#[tokio::test]
+async fn with_keyring_operation_failure_passes_through_verbatim() {
+    let result: Result<(), BridgeError> = with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        |_keyring| Err(BridgeError::Internal("operation boom".into())),
+    )
+    .await;
+    match result {
+        Err(BridgeError::Internal(message)) => assert_eq!(message, "operation boom"),
+        other => panic!("expected the operation failure verbatim, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn with_keyring_worker_panic_is_an_internal_error_not_a_hang() {
+    // The worker thread owns the oneshot sender; a panic drops it, and
+    // the awaiting side must surface the worker-stop error instead of
+    // waiting forever. (The panic line on stderr is this fake's.)
+    let result: Result<(), BridgeError> = with_keyring(
+        || Ok(Box::new(kasirmu_security::InMemoryKeyring::new()) as Box<dyn Keyring>),
+        |_keyring| panic!("scripted worker panic"),
+    )
+    .await;
+    match result {
+        Err(BridgeError::Internal(message)) => {
+            assert_eq!(message, "keyring worker stopped unexpectedly");
+        }
+        other => panic!("expected the worker-stop Internal, got {other:?}"),
+    }
+}
+
+#[test]
+fn key_rotation_status_wire_shape_carries_no_key_material() {
+    let status = KeyRotationStatus {
+        has_key: true,
+        created_at: Some("2026-07-31T00:00:00+00:00".into()),
+        age_days: Some(3),
+    };
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["has_key"], true);
+    assert_eq!(json["created_at"], "2026-07-31T00:00:00+00:00");
+    assert_eq!(json["age_days"], 3);
+    assert_eq!(
+        json.as_object().unwrap().len(),
+        3,
+        "exactly the three status fields ride the wire"
+    );
+}
+
+/// An in-memory keyring that claims durability, so the generate-once
+/// leg of the at-rest resolver runs without a platform store.
+struct DurableFakeKeyring(kasirmu_security::InMemoryKeyring);
+
+impl Keyring for DurableFakeKeyring {
+    fn get_secret(&self, name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        self.0.get_secret(name)
+    }
+
+    fn set_secret(&self, name: &str, value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        self.0.set_secret(name, value)
+    }
+
+    fn delete_secret(&self, name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        self.0.delete_secret(name)
+    }
+
+    fn is_durable(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn resolve_at_rest_keys_generates_once_on_a_durable_fake_then_loads() {
+    use kasirmu_security::install_key::InstallKeySource as SecSource;
+
+    let keyring = DurableFakeKeyring(kasirmu_security::InMemoryKeyring::new());
+    let (first, parked) = resolve_at_rest_keys(&keyring).expect("a durable store may generate");
+    assert_eq!(parked, None);
+    let generated = match first {
+        InstallKeyResolution::Ready { secret, source } => {
+            assert_eq!(source, SecSource::Generated);
+            secret
+        }
+        other => panic!("expected Ready/Generated on an empty durable store, got {other:?}"),
+    };
+
+    // The second resolution LOADS the same secret — generate-once, or
+    // every boot would orphan the rows the first key wrote.
+    let (second, parked) = resolve_at_rest_keys(&keyring).expect("the stored key loads");
+    assert_eq!(parked, None);
+    match second {
+        InstallKeyResolution::Ready { secret, source } => {
+            assert_eq!(source, SecSource::Loaded);
+            assert_eq!(
+                secret, generated,
+                "the generated key must be the loaded key"
+            );
+        }
+        other => panic!("expected Ready/Loaded on the second pass, got {other:?}"),
+    }
+}
+
+#[test]
+fn resolve_at_rest_keys_absent_on_a_non_durable_store_refuses_with_nothing_parked() {
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    let (current, parked) = resolve_at_rest_keys(&keyring).expect("a refusal is not an error");
+    assert!(
+        matches!(current, InstallKeyResolution::RefusedNonDurableKeyring),
+        "got {current:?}"
+    );
+    assert_eq!(parked, None);
+
+    // A malformed CURRENT entry errors through this seam too, naming
+    // the entry — it is never replaced by a fresh generation.
+    use kasirmu_security::install_key::INSTALL_KEY_ENTRY;
+    keyring.set_secret(INSTALL_KEY_ENTRY, "not-hex").unwrap();
+    let err =
+        resolve_at_rest_keys(&keyring).expect_err("a malformed current entry must not resolve");
+    assert!(
+        err.contains(INSTALL_KEY_ENTRY),
+        "the error must name the entry, got: {err}"
+    );
+}

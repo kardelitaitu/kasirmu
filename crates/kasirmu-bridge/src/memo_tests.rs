@@ -1020,3 +1020,934 @@ async fn publishing_from_a_store_whose_db_is_absent_still_reaches_global_termina
         "a terminal already in the global table must receive the memo even when the session's own store db has never been created",
     );
 }
+
+// ── Slice 13c: scoped-door refusal matrix ───────────────────────────
+//
+// Every memo door's gate order, pinned exactly: session resolution
+// first, then the named permission (`memo:write` authoring,
+// author-or-`memo:stop` stopping, none for consumption), then the
+// store. Denial MESSAGES are asserted, not just variants — a door
+// wired to the wrong permission key denies with that key's name, and
+// a variant-only assertion would stay green through the swap.
+
+/// Register a live session for `user_id`/`role_id` under `token`, on the
+/// login-shaped device identity the consumption cases use.
+fn insert_memo_session(tb: &TestBridge, token: &str, user_id: &str, role_id: &str) {
+    tb.sessions().write().unwrap().insert(
+        token.into(),
+        session_for_device(user_id, role_id, "DESKTOP-AUTHOR"),
+    );
+}
+
+/// Assert a result is the exact permission denial for `permission` held
+/// against `role_name`.
+fn assert_memo_denied<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    permission: &str,
+    role_name: &str,
+) {
+    match result {
+        Err(BridgeError::PermissionDenied(message)) => assert_eq!(
+            message,
+            format!("permission denied: '{permission}' — role '{role_name}' lacks this permission"),
+            "the denial must name the exact gate"
+        ),
+        other => panic!("expected the {permission} denial for {role_name}, got {other:?}"),
+    }
+}
+
+/// Assert a result is a core error of exactly `kind` with exactly
+/// `message` — the store's typed refusal, un-reworded by the bridge.
+fn assert_core_error<T: std::fmt::Debug>(
+    result: Result<T, BridgeError>,
+    kind: kasirmu_core::CoreErrorKind,
+    message: &str,
+) {
+    match result {
+        Err(BridgeError::Core {
+            sub_kind,
+            message: got,
+        }) => {
+            assert_eq!(
+                format!("{sub_kind:?}"),
+                format!("{kind:?}"),
+                "core sub-kind"
+            );
+            assert_eq!(got, message, "core message");
+        }
+        other => panic!("expected Core/{kind:?} {message:?}, got {other:?}"),
+    }
+}
+
+fn memo_create_args(body: &str, duration: Option<&str>) -> CreateMemoArgs {
+    CreateMemoArgs {
+        location_ids: vec![],
+        title: "Heads up".into(),
+        body: body.into(),
+        duration: duration.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn memo_doors_reject_an_invalid_session_before_gates_and_lookups() {
+    // Every door, one bogus token, and inputs that would each fail a
+    // LATER check differently (bad duration, unknown memo id): the
+    // session failure must win everywhere, or a door is looking things
+    // up for an unauthenticated caller.
+    let tb = TestBridge::new().with_conn(crate::testing::temp_conn());
+    let ctx = tb.ctx();
+    assert!(matches!(
+        create_memo_scoped(&ctx, "bogus", memo_create_args("Body", Some("fortnight"))).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        publish_memo_scoped(&ctx, "bogus", "memo-missing").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_active_memos_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        acknowledge_memo_scoped(&ctx, "bogus", "memo-missing").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_authored_memos_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        stop_memo_scoped(&ctx, "bogus", "memo-missing").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        revise_memo_scoped(
+            &ctx,
+            "bogus",
+            "memo-missing",
+            ReviseMemoArgs {
+                title: "T".into(),
+                body: "B".into(),
+            },
+        )
+        .await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn memo_doors_reject_an_expired_session() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    let tb = TestBridge::new().with_conn(conn);
+    tb.sessions().write().unwrap().insert(
+        "expired-tok".into(),
+        SessionContext::new(
+            "user-manager".into(),
+            "role-manager".into(),
+            "DESKTOP-AUTHOR".into(),
+            "store-a".into(),
+            "inst-1".into(),
+            "restaurant-pos".into(),
+            Some(1),
+            0,
+        ),
+    );
+    let ctx = tb.ctx();
+    assert!(matches!(
+        create_memo_scoped(&ctx, "expired-tok", memo_create_args("Body", None)).await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_active_memos_scoped(&ctx, "expired-tok").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_authored_memos_scoped(&ctx, "expired-tok").await,
+        Err(BridgeError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn staff_is_denied_memo_write_exactly_on_every_authoring_door() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-staff", "role-staff");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "staff-tok", "user-staff", "role-staff");
+    let ctx = tb.ctx();
+
+    let published = publish_org_memo(&tb, "manager-tok").await;
+    let draft = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Draft body", None))
+        .await
+        .unwrap();
+
+    assert_memo_denied(
+        create_memo_scoped(&ctx, "staff-tok", memo_create_args("Staff memo", None)).await,
+        "memo:write",
+        "Staff",
+    );
+    assert_memo_denied(
+        publish_memo_scoped(&ctx, "staff-tok", &draft.id).await,
+        "memo:write",
+        "Staff",
+    );
+    assert_memo_denied(
+        list_authored_memos_scoped(&ctx, "staff-tok").await,
+        "memo:write",
+        "Staff",
+    );
+    assert_memo_denied(
+        revise_memo_scoped(
+            &ctx,
+            "staff-tok",
+            &published,
+            ReviseMemoArgs {
+                title: "Staff edit".into(),
+                body: "Staff body".into(),
+            },
+        )
+        .await,
+        "memo:write",
+        "Staff",
+    );
+
+    // Nothing moved: no staff memo exists, the draft is still a draft,
+    // and the published memo is still revision 1 with its own body.
+    let authored = list_authored_memos_scoped(&ctx, "manager-tok")
+        .await
+        .unwrap();
+    assert_eq!(authored.len(), 2, "a denied create must not leave a row");
+    let draft_after = authored.iter().find(|m| m.id == draft.id).unwrap();
+    assert_eq!(
+        draft_after.status, "draft",
+        "a denied publish must not publish"
+    );
+    let published_after = authored.iter().find(|m| m.id == published).unwrap();
+    assert_eq!(
+        published_after.revision, 1,
+        "a denied revise must not revise"
+    );
+    assert_eq!(published_after.body, "Close early");
+}
+
+#[tokio::test]
+async fn create_gate_runs_before_duration_parsing_and_body_validation() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-staff", "role-staff");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "staff-tok", "user-staff", "role-staff");
+    let ctx = tb.ctx();
+
+    // Staff + an unparseable duration: the permission denial wins, so
+    // argument validation never runs for an unauthorized author.
+    assert_memo_denied(
+        create_memo_scoped(
+            &ctx,
+            "staff-tok",
+            memo_create_args("Body", Some("fortnight")),
+        )
+        .await,
+        "memo:write",
+        "Staff",
+    );
+
+    // Manager + each unparseable duration shape: the bridge's own
+    // Invalid, naming the offending value verbatim (case and padding
+    // are not normalized away).
+    for bad in ["fortnight", "", "24H", " 24h"] {
+        match create_memo_scoped(&ctx, "manager-tok", memo_create_args("Body", Some(bad))).await {
+            Err(BridgeError::Invalid(message)) => {
+                assert_eq!(message, format!("invalid memo duration '{bad}'"));
+            }
+            other => panic!("duration {bad:?} must be refused, got {other:?}"),
+        }
+    }
+
+    // A blank body is the store's typed validation, and no row lands.
+    assert_core_error(
+        create_memo_scoped(&ctx, "manager-tok", memo_create_args("   ", None)).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on body: must not be empty",
+    );
+    assert!(
+        list_authored_memos_scoped(&ctx, "manager-tok")
+            .await
+            .unwrap()
+            .is_empty(),
+        "refused creates must leave no drafts behind"
+    );
+}
+
+#[tokio::test]
+async fn create_normalizes_targeting_and_trims_content() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    conn.execute_batch("INSERT INTO locations (id, name) VALUES ('loc-1', 'Front')")
+        .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+
+    let dto = create_memo_scoped(
+        &ctx,
+        "manager-tok",
+        CreateMemoArgs {
+            location_ids: vec![" loc-1 ".into(), "loc-1".into(), "  ".into()],
+            title: "   ".into(),
+            body: "  Close early  ".into(),
+            duration: Some("12h".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(dto.tenant_id, DEFAULT_TENANT_ID);
+    assert_eq!(dto.location_ids, vec!["loc-1".to_string()]);
+    assert_eq!(dto.author_user_id, "user-manager");
+    assert_eq!(dto.author_role, "role-manager");
+    assert_eq!(dto.title, "", "a blank title is allowed and trimmed");
+    assert_eq!(dto.body, "Close early");
+    assert_eq!(dto.status, "draft");
+    assert_eq!(dto.duration, "12h");
+    assert_eq!(dto.revision, 1);
+    assert!(dto.published_at.is_none());
+    assert!(dto.expires_at.is_none());
+
+    // Omitted duration applies the 24h default.
+    let defaulted = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Body", None))
+        .await
+        .unwrap();
+    assert_eq!(defaulted.duration, "24h");
+    assert!(
+        defaulted.location_ids.is_empty(),
+        "empty targeting is the org audience"
+    );
+}
+
+#[tokio::test]
+async fn create_with_an_unknown_location_rolls_the_draft_back() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+
+    let result = create_memo_scoped(
+        &ctx,
+        "manager-tok",
+        CreateMemoArgs {
+            location_ids: vec!["loc-missing".into()],
+            title: "Heads up".into(),
+            body: "Close early".into(),
+            duration: None,
+        },
+    )
+    .await;
+    match result {
+        Err(BridgeError::Core {
+            sub_kind: kasirmu_core::CoreErrorKind::Db,
+            message,
+        }) => assert!(
+            message.contains("FOREIGN KEY"),
+            "the unknown location must fail its foreign key, got: {message}"
+        ),
+        other => panic!("expected the FK refusal, got {other:?}"),
+    }
+    assert!(
+        list_authored_memos_scoped(&ctx, "manager-tok")
+            .await
+            .unwrap()
+            .is_empty(),
+        "the draft insert and its targeting rows are one transaction"
+    );
+}
+
+#[tokio::test]
+async fn publish_refuses_unknown_republished_and_stopped_memos_exactly() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+
+    assert_core_error(
+        publish_memo_scoped(&ctx, "manager-tok", "memo-missing").await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "not found: memo memo-missing",
+    );
+
+    let memo_id = publish_org_memo(&tb, "manager-tok").await;
+    assert_core_error(
+        publish_memo_scoped(&ctx, "manager-tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: cannot publish a memo in state 'published'",
+    );
+
+    stop_memo_scoped(&ctx, "manager-tok", &memo_id)
+        .await
+        .unwrap();
+    assert_core_error(
+        publish_memo_scoped(&ctx, "manager-tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: cannot publish a memo in state 'stopped'",
+    );
+}
+
+#[tokio::test]
+async fn publish_location_memo_without_a_bound_terminal_refuses_recipients() {
+    // Recipient resolution, location branch: a terminal exists, but it
+    // is bound to a DIFFERENT location, so this memo's fan-out resolves
+    // nobody and the publish must refuse rather than report success.
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front'), ('loc-2', 'Back');
+         INSERT INTO terminals (id, name, device_id, bound_location_id)
+         VALUES ('term-back', 'Back POS', 'BACK-POS', 'loc-2')",
+    )
+    .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+
+    let draft = create_memo_scoped(
+        &ctx,
+        "manager-tok",
+        CreateMemoArgs {
+            location_ids: vec!["loc-1".into()],
+            title: "Heads up".into(),
+            body: "Close early".into(),
+            duration: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_core_error(
+        publish_memo_scoped(&ctx, "manager-tok", &draft.id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on recipients: no terminal is registered to receive this memo",
+    );
+    let authored = list_authored_memos_scoped(&ctx, "manager-tok")
+        .await
+        .unwrap();
+    assert_eq!(
+        authored[0].status, "draft",
+        "the refused publish rolls back"
+    );
+}
+
+#[tokio::test]
+async fn list_authored_filters_by_authorship_not_by_role() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-peer", "role-manager");
+    seed_user(&conn, "user-admin", "role-admin");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "peer-tok", "user-peer", "role-manager");
+    insert_memo_session(&tb, "admin-tok", "user-admin", "role-admin");
+    let ctx = tb.ctx();
+
+    let mine_draft = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Mine", None))
+        .await
+        .unwrap();
+    let mine_published = publish_org_memo(&tb, "manager-tok").await;
+    let peers = create_memo_scoped(&ctx, "peer-tok", memo_create_args("Peer memo", None))
+        .await
+        .unwrap();
+
+    let mut mine: Vec<String> = list_authored_memos_scoped(&ctx, "manager-tok")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    mine.sort();
+    let mut expected = vec![mine_draft.id, mine_published];
+    expected.sort();
+    assert_eq!(
+        mine, expected,
+        "drafts and published, but only the author's"
+    );
+
+    let peers_list = list_authored_memos_scoped(&ctx, "peer-tok").await.unwrap();
+    assert_eq!(peers_list.len(), 1);
+    assert_eq!(peers_list[0].id, peers.id);
+
+    // Admin holds memo:write yet authored nothing: the management read
+    // is authorship-scoped, never an org-wide view by role.
+    assert!(
+        list_authored_memos_scoped(&ctx, "admin-tok")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn list_active_excludes_expired_stopped_and_draft_rows() {
+    let conn = crate::testing::temp_conn();
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let memo_id = seed_published_memo(&conn);
+    let tb = TestBridge::new().with_conn(conn);
+    tb.sessions().write().unwrap().insert(
+        "tok".into(),
+        session_for_device("user-staff", "role-staff", "RESTAURANT-POS"),
+    );
+    let ctx = tb.ctx();
+    assert_eq!(
+        list_active_memos_scoped(&ctx, "tok")
+            .await
+            .unwrap()
+            .memos
+            .len(),
+        1
+    );
+
+    // Each ended state in turn, with the recipient row left in place:
+    // the read's own status/expiry predicates are what exclude it.
+    for (label, sql) in [
+        (
+            "expired by the clock, sweep or no sweep",
+            "UPDATE memos SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+        ),
+        (
+            "stopped",
+            "UPDATE memos SET status = 'stopped', expires_at = '2999-01-01T00:00:00.000Z' WHERE id = ?1",
+        ),
+        ("draft", "UPDATE memos SET status = 'draft' WHERE id = ?1"),
+    ] {
+        {
+            let db = ctx.lock_global().await;
+            db.execute(sql, rusqlite::params![&memo_id]).unwrap();
+        }
+        let dto = list_active_memos_scoped(&ctx, "tok").await.unwrap();
+        assert!(dto.memos.is_empty(), "a {label} memo must not display");
+        assert_eq!(
+            dto.cadence.base_interval_secs, NOTIFICATION_BASE_INTERVAL_SECS,
+            "the cadence is served even when nothing displays"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ack_refuses_unknown_memos_and_non_recipients_exactly() {
+    // Publish first (only the seeded terminal is a recipient), THEN
+    // register this device: it resolves to a real row that simply is
+    // not a recipient of this memo.
+    let conn = crate::testing::temp_conn();
+    let memo_id = seed_published_memo(&conn);
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    tb.sessions().write().unwrap().insert(
+        "tok".into(),
+        session_for_device("user-staff", "role-staff", "RESTAURANT-POS"),
+    );
+    let ctx = tb.ctx();
+
+    assert_core_error(
+        acknowledge_memo_scoped(&ctx, "tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        &format!("not found: memo_recipient {memo_id}/term-uuid-1"),
+    );
+    assert_core_error(
+        acknowledge_memo_scoped(&ctx, "tok", "memo-missing").await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "not found: memo_recipient memo-missing/term-uuid-1",
+    );
+}
+
+#[tokio::test]
+async fn ack_unresolved_device_names_the_device_and_repeat_ack_keeps_the_first() {
+    let conn = crate::testing::temp_conn();
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let memo_id = seed_published_memo(&conn);
+    let tb = TestBridge::new().with_conn(conn);
+    tb.sessions().write().unwrap().insert(
+        "unresolved-tok".into(),
+        session_for_device("user-staff", "role-staff", "UNREGISTERED-DEVICE"),
+    );
+    // Two users on the SAME device: the ack keys the terminal, so the
+    // second ack is an idempotent no-op that must not rewrite who
+    // acknowledged first.
+    tb.sessions().write().unwrap().insert(
+        "first-tok".into(),
+        session_for_device("user-first", "role-staff", "RESTAURANT-POS"),
+    );
+    tb.sessions().write().unwrap().insert(
+        "second-tok".into(),
+        session_for_device("user-second", "role-staff", "RESTAURANT-POS"),
+    );
+    let ctx = tb.ctx();
+
+    assert_core_error(
+        acknowledge_memo_scoped(&ctx, "unresolved-tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        &format!("not found: memo_recipient {memo_id}/UNREGISTERED-DEVICE"),
+    );
+
+    acknowledge_memo_scoped(&ctx, "first-tok", &memo_id)
+        .await
+        .unwrap();
+    acknowledge_memo_scoped(&ctx, "second-tok", &memo_id)
+        .await
+        .expect("a repeat ack is an idempotent success");
+    let db = ctx.lock_global().await;
+    let acknowledged_by: Option<String> = db
+        .query_row(
+            "SELECT acknowledged_by FROM memo_recipients
+             WHERE memo_id = ?1 AND terminal_id = 'term-uuid-1'",
+            rusqlite::params![&memo_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        acknowledged_by.as_deref(),
+        Some("user-first"),
+        "the first acknowledger is the audit record"
+    );
+}
+
+#[tokio::test]
+async fn recipient_resolution_prefers_the_row_id_and_rejects_blank_and_foreign_rows() {
+    let conn = crate::testing::temp_conn();
+    // The collision: one terminal's ROW ID is another's DEVICE id. The
+    // row-id match must win, or a session carrying that value acks the
+    // wrong terminal's recipient row.
+    seed_terminal(&conn, "shared-id", "DEVICE-A");
+    seed_terminal(&conn, "term-b", "shared-id");
+    // Another tenant's terminal: its device must not resolve here.
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, tenant_id)
+         VALUES ('term-foreign', 'Foreign POS', 'FOREIGN-DEVICE', 'other-tenant')",
+        [],
+    )
+    .unwrap();
+    let tb = TestBridge::new().with_conn(conn);
+    let ctx = tb.ctx();
+
+    for (identity, expected) in [
+        ("shared-id", Some("shared-id")),
+        ("DEVICE-A", Some("shared-id")),
+        ("FOREIGN-DEVICE", None),
+        ("term-foreign", None),
+        ("   ", None),
+        (" DEVICE-A ", None),
+    ] {
+        assert_eq!(
+            resolve_recipient_terminal_id(
+                &ctx,
+                &session_for_device("user-staff", "role-staff", identity)
+            )
+            .await
+            .unwrap()
+            .as_deref(),
+            expected,
+            "identity {identity:?} must resolve to {expected:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_unknown_memo_is_invalid_before_the_permission_gate() {
+    // The scope-checked read runs first, so even a caller with no memo
+    // keys at all gets the not-found Invalid — never a permission
+    // denial that would imply the memo exists.
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-staff", "role-staff");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "staff-tok", "user-staff", "role-staff");
+    let ctx = tb.ctx();
+
+    for token in ["manager-tok", "staff-tok"] {
+        match stop_memo_scoped(&ctx, token, "memo-missing").await {
+            Err(BridgeError::Invalid(message)) => {
+                assert_eq!(message, "memo not found: memo-missing");
+            }
+            other => panic!("{token}: expected the not-found Invalid, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn stop_refuses_draft_double_stop_and_expired_states_exactly() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+
+    let draft = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Body", None))
+        .await
+        .unwrap();
+    assert_core_error(
+        stop_memo_scoped(&ctx, "manager-tok", &draft.id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: cannot stop a memo in state 'draft'",
+    );
+
+    let memo_id = publish_memo_scoped(&ctx, "manager-tok", &draft.id)
+        .await
+        .unwrap()
+        .id;
+    stop_memo_scoped(&ctx, "manager-tok", &memo_id)
+        .await
+        .unwrap();
+    assert_core_error(
+        stop_memo_scoped(&ctx, "manager-tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: cannot stop a memo in state 'stopped'",
+    );
+
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE memos SET status = 'expired' WHERE id = ?1",
+            rusqlite::params![&memo_id],
+        )
+        .unwrap();
+    }
+    assert_core_error(
+        stop_memo_scoped(&ctx, "manager-tok", &memo_id).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: cannot stop a memo in state 'expired'",
+    );
+}
+
+#[tokio::test]
+async fn stop_peer_denial_names_memo_stop_and_a_staff_author_stops_their_own() {
+    // The exact non-author gate, plus the author short-circuit at its
+    // weakest: a STAFF author (neither memo key) may still stop the
+    // memo they authored — authorship, not rank, is the right.
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-peer", "role-manager");
+    seed_user(&conn, "user-staff", "role-staff");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let staff_memo = {
+        let store = Store::new(&conn);
+        let draft = store
+            .create_memo_draft(&NewMemo {
+                tenant_id: "default".into(),
+                location_ids: vec![],
+                author_user_id: "user-staff".into(),
+                author_role: "role-staff".into(),
+                title: "Heads up".into(),
+                body: "Close early".into(),
+                duration: kasirmu_core::memo::MemoDuration::Hours24,
+            })
+            .unwrap();
+        store.publish_memo("default", &draft.id).unwrap().id
+    };
+    let manager_memo = seed_published_memo(&conn);
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "peer-tok", "user-peer", "role-manager");
+    insert_memo_session(&tb, "staff-tok", "user-staff", "role-staff");
+    let ctx = tb.ctx();
+
+    assert_memo_denied(
+        stop_memo_scoped(&ctx, "peer-tok", &manager_memo).await,
+        "memo:stop",
+        "Manager",
+    );
+    let stopped = stop_memo_scoped(&ctx, "staff-tok", &staff_memo)
+        .await
+        .unwrap();
+    assert_eq!(stopped.status, "stopped");
+    assert_eq!(stopped.author_user_id, "user-staff");
+}
+
+#[tokio::test]
+async fn revise_bumps_the_revision_and_preserves_the_memo_lifetime() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_user(&conn, "user-peer", "role-manager");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    insert_memo_session(&tb, "peer-tok", "user-peer", "role-manager");
+    let ctx = tb.ctx();
+
+    let draft = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Close early", None))
+        .await
+        .unwrap();
+    let published = publish_memo_scoped(&ctx, "manager-tok", &draft.id)
+        .await
+        .unwrap();
+
+    // A correction may blank the title; both fields trim like create.
+    let revised = revise_memo_scoped(
+        &ctx,
+        "manager-tok",
+        &published.id,
+        ReviseMemoArgs {
+            title: "   ".into(),
+            body: "  Close at nine  ".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(revised.revision, 2);
+    assert_eq!(revised.title, "");
+    assert_eq!(revised.body, "Close at nine");
+    assert_eq!(revised.status, "published");
+    assert_eq!(
+        revised.published_at, published.published_at,
+        "a correction does not restart the memo's life"
+    );
+    assert_eq!(revised.expires_at, published.expires_at);
+
+    // A peer holding memo:write may also correct: the gate is the
+    // authoring key, and the actor lands on the revision row.
+    let peer_revised = revise_memo_scoped(
+        &ctx,
+        "peer-tok",
+        &published.id,
+        ReviseMemoArgs {
+            title: "Correction".into(),
+            body: "Close at ten".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(peer_revised.revision, 3);
+
+    let db = ctx.lock_global().await;
+    let (revisions, last_actor): (i64, String) = db
+        .query_row(
+            "SELECT COUNT(*), (SELECT published_by FROM memo_revisions
+                               WHERE memo_id = ?1 ORDER BY revision DESC LIMIT 1)
+             FROM memo_revisions WHERE memo_id = ?1",
+            rusqlite::params![&published.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(revisions, 3, "every correction is its own immutable row");
+    assert_eq!(last_actor, "user-peer");
+}
+
+#[tokio::test]
+async fn revise_refuses_blank_unknown_draft_and_stopped_exactly() {
+    let conn = crate::testing::temp_conn();
+    seed_user(&conn, "user-manager", "role-manager");
+    seed_terminal(&conn, "term-uuid-1", "RESTAURANT-POS");
+    let tb = TestBridge::new().with_conn(conn);
+    insert_memo_session(&tb, "manager-tok", "user-manager", "role-manager");
+    let ctx = tb.ctx();
+    let args = |body: &str| ReviseMemoArgs {
+        title: "Correction".into(),
+        body: body.into(),
+    };
+
+    // Body validation runs before the lookup: blank + unknown is the
+    // validation refusal, not the not-found one.
+    assert_core_error(
+        revise_memo_scoped(&ctx, "manager-tok", "memo-missing", args("   ")).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on body: must not be empty",
+    );
+    assert_core_error(
+        revise_memo_scoped(&ctx, "manager-tok", "memo-missing", args("New body")).await,
+        kasirmu_core::CoreErrorKind::NotFound,
+        "not found: memo memo-missing",
+    );
+
+    let draft = create_memo_scoped(&ctx, "manager-tok", memo_create_args("Body", None))
+        .await
+        .unwrap();
+    assert_core_error(
+        revise_memo_scoped(&ctx, "manager-tok", &draft.id, args("New body")).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: can only revise a published memo, not 'draft'",
+    );
+
+    let memo_id = publish_memo_scoped(&ctx, "manager-tok", &draft.id)
+        .await
+        .unwrap()
+        .id;
+    stop_memo_scoped(&ctx, "manager-tok", &memo_id)
+        .await
+        .unwrap();
+    assert_core_error(
+        revise_memo_scoped(&ctx, "manager-tok", &memo_id, args("New body")).await,
+        kasirmu_core::CoreErrorKind::Validation,
+        "validation error on status: can only revise a published memo, not 'stopped'",
+    );
+}
+
+#[test]
+fn cloud_memo_maps_onto_the_display_dto_with_the_read_invariants() {
+    let dto = ActiveMemoDto::from(ActiveMemoCloud {
+        id: "m-cloud".into(),
+        location_ids: vec!["loc-1".into()],
+        author_user_id: "user-manager".into(),
+        author_role: "role-manager".into(),
+        title: "Heads up".into(),
+        body: "Close early".into(),
+        duration: "3d".into(),
+        revision: 2,
+        published_at: Some("2026-09-06T00:00:00.000Z".into()),
+        expires_at: Some("2026-09-09T00:00:00.000Z".into()),
+        created_at: "2026-09-06T00:00:00.000Z".into(),
+        delivery_status: "delivered".into(),
+    });
+    assert_eq!(dto.memo.id, "m-cloud");
+    assert_eq!(
+        dto.memo.tenant_id, DEFAULT_TENANT_ID,
+        "the claim-scoped cloud read echoes no tenant; the sentinel fills it"
+    );
+    assert_eq!(
+        dto.memo.status, "published",
+        "the cloud query only returns published rows"
+    );
+    assert_eq!(dto.memo.location_ids, vec!["loc-1".to_string()]);
+    assert_eq!(dto.memo.revision, 2);
+    assert_eq!(dto.delivery_status, "delivered");
+
+    let args: ReviseMemoArgs = serde_json::from_value(serde_json::json!({
+        "title": "Correction",
+        "body": "Close at nine"
+    }))
+    .unwrap();
+    assert_eq!(args.title, "Correction");
+    assert_eq!(args.body, "Close at nine");
+}
+
+#[tokio::test]
+async fn a_partial_stored_pairing_is_never_reused_as_ack_credentials() {
+    // Half a pairing (the row id stored, the secret missing) is not a
+    // credential: the helper must fall through to re-pairing, and with
+    // the server unreachable that answer is the stored-key fallback —
+    // never the half-pair handed out as if it could mint.
+    let conn = crate::testing::temp_conn();
+    seed_terminal(&conn, "terminal-1", "dev-terminal-1");
+    let tb = TestBridge::new().with_conn(conn);
+    let session = session_for_device("user-staff", "role-staff", "dev-terminal-1");
+    {
+        let conn = tb.ctx().lock_global().await;
+        let store = Store::new(&conn);
+        Settings::set_sync_terminal_id(store.conn(), "terminal-1").unwrap();
+    }
+
+    let resolved = resolve_ack_client_credentials(&tb.ctx(), &session, "http://127.0.0.1:1")
+        .await
+        .expect("a partial pairing is an answer, not an error");
+    assert_eq!(resolved, None);
+
+    let conn = tb.ctx().lock_global().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        Settings::get_sync_terminal_secret(store.conn()).unwrap(),
+        None,
+        "the failed re-pair must not persist a half-credential"
+    );
+}
