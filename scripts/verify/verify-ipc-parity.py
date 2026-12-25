@@ -415,8 +415,9 @@ def wrapper_reach(files: list[tuple[str, str]], cmd: str) -> dict[str, list[str]
 
     Three buckets, because "the UI invokes it" has been read as one claim where the tree
     holds three. `runtime` is a screen, hook, context or component -- code that runs in a
-    shipped build. `client` is `ui/src/api/client`, a programmatic facade that is a public
-    surface of its own and is legitimately callable from outside the app. `api` is a wrapper
+    shipped build. `client` was `ui/src/api/client`, a programmatic facade retired
+    2026-12-25 by owner ruling; the bucket is retained so any reintroduced facade is
+    classified here rather than as runtime. `api` is a wrapper
     file other than the one that defines it. A command whose only references are in
     `__tests__` and `ui/src/dev-mock` lands in none of them, which is what "the UI invokes
     it" was hiding: contract suites named
