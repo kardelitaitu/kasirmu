@@ -367,7 +367,7 @@ def validate(text: str, root=None) -> list[str]:
     #       back into publish and silently reintroduce the bug this whole change
     #       fixes (signing the DMG instead of the .app archive).
     guards = list(re.finditer(
-        r'if \[ -z "\$UPDATER_PRIVATE_KEY" \]; then(.*?)fi', text, re.S))
+        r'if \[ -z "\$(?:\{UPDATER_PRIVATE_KEY(?::-)?\}|UPDATER_PRIVATE_KEY)" \]; then(.*?)fi', text, re.S))
     if "UPDATER_PRIVATE_KEY" not in text:
         problems.append(
             "UPDATER_PRIVATE_KEY no longer referenced -- nothing proves the "
@@ -600,14 +600,17 @@ def validate(text: str, root=None) -> list[str]:
                 "the Linux system-deps step is no longer gated on Linux -- other "
                 "runners would try apt-get")
 
-    # ── macOS signing: optional, fail-closed, secrets out of step env ──
+    # ── macOS signing: optional, fail-closed, secrets scoped to build ──
     #
     # Tauri's keychain() checks var_os("APPLE_CERTIFICATE"), which is Some("")
     # for an empty Actions secret -- an empty secret in the build step's env
-    # would make the bundler try to import an empty certificate and fail. The
-    # secrets therefore live in a configure step that no-ops (exit 0) when none
-    # are set, fails closed when signing is configured without notarization
-    # credentials, and exports through GITHUB_ENV.
+    # would make the bundler try to import an empty certificate and fail.
+    # Wave 2 moved the secrets out of job-wide GITHUB_ENV into the build
+    # step's env, with the build unsetting empty APPLE_* values before
+    # invoking tauri; the configure step validates and materialises the
+    # .p8, exporting only its path. This rule pins both halves: configure
+    # must not export secrets through GITHUB_ENV, and the build must unset
+    # empties.
     signing_steps = [s for s in build_steps
                      if str(s.get("name", "")) == "Configure macOS code signing"]
     if not signing_steps:
@@ -621,9 +624,10 @@ def validate(text: str, root=None) -> list[str]:
                 "the macOS signing step is no longer gated on the desktop-macos "
                 "target")
         sign_run = str(sign_step.get("run", ""))
-        if "GITHUB_ENV" not in sign_run:
+        if "APPLE_API_KEY_PATH" not in sign_run or "GITHUB_ENV" not in sign_run:
             problems.append(
-                "the macOS signing step does not export through GITHUB_ENV")
+                "the macOS signing step does not export the .p8 path "
+                "(APPLE_API_KEY_PATH) through GITHUB_ENV")
         if 'if [ -z "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then' not in sign_run:
             problems.append(
                 "the macOS signing step lost its 'no Apple secrets' branch")
@@ -642,11 +646,13 @@ def validate(text: str, root=None) -> list[str]:
                     if str(s.get("name", "")) == "Build desktop installers (Linux/macOS)"]
         if build_lm:
             env = build_lm[0].get("env") or {}
-            if any(str(k).startswith("APPLE_") for k in env):
+            run = str(build_lm[0].get("run", ""))
+            if any(str(k).startswith("APPLE_") for k in env) and "unset" not in run:
                 problems.append(
-                    "the macOS build step carries APPLE_* in its step env -- an "
-                    "empty secret is Some(\"\") to tauri's var_os and would "
-                    "import an empty certificate; export via GITHUB_ENV instead")
+                    "the macOS build step carries APPLE_* in its step env "
+                    "without unsetting empty values -- an empty secret is "
+                    "Some(\"\") to tauri's var_os and would import an "
+                    "empty certificate")
 
     # ── Windows SignPath re-signs the installer, so the updater .sig must be
     #    produced AFTER it ────────────────────────────────────────────────
@@ -926,7 +932,7 @@ _FIXTURE_RELEASE_FLOW = (
     "          if [ -z \"${APPLE_CERTIFICATE:-}\" ] && [ -z \"${APPLE_SIGNING_IDENTITY:-}\" ]; then\n"
     "            exit 0\n"
     "          fi\n"
-    "          echo X >> \"$GITHUB_ENV\"\n"
+    "          echo APPLE_API_KEY_PATH=/tmp/x.p8 >> \"$GITHUB_ENV\"\n"
     "          exit 1\n"
     "          exit 1\n"
 )
@@ -991,7 +997,7 @@ MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     # keyed on a publish-job copy would grade a guard that no longer protects
     # anything (the anchor-missing SKIP below is exactly that failure mode).
     ("make unsigned updater artifacts survivable",
-     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set \u2014 cannot sign the updater payload"\n            exit 1',
+     '            echo "::error::UPDATER_PRIVATE_KEY secret is not set -- cannot sign the updater payload"\n            exit 1',
      '            echo "UPDATER_PRIVATE_KEY secret is not set -- skipping signing"\n            exit 0'),
     ("leave a docker guard behind",
      "      - name: Install cargo-nextest",
@@ -1055,9 +1061,9 @@ MUTATIONS: list[tuple[str, str | re.Pattern[str], str]] = [
     ("ungate the macOS signing step from the macOS target",
      "      - name: Configure macOS code signing\n        if: matrix.target == 'desktop-macos'\n",
      "      - name: Configure macOS code signing\n"),
-    ("hand the Apple secrets to the build step raw",
-     "        env:\n          # macOS builds a universal binary",
-     "        env:\n          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}\n          # macOS builds a universal binary"),
+    ("stop unsetting empty Apple secrets before the build",
+     "            if [ -z \"${!v:-}\" ]; then unset \"$v\"; fi\n",
+     "            :\n"),
     # SignPath authenticode-signs the .exe/.msi AFTER tauri has produced the
     # updater .sig over the unsigned bytes. Without the post-SignPath re-sign
     # step the published signature does not verify against the signed installer.

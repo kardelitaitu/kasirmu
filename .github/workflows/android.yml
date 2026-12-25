@@ -107,6 +107,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
           fetch-depth: 0
+          # Signing secrets live in this job; the checkout token must not
+          # persist in .git/config for build/install steps to read.
+          persist-credentials: false
       # A v* tag is the signing trigger and no tag ruleset restricts
       # where it points, so prove the tagged commit reached main through
       # the merge gate before any signing secret is spent on it. Tagging
@@ -225,10 +228,10 @@ jobs:
 
       # ── Rust build tooling ──────────────────────────────────────
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version =4.1.2 --locked
 
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version =2.13.1 --locked
 
       # ── Signing (required on a tag, optional on dispatch) ───────
       # ADAPTED PATH: apps/tablet-client -> apps/mobile-tauri (P11 rename).

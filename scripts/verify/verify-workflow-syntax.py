@@ -274,8 +274,14 @@ def credential_problems(doc) -> list:
                     problems.append(
                         f"job {job_id!r} holds secret(s) but its checkout "
                         "does not set persist-credentials: false")
-            if "GITHUB_ENV" in run:
-                for var in re.findall(r"([A-Z][A-Z0-9_]{2,})\s*(?:<<|=)", run):
+            if "GITHUB_ENV" in run and (">>" in run or "Out-File" in run):
+                # Only assignment-shaped text on echo/Out-File lines counts:
+                # a comment mentioning GITHUB_ENV beside an export is not a
+                # job-wide secret export.
+                write_lines = "\n".join(
+                    line for line in run.splitlines()
+                    if "echo" in line or "Out-File" in line)
+                for var in re.findall(r"([A-Z][A-Z0-9_]{2,})\s*(?:<<|=)", write_lines):
                     if any(k in var for k in ("KEY", "PASSWORD", "CERTIFICATE",
                                               "TOKEN", "SECRET")) and not var.endswith(
                             ("_PATH", "_ID", "_THUMBPRINT", "_FILE")):
