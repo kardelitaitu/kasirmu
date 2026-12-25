@@ -145,7 +145,7 @@ management. Every key rotation also emails you a notice, at most once per
   a workspace to work in.
 - **Guides** — day-to-day workflows: payments, shifts, inventory,
   locations, terminals, and how offline mode and cloud sync keep you running.
-- **Reference** — licensing, plans, and settings.
+- **Reference** — licensing, plans, settings, and the [Glossary](../glossary/) of POS terms.
 
 ## Getting help
 

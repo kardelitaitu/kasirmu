@@ -150,7 +150,7 @@ sekali per 24 jam. Lihat [Instal ulang atau pemulihan lisensi](../activation/#in
 - **Panduan** — alur kerja harian: pembayaran, shift, inventaris, lokasi,
   terminal, dan cara mode offline serta sinkron cloud menjaga Anda tetap
   berjalan.
-- **Referensi** — lisensi, paket, dan pengaturan.
+- **Referensi** — lisensi, paket, pengaturan, dan [Glosarium](../glossary/) istilah POS.
 
 ## Mendapatkan bantuan
 
