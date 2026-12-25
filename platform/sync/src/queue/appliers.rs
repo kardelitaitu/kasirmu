@@ -746,6 +746,13 @@ pub(super) struct PaymentPayload {
     pub(super) idempotency_key: Option<String>,
 }
 
+/// Currency spelling variants (` usd ` vs stored canonical `USD`) are
+/// the same money; compare normalised, as the payment/refund arms
+/// already accept both spellings at ingest.
+fn normalised_currency(currency: &str) -> String {
+    currency.trim().to_ascii_uppercase()
+}
+
 /// Whether this database already contains the refund the payload describes,
 /// decided by the refund's OWN durable row (checklist C4).
 ///
@@ -754,17 +761,37 @@ pub(super) struct PaymentPayload {
 /// `refunds.id` and share its transaction, so this ONE probe suppresses them
 /// together. `sync_applied_items` is deliberately NOT consulted: it records
 /// that an item was delivered, not that its effect landed.
+///
+/// Existence is not identity: the originator mints a refund id once, so
+/// a row under that id carrying a different sale, total or currency is
+/// divergence, not a replay. That returns Conflict (permanent) instead
+/// of silently keeping the first refund; only a content-identical row
+/// is a benign already-applied.
 pub(super) fn refund_already_applied(
     conn: &rusqlite::Connection,
-    refund_id: &str,
+    payload: &RefundPayload,
 ) -> Result<bool, CoreError> {
-    let tx = conn;
-    let exists: i64 = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM refunds WHERE id = ?1)",
-        rusqlite::params![refund_id],
-        |row| row.get(0),
-    )?;
-    Ok(exists == 1)
+    let row: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT sale_id, total_minor, currency FROM refunds WHERE id = ?1",
+            rusqlite::params![payload.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match row {
+        None => Ok(false),
+        Some((sale_id, total_minor, currency))
+            if sale_id == payload.sale_id
+                && total_minor == payload.total_minor
+                && normalised_currency(&currency) == normalised_currency(&payload.currency) =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(CoreError::Conflict {
+            entity: "refund",
+            field: "total_minor",
+        }),
+    }
 }
 
 /// Whether this database already contains the payment the payload describes,
@@ -774,24 +801,209 @@ pub(super) fn refund_already_applied(
 /// `idx_payments_idempotency_key` is UNIQUE, so a re-sent tender is the same
 /// tender whatever id it arrives under. A payment with no key (legacy cash
 /// rows) falls back to its primary key.
+///
+/// As with refunds, existence is not identity: the same id or key
+/// carrying a different sale, amount, currency or method — or a
+/// different idempotency key under the same id — is divergence and
+/// returns Conflict instead of silently keeping the first tender.
 pub(super) fn payment_already_applied(
     conn: &rusqlite::Connection,
     payload: &PaymentPayload,
 ) -> Result<bool, CoreError> {
-    let tx = conn;
-    let exists: i64 = match payload.idempotency_key.as_deref() {
-        Some(key) => tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM payments WHERE idempotency_key = ?1)",
-            rusqlite::params![key],
-            |row| row.get(0),
-        )?,
-        None => tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM payments WHERE id = ?1)",
-            rusqlite::params![payload.id],
-            |row| row.get(0),
-        )?,
+    type PaymentRow = (String, String, i64, String, Option<String>);
+    let select = "SELECT sale_id, method, amount_minor, currency, idempotency_key \
+                  FROM payments WHERE ";
+    let by_key: Option<PaymentRow> = match payload.idempotency_key.as_deref() {
+        Some(key) => conn
+            .query_row(
+                &format!("{select}idempotency_key = ?1"),
+                rusqlite::params![key],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?,
+        None => None,
     };
-    Ok(exists == 1)
+    let row = match by_key {
+        Some(row) => Some(row),
+        None => conn
+            .query_row(
+                &format!("{select}id = ?1"),
+                rusqlite::params![payload.id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?,
+    };
+    match row {
+        None => Ok(false),
+        Some((sale_id, method, amount_minor, currency, idempotency_key))
+            if sale_id == payload.sale_id
+                && amount_minor == payload.amount_minor
+                && normalised_currency(&currency) == normalised_currency(&payload.currency)
+                && method.trim().eq_ignore_ascii_case(payload.method.trim())
+                && match (&idempotency_key, &payload.idempotency_key) {
+                    (Some(stored), Some(sent)) => stored == sent,
+                    _ => true,
+                } =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(CoreError::Conflict {
+            entity: "payment",
+            field: "amount_minor",
+        }),
+    }
+}
+
+/// Whether the ledger already contains the stock movement the payload
+/// describes, decided by its OWN row — with the same
+/// existence-is-not-identity rule as refund/payment: the same movement
+/// id carrying a different item, delta or store is divergence and
+/// returns Conflict instead of the insert's silent keep-first
+/// (`ON CONFLICT DO NOTHING` legacy, transient UNIQUE atomic).
+pub(super) fn stock_movement_already_applied(
+    conn: &rusqlite::Connection,
+    payload: &StockMovementPayload,
+) -> Result<bool, CoreError> {
+    let row: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT item_id, delta, store_id FROM stock_movements WHERE id = ?1",
+            rusqlite::params![payload.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match row {
+        None => Ok(false),
+        Some((item_id, delta, store_id))
+            if item_id == payload.item_id
+                && delta == payload.delta
+                && store_id == payload.store_id =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(CoreError::Conflict {
+            entity: "stock_movement",
+            field: "delta",
+        }),
+    }
+}
+
+/// Refuse a redelivery whose content diverges from the domain row its
+/// identity already landed, BEFORE the effect-receipt skip can
+/// suppress it silently (conflict-matrix same-identity cells).
+///
+/// The receipt proves an effect landed; it says nothing about whether
+/// THIS delivery describes the same effect. For arms with a durable
+/// domain row (stock.movement, refund_sale, payment.recorded) the row
+/// is compared here, so a same-identity-different-content redelivery
+/// Conflicts even though its receipt exists. Arms whose row may be
+/// absent (absent-sale refund/payment) have nothing to compare — that
+/// hazard stays pinned for the payload-hash follow-up.
+///
+/// finalize/void have no content to compare, only status: when a
+/// receipt already exists (consumed while the sale was absent) and
+/// the sale has since landed in a status the effect does not
+/// describe, the redelivery Conflicts instead of being suppressed.
+/// If it landed in the status the effect applies FROM (pending for
+/// finalize, active for void), the effect is still owed — status is
+/// self-describing, unlike absent-sale money — so this returns
+/// `true` and the caller applies the arm despite the receipt.
+/// Without a receipt the arms themselves decide, so an active sale
+/// still voids and a pending sale still finalizes.
+///
+/// A payload that does not parse, or names no identity, is left to
+/// the arm, which is the authority on malformed payloads.
+pub(super) fn refuse_conflicting_redelivery(
+    conn: &rusqlite::Connection,
+    item: &OfflineQueueItem,
+    already_receipted: bool,
+) -> Result<bool, CoreError> {
+    match item.action.as_str() {
+        "stock.movement" => {
+            let Ok(payload) = serde_json::from_str::<Value>(&item.payload) else {
+                return Ok(false);
+            };
+            let Ok(deltas) = envelope_deltas(&payload) else {
+                return Ok(false);
+            };
+            for delta in &deltas {
+                if let Ok(movement) = serde_json::from_value::<StockMovementPayload>(delta.clone())
+                    && !movement.id.trim().is_empty()
+                {
+                    stock_movement_already_applied(conn, &movement)?;
+                }
+            }
+            Ok(false)
+        }
+        "refund_sale" => {
+            if let Ok(payload) = serde_json::from_str::<RefundPayload>(&item.payload)
+                && !payload.id.trim().is_empty()
+            {
+                refund_already_applied(conn, &payload)?;
+            }
+            Ok(false)
+        }
+        "payment.recorded" => {
+            if let Ok(payload) = serde_json::from_str::<PaymentPayload>(&item.payload)
+                && !payload.id.trim().is_empty()
+            {
+                payment_already_applied(conn, &payload)?;
+            }
+            Ok(false)
+        }
+        "finalize_sale" | "void_sale" if already_receipted => {
+            let sale_id = if item.action == "finalize_sale" {
+                serde_json::from_str::<FinalizeSalePayload>(&item.payload)
+                    .map(|payload| payload.sale_id)
+            } else {
+                serde_json::from_str::<VoidSalePayload>(&item.payload)
+                    .map(|payload| payload.sale_id)
+            };
+            let Ok(sale_id) = sale_id else {
+                return Ok(false);
+            };
+            if sale_id.trim().is_empty() {
+                return Ok(false);
+            }
+            let status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM sales WHERE id = ?1",
+                    rusqlite::params![sale_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let (settled, applicable) = if item.action == "finalize_sale" {
+                ("completed", "pending")
+            } else {
+                ("voided", "active")
+            };
+            match status.as_deref() {
+                None => Ok(false),
+                Some(status) if status == settled => Ok(false),
+                Some(status) if status == applicable => Ok(true),
+                Some(_) => Err(CoreError::Conflict {
+                    entity: "sale",
+                    field: "status",
+                }),
+            }
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Whether the `complete_sale` this payload names was already completed BY

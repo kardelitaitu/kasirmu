@@ -6430,3 +6430,345 @@ fn remote_settings_refuse_padded_key_and_empty_terminal_unknown_key_lands() {
         "unknown keys remain admitted under the open-namespace policy"
     );
 }
+
+// ── Conflict matrix: same identity, different content ──────────
+//
+// A redelivery carrying the SAME identity (movement id, refund id,
+// payment id/key) but DIFFERENT content (delta, total, amount) used
+// to keep-first silently: the effect-receipt skip ran before any
+// comparison, and the arm probes (`refund_already_applied`,
+// `payment_already_applied`, stock insert ON CONFLICT DO NOTHING)
+// treated existence as identity. The originator mints each identity
+// once, so differing content under one identity is divergence, not a
+// replay: it must Conflict (permanent, dead-lettered) with the first
+// row standing. Identical redelivery stays a benign skip. Where no
+// domain row exists to compare (absent-sale refund/payment), the
+// receipt is all there is — that hazard is pinned below, named for
+// the payload-hash follow-up (Phase 0 G1 5A territory, not landed).
+
+fn stock_movement_item(id: &str, delta: i64) -> OfflineQueueItem {
+    OfflineQueueItem::new(
+        "stock.movement",
+        format!(
+            r#"{{"id":"{id}","item_id":"prod-coffee","delta":{delta},"reason":null,"source_terminal_id":null,"source_user_id":null,"store_id":"store-b","created_at":"2026-01-15T00:00:00Z"}}"#
+        ),
+    )
+}
+
+#[test]
+fn stock_movement_same_id_different_delta_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &stock_movement_item("sm-conflict-1", 5))
+            .unwrap()
+    );
+    // Identical redelivery under a fresh item id: benign skip.
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &stock_movement_item("sm-conflict-1", 5))
+            .unwrap()
+    );
+    // Same movement id, different delta: divergence, not a replay.
+    let differing = stock_movement_item("sm-conflict-1", 7);
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("same movement id with a different delta must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap()
+    );
+    let (rows, delta): (i64, i64) = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(delta), 0) FROM stock_movements \
+             WHERE id = 'sm-conflict-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, delta), (1, 5), "the first movement stands");
+
+    // Legacy parity: ON CONFLICT DO NOTHING must not keep-first either.
+    let err = queue
+        .apply_remote(&store, &stock_movement_item("sm-conflict-1", 9))
+        .expect_err("legacy same-id different-delta must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+#[test]
+fn refund_same_id_different_total_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-refund-conflict", 1);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-conflict-1", "sale-refund-conflict"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Identical redelivery: benign skip, no second credit.
+    let replay = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-conflict-1", "sale-refund-conflict"),
+    );
+    assert!(!queue.apply_remote_atomic(&store, &replay).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Same refund id, different total: divergence.
+    let differing = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-conflict-1", "sale-refund-conflict", 500),
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("same refund id with a different total must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap()
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "no second credit");
+    let total: i64 = store
+        .conn()
+        .query_row(
+            "SELECT total_minor FROM refunds WHERE id = 'refund-conflict-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 1000, "the first refund stands");
+
+    // Legacy parity.
+    let err = queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new(
+                "refund_sale",
+                refund_payload_with_total("refund-conflict-1", "sale-refund-conflict", 500),
+            ),
+        )
+        .expect_err("legacy same-id different-total must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+#[test]
+fn payment_same_id_or_key_different_amount_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    seed_sale_row(&store, "sale-pay-conflict", "completed");
+    let tender = |id: &str, amount: i64, key: Option<&str>| {
+        let key_json = match key {
+            Some(k) => format!(r#","idempotency_key":"{k}""#),
+            None => String::new(),
+        };
+        OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"{id}","sale_id":"sale-pay-conflict","method":"CARD","amount_minor":{amount},"currency":"USD","created_at":"2026-01-01T00:00:00Z"{key_json}}}"#
+            ),
+        )
+    };
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tender("pay-conflict-1", 1000, Some("idem-c1")))
+            .unwrap()
+    );
+    // Same key, same amount, different row id: the stronger identity
+    // still recognises the same tender (existing contract).
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tender("pay-conflict-2", 1000, Some("idem-c1")))
+            .unwrap()
+    );
+    assert_eq!(payments_row_count(&store), 1);
+
+    // Same key, different amount: divergence.
+    let differing_key = tender("pay-conflict-3", 900, Some("idem-c1"));
+    let err = queue
+        .apply_remote_atomic(&store, &differing_key)
+        .expect_err("same idempotency key with a different amount must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing_key.id)
+            .unwrap()
+    );
+
+    // Same payment id (no key), different amount: divergence. The
+    // effect receipt (`payment:pay-conflict-1`) must not suppress the
+    // comparison.
+    let differing_id = tender("pay-conflict-1", 900, None);
+    let err = queue
+        .apply_remote_atomic(&store, &differing_id)
+        .expect_err("same payment id with a different amount must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert_eq!(payments_row_count(&store), 1, "the first tender stands");
+
+    // Legacy parity.
+    let err = queue
+        .apply_remote(&store, &tender("pay-conflict-1", 900, None))
+        .expect_err("legacy same-id different-amount must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+/// HAZARD PIN (payload-hash follow-up): an absent-sale refund writes
+/// no `refunds` row (FK), so a same-id redelivery with a different
+/// total has no domain row to compare against — the effect receipt
+/// suppresses it silently and the first total's stock credit stands.
+/// Closing this needs the payload hash recorded with the receipt
+/// (Phase 0 G1 5A / absent-sale payload-hash territory, not landed);
+/// do not delete this test, flip it to Conflict when that lands.
+#[test]
+fn absent_sale_refund_same_id_different_total_is_silently_suppressed_hazard() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let first = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload("refund-absent-hazard", "sale-not-here"),
+    );
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51);
+
+    let differing = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-absent-hazard", "sale-not-here", 500),
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &differing).unwrap(),
+        "HAZARD: differing absent-sale refund is suppressed by the receipt"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51, "first credit stands");
+    assert_eq!(refunds_row_count(&store, "refund-absent-hazard"), 0);
+}
+
+/// HAZARD PIN (payload-hash follow-up): an absent-sale payment writes
+/// no `payments` row, so a same-id redelivery with a different amount
+/// is suppressed by the effect receipt with nothing to compare.
+/// Flip to Conflict when the payload hash lands with the receipt.
+#[test]
+fn absent_sale_payment_same_id_different_amount_is_silently_suppressed_hazard() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let tender = |amount: i64| {
+        OfflineQueueItem::new(
+            "payment.recorded",
+            format!(
+                r#"{{"id":"pay-absent-hazard","sale_id":"sale-not-here","method":"CASH","amount_minor":{amount},"currency":"USD","created_at":"2026-01-01T00:00:00Z"}}"#
+            ),
+        )
+    };
+
+    assert!(queue.apply_remote_atomic(&store, &tender(1000)).unwrap());
+    assert!(
+        !queue.apply_remote_atomic(&store, &tender(900)).unwrap(),
+        "HAZARD: differing absent-sale payment is suppressed by the receipt"
+    );
+    assert_eq!(payments_row_count(&store), 0);
+}
+
+/// Receipt-path completion of the finalize/void cells: a finalize or
+/// void consumed while the sale was absent writes an effect receipt;
+/// if the sale then lands in a conflicting status, a redelivery must
+/// Conflict instead of being suppressed by that receipt.
+#[test]
+fn receipt_suppressed_finalize_and_void_conflict_when_sale_lands_conflicting() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let finalize = OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-receipt-finalize"}"#);
+    assert!(queue.apply_remote_atomic(&store, &finalize).unwrap());
+    seed_sale_row(&store, "sale-receipt-finalize", "voided");
+    let redelivery =
+        OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-receipt-finalize"}"#);
+    let err = queue
+        .apply_remote_atomic(&store, &redelivery)
+        .expect_err("receipt must not suppress a finalize of a voided sale");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+
+    let void = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-receipt-void"}"#);
+    assert!(queue.apply_remote_atomic(&store, &void).unwrap());
+    seed_sale_row(&store, "sale-receipt-void", "completed");
+    let redelivery = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-receipt-void"}"#);
+    let err = queue
+        .apply_remote_atomic(&store, &redelivery)
+        .expect_err("receipt must not suppress a void of a completed sale");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+/// The owed twin: a finalize/void consumed while absent, whose sale
+/// then lands in the status the effect applies FROM, must still land
+/// on redelivery — the receipt recorded a consumption, not the
+/// effect, and status alone proves the effect is still owed.
+#[test]
+fn receipt_consumed_finalize_and_void_still_land_when_sale_arrives_applicable() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let finalize = OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-owed-finalize"}"#);
+    assert!(queue.apply_remote_atomic(&store, &finalize).unwrap());
+    seed_sale_row(&store, "sale-owed-finalize", "pending");
+    let redelivery = OfflineQueueItem::new("finalize_sale", r#"{"sale_id":"sale-owed-finalize"}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed finalize must apply despite the absent-consume receipt"
+    );
+    assert_eq!(sale_status(&store, "sale-owed-finalize"), "completed");
+
+    let void = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-owed-void"}"#);
+    assert!(queue.apply_remote_atomic(&store, &void).unwrap());
+    seed_sale_row(&store, "sale-owed-void", "active");
+    let redelivery = OfflineQueueItem::new("void_sale", r#"{"sale_id":"sale-owed-void"}"#);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed void must apply despite the absent-consume receipt"
+    );
+    assert_eq!(sale_status(&store, "sale-owed-void"), "voided");
+}

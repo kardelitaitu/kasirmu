@@ -53,13 +53,14 @@ use appliers::{
     apply_refund_with_sale_in_tx, apply_sale_line_deduction_in_tx,
     apply_stock_adjustment_delta_in_tx, apply_void_sale_in_tx, credit_refund_effect_without_sale,
     envelope_deltas, insert_payment_in_tx, payment_already_applied, record_refund_effect,
-    refund_already_applied, refund_effect_already_applied, refuse_empty_complete_sale_identity,
-    refuse_empty_payment_identity, refuse_empty_refund_identity, refuse_empty_sale_id,
-    refuse_empty_settings_key, refuse_empty_stock_movement_identity,
-    refuse_mismatched_complete_sale_currency, refuse_stock_movement_delta_overflow,
-    refuse_unparseable_created_at, refuse_unparseable_payment_currency,
-    refuse_unparseable_refund_created_at, remote_effect_key, remote_sync_admits,
-    sale_completed_here_in_tx, validated_settings_value,
+    refund_already_applied, refund_effect_already_applied, refuse_conflicting_redelivery,
+    refuse_empty_complete_sale_identity, refuse_empty_payment_identity,
+    refuse_empty_refund_identity, refuse_empty_sale_id, refuse_empty_settings_key,
+    refuse_empty_stock_movement_identity, refuse_mismatched_complete_sale_currency,
+    refuse_stock_movement_delta_overflow, refuse_unparseable_created_at,
+    refuse_unparseable_payment_currency, refuse_unparseable_refund_created_at, remote_effect_key,
+    remote_sync_admits, sale_completed_here_in_tx, stock_movement_already_applied,
+    validated_settings_value,
 };
 
 /// Wraps the offline queue database operations with sync-specific helpers.
@@ -512,7 +513,28 @@ impl SyncQueue {
                 |row| row.get(0),
             )?
         };
-        if already {
+        // Conflict matrix: the receipt proves an effect landed, not
+        // that THIS delivery describes the same effect. Compare
+        // against the domain row before the receipt skip can suppress
+        // a same-identity-different-content redelivery silently; a
+        // finalize/void whose effect is still owed reports so and
+        // falls through to its arm despite the receipt.
+        let effect_still_owed = match refuse_conflicting_redelivery(&tx, item, already) {
+            Ok(owed) => owed,
+            Err(error) => {
+                drop(tx);
+                let max_attempts = if error.is_permanent() { 1 } else { 3 };
+                store.record_remote_failure(
+                    &item.id,
+                    &item.action,
+                    &item.payload,
+                    &error.to_string(),
+                    max_attempts,
+                )?;
+                return Err(error);
+            }
+        };
+        if already && !effect_still_owed {
             // The effect was applied by an earlier delivery, so the mutation
             // is skipped — but a skip with no receipt is re-delivered on every
             // page forever. Record the DELIVERY (effect key `None`: the effect
@@ -716,6 +738,9 @@ impl SyncQueue {
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
                         refuse_unparseable_created_at(&m.created_at)?;
+                        if stock_movement_already_applied(tx, &m)? {
+                            return Ok(());
+                        }
                         refuse_stock_movement_delta_overflow(tx, &m)?;
                         Store::new(tx).insert_stock_movement_in_tx(
                             tx,
@@ -794,7 +819,7 @@ impl SyncQueue {
                     })?;
                 refuse_empty_refund_identity(&payload)?;
                 refuse_unparseable_refund_created_at(&payload)?;
-                if refund_already_applied(tx, &payload.id)? {
+                if refund_already_applied(tx, &payload)? {
                     return Ok(());
                 }
                 let sale_present: bool = tx.query_row(
@@ -1081,6 +1106,9 @@ impl SyncQueue {
                             })?;
                         refuse_empty_stock_movement_identity(&m)?;
                         refuse_unparseable_created_at(&m.created_at)?;
+                        if stock_movement_already_applied(store.conn(), &m)? {
+                            return Ok(());
+                        }
                         refuse_stock_movement_delta_overflow(store.conn(), &m)?;
                         store.insert_stock_movement(
                             &m.id,
@@ -1166,12 +1194,7 @@ impl SyncQueue {
                     })?;
                 refuse_empty_refund_identity(&payload)?;
                 refuse_unparseable_refund_created_at(&payload)?;
-                let already: i64 = store.conn().query_row(
-                    "SELECT EXISTS(SELECT 1 FROM refunds WHERE id = ?1)",
-                    rusqlite::params![payload.id],
-                    |row| row.get(0),
-                )?;
-                if already == 1 {
+                if refund_already_applied(store.conn(), &payload)? {
                     return Ok(());
                 }
                 let sale_present: bool = store.conn().query_row(
