@@ -288,3 +288,54 @@ fn batch_outcomes_fail_closed_on_garbled_response() {
     assert!(!outcome_is_success(&outcomes, "h6"));
     assert!(!outcome_is_success(&outcomes, "absent"));
 }
+
+/// An image larger than the whole batch byte cap can never be pushed, so
+/// it must be marked failed (toward dead-letter) and must not block the
+/// smaller images queued behind it. The frame loop used to `break` on the
+/// cap check: the oversized head ended the cycle, nothing was marked, and
+/// every later tick repeated the same stall forever.
+#[tokio::test]
+async fn drain_once_oversized_head_does_not_block_queue() {
+    let tmp = crate::test_helpers::scratch_dir("oz-ip");
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let sched = test_scheduler(&tmp);
+    let big = "b".repeat(16);
+    let small = "a".repeat(16);
+    let big_bytes = vec![7u8; batch_max_bytes() + 1];
+    std::fs::write(tmp.join("images").join(format!("{big}.webp")), &big_bytes).unwrap();
+    std::fs::write(tmp.join("images").join(format!("{small}.webp")), b"small").unwrap();
+    {
+        let db = sched.db.lock().await;
+        let store = Store::new(&db);
+        kasirmu_core::settings::Settings::set_sync_enabled(&db, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&db, "http://127.0.0.1:1").unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&db, "sk-test").unwrap();
+        store
+            .enqueue_image_push(&big, big_bytes.len() as i64)
+            .unwrap();
+        store.enqueue_image_push(&small, 5).unwrap();
+    }
+    sched.drain_once().await;
+    let db = sched.db.lock().await;
+    for hash in [&big, &small] {
+        let attempts: i32 = db
+            .query_row(
+                "SELECT attempts FROM image_push_queue WHERE hash = ?1",
+                rusqlite::params![hash],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 1, "{hash} must record one failed attempt");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Misconfigured jitter bounds (OZ_IMG_PUSH_JITTER_MIN > MAX) must not
+/// panic the daemon: gen_range on an empty range panics, killing the
+/// scheduler task silently. Bounds are clamped instead.
+#[test]
+fn rand_jitter_tolerates_inverted_bounds() {
+    let d = rand_jitter(300, 60);
+    assert!(d.as_secs() >= 60 && d.as_secs() <= 300);
+    assert_eq!(rand_jitter(42, 42).as_secs(), 42);
+}
