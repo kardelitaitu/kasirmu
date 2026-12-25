@@ -17,6 +17,7 @@ import { getCollection, render } from 'astro:content';
 import Base from '../../../layouts/Base.astro';
 import { locales, t } from '../../../i18n';
 import { guideSegment as segmentFor, guideAlternatePath } from '../../../lib/guides';
+import { relatedGuides } from '../../../lib/related-guides';
 
 export async function getStaticPaths() {
   const guides = await getCollection('guides');
@@ -31,10 +32,15 @@ export async function getStaticPaths() {
         },
         props: {
           guide: entry,
-          related: guides
-            .filter((g) => g.id.startsWith(`${locale}/`) && g.id !== entry.id)
-            .slice(0, 4)
-            .map((g) => ({ slug: g.id.slice(locale.length + 1), title: g.data.title })),
+          // Ranked by shared commercialParent, then keyword overlap —
+          // not collection order, which gave most articles the same list.
+          related: relatedGuides(
+            { id: entry.id, ...entry.data },
+            guides
+              .filter((g) => g.id.startsWith(`${locale}/`))
+              .map((g) => ({ id: g.id, ...g.data })),
+            4,
+          ).map((g) => ({ slug: g.id.slice(locale.length + 1), title: g.title })),
         },
       })),
   );

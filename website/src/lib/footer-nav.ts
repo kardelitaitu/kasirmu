@@ -40,16 +40,34 @@
  * locales) and the `locale copy` check in `scripts/check-seo.mjs` (the rendered
  * footer matches the page's locale).
  *
+ * One destination breaks the locale-less-slug assumption: the guides hub
+ * is `/id/panduan/` and `/en/guides/` (see src/lib/guides.ts), so its link
+ * carries `slugByLocale` and the renderer must resolve it through
+ * `footerLinkSlug(link, locale)` rather than reading `slug` directly —
+ * `slug` alone would send Indonesian readers to the unbuilt /id/guides/.
+ *
  * Consumed by: src/components/Footer.astro (render), and
  * src/components/__tests__/footer-links.test.ts (structure + i18n + targets).
  */
+import { GUIDE_SEGMENT } from './guides.ts';
 
 /** One footer link: the `[locale]` route slug and its label's i18n key. */
 export interface FooterLink {
   /** Route slug handed to `getRelativeLocaleUrl`, e.g. `legal/privacy`. */
   slug: string;
+  /**
+   * Per-locale slug override, for the one destination whose segment is
+   * translated (the guides hub). When present it wins over `slug` for the
+   * locales it names; resolve through `footerLinkSlug`, never directly.
+   */
+  slugByLocale?: Record<string, string>;
   /** i18n key for the link text — resolved with the page's locale by the renderer. */
   label: string;
+}
+
+/** The slug to hand `getRelativeLocaleUrl` for `link` on a `locale` page. */
+export function footerLinkSlug(link: FooterLink, locale: string): string {
+  return link.slugByLocale?.[locale] ?? link.slug;
 }
 
 /** One sitemap column: its heading's i18n key and the links below it. */
@@ -98,6 +116,11 @@ export const FOOTER_COLUMNS: FooterColumn[] = [
     heading: 'footer.col.help',
     links: [
       { slug: 'docs', label: 'nav.docs' },
+      // Footer-only discoverability for the guides hub: it was reachable
+      // only via search engines, llms.txt and related lists. Footer rather
+      // than header is the reversible default until the owner rules on nav
+      // placement. Segment per locale: panduan (id) / guides (en).
+      { slug: 'guides', slugByLocale: { ...GUIDE_SEGMENT }, label: 'footer.link.guides' },
       { slug: 'support', label: 'nav.support' },
       { slug: 'cara', label: 'footer.link.cara' },
       { slug: 'perbandingan', label: 'footer.link.perbandingan' },

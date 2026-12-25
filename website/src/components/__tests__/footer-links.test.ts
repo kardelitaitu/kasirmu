@@ -2,7 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FOOTER_COLUMNS, FOOTER_LINKS } from '../../lib/footer-nav.ts';
+import { FOOTER_COLUMNS, FOOTER_LINKS, footerLinkSlug } from '../../lib/footer-nav.ts';
 
 /**
  * Tests for Footer.astro: the sitemap it renders, and the language it renders
@@ -44,7 +44,7 @@ function resolve(dict: Record<string, unknown>, key: string): unknown {
     );
 }
 
-/** Every i18n key the footer renders: five headings, twenty-one links, one nav name. */
+/** Every i18n key the footer renders: five headings, twenty-two links, one nav name. */
 const COPY_KEYS = [
   'footer.sitemap',
   ...FOOTER_COLUMNS.map((column) => column.heading),
@@ -65,9 +65,9 @@ const SHARED_LABEL_OK = ['footer.link.mediaKit'];
 // ─── Sitemap data ────────────────────────────────────────────────────
 
 describe('footer sitemap data', () => {
-  it('has five columns and twenty-one links', () => {
+  it('has five columns and twenty-two links', () => {
     expect(FOOTER_COLUMNS).toHaveLength(5);
-    expect(FOOTER_LINKS).toHaveLength(21);
+    expect(FOOTER_LINKS).toHaveLength(22);
   });
 
   it('has no duplicate slug (two links to one page read as a broken column)', () => {
@@ -90,6 +90,7 @@ describe('footer sitemap data', () => {
       'minimarket',
       'warehouse',
       'docs',
+      'guides',
       'support',
       'cara',
       'perbandingan',
@@ -103,10 +104,26 @@ describe('footer sitemap data', () => {
     }
   });
 
+  it('links the guides hub from Help, under each locale\'s own segment', () => {
+    // The guides hub is /id/panduan/ and /en/guides/ — the one footer
+    // destination whose slug is translated, so the data carries both
+    // spellings and footerLinkSlug picks the page locale's.
+    const help = FOOTER_COLUMNS.find((column) => column.heading === 'footer.col.help');
+    const guides = help?.links.find((link) => link.label === 'footer.link.guides');
+    expect(guides, 'no guides hub link in the Help column').toBeDefined();
+    expect(footerLinkSlug(guides!, 'id')).toBe('panduan');
+    expect(footerLinkSlug(guides!, 'en')).toBe('guides');
+    // Every other link is locale-invariant: the helper returns its slug.
+    for (const link of FOOTER_LINKS.filter((l) => l !== guides)) {
+      expect(footerLinkSlug(link, 'id')).toBe(link.slug);
+      expect(footerLinkSlug(link, 'en')).toBe(link.slug);
+    }
+  });
+
   it('renders each link through getRelativeLocaleUrl and the footer-link class', () => {
     // The render is a single loop over the data, so the href must come from the
     // slug rather than a literal that could point at the wrong locale.
-    expect(FOOTER_SRC).toContain('getRelativeLocaleUrl(locale, link.slug)');
+    expect(FOOTER_SRC).toContain('getRelativeLocaleUrl(locale, footerLinkSlug(link, locale))');
     expect(FOOTER_SRC).toContain('class="footer-link relative w-fit');
     expect(FOOTER_SRC).toContain('{t(locale, link.label)}');
     expect(FOOTER_SRC).toContain('FOOTER_COLUMNS');
@@ -145,7 +162,12 @@ describe('footer link targets exist', () => {
   const pagesDir = join(import.meta.dirname, '..', '..', 'pages', '[locale]');
 
   it.each(FOOTER_LINKS.map((link) => link.slug))('%s page exists', (slug) => {
-    const candidates = [join(pagesDir, `${slug}.astro`), join(pagesDir, slug, 'index.astro')];
+    const candidates = [
+      join(pagesDir, `${slug}.astro`),
+      join(pagesDir, slug, 'index.astro'),
+      // The guides hub is a route param, not a literal segment.
+      ...(slug === 'guides' ? [join(pagesDir, '[guideSegment]', 'index.astro')] : []),
+    ];
     const found = candidates.some((path) => {
       try {
         readFileSync(path);

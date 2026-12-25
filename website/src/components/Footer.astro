@@ -19,7 +19,7 @@
  */
 import { getRelativeLocaleUrl } from 'astro:i18n';
 import { t } from '../i18n';
-import { FOOTER_COLUMNS } from '../lib/footer-nav';
+import { FOOTER_COLUMNS, footerLinkSlug } from '../lib/footer-nav';
 
 interface Props {
   /** Page locale, threaded down by Base so the copy matches the document. */
@@ -77,7 +77,7 @@ const year = new Date().getFullYear();
               <span class="font-semibold text-ink">{t(locale, column.heading)}</span>
               {column.links.map((link) => (
                 <a
-                  href={getRelativeLocaleUrl(locale, link.slug)}
+                  href={getRelativeLocaleUrl(locale, footerLinkSlug(link, locale))}
                   class="footer-link relative w-fit text-muted transition-colors duration-200 hover:text-ink"
                 >
                   {t(locale, link.label)}
