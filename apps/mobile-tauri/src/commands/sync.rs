@@ -80,7 +80,7 @@ mod test_seams {
     }
 }
 #[cfg(test)]
-pub(super) use test_seams::*;
+use test_seams::*;
 
 /// Get sync settings resolved from a session token. ADR #7.
 /// Deliberately not delegated — see module doc.
