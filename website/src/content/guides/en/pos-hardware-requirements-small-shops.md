@@ -97,4 +97,6 @@ By selecting the right hardware tiers tailored to your immediate scale, your cou
 Hardware is only half of a fast counter — workflow is the other half, as
 [cafe order management during rush hours](/en/guides/cafe-order-management-rush-hours/) shows.
 
+For the scanner side of the counter — codes, labels, and checkout scanning — see [barcode labels for a small shop](/en/guides/barcode-labels-small-shop/).
+
 > last audited 08-12-26 by docs-auditor

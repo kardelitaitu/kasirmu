@@ -91,4 +91,6 @@ Dengan memilih perangkat kasir yang tepat sesuai skala kebutuhan toko, meja kasi
 Perangkat hanyalah separuh konter yang cepat — alur kerja adalah separuh
 lainnya, seperti ditunjukkan [cara mengelola pesanan kafe saat jam sibuk](/id/panduan/cara-kasir-kafe-pesanan-jam-sibuk/).
 
+Untuk sisi pemindai di meja kasir — kode, label, dan pemindaian saat penjualan — lihat [label barcode untuk toko kecil](/id/panduan/cara-membuat-label-barcode-toko/).
+
 > last audited 08-12-26 by docs-auditor
