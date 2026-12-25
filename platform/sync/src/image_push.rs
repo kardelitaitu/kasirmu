@@ -394,13 +394,29 @@ fn reorder_missing_first(
 /// real hash can match. A garbled or drifted response therefore cannot be
 /// mistaken for a successful push — the image is retried, never silently
 /// marked done.
+///
+/// A hash named twice is the same garble in duplicate form: last-wins
+/// insertion let `rejected` then `stored` remove the queue row as a
+/// success on a response that also said the opposite. Contradictory
+/// verdicts (one success-class, one not) resolve to `rejected` in either
+/// order; duplicates that agree — including the two success spellings,
+/// `stored` and `duplicate`, which both mean the server holds the image —
+/// keep their verdict.
 fn parse_batch_outcomes(json: &serde_json::Value) -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
+    let mut map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     if let Some(results) = json["results"].as_array() {
         for item in results {
             let status = item["status"].as_str().unwrap_or("rejected");
             let hash = item["hash"].as_str().unwrap_or_default().to_owned();
-            map.insert(hash, status.to_owned());
+            let success_class = |s: &str| matches!(s, "stored" | "duplicate");
+            match map.get(&hash) {
+                Some(existing) if success_class(existing.as_str()) != success_class(status) => {
+                    map.insert(hash, "rejected".to_owned());
+                }
+                _ => {
+                    map.insert(hash, status.to_owned());
+                }
+            }
         }
     }
     map

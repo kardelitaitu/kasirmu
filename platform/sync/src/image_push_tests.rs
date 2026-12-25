@@ -441,3 +441,40 @@ async fn drain_once_applies_stored_duplicate_and_rejected_outcomes() {
     assert_eq!(attempts, 1, "rejected hash stays queued with one attempt");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// A batch response naming one hash twice with contradictory
+/// verdicts is a garbled/drifted response, and the parse defaults
+/// already fail closed for every other garble. Last-wins insertion
+/// broke that: `rejected` then `stored` removed the queue row as a
+/// success on a response that also said the opposite. Contradiction
+/// must resolve to the retry branch in either order; a duplicate
+/// that AGREES stays the success it claims.
+#[test]
+fn batch_outcome_contradictory_duplicates_fail_closed() {
+    let json: serde_json::Value = serde_json::json!({
+        "results": [
+            {"hash": "h-rej-then-stored", "status": "rejected"},
+            {"hash": "h-rej-then-stored", "status": "stored"},
+            {"hash": "h-stored-then-rej", "status": "stored"},
+            {"hash": "h-stored-then-rej", "status": "rejected"},
+            {"hash": "h-agreeing", "status": "stored"},
+            {"hash": "h-agreeing", "status": "stored"},
+            {"hash": "h-success-spellings", "status": "stored"},
+            {"hash": "h-success-spellings", "status": "duplicate"}
+        ]
+    });
+    let outcomes = parse_batch_outcomes(&json);
+    assert!(
+        !outcome_is_success(&outcomes, "h-rej-then-stored"),
+        "rejected+stored is a contradiction, not a success"
+    );
+    assert!(
+        !outcome_is_success(&outcomes, "h-stored-then-rej"),
+        "stored+rejected is a contradiction, not a success"
+    );
+    assert!(outcome_is_success(&outcomes, "h-agreeing"));
+    assert!(
+        outcome_is_success(&outcomes, "h-success-spellings"),
+        "stored+duplicate agree that the server holds the image"
+    );
+}
