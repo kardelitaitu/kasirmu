@@ -21,3 +21,5 @@ status: Accepted (2026-09-30) — the taxonomy is written and grounded in the Ph
   NOT re-measured: whether the namespace-governance gate currently passes, and the Phase 0 census's own figures — the census is a dated measurement and stays a reading of its day. ·
   NOTE ON THE FRONT MATTER: the status line says the gate landed 'in the same round' while the body says the gate was 'false from 2026-09-30'; both amendments agree the gate IS built and registered, which is the fact that matters, so the wording difference is left as the two authors wrote it. ·
 -->
+
+> last audited 30-09-26 by docs-auditor

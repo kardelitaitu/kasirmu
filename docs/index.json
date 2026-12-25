@@ -4266,7 +4266,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 713,
+   "lines": 872,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -6906,7 +6906,7 @@
    "path": "docs/records/audits/README-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/README.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/README.md"
    ],
@@ -6988,7 +6988,7 @@
    "path": "docs/records/audits/architecture-ARCHITECTURE-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/architecture/ARCHITECTURE.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/architecture/ARCHITECTURE.md"
    ],
@@ -6998,7 +6998,7 @@
    "path": "docs/records/audits/architecture-CRITICAL_PATH_INVARIANTS-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/architecture/CRITICALPATHINVARIANTS.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/architecture/CRITICALPATHINVARIANTS.md"
    ],
@@ -7008,7 +7008,7 @@
    "path": "docs/records/audits/architecture-UX_GUIDELINES-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/architecture/UXGUIDELINES.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/architecture/UXGUIDELINES.md"
    ],
@@ -7018,7 +7018,7 @@
    "path": "docs/records/audits/architecture-module-namespace-firewall-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/architecture/module-namespace-firewall.md",
-   "lines": 10,
+   "lines": 12,
    "headings": [
     "Audit stamps relocated from docs/architecture/module-namespace-firewall.md"
    ],
@@ -7657,7 +7657,7 @@
    "path": "docs/records/audits/decisions-2026-01-15-module-system-design-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-01-15-module-system-design.md",
-   "lines": 23,
+   "lines": 25,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-01-15-module-system-design.md"
    ],
@@ -7667,7 +7667,7 @@
    "path": "docs/records/audits/decisions-2026-02-01-event-bus-design-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-02-01-event-bus-design.md",
-   "lines": 23,
+   "lines": 25,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-02-01-event-bus-design.md"
    ],
@@ -7677,7 +7677,7 @@
    "path": "docs/records/audits/decisions-2026-03-01-frontend-restructure-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-03-01-frontend-restructure.md",
-   "lines": 23,
+   "lines": 25,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-03-01-frontend-restructure.md"
    ],
@@ -7687,7 +7687,7 @@
    "path": "docs/records/audits/decisions-2026-07-10-crdt-delta-ledger-offline-sync-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md"
    ],
@@ -7697,7 +7697,7 @@
    "path": "docs/records/audits/decisions-2026-07-10-data-scope-guard-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-data-scope-guard.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-data-scope-guard.md"
    ],
@@ -7707,7 +7707,7 @@
    "path": "docs/records/audits/decisions-2026-07-10-license-server-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md"
    ],
@@ -7717,7 +7717,7 @@
    "path": "docs/records/audits/decisions-2026-07-10-scoped-event-bus-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-scoped-event-bus.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-scoped-event-bus.md"
    ],
@@ -7727,7 +7727,7 @@
    "path": "docs/records/audits/decisions-2026-07-10-workspace-type-instance-design-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-10-workspace-type-instance-design.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-10-workspace-type-instance-design.md"
    ],
@@ -7737,7 +7737,7 @@
    "path": "docs/records/audits/decisions-2026-07-13-sync-performance-compression-batching-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-13-sync-performance-compression-batching.md"
    ],
@@ -7747,7 +7747,7 @@
    "path": "docs/records/audits/decisions-2026-07-13-zero-downtime-vps-migration-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-13-zero-downtime-vps-migration.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-13-zero-downtime-vps-migration.md"
    ],
@@ -7757,7 +7757,7 @@
    "path": "docs/records/audits/decisions-2026-07-15-whitelabel-branding-system-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-15-whitelabel-branding-system.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-15-whitelabel-branding-system.md"
    ],
@@ -7767,7 +7767,7 @@
    "path": "docs/records/audits/decisions-2026-07-16-desktop-app-updater-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-16-desktop-app-updater.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-16-desktop-app-updater.md"
    ],
@@ -7777,7 +7777,7 @@
    "path": "docs/records/audits/decisions-2026-07-16-release-automation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-16-release-automation.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-16-release-automation.md"
    ],
@@ -7787,7 +7787,7 @@
    "path": "docs/records/audits/decisions-2026-07-18-kds-multi-layout-system-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md"
    ],
@@ -7797,7 +7797,7 @@
    "path": "docs/records/audits/decisions-2026-07-18-multi-location-inventory-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md",
-   "lines": 19,
+   "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-18-multi-location-inventory.md"
    ],
@@ -7807,7 +7807,7 @@
    "path": "docs/records/audits/decisions-2026-07-18-shadow-banding-css-dither-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-shadow-banding-css-dither.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-18-shadow-banding-css-dither.md"
    ],
@@ -7817,7 +7817,7 @@
    "path": "docs/records/audits/decisions-2026-07-19-payment-capture-ordering-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-19-payment-capture-ordering.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-19-payment-capture-ordering.md"
    ],
@@ -7837,7 +7837,7 @@
    "path": "docs/records/audits/decisions-2026-07-20-ai-demand-forecasting-research-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-ai-demand-forecasting-research.md"
    ],
@@ -7847,7 +7847,7 @@
    "path": "docs/records/audits/decisions-2026-07-20-cloud-warehouse-analytics-research-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-cloud-warehouse-analytics-research.md"
    ],
@@ -7857,7 +7857,7 @@
    "path": "docs/records/audits/decisions-2026-07-20-crdt-sync-research-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-crdt-sync-research.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-crdt-sync-research.md"
    ],
@@ -7867,7 +7867,7 @@
    "path": "docs/records/audits/decisions-2026-07-20-node-based-store-topology-builder-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-node-based-store-topology-builder.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-node-based-store-topology-builder.md"
    ],
@@ -7887,7 +7887,7 @@
    "path": "docs/records/audits/decisions-2026-07-20-voice-controlled-checkout-research-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-20-voice-controlled-checkout-research.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-20-voice-controlled-checkout-research.md"
    ],
@@ -7897,7 +7897,7 @@
    "path": "docs/records/audits/decisions-2026-07-24-decentralized-ui-module-registration-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-24-decentralized-ui-module-registration.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-24-decentralized-ui-module-registration.md"
    ],
@@ -7907,7 +7907,7 @@
    "path": "docs/records/audits/decisions-2026-07-24-domain-module-extraction-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-24-domain-module-extraction.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-24-domain-module-extraction.md"
    ],
@@ -7917,7 +7917,7 @@
    "path": "docs/records/audits/decisions-2026-07-24-react-only-decision-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-24-react-only-decision.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-24-react-only-decision.md"
    ],
@@ -7927,7 +7927,7 @@
    "path": "docs/records/audits/decisions-2026-07-25-db-extraction-and-platform-split-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md",
-   "lines": 59,
+   "lines": 61,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-07-25-db-extraction-and-platform-split.md"
    ],
@@ -7937,7 +7937,7 @@
    "path": "docs/records/audits/decisions-2026-08-03-panic-policy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-03-panic-policy.md",
-   "lines": 19,
+   "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-03-panic-policy.md"
    ],
@@ -7947,7 +7947,7 @@
    "path": "docs/records/audits/decisions-2026-08-07-adr34-business-logic-topology-builder-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md"
    ],
@@ -7957,7 +7957,7 @@
    "path": "docs/records/audits/decisions-2026-08-08-adr44-typed-connection-gating-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-08-adr44-typed-connection-gating.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-08-adr44-typed-connection-gating.md"
    ],
@@ -7967,7 +7967,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-isolated-e2e-harness-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md"
    ],
@@ -7977,7 +7977,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase1-diagnostics-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md"
    ],
@@ -7987,7 +7987,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase2-startup-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase2-startup.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase2-startup.md"
    ],
@@ -7997,7 +7997,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase3-tauri-diagnostics-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md"
    ],
@@ -8007,7 +8007,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase4-verification-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase4-verification.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase4-verification.md"
    ],
@@ -8017,7 +8017,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-local-sync-status-retry-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-status-retry.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-status-retry.md"
    ],
@@ -8027,7 +8027,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-sync-plan-gating-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md"
    ],
@@ -8038,7 +8038,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase1-branch-persistence-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase1-branch-persistence.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase1-branch-persistence.md"
    ],
@@ -8048,7 +8048,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase10-multi-warehouse-allocation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md"
    ],
@@ -8058,7 +8058,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase2-kds-source-parity-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md"
    ],
@@ -8068,7 +8068,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase3-semantic-wire-parity-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase3-semantic-wire-parity.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase3-semantic-wire-parity.md"
    ],
@@ -8078,7 +8078,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase4-runtime-compiler-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md"
    ],
@@ -8088,7 +8088,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase5-cycle-validation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase5-cycle-validation.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase5-cycle-validation.md"
    ],
@@ -8098,7 +8098,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase6-legacy-wire-hardening-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase6-legacy-wire-hardening.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase6-legacy-wire-hardening.md"
    ],
@@ -8108,7 +8108,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase7-kds-runtime-consumer-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md"
    ],
@@ -8118,7 +8118,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase8-kds-fanout-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase8-kds-fanout.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase8-kds-fanout.md"
    ],
@@ -8128,7 +8128,7 @@
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase9-stock-routing-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase9-stock-routing.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase9-stock-routing.md"
    ],
@@ -8138,7 +8138,7 @@
    "path": "docs/records/audits/decisions-2026-08-11-adr35-rbac-role-assignments-user-profile-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr35-rbac-role-assignments-user-profile.md"
    ],
@@ -8148,7 +8148,7 @@
    "path": "docs/records/audits/decisions-2026-08-11-adr36-retail-product-attributes-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr36-retail-product-attributes.md"
    ],
@@ -8158,7 +8158,7 @@
    "path": "docs/records/audits/decisions-2026-08-11-adr37-product-popularity-index-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr37-product-popularity-index.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr37-product-popularity-index.md"
    ],
@@ -8168,7 +8168,7 @@
    "path": "docs/records/audits/decisions-2026-08-11-adr38-retail-row-context-menu-browser-images-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md",
-   "lines": 19,
+   "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-11-adr38-retail-row-context-menu-browser-images.md"
    ],
@@ -8178,7 +8178,7 @@
    "path": "docs/records/audits/decisions-2026-08-18-adr39-midtrans-subscription-payments-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md"
    ],
@@ -8188,7 +8188,7 @@
    "path": "docs/records/audits/decisions-2026-08-20-adr40-multi-terminal-peer-model-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md"
    ],
@@ -8198,7 +8198,7 @@
    "path": "docs/records/audits/decisions-2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md",
-   "lines": 19,
+   "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md"
    ],
@@ -8208,7 +8208,7 @@
    "path": "docs/records/audits/decisions-2026-08-28-adr42-website-admin-and-user-dashboard-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md"
    ],
@@ -8218,7 +8218,7 @@
    "path": "docs/records/audits/decisions-2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md"
    ],
@@ -8228,7 +8228,7 @@
    "path": "docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md"
    ],
@@ -8238,7 +8238,7 @@
    "path": "docs/records/audits/decisions-2026-09-07-adr46-topology-revision-history-and-restore-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md",
-   "lines": 33,
+   "lines": 35,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md"
    ],
@@ -8248,7 +8248,7 @@
    "path": "docs/records/audits/decisions-2026-09-07-adr47-scoped-authorization-assignments-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md"
    ],
@@ -8258,7 +8258,7 @@
    "path": "docs/records/audits/decisions-2026-09-09-adr48-timezone-representation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md",
-   "lines": 16,
+   "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-09-adr48-timezone-representation.md"
    ],
@@ -8268,7 +8268,7 @@
    "path": "docs/records/audits/decisions-2026-09-11-adr49-headless-command-bridge-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr49-headless-command-bridge.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-11-adr49-headless-command-bridge.md"
    ],
@@ -8278,7 +8278,7 @@
    "path": "docs/records/audits/decisions-2026-09-11-adr50-sync-auth-hardening-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md"
    ],
@@ -8288,7 +8288,7 @@
    "path": "docs/records/audits/decisions-2026-09-11-adr51-sealed-settings-ingest-policy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md"
    ],
@@ -8298,7 +8298,7 @@
    "path": "docs/records/audits/decisions-2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-12-adr52-tracked-settings-funnel-refuses-cleartext-credentials.md"
    ],
@@ -8308,7 +8308,7 @@
    "path": "docs/records/audits/decisions-2026-09-15-adr53-ui-vocabulary-boundary-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-15-adr53-ui-vocabulary-boundary.md"
    ],
@@ -8318,7 +8318,7 @@
    "path": "docs/records/audits/decisions-2026-09-19-adr54-google-sign-in-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-19-adr54-google-sign-in.md",
-   "lines": 20,
+   "lines": 22,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-19-adr54-google-sign-in.md"
    ],
@@ -8328,7 +8328,7 @@
    "path": "docs/records/audits/decisions-2026-09-19-adr55-server-origin-model-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-19-adr55-server-origin-model.md",
-   "lines": 20,
+   "lines": 22,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-19-adr55-server-origin-model.md"
    ],
@@ -8338,7 +8338,7 @@
    "path": "docs/records/audits/decisions-2026-09-21-adr56-first-run-provisioning-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr56-first-run-provisioning.md",
-   "lines": 20,
+   "lines": 22,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr56-first-run-provisioning.md"
    ],
@@ -8348,7 +8348,7 @@
    "path": "docs/records/audits/decisions-2026-09-21-adr57-client-tamper-resistance-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
-   "lines": 20,
+   "lines": 22,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr57-client-tamper-resistance.md"
    ],
@@ -8358,7 +8358,7 @@
    "path": "docs/records/audits/decisions-2026-09-21-adr58-online-licence-heartbeat-and-revocation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md"
    ],
@@ -8368,7 +8368,7 @@
    "path": "docs/records/audits/decisions-2026-09-21-adr59-regional-topology-and-modular-delivery-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md"
    ],
@@ -8378,7 +8378,7 @@
    "path": "docs/records/audits/decisions-2026-09-21-adr60-orientation-and-adaptive-layout-strategy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md"
    ],
@@ -8388,7 +8388,7 @@
    "path": "docs/records/audits/decisions-2026-09-28-adr61-architecture-boundary-rule-tiers-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md",
-   "lines": 23,
+   "lines": 25,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md"
    ],
@@ -8398,7 +8398,7 @@
    "path": "docs/records/audits/decisions-2026-09-30-adr62-module-seam-taxonomy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-30-adr62-module-seam-taxonomy.md"
    ],
@@ -8408,7 +8408,7 @@
    "path": "docs/records/audits/decisions-2026-10-02-adr64-tender-vocabulary-and-offline-tender-state-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md",
-   "lines": 16,
+   "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-10-02-adr64-tender-vocabulary-and-offline-tender-state.md"
    ],
@@ -8418,7 +8418,7 @@
    "path": "docs/records/audits/decisions-2026-10-02-adr65-compliance-chain-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md",
-   "lines": 16,
+   "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-10-02-adr65-compliance-chain.md"
    ],
@@ -8428,7 +8428,7 @@
    "path": "docs/records/audits/decisions-README-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/README.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/decisions/README.md"
    ],
@@ -8438,7 +8438,7 @@
    "path": "docs/records/audits/decisions-archived-2026-07-10-subscription-tier-entitlement-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md",
-   "lines": 21,
+   "lines": 23,
    "headings": [
     "Audit stamps relocated from docs/decisions/archived/2026-07-10-subscription-tier-entitlement.md"
    ],
@@ -8448,7 +8448,7 @@
    "path": "docs/records/audits/decisions-archived-2026-07-20-free-trial-lifecycle-and-license-activation-workflow-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md",
-   "lines": 19,
+   "lines": 21,
    "headings": [
     "Audit stamps relocated from docs/decisions/archived/2026-07-20-free-trial-lifecycle-and-license-activation-workflow.md"
    ],
@@ -9135,7 +9135,7 @@
    "path": "docs/records/audits/guides-developer-EXTENDING-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/EXTENDING.md",
-   "lines": 31,
+   "lines": 33,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/EXTENDING.md"
    ],
@@ -9145,7 +9145,7 @@
    "path": "docs/records/audits/guides-developer-QUICKSTART-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/QUICKSTART.md",
-   "lines": 26,
+   "lines": 28,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/QUICKSTART.md"
    ],
@@ -9155,7 +9155,7 @@
    "path": "docs/records/audits/guides-developer-admin-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/admin-guide.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/admin-guide.md"
    ],
@@ -9165,7 +9165,7 @@
    "path": "docs/records/audits/guides-developer-api-reference-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/api-reference.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/api-reference.md"
    ],
@@ -9175,7 +9175,7 @@
    "path": "docs/records/audits/guides-developer-dev-checklist-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/dev-checklist.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/dev-checklist.md"
    ],
@@ -9185,7 +9185,7 @@
    "path": "docs/records/audits/guides-developer-plugin-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/plugin-guide.md",
-   "lines": 12,
+   "lines": 14,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/plugin-guide.md"
    ],
@@ -9195,7 +9195,7 @@
    "path": "docs/records/audits/guides-developer-server_performance_analysis-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/guides/developer/serverperformanceanalysis.md"
    ],
@@ -9205,7 +9205,7 @@
    "path": "docs/records/audits/guides-platform-android-install-test-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/android-install-test.md",
-   "lines": 28,
+   "lines": 30,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/android-install-test.md"
    ],
@@ -9215,7 +9215,7 @@
    "path": "docs/records/audits/guides-platform-android-keystore-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md",
-   "lines": 10,
+   "lines": 12,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md"
    ],
@@ -9225,7 +9225,7 @@
    "path": "docs/records/audits/guides-platform-ios-build-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/ios-build-guide.md",
-   "lines": 10,
+   "lines": 12,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/ios-build-guide.md"
    ],
@@ -9235,7 +9235,7 @@
    "path": "docs/records/audits/guides-platform-ios-install-test-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/ios-install-test.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/ios-install-test.md"
    ],
@@ -9245,7 +9245,7 @@
    "path": "docs/records/audits/guides-platform-linux-launch-test-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/linux-launch-test.md",
-   "lines": 23,
+   "lines": 25,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/linux-launch-test.md"
    ],
@@ -9255,7 +9255,7 @@
    "path": "docs/records/audits/guides-platform-windows-launch-test-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/platform/windows-launch-test.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/guides/platform/windows-launch-test.md"
    ],
@@ -9265,7 +9265,7 @@
    "path": "docs/records/audits/guides-product-APP_STORE_REGISTRATION_GUIDE-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/product/APPSTOREREGISTRATIONGUIDE.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/guides/product/APPSTOREREGISTRATIONGUIDE.md"
    ],
@@ -9275,7 +9275,7 @@
    "path": "docs/records/audits/guides-product-BUSINESS_PLAN-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/product/BUSINESSPLAN.md",
-   "lines": 18,
+   "lines": 20,
    "headings": [
     "Audit stamps relocated from docs/guides/product/BUSINESSPLAN.md"
    ],
@@ -9285,7 +9285,7 @@
    "path": "docs/records/audits/guides-product-ROADMAP-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/product/ROADMAP.md",
-   "lines": 17,
+   "lines": 19,
    "headings": [
     "Audit stamps relocated from docs/guides/product/ROADMAP.md"
    ],
@@ -9295,7 +9295,7 @@
    "path": "docs/records/audits/guides-product-WHITEPAPER-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/product/WHITEPAPER.md",
-   "lines": 24,
+   "lines": 26,
    "headings": [
     "Audit stamps relocated from docs/guides/product/WHITEPAPER.md"
    ],
@@ -9305,7 +9305,7 @@
    "path": "docs/records/audits/guides-user-subscription-tiers-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/user/subscription-tiers.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/guides/user/subscription-tiers.md"
    ],
@@ -9315,7 +9315,7 @@
    "path": "docs/records/audits/guides-user-user-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/guides/user/user-guide.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/guides/user/user-guide.md"
    ],
@@ -9631,7 +9631,7 @@
    "path": "docs/records/audits/legal-README-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/README.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/legal/README.md"
    ],
@@ -9641,7 +9641,7 @@
    "path": "docs/records/audits/legal-id-README-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/README.md",
-   "lines": 12,
+   "lines": 14,
    "headings": [
     "Audit stamps relocated from docs/legal/id/README.md"
    ],
@@ -9651,7 +9651,7 @@
    "path": "docs/records/audits/legal-id-checklist-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/checklist.md",
-   "lines": 12,
+   "lines": 14,
    "headings": [
     "Audit stamps relocated from docs/legal/id/checklist.md"
    ],
@@ -9661,7 +9661,7 @@
    "path": "docs/records/audits/legal-id-digital-compliance-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/digital-compliance.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/legal/id/digital-compliance.md"
    ],
@@ -9671,7 +9671,7 @@
    "path": "docs/records/audits/legal-id-djki-ip-guide-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/djki-ip-guide.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/djki-ip-guide.md"
    ],
@@ -9681,7 +9681,7 @@
    "path": "docs/records/audits/legal-id-entity-setup-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/entity-setup.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/entity-setup.md"
    ],
@@ -9691,7 +9691,7 @@
    "path": "docs/records/audits/legal-id-inbreng-valuation-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/inbreng-valuation.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/inbreng-valuation.md"
    ],
@@ -9701,7 +9701,7 @@
    "path": "docs/records/audits/legal-id-kbli-codes-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/kbli-codes.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/kbli-codes.md"
    ],
@@ -9711,7 +9711,7 @@
    "path": "docs/records/audits/legal-id-tax-strategy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/tax-strategy.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/tax-strategy.md"
    ],
@@ -9721,7 +9721,7 @@
    "path": "docs/records/audits/legal-id-templates-inbreng-declaration-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/templates/inbreng-declaration.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/inbreng-declaration.md"
    ],
@@ -9731,7 +9731,7 @@
    "path": "docs/records/audits/legal-id-templates-pnbp-umk-statement-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/templates/pnbp-umk-statement.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/pnbp-umk-statement.md"
    ],
@@ -9741,7 +9741,7 @@
    "path": "docs/records/audits/legal-id-templates-privacy-policy-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/templates/privacy-policy.md",
-   "lines": 10,
+   "lines": 12,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/privacy-policy.md"
    ],
@@ -9751,7 +9751,7 @@
    "path": "docs/records/audits/legal-id-templates-software-license-agreement-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/templates/software-license-agreement.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/software-license-agreement.md"
    ],
@@ -9761,7 +9761,7 @@
    "path": "docs/records/audits/legal-id-templates-terms-of-service-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/legal/id/templates/terms-of-service.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/legal/id/templates/terms-of-service.md"
    ],
@@ -10361,7 +10361,7 @@
    "path": "docs/records/audits/operations-agent-gates-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/agent-gates.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/operations/agent-gates.md"
    ],
@@ -10371,7 +10371,7 @@
    "path": "docs/records/audits/operations-agent-lanes-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/agent-lanes.md",
-   "lines": 9,
+   "lines": 11,
    "headings": [
     "Audit stamps relocated from docs/operations/agent-lanes.md"
    ],
@@ -10381,7 +10381,7 @@
    "path": "docs/records/audits/operations-ci-pipeline-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/ci-pipeline.md",
-   "lines": 16,
+   "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/operations/ci-pipeline.md"
    ],
@@ -10391,7 +10391,7 @@
    "path": "docs/records/audits/operations-docker-deployment-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/docker-deployment.md",
-   "lines": 13,
+   "lines": 15,
    "headings": [
     "Audit stamps relocated from docs/operations/docker-deployment.md"
    ],
@@ -10401,7 +10401,7 @@
    "path": "docs/records/audits/operations-go-live-checklist-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/go-live-checklist.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/operations/go-live-checklist.md"
    ],
@@ -10411,7 +10411,7 @@
    "path": "docs/records/audits/operations-runbook-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/runbook.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/operations/runbook.md"
    ],
@@ -10421,7 +10421,7 @@
    "path": "docs/records/audits/operations-upgrade-and-rollback-procedure-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/upgrade-and-rollback-procedure.md",
-   "lines": 12,
+   "lines": 14,
    "headings": [
     "Audit stamps relocated from docs/operations/upgrade-and-rollback-procedure.md"
    ],
@@ -10431,7 +10431,7 @@
    "path": "docs/records/audits/operations-vps-migration-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/operations/vps-migration.md",
-   "lines": 15,
+   "lines": 17,
    "headings": [
     "Audit stamps relocated from docs/operations/vps-migration.md"
    ],
@@ -11810,7 +11810,7 @@
    "path": "docs/records/audits/security-INCIDENT_RESPONSE-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/security/INCIDENTRESPONSE.md",
-   "lines": 22,
+   "lines": 24,
    "headings": [
     "Audit stamps relocated from docs/security/INCIDENTRESPONSE.md"
    ],
@@ -11820,7 +11820,7 @@
    "path": "docs/records/audits/security-PCI-DSS_CHECKLIST-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/security/PCI-DSSCHECKLIST.md",
-   "lines": 14,
+   "lines": 16,
    "headings": [
     "Audit stamps relocated from docs/security/PCI-DSSCHECKLIST.md"
    ],
@@ -11830,7 +11830,7 @@
    "path": "docs/records/audits/security-data-residency-and-retention-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/security/data-residency-and-retention.md",
-   "lines": 11,
+   "lines": 13,
    "headings": [
     "Audit stamps relocated from docs/security/data-residency-and-retention.md"
    ],
