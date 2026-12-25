@@ -26,6 +26,7 @@ fn sale_item(id: &str, sale_id: &str, sku: &str, qty: i64) -> OfflineQueueItem {
         priority: kasirmu_core::offline::SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

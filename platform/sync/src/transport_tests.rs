@@ -737,6 +737,79 @@ async fn push_items_sends_bearer_token_when_api_key_configured() {
         "the configured bearer token must reach the server (RUST-05)"
     );
 }
+/// G3.5: every sync request stamps the client app version and the sync
+/// envelope version, so the server can see which builds still talk to
+/// it. (Floor enforcement — a 426 that blocks sync, never selling — is
+/// deferred; this pins only that the stamp is sent, and that the sync
+/// version header cannot drift from `SYNC_ENVELOPE_VERSION`.)
+#[tokio::test]
+async fn push_items_stamps_app_and_sync_versions() {
+    use axum::{Router, routing::post};
+    use std::sync::{Arc, Mutex};
+
+    let seen: Arc<Mutex<Option<(Option<String>, Option<String>)>>> = Arc::new(Mutex::new(None));
+    let seen_clone = Arc::clone(&seen);
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    async fn handle_push(
+        axum::extract::State(seen): axum::extract::State<
+            Arc<Mutex<Option<(Option<String>, Option<String>)>>>,
+        >,
+        request: axum::extract::Request,
+    ) -> (axum::http::StatusCode, axum::Json<PushResponse>) {
+        let app_version = request
+            .headers()
+            .get("x-kasirmu-app-version")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        let sync_version = request
+            .headers()
+            .get("x-kasirmu-sync-version")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_owned());
+        *seen.lock().unwrap() = Some((app_version, sync_version));
+        let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        let item_count = serde_json::from_slice::<Vec<serde_json::Value>>(&body)
+            .map(|v| v.len())
+            .unwrap_or(0);
+        (
+            axum::http::StatusCode::OK,
+            axum::Json(PushResponse {
+                results: vec![PushOutcome::Accepted; item_count],
+            }),
+        )
+    }
+
+    let app = Router::new()
+        .route("/api/sync/push", post(handle_push))
+        .with_state(seen_clone);
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let transport = SyncTransport::new(&format!("http://localhost:{port}"), None);
+    let item = OfflineQueueItem::new("complete_sale", r#"{"id":1}"#);
+    transport.push_items(&[item]).await.unwrap();
+
+    let (app_version, sync_version) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        app_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION")),
+        "the app version stamp must reach the server"
+    );
+    assert_eq!(
+        sync_version.as_deref(),
+        Some(
+            kasirmu_core::offline::SYNC_ENVELOPE_VERSION
+                .to_string()
+                .as_str()
+        ),
+        "the sync version stamp must match the envelope version constant"
+    );
+}
 #[tokio::test]
 async fn push_items_maps_bare_401_to_auth_expired() {
     use axum::{Router, http::StatusCode, routing::post};

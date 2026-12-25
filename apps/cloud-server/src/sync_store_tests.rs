@@ -180,7 +180,31 @@ fn sample_item(id: &str) -> OfflineQueueItem {
         priority: SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
+}
+
+/// G3.1: the server forwards the envelope version opaquely. An item
+/// from a newer client (`v` beyond anything this build speaks) is
+/// stored and pulled back with its `v` intact — never refused, never
+/// laundered down to the default — because the refusal decision belongs
+/// to the receiving terminal.
+#[tokio::test]
+async fn sqlite_backend_forwards_envelope_version_opaquely() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn);
+    let mut future = sample_item("future-1");
+    future.v = 99;
+    assert!(matches!(
+        store.push_item(&future, "tenant-a").await.unwrap(),
+        PushOutcome::Accepted
+    ));
+    let items = store
+        .pull_items("tenant-a", None, Some("2026-01-01T00:00:00Z"), None, 501)
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].v, 99, "v must round-trip through the server unchanged");
 }
 
 /// The SQLite backend must round-trip a push → pull → snapshot through

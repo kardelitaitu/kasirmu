@@ -81,6 +81,7 @@ fn item(action: String, payload: String, created_at: String) -> OfflineQueueItem
         priority: SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

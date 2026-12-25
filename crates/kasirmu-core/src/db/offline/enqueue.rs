@@ -272,9 +272,9 @@ impl Store<'_> {
         stored.status = OfflineQueueStatus::Pending;
         stored.synced_at = None;
         self.conn.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![stored.id, stored.action, stored.payload, stored.status.as_stored_str(), stored.retry_count, stored.last_error, stored.created_at, stored.synced_at, stored.tenant_id, stored.priority as i32, stored.origin_terminal_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![stored.id, stored.action, stored.payload, stored.status.as_stored_str(), stored.retry_count, stored.last_error, stored.created_at, stored.synced_at, stored.tenant_id, stored.priority as i32, stored.origin_terminal_id, i64::from(stored.v)],
         )?;
         Ok(stored)
     }
@@ -379,9 +379,9 @@ impl Store<'_> {
         item.priority = priority;
         item.origin_terminal_id = enqueue_origin(self.conn)?;
         self.conn.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id, i64::from(item.v)],
         )?;
         Ok(item)
     }
@@ -450,9 +450,9 @@ impl Store<'_> {
         // dormant for exactly the mutation the double deduction was seen on.
         item.origin_terminal_id = enqueue_origin(tx)?;
         tx.execute(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id],
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![item.id, item.action, item.payload, item.status.as_stored_str(), item.retry_count, item.last_error, item.created_at, item.synced_at, item.tenant_id, item.priority as i32, item.origin_terminal_id, item.sale_id, i64::from(item.v)],
         )?;
         Ok(item)
     }

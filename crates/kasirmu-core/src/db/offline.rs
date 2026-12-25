@@ -157,12 +157,12 @@ pub mod remote;
 // Purely textual: each method prepares exactly the string it did before.
 
 /// `Store::list_pending_offline`: the whole pending queue, oldest first.
-pub const LIST_PENDING_OFFLINE_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY created_at ASC";
 
 /// `Store::list_pending_offline_for_push_bounded`: the pending queue in the
 /// push order of ADR #59 / O-M03, bounded by `?1`.
-pub const LIST_PENDING_OFFLINE_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY priority ASC, created_at ASC, id ASC LIMIT ?1";
 
 /// `Store::get_last_synced_at`: the newest `synced_at`, computed by SQL MAX
@@ -172,12 +172,12 @@ pub const OFFLINE_LAST_SYNCED_AT_SQL: &str =
 
 /// `Store::list_pending_offline_for_tenant`: the pending queue of one
 /// tenant (`?1`), oldest first.
-pub const LIST_PENDING_OFFLINE_FOR_TENANT_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_TENANT_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY created_at ASC";
 
 /// `Store::list_pending_offline_for_tenant_for_push_bounded`: one tenant's
 /// (`?1`) pending queue in push order, bounded by `?2`.
-pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+pub const LIST_PENDING_OFFLINE_FOR_TENANT_FOR_PUSH_BOUNDED_SQL: &str = "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY priority ASC, created_at ASC, id ASC LIMIT ?2";
 
 // The two idempotency probes live with their writers in `offline::enqueue`;
@@ -210,7 +210,7 @@ impl Store<'_> {
         limit: usize,
     ) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], Self::row_to_offline_queue_item)?;
@@ -246,7 +246,7 @@ impl Store<'_> {
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn list_all_offline(&self) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], Self::row_to_offline_queue_item)?;
@@ -291,7 +291,7 @@ impl Store<'_> {
         limit: usize,
     ) -> Result<Vec<OfflineQueueItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id
+            "SELECT id, action, payload, status, retry_count, last_error, created_at, synced_at, tenant_id, priority, origin_terminal_id, sale_id, v
              FROM offline_queue WHERE status = 'pending' AND tenant_id = ?1 ORDER BY created_at ASC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
@@ -842,6 +842,10 @@ impl Store<'_> {
             // NULL stays NULL: "unknown origin", never a default.
             origin_terminal_id: row.get("origin_terminal_id")?,
             sale_id: row.get("sale_id")?,
+            // Stored as INTEGER; a value outside u32 is not a version
+            // this build can name, so it reads as the newest possible
+            // and the receiver gate refuses it rather than wrapping.
+            v: u32::try_from(row.get::<_, i64>("v")?).unwrap_or(u32::MAX),
         })
     }
 }

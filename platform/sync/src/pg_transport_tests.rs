@@ -218,7 +218,7 @@ fn pg_insert_sql_widens_the_per_item_insert() {
     let sql = pg_insert_sql(bind_count);
     assert!(
         sql.starts_with(
-            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, tenant_id, origin_terminal_id)"
+            "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, tenant_id, origin_terminal_id, v)"
         ),
         "column list must match the per-item INSERT, got: {sql}"
     );
@@ -242,10 +242,11 @@ fn pg_insert_sql_widens_the_per_item_insert() {
     );
 
     // And the number of placeholders equals the number of binds the
-    // parameter builder produces: 7 values per row, no status slot.
+    // parameter builder produces: 8 values per row, no status slot.
     let items = push_fixture(ROWS, "acme");
     let indices: Vec<usize> = (0..ROWS).collect();
-    let params = pg_insert_params(&items, &indices);
+    let envelope_vs: Vec<i64> = items.iter().map(|item| i64::from(item.v)).collect();
+    let params = pg_insert_params(&items, &indices, &envelope_vs);
     assert_eq!(
         params.len(),
         emitted.len(),
@@ -254,7 +255,7 @@ fn pg_insert_sql_widens_the_per_item_insert() {
         emitted.len()
     );
 
-    // Every row has the same 8 slots, and `status` is the literal in slot 4
+    // Every row has the same 9 slots, and `status` is the literal in slot 4
     // — i.e. `None` — in every row.
     let rows = value_rows(&sql);
     assert_eq!(rows.len(), ROWS, "one VALUES tuple per row, got: {sql}");
@@ -279,6 +280,7 @@ fn pg_insert_sql_widens_the_per_item_insert() {
     assert_eq!(first_row[5], Some(5), "last_error binds $5");
     assert_eq!(first_row[6], Some(6), "tenant_id binds $6");
     assert_eq!(first_row[7], Some(7), "origin_terminal_id binds $7");
+    assert_eq!(first_row[8], Some(8), "envelope v binds $8 (G3.1)");
 }
 
 /// Every chunk of the same size produces the SAME statement text — that is
@@ -340,10 +342,11 @@ fn pg_insert_params_borrows_admitted_items_in_queue_order() {
     assert!(outcomes.is_empty(), "no item is foreign in this fixture");
     assert_eq!(accepted.len(), PG_INSERT_CHUNK_ROWS + 2);
 
-    // One chunk of the drain: binds are 7 per row, in the column order the
+    // One chunk of the drain: binds are 8 per row, in the column order the
     // SQL names, and chunk length is exactly a multiple of the column count.
     let chunk = &accepted[..PG_INSERT_CHUNK_ROWS];
-    let params = pg_insert_params(&items, chunk);
+    let envelope_vs: Vec<i64> = chunk.iter().map(|&i| i64::from(items[i].v)).collect();
+    let params = pg_insert_params(&items, chunk, &envelope_vs);
     assert_eq!(
         params.len(),
         PG_INSERT_CHUNK_ROWS * PushColumn::BINDS_PER_ROW
@@ -358,8 +361,9 @@ fn pg_insert_params_borrows_admitted_items_in_queue_order() {
     // serve it, which is why the chunking test asserts 2 chunks above.
     let tail = &accepted[PG_INSERT_CHUNK_ROWS..];
     assert_eq!(tail.len(), 2);
+    let tail_vs: Vec<i64> = tail.iter().map(|&i| i64::from(items[i].v)).collect();
     assert_eq!(
-        pg_insert_params(&items, tail).len(),
+        pg_insert_params(&items, tail, &tail_vs).len(),
         2 * PushColumn::BINDS_PER_ROW
     );
 }

@@ -342,6 +342,10 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
         // origin; C3 reads it to recognise a terminal's own push.
         origin_terminal_id: local.origin_terminal_id.clone(),
         sale_id: local.sale_id.clone(),
+        // Never launder a newer envelope down to this build's version:
+        // the merged winner carries the newest `v` of its inputs, so a
+        // receiver that cannot speak it still refuses (G3.1).
+        v: local.v.max(remote.v),
     };
 
     ResolvedItem {

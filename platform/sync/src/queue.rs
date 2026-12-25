@@ -32,7 +32,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::db::offline::SyncStatusSummary;
 use kasirmu_core::db::offline::{validate_offline_enqueue, validate_offline_tenant_id};
 use kasirmu_core::error::CoreError;
-use kasirmu_core::offline::OfflineQueueItem;
+use kasirmu_core::offline::{OfflineQueueItem, SYNC_ENVELOPE_VERSION};
 use kasirmu_core::settings::IngestPolicy;
 // `queue_tests.rs` reaches the `admits()` trait through `use super::*` to pin the
 // remote-ingest gate directly; the library build gets it via `queue::appliers`,
@@ -442,6 +442,23 @@ impl SyncQueue {
             return Ok(ApplyOutcome::default());
         }
 
+        // G3.1 envelope gate, before the origin gate and the receipt
+        // probe: an envelope newer than this build knows must neither
+        // apply nor be receipted as applied (the origin gate receipts
+        // what it skips), and no replay will ever make it readable, so
+        // it quarantines on the first failure for an operator to
+        // requeue after upgrading.
+        if let Err(error) = refuse_future_envelope(item) {
+            store.record_remote_failure(
+                &item.id,
+                &item.action,
+                &item.payload,
+                &error.to_string(),
+                1,
+            )?;
+            return Err(error);
+        }
+
         // ── C3 (slice S4): THE ORIGIN GATE ──────────────────────────────
         // A mutation THIS terminal originated has already been applied here —
         // the sale deducted its own stock before it was ever pushed — so
@@ -591,6 +608,7 @@ impl SyncQueue {
         tx: &rusqlite::Transaction<'_>,
         item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
+        refuse_future_envelope(item)?;
         match item.action.as_str() {
             "complete_sale" => {
                 let payload: SalePayload =
@@ -917,6 +935,7 @@ impl SyncQueue {
         store: &Store<'_>,
         item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
+        refuse_future_envelope(item)?;
         match item.action.as_str() {
             // A sale completed on another terminal — deduct stock.
             "complete_sale" => {
@@ -1266,6 +1285,27 @@ impl SyncQueue {
             }
         }
     }
+}
+
+/// G3.1: refuse an envelope from a newer sync version than this build
+/// speaks. Permanent `Validation` (field `v`, deliberately not `action`,
+/// so the conflict-winner path does not mistake it for a missing
+/// applier): the item quarantines on first failure, unapplied and
+/// unreceipted, and an operator requeues it after upgrading. Additive
+/// payload evolution never bumps `v`, so this fires only on a breaking
+/// change this build genuinely does not implement.
+fn refuse_future_envelope(item: &OfflineQueueItem) -> Result<(), CoreError> {
+    if item.v > SYNC_ENVELOPE_VERSION {
+        return Err(CoreError::Validation {
+            field: "v",
+            message: format!(
+                "unsupported sync envelope version {} (this build speaks v{}); \
+                 quarantining for requeue after upgrade",
+                item.v, SYNC_ENVELOPE_VERSION
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Extract the settings change an item carries, if any (SYNC-10).

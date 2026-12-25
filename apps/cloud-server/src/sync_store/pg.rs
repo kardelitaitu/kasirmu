@@ -81,20 +81,23 @@ pub(super) async fn pg_push_batch_multirow(
 
     for chunk in items.chunks(MULTIROW_CHUNK) {
         let n = chunk.len();
-        // Build "($1,...,$11),($12,...,$22),…" numbered placeholders.
+        // Build "($1,...,$12),($13,...,$24),…" numbered placeholders.
         let mut sql = String::from(
             "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id) VALUES ",
+             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v) VALUES ",
         );
+        // G3.1: `v` forwarded opaquely; owned here because the bind
+        // list borrows and `item.v` needs widening to BIGINT.
+        let envelope_vs: Vec<i64> = chunk.iter().map(|item| i64::from(item.v)).collect();
         let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-            Vec::with_capacity(n * 11);
+            Vec::with_capacity(n * 12);
         for (r, item) in chunk.iter().enumerate() {
             if r > 0 {
                 sql.push(',');
             }
-            let base = r * 11;
+            let base = r * 12;
             sql.push_str(&format!(
-                "(${},${},${},${},${},${},${},${},${},${},${})",
+                "(${},${},${},${},${},${},${},${},${},${},${},${})",
                 base + 1,
                 base + 2,
                 base + 3,
@@ -105,7 +108,8 @@ pub(super) async fn pg_push_batch_multirow(
                 base + 8,
                 base + 9,
                 base + 10,
-                base + 11
+                base + 11,
+                base + 12
             ));
             params.extend_from_slice(&[
                 &item.id,
@@ -119,6 +123,7 @@ pub(super) async fn pg_push_batch_multirow(
                 &tenant_id,
                 &item.origin_terminal_id,
                 &item.sale_id,
+                &envelope_vs[r],
             ]);
         }
         sql.push_str(" ON CONFLICT (id) DO NOTHING RETURNING id");
@@ -192,7 +197,7 @@ pub(super) async fn pg_pull_items(
 ) -> Result<Vec<OfflineQueueItem>, String> {
     const SELECT: &str = "SELECT id, action, payload, status, retry_count, last_error, \
                           created_at, synced_at, tenant_id, priority, origin_terminal_id, \
-                          sale_id \
+                          sale_id, v \
                           FROM offline_queue";
 
     // D1 (ADR #43): prepare each query shape once; the connection-level
@@ -287,6 +292,8 @@ fn pg_row_to_item(row: &tokio_postgres::Row) -> Result<OfflineQueueItem, String>
             .try_get("origin_terminal_id")
             .map_err(|e| e.to_string())?,
         sale_id: row.try_get("sale_id").map_err(|e| e.to_string())?,
+        v: u32::try_from(row.try_get::<_, i64>("v").map_err(|e| e.to_string())?)
+            .unwrap_or(u32::MAX),
     })
 }
 

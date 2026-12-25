@@ -45,15 +45,15 @@ pub(super) fn sqlite_push_batch_multirow(
 
     for chunk in items.chunks(MULTIROW_CHUNK) {
         let n = chunk.len();
-        let values = vec!["(?,?,?,?,?,?,?,?,?,?,?)"; n].join(",");
+        let values = vec!["(?,?,?,?,?,?,?,?,?,?,?,?)"; n].join(",");
         let sql = format!(
             "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id) \
+             last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v) \
              VALUES {values} \
              ON CONFLICT (id) DO NOTHING RETURNING id"
         );
 
-        let mut params: Vec<rusqlite::types::Value> = Vec::with_capacity(n * 11);
+        let mut params: Vec<rusqlite::types::Value> = Vec::with_capacity(n * 12);
         for item in chunk {
             params.push(rusqlite::types::Value::Text(item.id.clone()));
             params.push(rusqlite::types::Value::Text(item.action.clone()));
@@ -79,6 +79,9 @@ pub(super) fn sqlite_push_batch_multirow(
                 Some(s) => rusqlite::types::Value::Text(s.clone()),
                 None => rusqlite::types::Value::Null,
             });
+            // G3.1: forwarded opaquely — stored and returned as given,
+            // never interpreted or refused by the server.
+            params.push(rusqlite::types::Value::Integer(i64::from(item.v)));
         }
 
         let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
@@ -158,7 +161,7 @@ pub(super) fn sqlite_pull_items(
 ) -> Result<Vec<OfflineQueueItem>, String> {
     const SELECT: &str = "SELECT id, action, payload, status, retry_count, last_error, \
                           created_at, synced_at, tenant_id, priority, origin_terminal_id, \
-                          sale_id \
+                          sale_id, v \
                           FROM offline_queue";
 
     let rows: Vec<rusqlite::Result<OfflineQueueItem>> = if let Some((ts, cid)) = cursor {
@@ -256,6 +259,7 @@ fn sqlite_row_to_item(row: &rusqlite::Row) -> rusqlite::Result<OfflineQueueItem>
         // NULL stays NULL: "unknown origin", never a default.
         origin_terminal_id: row.get("origin_terminal_id")?,
         sale_id: row.get("sale_id")?,
+        v: u32::try_from(row.get::<_, i64>("v")?).unwrap_or(u32::MAX),
     })
 }
 

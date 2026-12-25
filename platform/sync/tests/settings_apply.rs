@@ -26,6 +26,7 @@ fn item(id: &str, key: &str, value: &str, terminal: &str) -> OfflineQueueItem {
         priority: SyncPriority::Low,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

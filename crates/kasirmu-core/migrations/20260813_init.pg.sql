@@ -364,6 +364,7 @@ BEGIN
             ('offline_queue', 'priority', 'BIGINT', '1', true),
             ('offline_queue', 'origin_terminal_id', 'TEXT', NULL::text, false),
             ('offline_queue', 'sale_id', 'TEXT', NULL::text, false),
+            ('offline_queue', 'v', 'BIGINT', '1', true),
             ('processed_webhooks', 'event_id', 'TEXT', NULL::text, true),
             ('processed_webhooks', 'provider', 'TEXT', NULL::text, true),
             ('processed_webhooks', 'received_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD HH24:MI:SS'')', true),
@@ -1572,7 +1573,7 @@ CREATE TABLE IF NOT EXISTS offline_queue (
     last_error      TEXT,
     created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     synced_at       TEXT
-, tenant_id TEXT NOT NULL DEFAULT 'default', priority BIGINT NOT NULL DEFAULT 1, origin_terminal_id TEXT, sale_id TEXT);
+, tenant_id TEXT NOT NULL DEFAULT 'default', priority BIGINT NOT NULL DEFAULT 1, origin_terminal_id TEXT, sale_id TEXT, v BIGINT NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS processed_webhooks (
     event_id TEXT PRIMARY KEY,

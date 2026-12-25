@@ -559,6 +559,16 @@ pub const ALL: &[Migration] = &[
         id: "20261214_primary_location_placeholder_repair.sql",
         sql: include_str!("../migrations/20261214_primary_location_placeholder_repair.sql"),
     },
+    // G3.1: `offline_queue.v`, the sync envelope version. Producers stamp
+    // 1 (the column default covers raw INSERTs and every pre-field row);
+    // the cloud store forwards the value opaquely and the receiving
+    // terminal refuses a newer envelope. One column, no index, table or
+    // trigger — the schema surface pins are unchanged. Appended at the
+    // registry tail so no earlier migration reorders.
+    Migration {
+        id: "20261225_offline_queue_envelope_v.sql",
+        sql: include_str!("../migrations/20261225_offline_queue_envelope_v.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

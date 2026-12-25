@@ -5,6 +5,25 @@ use serde::{Deserialize, Serialize};
 /// Default maximum number of pending outbox items to push in a single sync batch (ADR #59 / O-M03).
 pub const DEFAULT_MAX_OUTBOX_BATCH_ITEMS: usize = 100;
 
+/// The sync envelope version this build speaks (G3.1).
+///
+/// Every [`OfflineQueueItem`] carries it as `v`. Additive payload
+/// evolution — a new optional field an older receiver ignores — is free
+/// and does NOT bump this. A breaking change either mints a new action
+/// name or bumps `v`; a receiver refuses an item whose `v` is newer than
+/// the version it knows (permanent validation, quarantined for an
+/// operator) rather than guessing at semantics it does not implement.
+/// The server forwards `v` opaquely: it stores and returns the value
+/// without interpreting or refusing it, so the refusal decision stays
+/// with the receiving terminal.
+pub const SYNC_ENVELOPE_VERSION: u32 = 1;
+
+/// Serde default for [`OfflineQueueItem::v`]: an item minted before the
+/// field existed carries no `v` on the wire and IS version 1.
+fn default_envelope_version() -> u32 {
+    SYNC_ENVELOPE_VERSION
+}
+
 /// Sync priority tier for offline queue items (P-2 spec §Priority tiers).
 ///
 /// Lower numeric values indicate higher priority. Items are sorted by
@@ -98,6 +117,11 @@ pub struct OfflineQueueItem {
     /// Optional sale ID associated with this mutation for O(1) point-probe idempotency (O-M04).
     #[serde(default)]
     pub sale_id: Option<String>,
+    /// Sync envelope version (G3.1). Producers stamp
+    /// [`SYNC_ENVELOPE_VERSION`]; a legacy item with no `v` on the wire
+    /// deserialises as version 1. See the constant for the evolution rule.
+    #[serde(default = "default_envelope_version")]
+    pub v: u32,
 }
 
 /// Status of an offline queue item.
@@ -154,6 +178,7 @@ impl OfflineQueueItem {
             priority: SyncPriority::Normal,
             origin_terminal_id: None,
             sale_id: None,
+            v: SYNC_ENVELOPE_VERSION,
         }
     }
 

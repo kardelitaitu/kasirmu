@@ -22,6 +22,7 @@ fn sample_item(id: &str, action: &str, payload: &str, terminal: &str) -> Offline
         priority: SyncPriority::Normal,
         origin_terminal_id: Some(terminal.into()),
         sale_id: None,
+        v: 1,
     }
 }
 

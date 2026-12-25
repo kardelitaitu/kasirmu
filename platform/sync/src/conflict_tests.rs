@@ -24,6 +24,7 @@ fn make_item(created_at: &str, action: &str) -> OfflineQueueItem {
         priority: kasirmu_core::offline::SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 
@@ -51,6 +52,7 @@ fn make_item_with_version(
         priority: kasirmu_core::offline::SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 
@@ -78,6 +80,7 @@ fn make_stock_item(created_at: &str, action: &str, delta: i64, sku: &str) -> Off
         priority: kasirmu_core::offline::SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

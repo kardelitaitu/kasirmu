@@ -35,6 +35,7 @@ fn item(id: &str, key: &str, value: &str, term: &str, ts: &str) -> OfflineQueueI
         priority: kasirmu_core::offline::SyncPriority::Low,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

@@ -59,6 +59,7 @@ impl SyncQueueItem {
             priority: kasirmu_core::offline::SyncPriority::Critical,
             origin_terminal_id: None,
             sale_id: Some(SALE_ABSENT.to_string()),
+            v: 1,
         }
     }
 }

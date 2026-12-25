@@ -97,11 +97,13 @@ enum PushColumn {
     TenantId,
     /// `origin_terminal_id`, bound.
     OriginTerminalId,
+    /// `v`, the G3.1 envelope version, bound and forwarded opaquely.
+    EnvelopeV,
 }
 
 impl PushColumn {
     /// Columns in tuple order — the INSERT column list, verbatim.
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Id,
         Self::Action,
         Self::Payload,
@@ -110,6 +112,7 @@ impl PushColumn {
         Self::LastError,
         Self::TenantId,
         Self::OriginTerminalId,
+        Self::EnvelopeV,
     ];
 
     /// The literal text this slot stands for when it is NOT bound.
@@ -126,6 +129,7 @@ impl PushColumn {
             Self::LastError => "",
             Self::TenantId => "",
             Self::OriginTerminalId => "",
+            Self::EnvelopeV => "",
         }
     }
 
@@ -134,8 +138,8 @@ impl PushColumn {
         !matches!(self, Self::Status)
     }
 
-    /// The number of bound columns per row — 7 of the 8 tuple slots.
-    const BINDS_PER_ROW: usize = 7;
+    /// The number of bound columns per row — 8 of the 9 tuple slots.
+    const BINDS_PER_ROW: usize = 8;
 }
 
 /// PostgreSQL's hard cap on bind parameters in a single statement
@@ -149,7 +153,7 @@ const _: () = assert!(PG_INSERT_CHUNK_ROWS * PushColumn::BINDS_PER_ROW < PG_MAX_
 
 /// Rows per multi-row push INSERT (O-H20).
 ///
-/// 1,000 × 7 binds = 7,000 parameters — roughly a tenth of
+/// 1,000 × 8 binds = 8,000 parameters — roughly a tenth of
 /// [`PG_MAX_BIND_PARAMS`], so even an item whose payload is tens of
 /// kilobytes stays far from the ~65,535 parameters and the 1 GiB
 /// statement ceiling. 1,000 also keeps the per-statement tuple list small
@@ -165,7 +169,7 @@ const PG_INSERT_OUTCOME_PLACEHOLDER: &str = "pg insert outcome unresolved";
 
 /// The push INSERT header: every column the per-item INSERT named, in the
 /// same order, plus the `VALUES` keyword the tuples follow.
-const PG_INSERT_HEAD: &str = "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, tenant_id, origin_terminal_id)\n     VALUES ";
+const PG_INSERT_HEAD: &str = "INSERT INTO offline_queue (id, action, payload, status, retry_count, last_error, tenant_id, origin_terminal_id, v)\n     VALUES ";
 
 /// The push INSERT trailer: the upsert the per-item INSERT carried,
 /// unchanged — a duplicate id is accepted without overwriting the row.
@@ -233,16 +237,16 @@ fn decode_pull_cursor(cursor: Option<&str>) -> (Option<String>, Option<String>) 
 fn build_pull_sql(since: Option<&str>, cursor: Option<&str>) -> &'static str {
     match (since, cursor) {
         (None, Some(_)) => {
-            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND (created_at > $2 OR (created_at = $2 AND id > $3))\n\n           AND ($4::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $4)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $5"
+            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id, v\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND (created_at > $2 OR (created_at = $2 AND id > $3))\n\n           AND ($4::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $4)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $5"
         }
         (Some(_), Some(_)) => {
-            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND created_at >= $2\n\n           AND (created_at > $3 OR (created_at = $3 AND id > $4))\n\n           AND ($5::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $5)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $6"
+            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id, v\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND created_at >= $2\n\n           AND (created_at > $3 OR (created_at = $3 AND id > $4))\n\n           AND ($5::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $5)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $6"
         }
         (Some(_), None) => {
-            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND created_at >= $2\n\n           AND ($3::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $3)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $4"
+            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id, v\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND created_at >= $2\n\n           AND ($3::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $3)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $4"
         }
         (None, None) => {
-            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND ($2::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $2)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $3"
+            "SELECT id, action, payload, status, retry_count, last_error,\n\n                tenant_id, created_at::TEXT, synced_at::TEXT, origin_terminal_id, sale_id, v\n\n         FROM offline_queue\n\n         WHERE tenant_id = $1\n\n           AND ($2::text IS NULL OR origin_terminal_id IS NULL OR origin_terminal_id <> $2)\n\n         ORDER BY created_at ASC, id ASC\n\n         LIMIT $3"
         }
     }
 }
@@ -279,7 +283,7 @@ fn derive_next_cursor(items: &mut Vec<OfflineQueueItem>) -> Option<String> {
 /// the PostgreSQL wire protocol numbers parameters globally and a driver
 /// binds the N-th parameter to `$N`. [`PushColumn::Status`] is a literal,
 /// not a parameter, so it consumes no number: a four-row chunk is
-/// `$1..$28`, not `$1..$32` with holes.
+/// `$1..$32`, not `$1..$36` with holes.
 ///
 /// The shipped per-item INSERT punched exactly such a hole: its tuple was
 /// `($1, $2, $3, <pending literal>, $4, $5, $6, $7)` while its bind slice
@@ -352,10 +356,11 @@ fn pg_insert_sql(bind_count: usize) -> String {
 fn pg_insert_params<'a>(
     items: &'a [OfflineQueueItem],
     chunk: &[usize],
+    envelope_vs: &'a [i64],
 ) -> Vec<&'a (dyn ToSql + Sync)> {
     let mut params: Vec<&'a (dyn ToSql + Sync)> =
         Vec::with_capacity(chunk.len() * PushColumn::BINDS_PER_ROW);
-    for &index in chunk {
+    for (slot, &index) in chunk.iter().enumerate() {
         let item = &items[index];
         params.extend([
             &item.id as &(dyn ToSql + Sync),
@@ -365,6 +370,9 @@ fn pg_insert_params<'a>(
             &item.last_error,
             &item.tenant_id,
             &item.origin_terminal_id,
+            // G3.1: forwarded opaquely; widened to BIGINT by the caller,
+            // which owns the values for the statement's lifetime.
+            &envelope_vs[slot],
         ]);
     }
     // The bind list and the statement must agree on width; `pg_insert_sql`
@@ -645,8 +653,10 @@ impl PgTransport {
                     synced_at TEXT,
                     tenant_id TEXT NOT NULL DEFAULT 'default',
                     priority BIGINT NOT NULL DEFAULT 1,
-                    origin_terminal_id TEXT
-                )",
+                    origin_terminal_id TEXT,
+                    v BIGINT NOT NULL DEFAULT 1
+                );
+                ALTER TABLE offline_queue ADD COLUMN IF NOT EXISTS v BIGINT NOT NULL DEFAULT 1",
             )
             .await
             .map_err(|e| SyncError::Transport(format!("pg create table failed: {e}")))?;
@@ -693,7 +703,11 @@ impl PgTransport {
             // `'pending'` (not a bind) and the upsert stays
             // `ON CONFLICT (id) DO NOTHING`: a duplicate id is accepted
             // without overwriting the existing row, exactly as before.
-            let params = pg_insert_params(items, chunk);
+            let envelope_vs: Vec<i64> = chunk
+                .iter()
+                .map(|&index| i64::from(items[index].v))
+                .collect();
+            let params = pg_insert_params(items, chunk, &envelope_vs);
             let sql = pg_insert_sql(params.len());
             let result = tx.execute(&sql, &params).await;
             drop(params);
@@ -1021,6 +1035,7 @@ impl PgTransport {
                     // NULL stays NULL: "unknown origin", never a default.
                     origin_terminal_id: row.get("origin_terminal_id"),
                     sale_id: row.get("sale_id"),
+                    v: u32::try_from(row.get::<_, i64>("v")).unwrap_or(u32::MAX),
                 }
             })
             .collect();

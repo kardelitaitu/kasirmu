@@ -460,8 +460,8 @@ impl SyncStore {
                 for item in items {
                     let outcome = match tx.execute(
                         "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                         params![
                             item.id,
                             item.action,
@@ -474,6 +474,7 @@ impl SyncStore {
                             tenant_id,
                             item.origin_terminal_id,
                             item.sale_id,
+                            i64::from(item.v),
                         ],
                     ) {
                         Ok(_) => PushOutcome::Accepted,
@@ -531,6 +532,8 @@ impl SyncStore {
                         return Err(format!("SAVEPOINT error: {e}"));
                     }
 
+                    // G3.1: `v` is forwarded opaquely (see the sqlite arm).
+                    let envelope_v = i64::from(item.v);
                     let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
                         &item.id,
                         &item.action,
@@ -543,12 +546,13 @@ impl SyncStore {
                         &tenant_id,
                         &item.origin_terminal_id,
                         &item.sale_id,
+                        &envelope_v,
                     ];
                     let outcome = match tx
                         .query_opt(
                             "INSERT INTO offline_queue (id, action, payload, status, retry_count, \
-                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                         last_error, created_at, synced_at, tenant_id, origin_terminal_id, sale_id, v)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                          ON CONFLICT (id) DO NOTHING
                          RETURNING id",
                             params,

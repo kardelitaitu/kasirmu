@@ -24,6 +24,7 @@ fn sale_item(id: &str) -> OfflineQueueItem {
         priority: SyncPriority::Normal,
         origin_terminal_id: None,
         sale_id: None,
+        v: 1,
     }
 }
 

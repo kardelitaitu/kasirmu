@@ -385,6 +385,24 @@ impl SyncTransport {
     /// daemon) use this and degrade the cycle gracefully.
     pub fn try_new(server_url: &str, api_key: Option<&str>) -> Result<Self, SyncError> {
         let mut headers = reqwest::header::HeaderMap::new();
+        // G3.5: stamp the client app version and the sync envelope
+        // version on every sync request, so the server can see which
+        // builds are still talking to it. Enforcement (a 426 floor that
+        // blocks sync, never selling) is deferred; this slice only
+        // makes the versions visible. Both values are compile-time
+        // constants, so the header construction cannot fail.
+        headers.insert(
+            "x-kasirmu-app-version",
+            reqwest::header::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+        );
+        headers.insert(
+            "x-kasirmu-sync-version",
+            reqwest::header::HeaderValue::from_static(
+                // SYNC_ENVELOPE_VERSION as text; kept beside the constant
+                // by the transport test that pins the two together.
+                "1",
+            ),
+        );
         if let Some(key) = api_key {
             // A configured key that cannot be sent is a configuration
             // error, never a reason to build an unauthenticated client:
