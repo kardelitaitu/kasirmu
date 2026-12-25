@@ -98,7 +98,7 @@
   },
   "floors": {
     "foundation": 97.0,
-    "kasirmu-core": 81.0,
+    "kasirmu-core": 83.5,
     "modules-inventory": 76.0,
     "platform-sync": 87.7,
     "kasirmu-payment": 92.6,
@@ -254,6 +254,22 @@
       "kasirmu-crypto": "91.7 -> 92.8 (Critical target 90)",
       "kasirmu-media": "none -> 96.4 (new floor, Modules/support target 80)"
     },
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_kasirmu_core_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise kasirmu-core floor 81.0 -> 83.5 at measured minus 2, rounded down. The old 81.0 still carried its 2026-09-27 derivation (83.8 workspace reading) and had never been re-measured. Critical target stays 90, so the floor sits 6.5 points under target and raising it toward 90 remains the work.",
+    "method": "Measured 2026-12-26 by the testing lane under _measurement_protocol: per-crate cargo llvm-cov -p kasirmu-core --all-features (dev profile, json summary-only), profraw-only clean before each run, an isolated CARGO_TARGET_DIR (/Volumes/External/cache/cargo-target-core-20261226) because other lanes were running their own coverage runs in this shared checkout, and OZ_TEST_PG_URL pointed at the local PG container (oz-pg-test-15432) so the PG-backed cases execute instead of skipping. Two runs, 30617/35804 and 30617/35804 lines (85.51%), identical denominators and covered counts.",
+    "measured": {
+      "kasirmu-core": {
+        "covered_total": "30617/35804",
+        "line_pct": 85.51,
+        "regions": "38377/47498 = 80.80",
+        "functions": "2551/3096 = 82.40",
+        "floor": "81.0 -> 83.5 (Critical target 90)"
+      }
+    },
+    "blockers_cleared": "The measurement could not run until two migrations::tests cases were green again: c0908fb96 tightened the platform-core skip proofs so four constraint-bearing ADD COLUMN migrations can no longer be proved, and the DB-03 expectation entries that commit wrote had been reverted by a wtree-guard incident (JOURNAL-part-12, 2026-12-25). Restored in 3188b446d.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_tier_rulings_2026_12_26": {
