@@ -79,7 +79,11 @@ function strip(node) {
   if (!Array.isArray(children)) return;
 
   node.children = children.filter((child) => {
-    if (child?.type === 'element' && child.tagName === 'blockquote') {
+    // Audit sections/stamps live in HTML comments in source; they must not
+    // ship in built pages (view-source payload + stale claims).
+    if ((child?.type === 'comment' || child?.type === 'raw') && /<!--[\s\S]*?(audit|Re-verified|Diverifikasi)/i.test(String(child.value ?? ''))) return false;
+    if (child?.type === 'element' && (child.tagName === 'blockquote' || child.tagName === 'p')) {
+      if (/^\s*Audit stamp:/.test(textOf(child))) return false;
       // Only a blockquote whose whole content IS the footer is a marker.
       if (FOOTER.test(textOf(child))) return false;
     }

@@ -101,6 +101,7 @@ Tidak ada metode transmisi atau penyimpanan yang sepenuhnya aman. Anda juga berp
 
 - Situs web **tidak** menggunakan cookie iklan atau analitik, dan tidak menggunakan skrip pelacakan pihak ketiga.
 - Untuk menjaga sesi masuk Anda, situs web menggunakan **session storage** browser Anda (fitur sementara yang terhapus saat tab atau browser ditutup). Kami tidak menggunakan cookie persisten untuk tujuan ini.
+- Halaman harga menyimpan catatan kecil **khusus lokal** di browser Anda (paket yang Anda lihat atau klik, wilayah dan bahasa Anda, serta penugasan varian harga bila ada). Catatan ini tidak berisi nama, email, atau pengenal akun, tidak pernah dikirim kepada kami atau pihak lain, dan terhapus saat Anda membersihkan data situs.
 - Situs web menyimpan preferensi tema Anda (terang/gelap) di local storage browser Anda.
 
 Karena Layanan pada dasarnya adalah alat bisnis, kami tidak melakukan periklanan berbasis perilaku dan tidak membuat profil iklan.

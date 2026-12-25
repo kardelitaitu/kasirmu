@@ -29,8 +29,8 @@ const DOCS_PATH = /^\/(en|id)\/(docs|guides|panduan)(\/|$)/;
 const NEVER_CACHE =
   /^\/(admin|__oz|api)(\/|$)|^\/(en|id)\/(account|login|signup|pricing|checkout|download)(\/|$)/;
 
-const OFFLINE_HTML = `<!doctype html>
-<html lang="id"><head><meta charset="utf-8">
+const offlineHtml = (lang) => `<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Offline — kasir.mu</title></head>
 <body style="font-family:system-ui,sans-serif;margin:3rem auto;max-width:32rem;padding:0 1rem;line-height:1.6">
@@ -86,7 +86,7 @@ async function staleWhileRevalidate(request, event) {
   const response = await refresh;
   if (response) return response;
   if (request.mode === 'navigate') {
-    return new Response(OFFLINE_HTML, {
+    return new Response(offlineHtml(new URL(request.url).pathname.startsWith('/en/') ? 'en' : 'id'), {
       status: 503,
       headers: { 'Content-Type': 'text/html; charset=utf-8' },
     });
