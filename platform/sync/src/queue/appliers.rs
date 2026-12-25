@@ -1144,9 +1144,11 @@ pub(super) fn sale_completed_here_in_tx(
 ///   with no id, and two genuinely distinct identical deltas ARE two effects
 ///   (`adjust_stock` is not idempotent by design). Any key invented from the
 ///   sku and delta would silently swallow the second, legitimate one.
-/// - `stock.movement` under the `crdt_delta` envelope — one item carrying two
-///   sub-effects (the `local` and the `remote` side of a merge), so no single
-///   key describes it.
+/// - a stock action under the `crdt_delta` envelope — one item carrying the
+///   sub-effects of a merge, so no single originator id describes it. ADR-78
+///   keys that receipt on the merged payload itself instead (see
+///   `merged_stock_effect_key`): the winner id is minted fresh per merge, so
+///   only the payload can recognise a redelivered union.
 ///
 /// A `None` key stays SQL NULL: the partial unique index ignores NULL, so
 /// these rows behave exactly as they did before C3 — recorded per delivery —
@@ -1223,11 +1225,97 @@ pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> 
     Ok(out)
 }
 
+/// Canonical JSON for hashing: object keys sorted recursively, so key
+/// order and whitespace — serialisation, not meaning — cannot mint a
+/// second identity for the same merged payload.
+fn write_canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String((*key).clone()).to_string());
+                out.push(':');
+                write_canonical_json(&map[*key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// ADR-78 / G3.4: the receipt key for a MERGED stock payload.
+///
+/// `resolve_stock_crdt` mints a fresh winner id for every merge — a
+/// deliberate pin (`crdt_merge_mints_a_fresh_winner_id_each_call`), because
+/// callers deduping on the winner id would silently drop a delta if the id
+/// were deterministic. The gap that leaves is receiving-side: the same
+/// union redelivered under a new id (the originator receiving its own
+/// deltas back) was applied again. So the effect is named by the payload:
+/// `stock-merge:<sku>:<sha256 of the canonical merged deltas>`, where the
+/// deltas are the deduplicated set `envelope_deltas` would apply, sorted
+/// so slot order (local/remote/extra) is not identity either. A genuine
+/// re-merge — both sides moved again, a different union — hashes
+/// differently and applies; a semantically identical later merge dedupes,
+/// which is correct: the effect is the same. Flat (non-envelope) deltas
+/// keep no key: two distinct identical adjustments are two effects.
+fn merged_stock_effect_key(action: &str, payload: &Value) -> Option<String> {
+    if action != "stock.adjusted" && action != "stock.movement" {
+        return None;
+    }
+    let deltas = envelope_deltas(payload).ok()?;
+    if deltas.is_empty() {
+        return None;
+    }
+    let mut canonical: Vec<String> = deltas
+        .iter()
+        .map(|delta| {
+            let mut text = String::new();
+            write_canonical_json(delta, &mut text);
+            text
+        })
+        .collect();
+    canonical.sort();
+    canonical.dedup();
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(canonical.join("\n").as_bytes());
+    let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let sku = deltas
+        .iter()
+        .find_map(|delta| {
+            delta
+                .get("sku")
+                .or_else(|| delta.get("item_id"))
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+        })
+        .unwrap_or("-");
+    Some(format!("stock-merge:{sku}:{hash}"))
+}
+
 pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
     let value: Value = serde_json::from_str(payload).ok()?;
-    // The CRDT merge envelope carries two sub-effects in one item — see the
-    // module note above on why it cannot carry one key.
+    // The CRDT merge envelope carries the sub-effects of one union in one
+    // item; ADR-78 names that effect by its payload hash, not by the fresh
+    // winner id it arrived under.
     let is_crdt_envelope = value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
+    if is_crdt_envelope && let Some(key) = merged_stock_effect_key(action, &value) {
+        return Some(key);
+    }
     // An EMPTY identity field names no effect: keying the receipt on it
     // would make every such item share one effect key (`stock_movement:`,
     // `refund:`), suppressing later distinct effects as redeliveries.
@@ -1259,8 +1347,10 @@ pub(super) fn remote_effect_key(action: &str, payload: &str) -> Option<String> {
         // Delivery-level dedup by item id is the honest receipt here; the
         // arm's own ingest policy decides staleness.
         "settings.update" | "settings.change" => None,
-        // stock.adjusted, a CRDT-enveloped stock.movement, and any unknown
-        // action: no single effect to name (see the doc comment).
+        // A flat stock.adjusted, an envelope with no deltas to name, and
+        // any unknown action: no single effect to name (see the doc
+        // comment). A merged stock envelope returned its payload-hash key
+        // above.
         _ => None,
     }
 }
