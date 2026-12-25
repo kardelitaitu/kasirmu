@@ -28,7 +28,7 @@
   },
   "_targets": {
     "_note": "Goal targets by risk tier (Adikara, 2026-12-25): Critical 90, Platform/API 85, Modules/support 80, foundation 97. Targets are the bar the foundation goal is judged against; floors below are the enforced ratchet (measured minus 2). A floor below target is honest, not a failure -- raising it toward target is the work.",
-    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency"],
+    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
     "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
@@ -119,7 +119,8 @@
     "modules-loyalty": 93.0,
     "modules-reporting": 85.5,
     "modules-staff": 91.5,
-    "modules-terminal": 91.2
+    "modules-terminal": 91.2,
+    "kasirmu-license": 92.9
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -222,6 +223,15 @@
       "modules-terminal": "none -> 91.2 (new floor, Modules/support target 80)"
     },
     "volatile_caveat": "Small module denominators are volatile: a handful of lines moves these percentages materially, so a floor red on a small denominator change is re-measured canonically (twice, identical denominators) before any re-baseline, and re-baselining stays a recorded act per _moving_a_floor -- never a silent lowering. Per-crate method, graded in CI from a workspace nextest run; feature unification can move denominators and the 2-point margin is the method-delta buffer."
+  },
+  "_ratchet_license_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: floor kasirmu-license for the first time at measured minus 2, rounded down, and record it in the Critical tier. Critical target stays 90; measurement sits above target, so the floor freezes that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figure supplied by the measuring lane.",
+    "measured": {
+      "kasirmu-license": { "line_pct": 94.98, "floor": "none -> 92.9 (new floor, Critical target 90)" }
+    },
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",
