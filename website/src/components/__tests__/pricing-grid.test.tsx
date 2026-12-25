@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import PricingGrid, { PRICING_LABELS } from '../PricingGrid';
 import type { PricingTier } from '../../content/pricing/types';
 import { labelMap } from '../../i18n';
+import { readPricingEvents } from '../../lib/ab-test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -535,5 +536,68 @@ describe('PricingGrid first-paint region money (hydration flash fix)', () => {
     expect(src).toContain('REGION_STORAGE_KEY');
     expect(src).toContain('document.documentElement.dataset.region');
     expect(src).toContain('astro:after-swap');
+  });
+});
+
+describe('PricingGrid A/B persistence + outcome events (Hour-1 lane A)', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setSearch('');
+  });
+
+  const clickMonthly = async (container: HTMLElement) => {
+    const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Monthly'));
+    await act(async () => { btn?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  };
+
+  it('returning visitor keeps the variant without the param', async () => {
+    setSearch('?ab=pro_price');
+    const first = await renderGrid('en');
+    await first.unmount();
+    setSearch('');
+    const second = await renderGrid('en');
+    await clickMonthly(second.container);
+    expect(second.container.textContent).toContain('$7.99');
+    await second.unmount();
+  });
+
+  it('explicit ?ab=control overrides the stored variant', async () => {
+    localStorage.setItem('oz_ab_pro_price', 'pro_price');
+    setSearch('?ab=control');
+    const { container, unmount } = await renderGrid('en');
+    await clickMonthly(container);
+    expect(container.textContent).toContain('$9.99');
+    expect(container.textContent).not.toContain('$7.99');
+    expect(localStorage.getItem('oz_ab_pro_price')).toBe('control');
+    await unmount();
+  });
+
+  it('stored variant stays suppressed on the id region', async () => {
+    localStorage.setItem('oz_ab_pro_price', 'pro_price');
+    localStorage.setItem('oz_region', 'id');
+    const { container, unmount } = await renderGrid('en');
+    await clickMonthly(container);
+    expect(container.textContent).toContain('Rp 99.000');
+    expect(container.textContent).not.toContain('$7.99');
+    await unmount();
+  });
+
+  it('records one pricing_view and bundle_toggle events locally', async () => {
+    setSearch('?ab=pro_price');
+    const { container, unmount } = await renderGrid('en');
+    const plus = container.querySelector('article[id="plus"]');
+    const toggle = Array.from(plus?.querySelectorAll('button') ?? []).find((b) =>
+      b.textContent?.includes('Restaurant Starter bundle'),
+    );
+    await act(async () => { toggle?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const events = readPricingEvents();
+    expect(events.filter((e) => e.type === 'pricing_view')).toEqual([
+      expect.objectContaining({ variant: 'pro_price', region: 'global', locale: 'en' }),
+    ]);
+    expect(events.filter((e) => e.type === 'bundle_toggle')).toEqual([
+      expect.objectContaining({ bundle: 'restaurant_starter', selected: true, variant: 'pro_price' }),
+    ]);
+    await unmount();
   });
 });

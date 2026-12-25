@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { BillingPeriod, CheckoutTier, PricingTier, TierPrice } from '../content/pricing/types';
 import { t, type Labels } from '../i18n/labels';
 import { getExplicitRegion, type Region } from '../lib/region';
+import { recordPricingEvent, resolveAbAssignment, type AbAssignment } from '../lib/ab-test';
 import CheckoutButton, { CHECKOUT_LABELS } from './CheckoutButton';
 
 /**
@@ -139,14 +140,32 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
   const monthlyBtnRef = useRef<HTMLButtonElement>(null);
   const yearlyBtnRef = useRef<HTMLButtonElement>(null);
   // C4.1: A/B test — ?ab=pro_price activates the $7.99 variant for Pro
-  // monthly. Only that exact value is honoured; anything else is ignored.
+  // monthly; ?ab=control is the explicit control. The first explicit
+  // value persists (lib/ab-test) so a returning visitor keeps their
+  // bucket; a later explicit param overrides. Display/charge still only
+  // on the effective global region (see abActive below).
   // ?bundle=<id> preselects a tier's bundle toggle (deep link).
-  const [abVariant, setAbVariant] = useState<string | null>(null);
+  const [abVariant, setAbVariant] = useState<AbAssignment | null>(null);
+  const viewRecordedRef = useRef(false);
   useEffect(() => {
+    const assignment = resolveAbAssignment(window.location.search);
+    setAbVariant(assignment);
     const params = new URLSearchParams(window.location.search);
-    if (params.get('ab') === 'pro_price') setAbVariant('pro_price');
     const bundle = params.get('bundle');
     if (bundle) setSelectedBundles((prev) => ({ ...prev, [bundle]: true }));
+    // Local-only outcome log (lib/ab-test privacy contract): one
+    // pricing_view per mount, variant labelled only where it can show.
+    if (!viewRecordedRef.current) {
+      viewRecordedRef.current = true;
+      recordPricingEvent({
+        type: 'pricing_view',
+        variant: effectiveRegion === 'global' ? assignment : null,
+        region: effectiveRegion,
+        locale,
+      });
+    }
+    // Mount-only: effectiveRegion/locale are the initial charged region.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Measure pill position based on active button
@@ -330,12 +349,18 @@ export default function PricingGrid({ tiers, tiersAlt, locale, labels, downloadH
                 <button
                   type="button"
                   aria-pressed={bundleSelected}
-                  onClick={() =>
+                  onClick={() => {
+                    recordPricingEvent({
+                      type: 'bundle_toggle',
+                      bundle: tier.bundle!.id,
+                      selected: !selectedBundles[tier.bundle!.id],
+                      variant: effectiveRegion === 'global' ? abVariant : null,
+                    });
                     setSelectedBundles((prev) => ({
                       ...prev,
                       [tier.bundle!.id]: !prev[tier.bundle!.id],
-                    }))
-                  }
+                    }));
+                  }}
                   className={[
                     'mt-4 flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors duration-200',
                     bundleSelected

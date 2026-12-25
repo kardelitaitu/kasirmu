@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import CheckoutButton, { CHECKOUT_LABELS } from '../CheckoutButton';
 import type { CheckoutTier } from '../../content/pricing/types';
 import { labelMap } from '../../i18n';
+import { readPricingEvents } from '../../lib/ab-test';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -343,4 +344,24 @@ describe('CheckoutButton — funnel leftovers', () => {
     await act(async () => { root.unmount(); });
     container.remove();
   });
+
+  it('records a local checkout_click event with tier/provider/variant, no PII', async () => {
+    localStorage.clear(); // later describes inherit storage; pin the global route
+    localStorage.setItem('oz_ab_pro_price', 'control');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={{ ...sampleTier, period: 'monthly' }} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const unmount = async () => { await act(async () => { root.unmount(); }); container.remove(); };
+    const button = container.querySelector('button');
+    await act(async () => { button?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(readPricingEvents()).toEqual([
+      expect.objectContaining({ type: 'checkout_click', tier: 'pro', provider: 'paddle', variant: 'control', period: 'monthly' }),
+    ]);
+    expect(JSON.stringify(readPricingEvents())).not.toContain('user@example.com');
+    await unmount();
+  });
+
 });

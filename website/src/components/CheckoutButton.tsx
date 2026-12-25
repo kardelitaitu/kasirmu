@@ -4,6 +4,7 @@ import type { CheckoutTier } from '../content/pricing/types';
 import { hasSession, isPaddleConfigured, isPlaceholderPriceId, openPaddleCheckout, getSessionEmail } from './paddle';
 import { openMidtransCheckout } from './midtrans';
 import { getExplicitRegion } from '../lib/region';
+import { getStoredAbAssignment, recordPricingEvent } from '../lib/ab-test';
 
 /**
  * Pricing-page checkout button (website-plan.md §7). Payment is
@@ -111,6 +112,18 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
   const handleClick = async () => {
     if (busyRef.current) return;
     busyRef.current = true;
+    // Local-only outcome log (lib/ab-test privacy contract): the click is
+    // the outcome, recorded before the sign-in redirect / provider open.
+    // Variant is labelled only on the global (Paddle) route — Midtrans
+    // has no variant amount path, so claiming one would corrupt the read.
+    recordPricingEvent({
+      type: 'checkout_click',
+      tier: tier.tierKey,
+      provider: useMidtrans ? 'midtrans' : 'paddle',
+      variant: useMidtrans ? null : tier.abVariant === 'pro_price' ? 'pro_price' : getStoredAbAssignment(),
+      period: tier.period,
+      bundle: tier.bundle,
+    });
     setLoading(true);
     setError(false);
     // Re-check at click time (cookie-first, async) instead of trusting the
