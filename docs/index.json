@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 904,
+ "count": 924,
  "docs": [
   {
    "path": "docs/README.md",
@@ -45,14 +45,13 @@
    "path": "docs/architecture/UX_GUIDELINES.md",
    "class": "claims",
    "title": "UX Guidelines: Adaptive Rendering & Fluid Scaling",
-   "lines": 87,
+   "lines": 86,
    "headings": [
     "UX Guidelines: Adaptive Rendering & Fluid Scaling",
     "1. The Scaling Strategy",
     "2. Best Practices for Developers",
     "3. Focus Indicator Pattern"
-   ],
-   "audited": "2026-09-08"
+   ]
   },
   {
    "path": "docs/architecture/codebase-map.md",
@@ -165,7 +164,7 @@
    "path": "docs/decisions/2026-03-01-frontend-restructure.md",
    "class": "claims",
    "title": "ADR #3: Frontend Restructure",
-   "lines": 269,
+   "lines": 255,
    "headings": [
     "ADR #3: Frontend Restructure",
     "Implementation Summary",
@@ -176,7 +175,7 @@
     "Migration Plan",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-03-01"
   },
   {
    "path": "docs/decisions/2026-07-10-crdt-delta-ledger-offline-sync.md",
@@ -215,7 +214,7 @@
    "path": "docs/decisions/2026-07-10-license-server.md",
    "class": "claims",
    "title": "ADR #9: License Server Architecture (PocketBase on Northflank)",
-   "lines": 813,
+   "lines": 800,
    "headings": [
     "ADR #9: License Server Architecture (PocketBase on Northflank)",
     "Context",
@@ -224,7 +223,7 @@
     "Implementation Checklist",
     "Related"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-10"
   },
   {
    "path": "docs/decisions/2026-07-10-scoped-event-bus.md",
@@ -575,20 +574,20 @@
    "path": "docs/decisions/2026-07-24-decentralized-ui-module-registration.md",
    "class": "claims",
    "title": "ADR #31: Decentralized UI Feature Module Registration",
-   "lines": 140,
+   "lines": 128,
    "headings": [
     "ADR #31: Decentralized UI Feature Module Registration",
     "Context",
     "Decision",
     "Consequences"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-24"
   },
   {
    "path": "docs/decisions/2026-07-24-domain-module-extraction.md",
    "class": "claims",
    "title": "ADR #30: Domain Module Extraction & oz-core Decomposition",
-   "lines": 133,
+   "lines": 122,
    "headings": [
     "ADR #30: Domain Module Extraction & oz-core Decomposition",
     "Context",
@@ -602,14 +601,14 @@
    "path": "docs/decisions/2026-07-24-react-only-decision.md",
    "class": "claims",
    "title": "ADR #43 – React‑only UI decision",
-   "lines": 38,
+   "lines": 26,
    "headings": [
     "ADR #43 – React‑only UI decision",
     "Context",
     "Decision",
     "Consequences"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-07-24"
   },
   {
    "path": "docs/decisions/2026-07-25-db-extraction-and-platform-split.md",
@@ -684,13 +683,13 @@
    "path": "docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md",
    "class": "claims",
    "title": "Isolated Local Sync End-to-End Harness",
-   "lines": 34,
+   "lines": 30,
    "headings": [
     "Isolated Local Sync End-to-End Harness",
     "Coverage",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-phase1-diagnostics.md",
@@ -723,14 +722,14 @@
    "path": "docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md",
    "class": "claims",
    "title": "Phase 3 — Tauri Sync Diagnostics",
-   "lines": 28,
+   "lines": 24,
    "headings": [
     "Phase 3 — Tauri Sync Diagnostics",
     "Problem",
     "Decision",
     "Regression coverage"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-local-sync-phase4-verification.md",
@@ -779,20 +778,20 @@
    "path": "docs/decisions/2026-08-09-topology-phase1-branch-persistence.md",
    "class": "claims",
    "title": "ADR: Topology Phase 1 — Branch-Scoped Persistence",
-   "lines": 54,
+   "lines": 50,
    "headings": [
     "ADR: Topology Phase 1 — Branch-Scoped Persistence",
     "Problem",
     "Decision",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md",
    "class": "claims",
    "title": "ADR: Topology Phase 10 — Multi-Warehouse Stock Allocation",
-   "lines": 47,
+   "lines": 40,
    "headings": [
     "ADR: Topology Phase 10 — Multi-Warehouse Stock Allocation",
     "Problem",
@@ -800,7 +799,7 @@
     "Deliberate limitation",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase2-kds-source-parity.md",
@@ -832,7 +831,7 @@
    "path": "docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md",
    "class": "claims",
    "title": "ADR: Topology Phase 4 — Runtime Route Compiler",
-   "lines": 58,
+   "lines": 54,
    "headings": [
     "ADR: Topology Phase 4 — Runtime Route Compiler",
     "Problem",
@@ -840,7 +839,7 @@
     "Follow-up",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase5-cycle-validation.md",
@@ -872,7 +871,7 @@
    "path": "docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md",
    "class": "claims",
    "title": "ADR: Topology Phase 7 — KDS Runtime Consumer",
-   "lines": 40,
+   "lines": 33,
    "headings": [
     "ADR: Topology Phase 7 — KDS Runtime Consumer",
     "Problem",
@@ -880,13 +879,13 @@
     "Deliberate limitation",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase8-kds-fanout.md",
    "class": "claims",
    "title": "ADR: Topology Phase 8 — KDS Fan-Out",
-   "lines": 48,
+   "lines": 41,
    "headings": [
     "ADR: Topology Phase 8 — KDS Fan-Out",
     "Problem",
@@ -894,7 +893,7 @@
     "Invariants",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-09"
   },
   {
    "path": "docs/decisions/2026-08-09-topology-phase9-stock-routing.md",
@@ -981,7 +980,7 @@
    "path": "docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md",
    "class": "claims",
    "title": "ADR #39: Midtrans QRIS Subscription Payments (Phase 2)",
-   "lines": 226,
+   "lines": 219,
    "headings": [
     "ADR #39: Midtrans QRIS Subscription Payments (Phase 2)",
     "Context",
@@ -992,13 +991,13 @@
     "Implementation Status",
     "Implementation Deviations (shipped 2026-08-18, verified against the code)"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-18"
   },
   {
    "path": "docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md",
    "class": "claims",
    "title": "ADR #40: Multi-Terminal Peer Model",
-   "lines": 193,
+   "lines": 186,
    "headings": [
     "ADR #40: Multi-Terminal Peer Model",
     "Context",
@@ -1006,7 +1005,7 @@
     "Consequences",
     "Implementation"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-20"
   },
   {
    "path": "docs/decisions/2026-08-28-adr41-app-lifecycle-device-onboarding-topology-home-gating.md",
@@ -1027,7 +1026,7 @@
    "path": "docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md",
    "class": "claims",
    "title": "ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)",
-   "lines": 323,
+   "lines": 312,
    "headings": [
     "ADR #42: Website Admin Dashboard & User Dashboard (Subdomain Architecture)",
     "1. Context & Motivation",
@@ -1036,7 +1035,7 @@
     "4. Implementation Plan",
     "5. Open Questions"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-08-28"
   },
   {
    "path": "docs/decisions/2026-09-02-adr43-cloud-sync-performance-scaleout-roadmap.md",
@@ -1082,7 +1081,7 @@
    "path": "docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md",
    "class": "claims",
    "title": "ADR #46: Topology Revision History, Change Notes, and Draft Restore",
-   "lines": 753,
+   "lines": 729,
    "headings": [
     "ADR #46: Topology Revision History, Change Notes, and Draft Restore",
     "Context",
@@ -1094,13 +1093,13 @@
     "Verification",
     "Related decisions"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-07"
   },
   {
    "path": "docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md",
    "class": "claims",
    "title": "ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes",
-   "lines": 121,
+   "lines": 114,
    "headings": [
     "ADR #47: Scoped Authorization — Role Assignments with Explicit Scopes",
     "Context",
@@ -1109,7 +1108,7 @@
     "Consequences",
     "Related decisions"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-07"
   },
   {
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
@@ -1151,7 +1150,7 @@
    "path": "docs/decisions/2026-09-11-adr50-sync-auth-hardening.md",
    "class": "claims",
    "title": "ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)",
-   "lines": 122,
+   "lines": 114,
    "headings": [
     "ADR #50: Sync Authentication Hardening (token refresh, gating, terminal credentials)",
     "Context",
@@ -1160,7 +1159,7 @@
     "Tradeoffs / risks",
     "Verification"
    ],
-   "audited": "2026-10-11"
+   "audited": "2026-09-11"
   },
   {
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
@@ -1942,14 +1941,14 @@
    "path": "docs/guides/product/APP_STORE_REGISTRATION_GUIDE.md",
    "class": "claims",
    "title": "App Store Registration & Distribution Guide",
-   "lines": 129,
+   "lines": 125,
    "headings": [
     "App Store Registration & Distribution Guide",
     "🪟 1. Microsoft Store (Windows Desktop Client)",
     "🤖 2. Google Play Store (Android Tablet Client)",
     "🚀 3. CI/CD Automated Store Build Workflows"
    ],
-   "audited": "2026-12-08"
+   "audited": "2026-09-09"
   },
   {
    "path": "docs/guides/product/BUSINESS_PLAN.md",
@@ -6992,6 +6991,16 @@
    ]
   },
   {
+   "path": "docs/records/audits/architecture-UX_GUIDELINES-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/architecture/UXGUIDELINES.md",
+   "lines": 11,
+   "headings": [
+    "Audit stamps relocated from docs/architecture/UXGUIDELINES.md"
+   ],
+   "audited": "2026-09-08"
+  },
+  {
    "path": "docs/records/audits/archived-product-screen-still-graded.md",
    "class": "records",
    "title": "An archived screen still graded by 24 unit tests and 5 E2E tests (round 146)",
@@ -7641,6 +7650,26 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-03-01-frontend-restructure-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-03-01-frontend-restructure.md",
+   "lines": 23,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-03-01-frontend-restructure.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-10-license-server-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-10-license-server.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-07-18-kds-multi-layout-system-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-07-18-kds-multi-layout-system.md",
@@ -7669,6 +7698,36 @@
     "Audit stamps relocated from docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md"
    ],
    "audited": "2026-08-08"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-24-decentralized-ui-module-registration-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-24-decentralized-ui-module-registration.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-24-decentralized-ui-module-registration.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-24-domain-module-extraction-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-24-domain-module-extraction.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-24-domain-module-extraction.md"
+   ],
+   "audited": "2026-07-24"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-07-24-react-only-decision-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-07-24-react-only-decision.md",
+   "lines": 22,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-07-24-react-only-decision.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/decisions-2026-07-25-db-extraction-and-platform-split-audit-stamps.md",
@@ -7701,6 +7760,26 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-isolated-e2e-harness-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-isolated-e2e-harness.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-local-sync-phase3-tauri-diagnostics-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-local-sync-phase3-tauri-diagnostics.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-08-09-sync-plan-gating-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-08-09-sync-plan-gating.md",
@@ -7710,6 +7789,56 @@
    ],
    "audited": "2026-10-11",
    "token": "plan"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase1-branch-persistence-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase1-branch-persistence.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase1-branch-persistence.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase10-multi-warehouse-allocation-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase10-multi-warehouse-allocation.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase4-runtime-compiler-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md",
+   "lines": 13,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase4-runtime-compiler.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase7-kds-runtime-consumer-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase7-kds-runtime-consumer.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-09-topology-phase8-kds-fanout-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase8-kds-fanout.md",
+   "lines": 15,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-09-topology-phase8-kds-fanout.md"
+   ],
+   "audited": "2026-10-11"
   },
   {
    "path": "docs/records/audits/decisions-2026-08-09-topology-phase9-stock-routing-audit-stamps.md",
@@ -7732,12 +7861,72 @@
    "audited": "2026-10-11"
   },
   {
+   "path": "docs/records/audits/decisions-2026-08-18-adr39-midtrans-subscription-payments-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-18-adr39-midtrans-subscription-payments.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-20-adr40-multi-terminal-peer-model-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-20-adr40-multi-terminal-peer-model.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-08-28-adr42-website-admin-and-user-dashboard-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md",
+   "lines": 21,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-08-28-adr42-website-admin-and-user-dashboard.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
    "path": "docs/records/audits/decisions-2026-09-02-adr45-topology-semantic-contract-v2-audit-stamps.md",
    "class": "records",
    "title": "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md",
    "lines": 18,
    "headings": [
     "Audit stamps relocated from docs/decisions/2026-09-02-adr45-topology-semantic-contract-v2.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-07-adr46-topology-revision-history-and-restore-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md",
+   "lines": 33,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-07-adr46-topology-revision-history-and-restore.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-07-adr47-scoped-authorization-assignments-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md",
+   "lines": 17,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-07-adr47-scoped-authorization-assignments.md"
+   ],
+   "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/decisions-2026-09-11-adr50-sync-auth-hardening-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md",
+   "lines": 18,
+   "headings": [
+    "Audit stamps relocated from docs/decisions/2026-09-11-adr50-sync-auth-hardening.md"
    ],
    "audited": "2026-10-11"
   },
@@ -8517,6 +8706,16 @@
     "Audit stamps relocated from docs/guides/platform/android-keystore-guide.md"
    ],
    "audited": "2026-10-11"
+  },
+  {
+   "path": "docs/records/audits/guides-product-APP_STORE_REGISTRATION_GUIDE-audit-stamps.md",
+   "class": "records",
+   "title": "Audit stamps relocated from docs/guides/product/APPSTOREREGISTRATIONGUIDE.md",
+   "lines": 14,
+   "headings": [
+    "Audit stamps relocated from docs/guides/product/APPSTOREREGISTRATIONGUIDE.md"
+   ],
+   "audited": "2026-12-08"
   },
   {
    "path": "docs/records/audits/guides-product-BUSINESS_PLAN-audit-stamps.md",
