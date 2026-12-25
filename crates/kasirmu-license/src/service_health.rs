@@ -12,10 +12,10 @@
 //! and "there is no server" arrive at the UI as one indistinguishable red
 //! dot. That collapse is the thing this module exists to prevent.
 //!
-//! Key types: [`ServiceKind`] (the four services the contract covers),
-//! [`HealthState`] (the shared vocabulary every probe must answer in), and
-//! [`LicenseHealthBody`] (the server's own payload, typed). Entry point for
-//! the license server: [`classify_license_health`].
+//! Key types: [`crate::service_health::ServiceKind`] (the four services the contract covers),
+//! [`crate::service_health::HealthState`] (the shared vocabulary every probe must answer in), and
+//! [`crate::service_health::LicenseHealthBody`] (the server's own payload, typed). Entry point for
+//! the license server: [`crate::service_health::classify_license_health`].
 //!
 //! Invariants:
 //!
@@ -25,7 +25,7 @@
 //!   exactly the ones a live probe cannot be pointed at on demand.
 //! - **A body is evidence; a status code alone is not a cause.** A non-2xx
 //!   carrying a parsable health payload means the service is talking. It is
-//!   [`HealthState::Degraded`], not `Unavailable`.
+//!   [`crate::service_health::HealthState::Degraded`], not `Unavailable`.
 //! - **`Unknown` never outranks a known state when aggregating.** A service
 //!   nobody probed must not make the whole product look broken; if `Unknown`
 //!   were worst, the rollup would be dominated by whichever probe had not

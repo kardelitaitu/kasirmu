@@ -7,13 +7,13 @@ next: COR-17/30 FIXED 2026-10-04 — the BigQuery service-account key and the Sn
 */
 //!
 //! Defines export targets (`BigQuery`, Snowflake) and their respective
-//! connection configurations. The [`CloudExporter`] trait provides a
+//! connection configurations. The [`crate::cloud_destination::CloudExporter`] trait provides a
 //! uniform interface for sending the `AnalyticsBundle` (its sibling in this
 //! module) to each destination via REST/HTTP.
 //!
 //! # Configuration
 //!
-//! The [`CloudExportConfig`] is persisted in the `settings` table under
+//! The [`crate::cloud_destination::CloudExportConfig`] is persisted in the `settings` table under
 //! key `cloud_export_config` as JSON (same pattern as `ReportScheduleConfig`,
 //! the sibling config in this module), reached through
 //! kasirmu-core's `Store::get_cloud_export_config`. Destination identifiers

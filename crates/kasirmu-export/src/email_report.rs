@@ -4,11 +4,11 @@ findings: HTML path escapes all user-controlled cells properly; SMTP password en
 next: none | perf: N/A
 */
 //!
-//! [`SmtpConfig`] holds the SMTP server connection parameters and is
+//! [`crate::email_report::SmtpConfig`] holds the SMTP server connection parameters and is
 //! persisted in the `settings` table under key `smtp_config` as JSON
 //! (same pattern as [`ReportScheduleConfig`](crate::ReportScheduleConfig)).
 //!
-//! [`ReportEmailBuilder`] consumes an [`AnalyticsBundle`]
+//! [`crate::email_report::ReportEmailBuilder`] consumes an [`AnalyticsBundle`]
 //! and produces a structured email with HTML and plain-text alternatives
 //! suitable for SMTP delivery.
 
