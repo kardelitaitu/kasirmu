@@ -677,6 +677,34 @@ fn shortfall_line_unit_price(
     })
 }
 
+/// Decide whether the reconstructed shortfall lines need
+/// `SALES_OVERRIDE_PRICE`: any line priced off catalog, exactly the
+/// comparison `add_line_scoped` makes (unknown SKUs keep the free-text
+/// exemption). Mirrors the bridge door's gate (673d23ab5); this fork
+/// cannot delegate to it without losing the UNIQUE-collision replay
+/// conversion below, which the bridge door does not have.
+fn shortfall_override_required(
+    db: &rusqlite::Connection,
+    args: &CompleteSaleWithResolvedShortfallsArgs,
+) -> Result<bool, AppError> {
+    let currency: Currency = args
+        .currency
+        .parse()
+        .map_err(|_| AppError::Invalid(format!("invalid currency code: {}", args.currency)))?;
+    let store = Store::new(db);
+    for line_data in &args.lines {
+        let unit_price = shortfall_line_unit_price(line_data, currency)?;
+        if let Some(catalog) = kasirmu_bridge::pos::catalog_unit_price(&store, &line_data.sku)
+            .map_err(|e| AppError::Internal(e.to_string()))?
+            && (catalog.currency != unit_price.currency
+                || catalog.minor_units != unit_price.minor_units)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The write half of `complete_sale_with_resolved_shortfalls_scoped`:
 /// cart rebuild from the request body, tax, promotions, split stamping, the
 /// settlement write, and the UNIQUE-index replay conversion. The caller MUST
@@ -928,6 +956,43 @@ pub async fn complete_sale_with_resolved_shortfalls_scoped(
     // see `normalized_attempt_id` in pos/checkout.rs for why `:` is refused at all.
     let attempt = normalized_attempt_id(args.attempt_id.as_deref())?;
     let conn_arc = state.resolve_store(&session_token)?;
+    // The reconstructed lines and discount are caller-supplied, so they
+    // need the privileges the cart doors demanded: SALES_OVERRIDE_PRICE
+    // for an off-catalog price, SALES_DISCOUNT for a nonzero discount —
+    // the bridge door's gates (673d23ab5), which this fork had not
+    // received. Decided after the replay guard (a retry answered from
+    // the existing receipt moves no new money) with the store lock
+    // released for the permission checks, which read the global DB;
+    // the guard then re-runs under the settlement lock, so the window
+    // the release opens cannot double-settle.
+    let needs_override = {
+        let db = conn_arc
+            .lock()
+            .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+        let store = Store::new(&db);
+        if let ReplayVerdict::Replayed(receipt) =
+            replay_verdict(&store, attempt.as_deref(), Some(&args.cart_id))?
+        {
+            tracing::info!(
+                sale_id = %receipt.sale_id,
+                "shortfall retry replayed an existing attempt — returning the original receipt"
+            );
+            return Ok(receipt);
+        }
+        shortfall_override_required(&db, &args)?
+    };
+    if needs_override {
+        require_permission_for_session(
+            &state,
+            &session,
+            kasirmu_core::permissions::SALES_OVERRIDE_PRICE,
+        )
+        .await?;
+    }
+    if kasirmu_bridge::pos::checkout_discount_percent(args.discount_percent) > 0 {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_DISCOUNT)
+            .await?;
+    }
     let settlement = {
         let db = conn_arc
             .lock()

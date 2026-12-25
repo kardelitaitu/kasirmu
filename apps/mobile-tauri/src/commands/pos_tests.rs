@@ -1378,3 +1378,95 @@ fn an_add_line_below_the_catalog_price_needs_the_override_privilege() {
     args.unit_price_minor = 1;
     assert!(!add_line_override_required(&conn, &args).unwrap());
 }
+
+// ── Shortfall retry must not trust caller prices/discount (tablet) ──
+
+/// AppState wired for the shortfall command door: a process-only cashier
+/// in the global DB, a signed provisioned baseline, and the catalog/stock
+/// fixture in the session store DB the command resolves.
+fn shortfall_door_state(sku: &str) -> AppState {
+    let global = fresh_conn();
+    migrations::seed_provisioned_baseline(&global);
+    seed_cashier_without_override_permission(&global, "user-cashier");
+    let state = AppState::for_test_with_conn(global);
+    {
+        let conn = state.db_manager.open_store("store-replay").unwrap();
+        let db = conn.lock().unwrap();
+        seed_stock(&db, sku);
+        db.execute_batch(
+            "INSERT OR IGNORE INTO locations (id, name, is_primary)
+                 VALUES ('store-replay', 'Replay Store', 0);
+             INSERT OR IGNORE INTO workspace_instances (id, type_key, location_id, name, bound_location_id)
+                 VALUES ('tablet-instance', 'store-pos', 'store-replay', 'Replay Tablet',
+                         '01926b3a-0000-7000-8000-000000000001');",
+        )
+        .unwrap();
+    }
+    state
+        .session_store
+        .write()
+        .unwrap()
+        .insert("shortfall-tok".into(), replay_session());
+    state
+}
+
+async fn run_shortfall_door(
+    state: AppState,
+    args: CompleteSaleWithResolvedShortfallsArgs,
+) -> Result<CompleteSaleResult, AppError> {
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    complete_sale_with_resolved_shortfalls_scoped("shortfall-tok".into(), args, app.state()).await
+}
+
+#[tokio::test]
+async fn shortfall_retry_below_catalog_price_needs_override_permission_on_tablet() {
+    // The bridge door gained this gate in 673d23ab5; the tablet fork kept
+    // rebuilding its cart from caller prices under SALES_PROCESS alone, so
+    // a process-only cashier settles a 350-minor item for 1 minor here.
+    let mut args = shortfall_args("SF-GATE-PRICE", Some("att-sf-gate-price"));
+    args.lines[0].unit_price_minor = 1;
+    args.total_minor = 2;
+    let err = run_shortfall_door(shortfall_door_state("SF-GATE-PRICE"), args)
+        .await
+        .expect_err("a below-catalog shortfall line must need SALES_OVERRIDE_PRICE");
+    match err {
+        AppError::PermissionDenied(message) => assert!(
+            message.contains("sales:override_price"),
+            "the refusal must be the SALES_OVERRIDE_PRICE gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn shortfall_retry_discount_needs_discount_permission_on_tablet() {
+    let mut args = shortfall_args("SF-GATE-DISC", Some("att-sf-gate-disc"));
+    args.discount_percent = 50;
+    let err = run_shortfall_door(shortfall_door_state("SF-GATE-DISC"), args)
+        .await
+        .expect_err("a nonzero shortfall discount must need SALES_DISCOUNT");
+    match err {
+        AppError::PermissionDenied(message) => assert!(
+            message.contains("sales:discount"),
+            "the refusal must be the SALES_DISCOUNT gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn shortfall_retry_at_catalog_price_without_discount_settles_on_tablet() {
+    let args = shortfall_args("SF-GATE-LEGIT", Some("att-sf-gate-legit"));
+    let settled = run_shortfall_door(shortfall_door_state("SF-GATE-LEGIT"), args)
+        .await
+        .expect("a catalog-price, undiscounted shortfall retry settles");
+    assert_eq!(
+        settled.total.map(|t| t.minor_units),
+        Some(700),
+        "the settled total is the catalog price times qty"
+    );
+}
