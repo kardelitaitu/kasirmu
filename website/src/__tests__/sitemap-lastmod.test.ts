@@ -2,10 +2,12 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  collectionUpdatedMax,
   createLastmodResolver,
   frontmatterUpdated,
   gitDatesByPath,
   sourceFileFor,
+  sourceFilesFor,
 } from '../../scripts/sitemap-lastmod.mjs';
 
 /**
@@ -147,5 +149,57 @@ describe('createLastmodResolver', () => {
     // or undefined is acceptable; a bare build timestamp is not.
     const value = createLastmodResolver()('https://kasir.mu/id/pricing/');
     expect(value === undefined || ISO.test(value)).toBe(true);
+  });
+});
+
+describe('sourceFilesFor dependencies', () => {
+  it('legal pages depend on their markdown, not only the shell', () => {
+    expect(sourceFilesFor('https://kasir.mu/en/legal/terms/')).toEqual([
+      'website/src/pages/[locale]/legal/terms.astro',
+      'website/src/content/legal/en/terms.md',
+    ]);
+    expect(sourceFilesFor('https://kasir.mu/id/legal/privacy/')[1]).toBe(
+      'website/src/content/legal/id/privacy.md',
+    );
+  });
+
+  it('pricing and home depend on the locale pricing content', () => {
+    expect(sourceFilesFor('https://kasir.mu/en/pricing/')[1]).toBe(
+      'website/src/content/pricing/en.ts',
+    );
+    expect(sourceFilesFor('https://kasir.mu/id/')[1]).toBe('website/src/content/pricing/id.ts');
+  });
+
+  it('shared i18n dictionaries are never a dependency', () => {
+    for (const url of ['https://kasir.mu/en/cafe/', 'https://kasir.mu/en/pricing/', 'https://kasir.mu/id/']) {
+      expect(sourceFilesFor(url).some((f) => f.includes('/i18n/'))).toBe(false);
+    }
+  });
+
+  it('every dependency file exists on disk', () => {
+    const urls = [
+      'https://kasir.mu/en/legal/terms/', 'https://kasir.mu/id/legal/privacy/',
+      'https://kasir.mu/en/pricing/', 'https://kasir.mu/id/',
+    ];
+    for (const url of urls) {
+      for (const rel of sourceFilesFor(url)) {
+        expect(existsSync(join(REPO, rel)), `${url} -> ${rel}`).toBe(true);
+      }
+    }
+  });
+});
+
+describe('hub lastmod', () => {
+  it('collectionUpdatedMax reads authored dates', () => {
+    expect(collectionUpdatedMax('guides', 'en')).toMatch(DATE);
+    expect(collectionUpdatedMax('docs', 'id')).toMatch(DATE);
+    expect(collectionUpdatedMax('nope', 'en')).toBeUndefined();
+  });
+
+  it('guide hub is at least as fresh as its newest guide', () => {
+    const hub = createLastmodResolver()('https://kasir.mu/en/guides/');
+    const newest = collectionUpdatedMax('guides', 'en');
+    expect(hub).toBeDefined();
+    expect(Date.parse(hub as string)).toBeGreaterThanOrEqual(Date.parse(newest as string));
   });
 });

@@ -13,7 +13,15 @@
  *   1. Docs and guide pages → the authored `updated` frontmatter date. That is
  *      the same value the page itself renders, so the sitemap and the page
  *      cannot disagree with each other.
- *   2. Everything else → the newest git commit date for the page's source file.
+ *   2. Everything else → the newest git commit date among the page's source
+ *      files. Plural where the copy lives outside the .astro shell: legal
+ *      pages render content/legal/<locale>/<doc>.md (Terms v1.2 effective
+ *      2026-12-25 shipped with a 2026-09-16 lastmod from the untouched shell
+ *      alone), pricing and the home pricing preview render
+ *      content/pricing/<locale>.ts. Shared dictionaries (i18n/*.json) are
+ *      deliberately NOT a dependency: they change for unrelated keys on
+ *      most days, so every page would claim a fresh lastmod on every
+ *      deploy — the always-now failure above, one step removed.
  *   3. No date available → `undefined`; the field is omitted for that URL.
  *
  * A SHALLOW clone counts as "no git dates". In a depth-1 clone every file
@@ -23,7 +31,7 @@
  * hypothetical; the docs dates still come through there.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GUIDE_SEGMENT } from '../src/lib/guides.ts';
 
@@ -66,6 +74,47 @@ export function sourceFileFor(url) {
     return `${GUIDES_PREFIX}${locale}/${parts.slice(1).join('/')}.md`;
   }
   return `website/src/pages/[locale]/${parts.join('/')}.astro`;
+}
+
+/**
+ * Every repo-relative source file whose change changes this URL's content.
+ * `sourceFileFor` is the primary (first) entry; the resolver takes the
+ * newest date across the set.
+ */
+export function sourceFilesFor(url) {
+  const primary = sourceFileFor(url);
+  if (!primary) return [];
+  const parts = new URL(url).pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  const [locale, ...rest] = parts;
+  if (locale !== 'en' && locale !== 'id') return [primary];
+  if (rest[0] === 'legal' && rest.length === 2) {
+    return [primary, `website/src/content/legal/${locale}/${rest[1]}.md`];
+  }
+  if (rest.length === 0 || (rest.length === 1 && rest[0] === 'pricing')) {
+    return [primary, `website/src/content/pricing/${locale}.ts`];
+  }
+  return [primary];
+}
+
+/**
+ * Newest authored `updated` date in a content collection locale dir
+ * (docs/guides), or undefined. Hub pages list the collection, so a new or
+ * revised article IS a hub change even when the hub shell is untouched.
+ */
+export function collectionUpdatedMax(collection, locale) {
+  let files;
+  try {
+    files = readdirSync(join(REPO, 'website', 'src', 'content', collection, locale));
+  } catch {
+    return undefined;
+  }
+  let max;
+  for (const file of files) {
+    if (!file.endsWith('.md')) continue;
+    const date = frontmatterUpdated(join(REPO, 'website', 'src', 'content', collection, locale, file));
+    if (date && (!max || date > max)) max = date;
+  }
+  return max;
 }
 
 /** `updated: "2026-08-30"` from a docs file's YAML frontmatter, or undefined. */
@@ -146,13 +195,27 @@ function readGitDates(repo) {
  */
 export function createLastmodResolver() {
   let gitDates;
+  const newest = (dates) => dates.filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
   return (url) => {
-    const rel = sourceFileFor(url);
-    if (!rel) return undefined;
-    if (rel.startsWith(DOCS_PREFIX) || rel.startsWith(GUIDES_PREFIX)) {
-      return frontmatterUpdated(join(REPO, rel));
+    const files = sourceFilesFor(url);
+    if (!files.length) return undefined;
+    const [primary] = files;
+    if (primary.startsWith(DOCS_PREFIX) || primary.startsWith(GUIDES_PREFIX)) {
+      return frontmatterUpdated(join(REPO, primary));
     }
     gitDates ??= gitDatesByPath();
-    return gitDates.get(rel);
+    const dates = files.map((f) => gitDates.get(f));
+    // Hubs list a collection: fold in its newest authored date. The docs
+    // hub lists docs AND guides; the guide hub its guides; /cara/ docs.
+    const parts = new URL(url).pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+    const [locale, ...rest] = parts;
+    if (rest.length === 1 && rest[0] === 'docs') {
+      dates.push(collectionUpdatedMax('docs', locale), collectionUpdatedMax('guides', locale));
+    } else if (rest.length === 1 && GUIDE_SEGMENT[locale] === rest[0]) {
+      dates.push(collectionUpdatedMax('guides', locale));
+    } else if (rest.length === 1 && rest[0] === 'cara') {
+      dates.push(collectionUpdatedMax('docs', locale));
+    }
+    return newest(dates);
   };
 }
