@@ -1,4 +1,4 @@
-# docs/plans/_active/todo-docs-restructure.md — split `docs/` into claims and records
+# docs/plans/_done/done-todo-docs-restructure.md — split `docs/` into claims and records
 
 <!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 3 minor) · Fresh full audit of the plan that MADE the docs/ records restructure, checked against what actually happened. The moves it claims all verify: `docs/audits/` is gone, its 14 files are under `records/audits/` (44 today), and `docs/archived/` is a real tombstone holding only README.md. Its own §8a acceptance was RE-RUN and recorded: steps 1, 2 and 4 pass unchanged, step 3's three h4 promotions held, step 5 passes but the record count has grown 102 -> 122, and step 6 still fails at step 01 on 33 root-policy findings that are all other sessions' scratch — the same verdict its §11 reached. REPAIRED/ADDED: (1) §6q's tombstone-class figures re-measured (58/33/17 -> 60/36/21) with the additions explained as this plan's own §1/A4 text plus later audit notes — verdict unchanged, still not a backlog; (2) the root-plan-doc count corrected in both places it is quoted (8 -> 9, `todo-restaurant-pos-reliability.md` landing 2026-10-12 after this file's last edit); (3) a dated §8a re-run table, and a note that `todo-restaurant-pos-reliability.md` is now flagged as a stray root file of exactly the class `ROOT_FILE_ALLOWLIST` lists by name — a one-line fix for its owner, since this plan may not edit a script. **The plan's own documentation work is complete; its acceptance gate cannot pass in this dirty tree, and those are different things.** NOT re-measured: the per-move verification sections' own dated readings. No footer — this corpus does not use one. -->
 
@@ -1348,3 +1348,21 @@ branches.** I did not switch; another session did.
 
 > Phase A is independent, reversible, and pays for itself. **A1 is done; A1b is deferred with
 > reasons; A2 is next.**
+
+
+---
+
+## ARCHIVED, NOT EARNED — 2026-12-25
+
+Renamed in the commit carrying this note (`docs(plans): archive
+docs-restructure plan as not earned`). The documentation work finished
+2026-10-02 and the successor plan (`plan-docs-system-and-budget.md`)
+treats it as done, but §8's acceptance command never passed as written:
+steps 1-5 pass on every re-run (re-measured 2026-12-25: dead-refs
+self-test, dead-refs, orphans, adr-status, records-index --check all
+exit 0), step 6 (`bash scripts/check.sh`) still fails at its first gate
+on other lanes' root scratch. Per AGENTS.md §7.4 the done- prefix here
+records archival, not acceptance. Transferred, not ticked: the
+manager-2-journal split (deferred under D2 in the successor plan) and
+the check.sh-passes box (I5), which belongs to whoever owns root-policy
+cleanliness, not to this plan.

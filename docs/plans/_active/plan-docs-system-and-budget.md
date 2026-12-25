@@ -21,7 +21,7 @@ runnable chain passes end-to-end with two named host gaps. Oversized set: **14 �
 
 | | |
 |---|---|
-| **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_active/todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
+| **Goal** | Make "can I act on this?" answerable from the path — **and keep it answered**. The last plan (`docs/plans/_done/done-todo-docs-restructure.md`, done 2026-10-02) fixed the *layout*; this one fixes the *weight and the regrowth*. |
 | **Not the goal** | A prettier tree. Topic reorganisation was rejected there and stays rejected (§10 of that plan). |
 | **Measured now** | *(re-derived 2026-12-08; the round-1 baseline of 2026-12-07 was 799/164k · 110/51k · 35 md/34k with 27 token files · 10+ oversized, worst 12,920 — the root line is this campaign's work, the docs/ growth is the lanes' plus this campaign's split parts)* docs/ **852 files / 203.9k lines** · .agents/ **122 files / 50.6k lines** · root **9 md files / 4,775 lines, of which 1 token file** · **6 oversized files**, all allowlisted (re-measured 2026-12-23; derivation command in §1) |
 | **Batches** | 6 phases (P0–P5), each independently committable and revertible |

@@ -2952,30 +2952,6 @@
    "token": "todo"
   },
   {
-   "path": "docs/plans/_active/todo-docs-restructure.md",
-   "class": "in-flight",
-   "title": "docs/plans/active/todo-docs-restructure.md — split docs/ into claims and records",
-   "lines": 1351,
-   "headings": [
-    "docs/plans/active/todo-docs-restructure.md — split docs/ into claims and records",
-    "0. Scope card",
-    "1. What is actually wrong",
-    "2. Invariants — what must stay true",
-    "3. DO NOT TOUCH",
-    "4. Phase A — zero-move fixes",
-    "5. Phase B — the move",
-    "6. Tooling checklist",
-    "7. Per-file verification protocol",
-    "8. Acceptance",
-    "9. B5 (NEW, 2026-10-02) — the worst E4 violation, measured, not actioned",
-    "10. Out of scope — rejected on purpose",
-    "11. Open questions for the owner",
-    "12. Incident — a concurrent session switched branches mid-plan"
-   ],
-   "audited": "2026-10-11",
-   "token": "todo"
-  },
-  {
    "path": "docs/plans/_active/todo-open-findings-decisions.md",
    "class": "in-flight",
    "title": "Open-findings decision queue — 11 rulings",
@@ -3925,6 +3901,31 @@
     "Rollback",
     "Completion record (2026-12-25)"
    ],
+   "token": "done-todo"
+  },
+  {
+   "path": "docs/plans/_done/done-todo-docs-restructure.md",
+   "class": "in-flight",
+   "title": "docs/plans/done/done-todo-docs-restructure.md — split docs/ into claims and records",
+   "lines": 1369,
+   "headings": [
+    "docs/plans/done/done-todo-docs-restructure.md — split docs/ into claims and records",
+    "0. Scope card",
+    "1. What is actually wrong",
+    "2. Invariants — what must stay true",
+    "3. DO NOT TOUCH",
+    "4. Phase A — zero-move fixes",
+    "5. Phase B — the move",
+    "6. Tooling checklist",
+    "7. Per-file verification protocol",
+    "8. Acceptance",
+    "9. B5 (NEW, 2026-10-02) — the worst E4 violation, measured, not actioned",
+    "10. Out of scope — rejected on purpose",
+    "11. Open questions for the owner",
+    "12. Incident — a concurrent session switched branches mid-plan",
+    "ARCHIVED, NOT EARNED — 2026-12-25"
+   ],
+   "audited": "2026-10-11",
    "token": "done-todo"
   },
   {

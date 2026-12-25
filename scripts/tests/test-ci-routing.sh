@@ -140,7 +140,7 @@ check "release doc (both)"  "rust=false ui=false i18n=false website=false docs=t
 # The legacy shape is pinned too: docs/releases/ moved to docs/records/releases/ on
 # 2026-10-02, and the router must keep matching both so a revert cannot quietly
 # stop exercising the release chain. This case failed until the pattern was
-# widened to ^docs/(records/)?releases/ -- see docs/plans/_active/todo-docs-restructure.md 6c.
+# widened to ^docs/(records/)?releases/ -- see docs/plans/_done/done-todo-docs-restructure.md 6c.
 check "release doc (legacy)" "rust=false ui=false i18n=false website=false docs=true release=true"  "docs/releases/checklist.md"
 check "gate manifest"       "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/gates.json"
 check "drift checker"       "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/verify/verify-ci-docs-drift.py"
