@@ -41,8 +41,19 @@ impl MerchantAccountInfo {
         let mut nmid = String::new();
         let mut criteria = None;
         let mut extra = Vec::new();
+        let mut seen_known: Vec<u8> = Vec::new();
 
         for t in sub_tlvs {
+            // Known identity sub-tags (GUID/PAN/NMID/criteria) must appear at
+            // most once: a duplicate NMID used to resolve last-wins, silently
+            // re-pointing the payment at a different merchant than a
+            // first-wins reader would pay. Unknown sub-tags stay preserved.
+            if matches!(t.tag, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
+                if seen_known.contains(&t.tag) {
+                    return Err(QrisError::DuplicateTag(t.tag));
+                }
+                seen_known.push(t.tag);
+            }
             match t.tag {
                 SUB_TAG_GUID => guid = t.value,
                 0x01 => merchant_pan = Some(t.value),
@@ -155,7 +166,17 @@ impl AdditionalData {
     pub(crate) fn from_nested(value: &str) -> Result<Self, QrisError> {
         let sub_tlvs = tlv::parse_nested(value)?;
         let mut data = Self::default();
+        let mut seen_known: Vec<u8> = Vec::new();
         for t in sub_tlvs {
+            // Same rule as the merchant slot: a known additional-data field
+            // appearing twice is ambiguous (bill/reference labels identify
+            // the transaction), so refuse instead of last-wins.
+            if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(&t.tag) {
+                if seen_known.contains(&t.tag) {
+                    return Err(QrisError::DuplicateTag(t.tag));
+                }
+                seen_known.push(t.tag);
+            }
             match t.tag {
                 SUB_TAG_BILL_NUMBER => data.bill_number = Some(t.value),
                 SUB_TAG_MOBILE_NUMBER => data.mobile_number = Some(t.value),

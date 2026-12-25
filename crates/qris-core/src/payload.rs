@@ -372,8 +372,18 @@ impl QrisPayload {
         let mut postal_code: Option<String> = None;
         let mut additional_data: Option<AdditionalData> = None;
         let mut extra: Vec<(u8, String)> = Vec::new();
+        let mut seen_tags: Vec<u8> = Vec::new();
 
         for t in tlvs {
+            // A repeated top-level tag is ambiguous: this parser used to keep
+            // the last value while another reader (the payer app) may keep
+            // the first, so the two sides could disagree on amount, currency
+            // or merchant. EMVCo data objects appear at most once; refuse
+            // rather than guess which copy the other side honoured.
+            if seen_tags.contains(&t.tag) {
+                return Err(QrisError::DuplicateTag(t.tag));
+            }
+            seen_tags.push(t.tag);
             match t.tag {
                 TAG_PAYLOAD_FORMAT => {} // always "01", skip
                 TAG_INITIATION_METHOD => {

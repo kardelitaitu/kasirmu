@@ -66,3 +66,58 @@ fn invalid_crc_rejected() {
     s.push(if last == 'F' { '0' } else { 'F' });
     assert!(QrisPayload::parse(&s).is_err());
 }
+
+#[test]
+fn duplicate_amount_tag_is_refused_not_last_wins() {
+    // Two tag-54 amounts: this parser used to keep the LAST (11111) while a
+    // payer app reading the FIRST would charge 50000 — the POS and the
+    // customer would disagree on the amount. Ambiguous payloads refuse.
+    let dynamic = QrisPayload::parse(&minimal_payload())
+        .unwrap()
+        .into_dynamic("50000")
+        .unwrap()
+        .to_qris_string()
+        .unwrap();
+    let without_crc = &dynamic[..dynamic.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}540511111"));
+    let err = QrisPayload::parse(&forged).expect_err("duplicate amount tag must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(TAG_AMOUNT)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn duplicate_merchant_name_tag_is_refused() {
+    let s = minimal_payload();
+    let without_crc = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}5905OTHER"));
+    let err = QrisPayload::parse(&forged).expect_err("duplicate merchant name must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(TAG_MERCHANT_NAME)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn duplicate_nmid_sub_tag_is_refused_not_last_wins() {
+    // Same ambiguity one level down: two NMID sub-tags in one merchant slot
+    // used to resolve to the last, silently re-pointing the payment at a
+    // different merchant than a first-wins reader would pay.
+    let slot = tlv::encode_nested(
+        26,
+        &[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020001234567"),
+            (SUB_TAG_NMID, "ID9999007654321"),
+        ],
+    )
+    .unwrap();
+    let partial = format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+    let forged = crc::append_crc(partial);
+    let err = QrisPayload::parse(&forged).expect_err("duplicate NMID sub-tag must refuse");
+    assert!(
+        matches!(err, QrisError::DuplicateTag(SUB_TAG_NMID)),
+        "got {err:?}"
+    );
+}
