@@ -39,3 +39,37 @@ fn same_acquirer_check() {
     assert!(a.same_acquirer(&b));
     assert!(!a.same_acquirer(&c));
 }
+
+#[test]
+fn reject_multibyte_and_non_digit_merchant_number_without_panicking() {
+    // Byte-slicing [..2]/[2..6] panicked when a multibyte character
+    // straddled those boundaries, and the merchant span accepted any
+    // characters despite the documented digits-only format. Every
+    // malformed NMID must be InvalidNmid, never a panic or a parse.
+    let malformed = [
+        "\u{2019}ID1020001234567", // multibyte leading, straddles [..2]
+        "I\u{2019}1020001234567",  // multibyte in country span
+        "ID102\u{2019}001234567",  // multibyte straddles acquirer end [2..6]
+        "ID\u{2019}020001234567",  // multibyte inside acquirer span
+        "ID1020\u{2019}1234567",   // multibyte in merchant span
+        "ID102000123456\u{2019}",  // multibyte trailing
+        "ID1020ABC123",            // merchant number must be digits
+        "ID10200012 345",          // embedded space
+        "ID10200012-345",          // embedded punctuation
+        "id1020001234567",         // country prefix is case-sensitive
+        "ID1020",                  // no merchant number
+        "",                        // empty
+    ];
+    for input in malformed {
+        assert!(
+            matches!(
+                NmidInfo::parse(input),
+                Err(QrisError::InvalidNmid(ref v)) if v == input
+            ),
+            "expected InvalidNmid for {input:?}, got {:?}",
+            NmidInfo::parse(input)
+        );
+    }
+    // The valid form still parses, including a minimal merchant number.
+    assert_eq!(NmidInfo::parse("ID10201").unwrap().merchant_number, "1");
+}
