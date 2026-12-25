@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { t, type Labels } from '../../i18n/labels';
-import { statusLabel, statusPillClass, fmtDate } from './accountShared';
+import { statusLabel, statusPillClass, fmtDate, daysUntil } from './accountShared';
 
 /**
  * License card — shows the activated license key (mono, select-all), a copy
@@ -31,6 +31,16 @@ interface Props {
 }
 
 export default function AccountLicense({ locale, labels, tenantStatus, tierKey, license }: Props) {
+  // A licence row past its expiry no longer carries its minted status;
+  // a missing licence is not "active" just because the tenant is.
+  const licenseStatus = license
+    ? (license.status === 'activated' || license.status === 'active') &&
+      (daysUntil(license.expiresAt) ?? 0) < 0
+      ? 'expired'
+      : license.status
+    : tenantStatus === 'suspended' || tenantStatus === 'revoked'
+      ? tenantStatus
+      : undefined;
   return (
     <section className="rounded-xl border border-ink/10 bg-surface/40 p-6 shadow-sm" aria-label={t(labels, 'account.license')}>
       <h2 className="text-lg font-semibold">{t(labels, 'account.license')}</h2>
@@ -38,9 +48,13 @@ export default function AccountLicense({ locale, labels, tenantStatus, tierKey, 
         <div>
           <dt className="text-muted">{t(labels, 'account.licenseKey')}</dt>
           <dd className="mt-1 flex items-center gap-2">
-            <span className="font-mono bg-ink/5 px-2.5 py-1 rounded text-xs select-all border border-ink/10">
-              {license?.key ?? '—'}
-            </span>
+            {license?.key ? (
+              <span className="font-mono bg-ink/5 px-2.5 py-1 rounded text-xs select-all border border-ink/10">
+                {license.key}
+              </span>
+            ) : (
+              <span className="text-muted">{t(labels, 'account.noLicenseKey')}</span>
+            )}
             {license?.key && <CopyKeyButton labels={labels} licenseKey={license.key} />}
           </dd>
         </div>
@@ -51,8 +65,8 @@ export default function AccountLicense({ locale, labels, tenantStatus, tierKey, 
         <div>
           <dt className="text-muted">{t(labels, 'account.status')}</dt>
           <dd className="mt-1 capitalize">
-            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusPillClass(license?.status ?? tenantStatus)}`}>
-              {statusLabel(labels, license?.status ?? tenantStatus)}
+            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusPillClass(licenseStatus)}`}>
+              {statusLabel(labels, licenseStatus)}
             </span>
           </dd>
         </div>

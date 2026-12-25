@@ -211,3 +211,19 @@ describe('AccountView bundle upgrade', () => {
     }
   });
 });
+
+describe('AccountView bundle upgrade edge states', () => {
+  it.each(['expired', 'grace_period', 'paused', 'revoked', 'future_status'])(
+    'hides the upgrade card for a Plus subscription in %s state',
+    async (status) => {
+      stubMe({ tierKey: 'plus', status, startsAt: '2026-01-01', expiresAt: '2027-01-01', graceUntil: '2027-01-15' });
+      const { container, root } = await renderAccount('en');
+      try {
+        expect(container.querySelector('[data-testid="account-bundle-upgrade"]')).toBeNull();
+      } finally {
+        act(() => root.unmount());
+        container.remove();
+      }
+    },
+  );
+});

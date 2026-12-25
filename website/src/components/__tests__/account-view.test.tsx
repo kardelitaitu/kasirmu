@@ -1614,19 +1614,18 @@ describe('AccountView — status label edge cases', () => {
     }
   });
 
-  it('shows the raw value for an unknown status (fallback path)', async () => {
-    // statusLabel's default case returns the raw status value — the
-    // dashboard must not crash when the server sends a new/unexpected
-    // status string.
+  it('localizes suspended and never leaks an unknown raw status', async () => {
     sessionStorage.setItem('oz_session', 'tok-label-unknown');
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'suspended' },
-      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'suspended', expiresAt: '2027-01-01' },
+      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'future_status', expiresAt: '2027-01-01' },
       subscription: null,
     }));
     const { container, root } = await renderAccount('en');
     try {
-      assertText(container, 'suspended');
+      assertText(container, 'Suspended');
+      assertText(container, 'Status unavailable');
+      assertNoText(container, 'future_status');
     } finally {
       act(() => root.unmount());
       container.remove();
@@ -2291,6 +2290,70 @@ describe('AccountView — malformed API responses', () => {
     try {
       assertText(container, 'machine-valid');
       expect(container.textContent).not.toContain('undefined');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+});
+
+
+describe('AccountView — subscription edge-state matrix', () => {
+  it('explains a missing licence key on the free plan instead of implying an active licence', async () => {
+    sessionStorage.setItem('oz_session', 'tok-edge-free');
+    stubMe(null, null);
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'No licence key yet — the Free plan does not need one.');
+      expect(tierValue(container)).toBe('free');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it.each([
+    ['grace_period', 'In grace period', 'Your access continues until Jan 15, 2027. Renew before then to avoid interruption.', true],
+    ['canceled', 'Cancelled', 'Your access continues until Jan 15, 2027. Renew before then to avoid interruption.', true],
+    ['paused', 'Paused', 'Your subscription is paused. Need help resuming it?', false],
+    ['revoked', 'Revoked', 'This subscription was revoked. Need help?', false],
+    ['past_due', 'Payment past due', 'A payment is past due. Resolve it before access ends — need help?', false],
+    ['pending', 'Payment pending', 'Your purchase is confirmed, but the subscription isn\'t visible yet', false],
+    ['future_status', 'Status unavailable', "We couldn't confirm this subscription status. Reload to check again, or get help if it doesn't clear.", false],
+  ])('renders %s honestly with the correct CTA', async (status, label, hint, renew) => {
+    sessionStorage.setItem('oz_session', `tok-edge-${status}`);
+    stubMe(
+      { tierKey: 'pro', status, startsAt: '2026-01-01', expiresAt: '2027-01-01', graceUntil: '2027-01-15' },
+      null,
+    );
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, label);
+      assertText(container, hint);
+      assertNoText(container, 'Your subscription is no longer active.');
+      if (renew) assertText(container, 'Renew on the pricing page');
+      else assertNoText(container, 'Renew on the pricing page');
+      if (status === 'future_status') assertNoText(container, 'future_status');
+      // Only access-bearing states keep the paid tier as the effective plan.
+      expect(tierValue(container)).toBe(renew ? 'pro' : 'free');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('treats an active subscription whose expiry has passed as expired', async () => {
+    sessionStorage.setItem('oz_session', 'tok-edge-active-past');
+    stubMe(
+      { tierKey: 'pro', status: 'active', startsAt: '2025-01-01', expiresAt: '2026-01-01' },
+      null,
+    );
+    const { container, root } = await renderAccount('en');
+    try {
+      assertText(container, 'Expired');
+      assertText(container, 'Your subscription is no longer active.');
+      assertText(container, 'Renew on the pricing page');
+      expect(tierValue(container)).toBe('free');
     } finally {
       act(() => root.unmount());
       container.remove();

@@ -54,7 +54,7 @@ import AccountSubscription from './account/AccountSubscription';
 
 // Re-export the pure helpers so the property tests (and any consumer that
 // imports them from AccountView) keep working after the split.
-import { statusLabel, statusPillClass, fmtDate, daysUntil, renewsLabel } from './account/accountShared';
+import { statusLabel, statusPillClass, fmtDate, daysUntil, renewsLabel, subscriptionHasAccess } from './account/accountShared';
 export { statusLabel, statusPillClass, fmtDate, daysUntil, renewsLabel };
 
 interface MeResponse {
@@ -187,6 +187,8 @@ export const ACCOUNT_LABELS = [
   'account.error',
   'account.expires',
   'account.grace',
+  'account.graceHint',
+  'account.graceHintNoDate',
   'account.invoiceNote',
   'account.invoiceSubject',
   'account.license',
@@ -194,10 +196,14 @@ export const ACCOUNT_LABELS = [
   'account.methodUnlinked',
   'account.loading',
   'account.logout',
+  'account.noLicenseKey',
   'account.noSubscription',
   'account.notConfigured',
   'account.notSignedIn',
   'account.notVerified',
+  'account.pastDueHint',
+  'account.pausedHint',
+  'account.pendingHint',
   'account.password',
   'account.passwordError',
   'account.passwordHelp',
@@ -210,6 +216,7 @@ export const ACCOUNT_LABELS = [
   'account.regionHint',
   'account.regionSaved',
   'account.registerTerminal',
+  'account.revokedHint',
   'account.renewHint',
   'account.renewLink',
   'account.renewsInDay',
@@ -222,11 +229,17 @@ export const ACCOUNT_LABELS = [
   'account.signInMethodsHint',
   'account.starts',
   'account.status',
+  'account.statusActivated',
   'account.statusActive',
+  'account.statusCancelled',
   'account.statusExpired',
   'account.statusGracePeriod',
+  'account.statusPastDue',
   'account.statusPaused',
+  'account.statusPending',
+  'account.statusSuspended',
   'account.statusRevoked',
+  'account.statusUnknown',
   'account.statusUnused',
   'account.subscribe',
   'account.subscription',
@@ -236,6 +249,7 @@ export const ACCOUNT_LABELS = [
   'account.terminalSlots',
   'account.terminalUnlimited',
   'account.tier',
+  'account.unknownStatusHint',
   'account.unbindHint',
   'account.unlink',
   'account.unlinkError',
@@ -789,10 +803,19 @@ export default function AccountView({ locale, labels, pricing }: Props) {
       ? Boolean(licenseApiUrl())
       : Boolean(bundleYearly?.priceId) && !isPlaceholderPriceId(bundleYearly?.priceId) && isPaddleConfigured());
 
-  // The effective tier, and it is never blank: an active subscription wins, then the tier
-  // the license was minted with, and a brand-new account is on `free`. Both consumers below
-  // need the same answer -- the visible tier and the device-limit checks.
-  const effectiveTier = subscription?.tierKey || license?.tierKey || 'free';
+  // The effective tier, and it is never blank. Only a subscription that
+  // currently carries access (active, or grace/cancelled-but-not-ended)
+  // counts — an expired/paused/revoked/unknown row must not keep claiming
+  // its paid tier. Then a usable licence key (activated, or minted and
+  // awaiting activation, not past its expiry), then `free`.
+  const licenseUsable =
+    license &&
+    (license.status === 'activated' || license.status === 'unused' || license.status === 'active') &&
+    (daysUntil(license.expiresAt) ?? 0) >= 0;
+  const effectiveTier =
+    (subscriptionHasAccess(subscription) ? subscription?.tierKey : undefined) ||
+    (licenseUsable ? license?.tierKey : undefined) ||
+    'free';
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">

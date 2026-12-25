@@ -1,7 +1,7 @@
 import { t, type Labels } from '../../i18n/labels';
 import { licenseApiUrl } from '../../lib/runtime-config';
 import { isPaddleConfigured } from '../paddle';
-import { fmtDate, statusLabel, statusPillClass, daysUntil, renewsLabel } from './accountShared';
+import { fmtDate, statusLabel, statusPillClass, daysUntil, renewsLabel, displaySubscriptionStatus } from './accountShared';
 
 /**
  * Subscription section (active) or subscribe section (none) + bundle
@@ -57,6 +57,7 @@ export default function AccountSubscription({
   bundleCheckoutAvailable, useMidtrans, subscribing, subscribeError,
   refreshState, onSubscribe,
 }: Props) {
+  const displayStatus = subscription ? displaySubscriptionStatus(subscription) : null;
   return (
     <>
       {subscription ? (
@@ -73,8 +74,8 @@ export default function AccountSubscription({
             <div>
               <dt className="text-muted">{t(labels, 'account.status')}</dt>
               <dd className="capitalize">
-                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusPillClass(subscription.status)}`}>
-                  {statusLabel(labels, subscription.status)}
+                <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${statusPillClass(displayStatus ?? undefined)}`}>
+                  {statusLabel(labels, displayStatus ?? undefined)}
                 </span>
               </dd>
             </div>
@@ -86,28 +87,23 @@ export default function AccountSubscription({
               <dt className="text-muted">{t(labels, 'account.expires')}</dt>
               <dd className="flex items-center gap-2">
                 <span>{fmtDate(subscription.expiresAt, locale)}</span>
-                {renderRenewBadge(labels, subscription.status, subscription.expiresAt)}
+                {renderRenewBadge(labels, displayStatus ?? undefined, subscription.expiresAt)}
               </dd>
             </div>
-            <div>
-              <dt className="text-muted">{t(labels, 'account.grace')}</dt>
-              <dd>{fmtDate(subscription.graceUntil, locale)}</dd>
-            </div>
+            {(displayStatus === 'grace_period' || displayStatus === 'canceled' || displayStatus === 'cancelled') && (
+              <div>
+                <dt className="text-muted">{t(labels, 'account.grace')}</dt>
+                <dd>{fmtDate(subscription.graceUntil ?? subscription.expiresAt, locale)}</dd>
+              </div>
+            )}
           </dl>
-          {subscription.status !== 'active' && (
-            <p className="mt-4 text-sm text-muted">
-              {t(labels, 'account.renewHint')}{' '}
-              <a href={`/${locale}/pricing`} className="text-link underline">
-                {t(labels, 'account.renewLink')}
-              </a>
-            </p>
-          )}
+          {renderStateHint(locale, labels, subscription, displayStatus)}
           {/* In-app bundle upgrade (C3.2): existing Plus subscribers without
               the bundle get the Restaurant Starter add-on right here. The
               checkout carries bundle=restaurant_starter so the webhook
               mints the kds-widened quota block (Midtrans custom_field4 /
               Paddle custom_data.bundle). Hidden once bundleId is set. */}
-          {subscription.tierKey === 'plus' && !subscription.bundleId && plusBundle && bundleCheckoutAvailable && (
+          {displayStatus === 'active' && subscription.tierKey === 'plus' && !subscription.bundleId && plusBundle && bundleCheckoutAvailable && (
             <div className="mt-5 rounded-lg border border-accent/40 p-4" data-testid="account-bundle-upgrade">
               <div className="flex items-baseline justify-between gap-2">
                 <p className="font-semibold">{plusBundle.label}</p>
@@ -182,6 +178,62 @@ export default function AccountSubscription({
       )}
     </>
   );
+}
+
+
+/**
+ * State-specific guidance + CTA. Grace/cancelled-but-not-ended still has
+ * access, so it says until when and offers renewal; expired offers
+ * renewal; paused/revoked/past-due/unknown route to support rather than
+ * a pricing checkout that cannot fix them; pending asks for a reload.
+ * Active needs no hint (the renew badge carries the countdown).
+ */
+function renderStateHint(locale: string, labels: Labels, subscription: Subscription, displayStatus: string | null) {
+  const pricing = (
+    <a href={`/${locale}/pricing`} className="text-link underline">
+      {t(labels, 'account.renewLink')}
+    </a>
+  );
+  const support = (
+    <a href={`/${locale}/contact`} className="text-link underline">
+      {t(labels, 'account.contactSupport')}
+    </a>
+  );
+  const wrap = (text: string, cta?: React.ReactNode) => (
+    <p className="mt-4 text-sm text-muted">
+      {text}
+      {cta ? <> {cta}</> : null}
+    </p>
+  );
+  switch (displayStatus) {
+    case 'active':
+      return null;
+    case 'grace_period':
+    case 'canceled':
+    case 'cancelled': {
+      const until = subscription.graceUntil ?? subscription.expiresAt;
+      const formatted = fmtDate(until, locale);
+      return wrap(
+        formatted === '—'
+          ? t(labels, 'account.graceHintNoDate')
+          : t(labels, 'account.graceHint').replace('{date}', formatted),
+        pricing,
+      );
+    }
+    case 'expired':
+      return wrap(t(labels, 'account.renewHint'), pricing);
+    case 'paused':
+      return wrap(t(labels, 'account.pausedHint'), support);
+    case 'revoked':
+    case 'suspended':
+      return wrap(t(labels, 'account.revokedHint'), support);
+    case 'past_due':
+      return wrap(t(labels, 'account.pastDueHint'), support);
+    case 'pending':
+      return wrap(t(labels, 'account.subscriptionPending'));
+    default:
+      return wrap(t(labels, 'account.unknownStatusHint'), support);
+  }
 }
 
 /** Renewal countdown pill for an active subscription, color-coded by urgency. */

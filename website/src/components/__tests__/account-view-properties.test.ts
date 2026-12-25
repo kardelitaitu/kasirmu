@@ -36,10 +36,10 @@ describe('fmtDate invariants', () => {
     }
   });
 
-  it('returns the raw string for an invalid date (never crashes)', () => {
-    expect(fmtDate('not-a-date', 'en')).toBe('not-a-date');
-    expect(fmtDate('garbage', 'id')).toBe('garbage');
-    expect(fmtDate('2027-13-01', 'en')).toBe('2027-13-01');
+  it('returns an em-dash for an invalid date instead of leaking raw server text', () => {
+    expect(fmtDate('not-a-date', 'en')).toBe('—');
+    expect(fmtDate('garbage', 'id')).toBe('—');
+    expect(fmtDate('2027-13-01', 'en')).toBe('—');
   });
 });
 
@@ -90,7 +90,7 @@ describe('daysUntil invariants', () => {
 // ── statusLabel ───────────────────────────────────────────────────────
 
 describe('statusLabel invariants', () => {
-  const KNOWN = ['active', 'unused', 'grace_period', 'expired', 'revoked', 'paused'];
+  const KNOWN = ['active', 'activated', 'unused', 'grace_period', 'expired', 'revoked', 'paused', 'suspended', 'canceled', 'cancelled', 'past_due', 'pending'];
   const LOCALES = ['en', 'id'];
 
   it('returns a non-empty string for every known status', () => {
@@ -103,9 +103,17 @@ describe('statusLabel invariants', () => {
     }
   });
 
-  it('returns the raw value for an unknown status', () => {
-    expect(statusLabel(labelMap('en', ACCOUNT_LABELS), 'suspended')).toBe('suspended');
-    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'suspended')).toBe('suspended');
+  it('localizes every status in the licence-server schema', () => {
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'activated')).toBe('Sudah diaktifkan');
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'suspended')).toBe('Ditangguhkan');
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'canceled')).toBe('Dibatalkan');
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'past_due')).toBe('Pembayaran tertunggak');
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'pending')).toBe('Pembayaran tertunda');
+  });
+
+  it('degrades an unknown status to a localized unavailable label, never raw text', () => {
+    expect(statusLabel(labelMap('en', ACCOUNT_LABELS), 'future_status')).toBe('Status unavailable');
+    expect(statusLabel(labelMap('id', ACCOUNT_LABELS), 'future_status')).toBe('Status tidak tersedia');
   });
 
   it('returns an em-dash for undefined', () => {
@@ -116,7 +124,7 @@ describe('statusLabel invariants', () => {
 // ── statusPillClass ───────────────────────────────────────────────────
 
 describe('statusPillClass invariants', () => {
-  const KNOWN = ['active', 'unused', 'grace_period', 'expired', 'revoked', 'paused'];
+  const KNOWN = ['active', 'activated', 'unused', 'grace_period', 'expired', 'revoked', 'paused', 'suspended', 'canceled', 'cancelled', 'past_due', 'pending'];
   const VALID_CLASSES = [
     'bg-success/15 text-success',
     'bg-warning/15 text-warning',
@@ -132,7 +140,7 @@ describe('statusPillClass invariants', () => {
   });
 
   it('returns the default muted class for unknown status', () => {
-    expect(statusPillClass('suspended')).toBe('bg-ink/10 text-muted');
+    expect(statusPillClass('future_status')).toBe('bg-ink/10 text-muted');
   });
 
   it('returns the default muted class for undefined', () => {
