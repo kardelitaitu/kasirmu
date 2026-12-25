@@ -829,6 +829,34 @@ fn delete_product_archives_its_stock_movements_and_leaves_no_orphan_ledger_rows(
 }
 
 #[test]
+fn delete_product_versioned_returns_deleted_version_plus_one() {
+    // The sync producer must emit deleted-version + 1: at the row's own
+    // version a remote update ties and wins, resurrecting the product.
+    let conn = fresh();
+    let s = store(&conn);
+    let product = s
+        .create_product("VER-SKU", "Versioned", price(1000), None, None, 0, None)
+        .unwrap();
+    assert_eq!(product.version, 1);
+    let updated = s
+        .update_product(
+            "VER-SKU",
+            "Versioned 2",
+            price(1100),
+            None,
+            None,
+            None,
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(updated.version, 2);
+
+    let delete_version = s.delete_product_versioned("VER-SKU").unwrap();
+    assert_eq!(delete_version, 3, "deleted row was version 2");
+    assert!(s.get_product("VER-SKU").unwrap().is_none());
+}
+
+#[test]
 fn delete_product_not_found() {
     let conn = fresh();
     let err = store(&conn).delete_product("NOPE").unwrap_err();

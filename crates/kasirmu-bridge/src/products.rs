@@ -872,20 +872,22 @@ pub async fn delete_scoped(
 
     // Scope the DB borrow so Store (which is !Send) is dropped before
     // any future .await points.
-    {
+    let delete_version = {
         let db = conn
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
-        store.delete_product(&args.sku)?;
-    }
+        store.delete_product_versioned(&args.sku)?
+    };
 
     // SYNC-DELETE-NEVER-PROPAGATES-01: publish the domain event the sync enqueuer
     // subscribes to. Without it the delete stayed on this terminal and the product
     // stayed sellable everywhere else (and a stale `product.created` could
-    // re-create it).
+    // re-create it). The version is deleted-row + 1 so the delete beats the
+    // update it supersedes instead of tying and losing to it.
     ctx.publish_event(&ProductDeleted {
         sku: args.sku.clone(),
+        version: Some(delete_version),
     })
     .await;
 

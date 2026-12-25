@@ -189,12 +189,17 @@ fn product_deleted_event_name_and_serde_roundtrip() {
     // that never had the row can no-op.
     let event = ProductDeleted {
         sku: "OLD-001".into(),
+        version: Some(4),
     };
     assert_eq!(event.event_name(), "product.deleted");
     assert_ne!(event.event_name(), "product.created");
 
     let json = serde_json::to_string(&event).unwrap();
-    assert_eq!(json, r#"{"sku":"OLD-001"}"#);
+    assert_eq!(json, r#"{"sku":"OLD-001","version":4}"#);
     let back: ProductDeleted = serde_json::from_str(&json).unwrap();
     assert_eq!(back.sku, "OLD-001");
+    assert_eq!(back.version, Some(4));
+    // Legacy payloads without a version still parse, as unversioned.
+    let legacy: ProductDeleted = serde_json::from_str(r#"{"sku":"OLD-001"}"#).unwrap();
+    assert_eq!(legacy.version, None);
 }

@@ -1223,8 +1223,24 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] if no product has `sku`, and
     /// [`CoreError::Db`] on database failure.
     pub fn delete_product(&self, sku: &str) -> Result<(), CoreError> {
+        self.delete_product_versioned(sku).map(|_| ())
+    }
+
+    /// Delete a product by SKU, returning the deleted row's version + 1.
+    ///
+    /// Sync producers must emit that value as the `product.deleted`
+    /// payload version: at the row's own version a remote
+    /// `product.updated` ties in conflict resolution and wins,
+    /// resurrecting the product. The version is read inside the delete
+    /// transaction, so it is the version of the row actually deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::NotFound`] if no product has `sku`, and
+    /// [`CoreError::Db`] on database failure.
+    pub fn delete_product_versioned(&self, sku: &str) -> Result<i64, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
-        self.delete_product_in_tx(&tx, sku)?;
+        let delete_version = self.delete_product_in_tx(&tx, sku)?;
         tx.commit()?;
 
         if let Some(cache) = &self.cache {
@@ -1232,7 +1248,7 @@ impl Store<'_> {
         }
 
         self.persist_over_quota_markers()?;
-        Ok(())
+        Ok(delete_version)
     }
 
     /// Delete a product by SKU inside the caller's transaction.
@@ -1247,7 +1263,7 @@ impl Store<'_> {
         &self,
         tx: &rusqlite::Transaction<'_>,
         sku: &str,
-    ) -> Result<(), CoreError> {
+    ) -> Result<i64, CoreError> {
         // CLI-PRODUCT-DELETE-ORPHAN-LEDGER-01: `stock_movements` is the one
         // stock table whose item_id carries NO foreign key to products
         // (stock_summary/inventory both CASCADE, the append-only ledger does
@@ -1262,12 +1278,12 @@ impl Store<'_> {
         // movement rows to the audit archive (their purpose: the immutable
         // ledger for audit/sync) and delete them from the live table in the
         // same transaction so the ledger never outlives its product.
-        let product_id: String = match tx.query_row(
-            "SELECT id FROM products WHERE sku = ?1",
+        let (product_id, deleted_version): (String, i64) = match tx.query_row(
+            "SELECT id, version FROM products WHERE sku = ?1",
             params![sku],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ) {
-            Ok(id) => id,
+            Ok(pair) => pair,
             Err(rusqlite::Error::QueryReturnedNoRows) => {
                 // Rollback belongs to whoever opened the transaction (sync applier or wrapper).
                 return Err(CoreError::NotFound {
@@ -1350,7 +1366,7 @@ impl Store<'_> {
             "success",
         );
         Self::log_audit_in_tx(tx, &audit)?;
-        Ok(())
+        Ok(deleted_version.saturating_add(1))
     }
 
     /// Load all product images for the given product IDs and attach them

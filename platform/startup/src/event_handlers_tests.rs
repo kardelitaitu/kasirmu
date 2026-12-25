@@ -975,13 +975,14 @@ fn seed_customer_and_sale(db: &Arc<Mutex<Connection>>, customer_id: &str, sale_i
 }
 
 #[test]
-fn inv_sync_product_deleted_enqueues_sku_only_payload() {
+fn inv_sync_product_deleted_enqueues_versioned_payload() {
     let db = fresh_db();
     let handler = InventorySyncEnqueuer::new(db.clone());
 
     handler
         .handle(&ProductDeleted {
             sku: "GONE-1".into(),
+            version: Some(4),
         })
         .unwrap();
 
@@ -991,9 +992,14 @@ fn inv_sync_product_deleted_enqueues_sku_only_payload() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].action, "product.deleted");
     assert_eq!(pending[0].status, OfflineQueueStatus::Pending);
-    // The SKU is the whole payload: the receiver resolves its own id.
+    // SKU plus deleted-version+1: the receiver resolves its own id, and
+    // the version lets the delete beat the update it supersedes instead
+    // of tying (and losing to) a remote update at the row's version.
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload).unwrap();
-    assert_eq!(payload, serde_json::json!({ "sku": "GONE-1" }));
+    assert_eq!(
+        payload,
+        serde_json::json!({ "sku": "GONE-1", "version": 4 })
+    );
 }
 
 #[test]
@@ -1005,6 +1011,7 @@ fn inv_sync_product_deleted_enqueue_failure_errs_without_partial_row() {
     assert_err_names(
         handler.handle(&ProductDeleted {
             sku: "GONE-2".into(),
+            version: None,
         }),
         "inv sync enqueuer: enqueue_offline failed",
     );
@@ -1251,6 +1258,7 @@ fn poisoned_db_lock_refuses_every_db_handler() {
     assert_err_names(
         InventorySyncEnqueuer::new(db.clone()).handle(&ProductDeleted {
             sku: "POISON-1".into(),
+            version: None,
         }),
         "inv sync enqueuer: db lock failed",
     );
