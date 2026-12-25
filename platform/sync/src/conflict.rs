@@ -12,7 +12,7 @@ next: none | perf: N/A
 //! | Action prefix           | Strategy                | Key field   |
 //! |-------------------------|-------------------------|-------------|
 //! | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | `version`   |
-//! | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`   | Sale LWW    | `status`    |
+//! | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | `status` |
 //! | `stock.*`               | CRDT merge              | —           |
 //! | `*` (fallback)          | Created-at LWW          | `created_at`|
 
@@ -124,7 +124,8 @@ pub fn resolve_version_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) 
 ///
 /// If both items have the same status rank, falls back to version LWW.
 ///
-/// **Used for:** `sale.*`, `complete_sale`, `void_sale`, `refund_sale`
+/// **Used for:** `sale.*`, `complete_sale`, `void_sale`, `refund_sale`,
+/// `finalize_sale`
 pub fn resolve_sale_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
     let local_status = extract_status(&local.payload).unwrap_or_default();
     let remote_status = extract_status(&remote.payload).unwrap_or_default();
@@ -359,9 +360,10 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
 
 /// Whether this build knows an action well enough to let it win a
 /// conflict (G3.2): the ADR-21 dispatched families plus the exact
-/// actions the pull appliers implement (`finalize_sale`,
-/// `payment.recorded` have appliers but no dispatch family and keep
-/// created-at LWW). Anything else is unknown — from a newer client, a
+/// actions the pull appliers implement (`payment.recorded` has an
+/// applier but no dispatch family and keeps created-at LWW; the
+/// sale transitions, `finalize_sale` included, dispatch to the sale
+/// status DAG). Anything else is unknown — from a newer client, a
 /// rename, or corruption — and must quarantine, never win.
 pub fn is_known_sync_action(action: &str) -> bool {
     action.starts_with("sale.")
@@ -425,7 +427,7 @@ pub fn conflict_entity(action: &str) -> &str {
 /// | Action prefix | Strategy | Behaviour |
 /// |---|---|---|
 /// | `product.*`, `category.*`, `tax.*`, `user.*`, `staff.*` | Version LWW | Higher `version` wins |
-/// | `sale.*`, `complete_sale`, `void_sale`, `refund_sale` | Sale LWW | Higher `status` rank wins |
+/// | `sale.*`, `complete_sale`, `void_sale`, `refund_sale`, `finalize_sale` | Sale LWW | Higher `status` rank wins |
 /// | `stock.*` | CRDT merge | Both deltas preserved |
 /// | `*` (fallback) | Created-at LWW | Later `created_at` wins |
 pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
@@ -450,10 +452,16 @@ pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
     }
     let action = local.action.as_str();
 
+    // Every sale-family transition dispatches here, finalize_sale
+    // included: it is the pending -> completed transition the cloud
+    // webhook enqueues, so leaving it to the created-at fallback made
+    // a finalize/complete pair resolve by the DAG in one direction
+    // and by the clock in the other.
     if action.starts_with("sale.")
         || action == "complete_sale"
         || action == "void_sale"
         || action == "refund_sale"
+        || action == "finalize_sale"
     {
         resolve_sale_lww(local, remote)
     } else if action.starts_with("stock.") {

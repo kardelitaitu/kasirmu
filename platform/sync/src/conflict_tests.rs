@@ -449,6 +449,30 @@ fn dispatch_uses_sale_lww_for_refund_sale() {
 }
 
 #[test]
+fn dispatch_uses_sale_lww_for_finalize_sale_in_both_directions() {
+    // finalize_sale is a sale-family transition (pending -> completed,
+    // the cloud webhook producer enqueues {"sale_id": ...}), so a
+    // finalize/complete conflict must resolve by the status DAG
+    // whichever side is local. It used to fall through to created-at
+    // LWW when finalize was the LOCAL action while complete-local
+    // used the DAG: the same pair resolved by different strategies
+    // depending on direction, and a newer-but-less-advanced complete
+    // beat an older finalize.
+    let finalize = make_sale_item("2025-06-01T10:00:00.000Z", "finalize_sale", "completed", 1);
+    let complete = make_sale_item("2025-06-01T12:00:00.000Z", "complete_sale", "pending", 5);
+    let resolved = resolve_conflict(&finalize, &complete);
+    assert_eq!(
+        resolved.winner.id, finalize.id,
+        "finalize local: completed must beat newer pending by the DAG"
+    );
+    let resolved = resolve_conflict(&complete, &finalize);
+    assert_eq!(
+        resolved.winner.id, finalize.id,
+        "finalize remote: same pair, same winner"
+    );
+}
+
+#[test]
 fn dispatch_uses_sale_lww_for_sale_prefix() {
     let local = make_sale_item("2025-06-01T10:00:00.000Z", "sale.hold", "pending", 1);
     let remote = make_sale_item("2025-06-01T12:00:00.000Z", "sale.hold", "completed", 5);
