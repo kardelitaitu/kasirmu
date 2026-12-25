@@ -82,7 +82,10 @@ describe('SoftwareApplication structured data', () => {
     // Linux coming soon; schema must not assert the coming-soon
     // platforms as available.
     const os = BASE.match(/"operatingSystem":\s*"([^"]*)"/)?.[1] ?? '';
-    expect(os).toBe('macOS');
+    expect(os).toBe('macOS (Apple Silicon)');
+    expect(BASE).toContain('"downloadUrl"');
+    expect(BASE).toContain('_aarch64.dmg');
+    expect(BASE).toContain('"softwareVersion": pkg.version');
   });
 });
 
