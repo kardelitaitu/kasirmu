@@ -4089,7 +4089,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1933,
+   "lines": 1934,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4156,7 +4156,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell single sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verify volume web window without workflow yml",
+   "keywords": "above account action against already api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty exactly fallback false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin paddle page path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings setup shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until value verified verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {

@@ -208,7 +208,7 @@ a broken relay or rotated secret pages someone.
   payment link** — checklist step in §1b #1.
 - **Domain + SPF/DKIM/DMARC** is the real inbox-not-spam fix for `kasir.mu`
   (see `DEPLOY.md` §7).
-- **Auto-deploy wiring — LIVE.** A push to **`main`** deploys via `dev-ci.yml#northflank-deploy` (`dev-ci.yml:1886`): the job is gated (`dev-ci.yml:1976`) on `push`/`workflow_dispatch` to `refs/heads/main` and consumes `secrets.NORTHFLANK_API_TOKEN` (`dev-ci.yml:1989`), with the project/service ids held on the Northflank side (see runbook §8.5). The retired `deploy.yml` ships as `.github/workflows/attic/deploy.yml.bak`. So land code on `main` and the backend ships itself; the Northflank **Redeploy** button is only needed for **env-only** changes (the §2/§3 secret-group vars — no hot reload), as §3 already says.
+- **Auto-deploy wiring — LIVE.** A push to **`main`** deploys via `dev-ci.yml#northflank-deploy` (`dev-ci.yml:2677`): the job is gated (`dev-ci.yml:2767`) on `push`/`workflow_dispatch` to `refs/heads/main` and consumes `secrets.NORTHFLANK_API_TOKEN` (`dev-ci.yml:2780`), with the project/service ids held on the Northflank side (see runbook §8.5). The retired `deploy.yml` ships as `.github/workflows/attic/deploy.yml.bak`. So land code on `main` and the backend ships itself; the Northflank **Redeploy** button is only needed for **env-only** changes (the §2/§3 secret-group vars — no hot reload), as §3 already says.
 
 > last audited 08-12-26 by docs-auditor
 

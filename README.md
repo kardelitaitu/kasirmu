@@ -112,7 +112,7 @@ server. The engineering detail — architecture, commands, verified figures —
 lives in [`README-technical.md`](./README-technical.md) and
 [`docs/architecture/`](./docs/architecture/).
 
-- **12,762 Rust test functions** and **910 frontend test files**, with
+- **13,000+ Rust test functions** and **900+ frontend test files**, with
   per-crate coverage floors enforced in CI
   ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json);
   workspace line coverage measured 73.9% on 2026-09-27).

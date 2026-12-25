@@ -2762,9 +2762,9 @@ jobs:
     #     It stays off `needs` so a docs-truthfulness mismatch cannot hold a
     #     production deploy hostage.
     #
-    # Residual risk, named rather than hidden: `main` is unprotected, so a red
-    # release-readiness or a red ci-docs-drift is still mergeable -- both fail
-    # visibly, neither fails fatally, and that is the accepted cost.
+    # Corrected 2026-12-25: `main` is protected by the "only from merge" ruleset;
+    # its 21 required contexts include CI Docs Drift and Release Readiness, so a
+    # red either blocks merge. Neither is in `needs`, so neither blocks deploy.
     #
     # Push trigger on main runs Dev CI and automatically deploys to Northflank
     # when NORTHFLANK_API_TOKEN is configured.
