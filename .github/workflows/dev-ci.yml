@@ -57,7 +57,12 @@ jobs:
   # third-party dependency is a supply-chain decision that should be explicit.
   # This costs one ~15s job to route the rest.
   #
-  # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
+  # TIMEOUTS: every job carries timeout-minutes sized with headroom over
+# its typical duration (added 2026-12-25) so a hung job fails in minutes,
+# not at the 360-minute default. northflank-deploy is the deliberate
+# exception: a timeout must never kill a deploy mid-flight.
+#
+# NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
   # ruleset requires every Dev CI job below (except the Northflank deploy,
   # which runs only on main) as a status check before a PR can merge.
   # Workflow-level `paths:` would strand PRs (the check never reports), and
@@ -69,6 +74,7 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -217,6 +223,7 @@ jobs:
   website:
     name: Website Check + Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.website == 'true'
     steps:
@@ -320,6 +327,7 @@ jobs:
   rust-fmt:
     name: Rust Fmt
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -334,6 +342,7 @@ jobs:
   cargo-check:
     name: Cargo Check
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -373,6 +382,7 @@ jobs:
   migration:
     name: Migration Smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -435,6 +445,7 @@ jobs:
   cli-build:
     name: CLI Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
@@ -469,6 +480,7 @@ jobs:
   cli-build-gate:
     name: CLI Build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [changes, cli-build]
     if: always()
     steps:
@@ -507,6 +519,7 @@ jobs:
   cargo-clippy:
     name: Cargo Clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -570,6 +583,7 @@ jobs:
   rust-doc:
     name: Rustdoc (deny warnings)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -618,6 +632,7 @@ jobs:
   fuzz-typecheck:
     name: Fuzz Targets Typecheck
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     steps:
@@ -663,6 +678,7 @@ jobs:
   coverage-floors:
     name: Coverage Floors
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     services:
@@ -773,6 +789,7 @@ jobs:
     # ruleset requires — that name belongs to `cargo-nextest-gate` below.
     name: Cargo Nextest Shard
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     # Three shards, because the suite is the longest job in this workflow and
@@ -858,6 +875,7 @@ jobs:
   cargo-nextest-gate:
     name: Cargo Nextest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [changes, cargo-nextest]
     if: always()
     steps:
@@ -905,6 +923,7 @@ jobs:
   rls-cutover-acceptance:
     name: RLS Cutover Acceptance
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     services:
@@ -979,6 +998,7 @@ jobs:
   release-bridge-test:
     name: Release Bridge Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.rust == 'true'
     steps:
@@ -1003,6 +1023,7 @@ jobs:
   ui-test:
     name: UI Tests (Vitest)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
@@ -1122,6 +1143,7 @@ jobs:
   i18n:
     name: i18n Quality Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.i18n == 'true'
     steps:
@@ -1213,6 +1235,7 @@ jobs:
   ci-docs-drift:
     name: CI Docs Drift
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.docs == 'true'
     steps:
@@ -1468,6 +1491,7 @@ jobs:
   static-gates:
     name: Static Gates
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # fetch-depth 0 because the subject gate walks a commit range. The
@@ -2368,6 +2392,7 @@ jobs:
   go-gate:
     name: Go Gate (license-server)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.go == 'true'
     steps:
@@ -2409,6 +2434,7 @@ jobs:
   ipc-parity:
     name: IPC Parity
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: changes
     if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.ui == 'true'
     steps:
@@ -2480,6 +2506,7 @@ jobs:
   release-readiness:
     name: Release Readiness
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
     if: needs.changes.outputs.release == 'true'
     steps:
