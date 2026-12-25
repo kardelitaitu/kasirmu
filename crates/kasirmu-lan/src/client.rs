@@ -7,14 +7,14 @@
 
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::KdsDiscoverResponse;
 use crate::crdt_sync::{CRDT_EVENT_TAG_PREFIX, CrdtSyncEvent};
 use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
-use crate::noise::{noise_handshake_initiator, read_frame, write_frame};
+use crate::noise::{noise_handshake_initiator, read_bounded_line, read_frame, write_frame};
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
 /// Configuration for a LAN peer client connection.
@@ -127,12 +127,24 @@ async fn run_client_loop(
 
         match TcpStream::connect(&config.server_addr).await {
             Ok(stream) => {
-                backoff = Duration::from_millis(200);
                 tracing::info!(server = %config.server_addr, "connected to LAN forwarder");
 
-                let run_result =
-                    handle_connection(&config, stream, &event_tx, &mut shutdown_rx, &mut uplink_rx)
-                        .await;
+                // Only a connection that proved itself (discovery answered)
+                // earns a backoff reset; a bare TCP connect that then fails
+                // the handshake must keep backing off.
+                let mut established = false;
+                let run_result = handle_connection(
+                    &config,
+                    stream,
+                    &event_tx,
+                    &mut shutdown_rx,
+                    &mut uplink_rx,
+                    &mut established,
+                )
+                .await;
+                if established {
+                    backoff = Duration::from_millis(200);
+                }
                 if *shutdown_rx.borrow() {
                     tracing::info!(server = %config.server_addr, "LAN client stopped by shutdown signal");
                     break;
@@ -170,6 +182,7 @@ async fn handle_connection(
     event_tx: &broadcast::Sender<LanEvent>,
     shutdown_rx: &mut watch::Receiver<bool>,
     uplink_rx: &mut mpsc::Receiver<String>,
+    established: &mut bool,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
 
@@ -200,6 +213,7 @@ async fn handle_connection(
         let n = transport
             .read_message(&resp_frame, &mut pt)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        *established = true;
         if let Ok(resp) = serde_json::from_slice::<KdsDiscoverResponse>(&pt[..n]) {
             let _ = event_tx.send(LanEvent::Discovery(resp));
         }
@@ -231,6 +245,7 @@ async fn handle_connection(
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
                     let text = std::str::from_utf8(&pt[..n])
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                    *established = true;
                     let trimmed = text.trim();
                     if trimmed.is_empty() || trimmed == r#"{"type":"ping"}"# {
                         continue;
@@ -244,10 +259,16 @@ async fn handle_connection(
         let discover_line = format!("{discover_str}\n");
         reader.get_mut().write_all(discover_line.as_bytes()).await?;
 
-        // Read discovery response line
-        let mut resp_line = String::new();
-        reader.read_line(&mut resp_line).await?;
+        // Read discovery response line (bounded: a peer that never sends
+        // a newline must not grow this buffer without limit).
+        let resp_line = read_bounded_line(&mut reader).await?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "server closed connection",
+            )
+        })?;
         let trimmed = resp_line.trim();
+        *established = !trimmed.is_empty();
         if let Ok(resp) = serde_json::from_str::<KdsDiscoverResponse>(trimmed) {
             let _ = event_tx.send(LanEvent::Discovery(resp));
         } else if !trimmed.is_empty() && trimmed != r#"{"type":"ping"}"# {
@@ -270,17 +291,15 @@ async fn handle_connection(
                 }
 
                 line_res = async {
-                    let mut line = String::new();
-                    let n = reader.read_line(&mut line).await?;
-                    if n == 0 {
-                        return Err(std::io::Error::new(
+                    read_bounded_line(&mut reader).await?.ok_or_else(|| {
+                        std::io::Error::new(
                             std::io::ErrorKind::UnexpectedEof,
                             "server closed connection",
-                        ));
-                    }
-                    Ok(line)
+                        )
+                    })
                 } => {
                     let line = line_res?;
+                    *established = true;
                     let trimmed = line.trim();
                     if trimmed.is_empty() || trimmed == r#"{"type":"ping"}"# {
                         continue;
