@@ -774,7 +774,15 @@ jobs:
           VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
           NAME="kasir-$VERSION-${{ matrix.target }}"
           if [ "$ARCHIVE_EXT" = "zip" ]; then
-            7z a "$NAME.zip" "$BIN_PATH"
+            # `7z a out.zip target/release/kasir.exe` stores the directory
+            # components inside the archive, while the tar branch strips them
+            # with -C. Stage the binary so the zip holds a top-level
+            # kasir.exe, the layout the README's extract-and-run steps assume.
+            ZIP_OUT="$PWD/$NAME.zip"
+            STAGE="$(mktemp -d)"
+            cp "$BIN_PATH" "$STAGE/"
+            ( cd "$STAGE" && 7z a "$ZIP_OUT" "$(basename "$BIN_PATH")" )
+            rm -rf "$STAGE"
             ARCHIVE="$NAME.zip"
           else
             tar -C "$(dirname "$BIN_PATH")" -czf "$NAME.tar.gz" "$(basename "$BIN_PATH")"
