@@ -398,11 +398,16 @@ pub async fn switch_organization(
     let current = ctx.resolve_session(session_token)?;
     let user_id = current.user_id.clone();
 
-    // 2. Enumerated-list-only: the org must be one this device knows.
-    let org_name = {
+    // 2-5. Verify org, assignment, PIN and tenant integrity under a
+    // SINGLE DB lock (O-M31, the tablet body's shape): the four checks
+    // must observe one consistent DB state, with no lock-drop window
+    // between the assignment gate and the PIN re-authentication.
+    let (org_name, role_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        store
+
+        // 2. Enumerated-list-only: the org must be one this device knows.
+        let org_name = store
             .get_legal_entity("default", org_id)?
             .map(|le| le.name)
             .ok_or_else(|| {
@@ -412,13 +417,9 @@ pub async fn switch_organization(
                     "organization switch denied — org not in device-local enumerated set"
                 );
                 BridgeError::Invalid("Unknown organization".into())
-            })?
-    };
+            })?;
 
-    // 3. Assignment gate (fail-closed — mirrors the impersonation guard).
-    {
-        let db = ctx.lock_global().await;
-        let store = Store::new(&db);
+        // 3. Assignment gate (fail-closed — mirrors the impersonation guard).
         let covered = store.assignment_covers_resource(&user_id, ScopeType::LegalEntity, org_id)?;
         if !covered.unwrap_or(false) {
             tracing::warn!(
@@ -430,12 +431,8 @@ pub async fn switch_organization(
                 "User does not have access to this organization".into(),
             ));
         }
-    }
 
-    // 4. FULL re-authentication — no credential carryover.
-    let role_id = {
-        let db = ctx.lock_global().await;
-        let store = Store::new(&db);
+        // 4. FULL re-authentication — no credential carryover.
         let user = store
             .get_user(&user_id)?
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
@@ -449,16 +446,14 @@ pub async fn switch_organization(
             );
             return Err(BridgeError::Invalid("invalid PIN".into()));
         }
-        user.role_id.clone()
-    };
 
-    // 5. Defense-in-depth: re-run tenant integrity on the active DB.
-    {
-        let db = ctx.lock_global().await;
-        Store::new(&db)
+        // 5. Defense-in-depth: re-run tenant integrity on the active DB.
+        store
             .check_tenant_integrity()
             .map_err(|e| BridgeError::Internal(format!("tenant integrity check: {e}")))?;
-    }
+
+        (org_name, user.role_id)
+    };
 
     // 6. INVALIDATE the old token FIRST, then mint the new session.
     invalidate_session(ctx, session_token);
