@@ -455,3 +455,65 @@ async fn tenant_a_outage_does_not_open_tenant_b_breaker() {
     );
     assert_eq!(mock_b.authorize_calls(), 1);
 }
+
+#[tokio::test]
+async fn fallback_empty_chain_and_deferred_and_exhausted_chain() {
+    let reg = PaymentProcessorRegistry::new();
+    // No processors configured for the method: refuse, naming the method.
+    let res: Result<(), crate::PaymentError> = reg
+        .execute_with_fallback("qris", Some("key-1"), |_proc| async { Ok(()) })
+        .await;
+    assert!(matches!(res, Err(crate::PaymentError::Unsupported(_))));
+
+    // A Deferred outcome (Expired: a QR intent exists at the gateway) must
+    // NOT advance the chain — a second gateway would issue a second intent.
+    let first: Arc<dyn crate::PaymentProcessor> = Arc::new(MockPaymentProcessor::new());
+    let second = Arc::new(MockPaymentProcessor::new());
+    let second_dyn: Arc<dyn crate::PaymentProcessor> = second.clone();
+    reg.register_method_fallback("qris", vec![first, second_dyn])
+        .await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls2 = calls.clone();
+    let res: Result<(), crate::PaymentError> = reg
+        .execute_with_fallback("qris", Some("key-1"), move |_proc| {
+            let calls = calls2.clone();
+            async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::PaymentError::Expired("qr expired".into()))
+            }
+        })
+        .await;
+    assert!(matches!(res, Err(crate::PaymentError::Expired(_))));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Every member failing transiently WITH a key surfaces the LAST error,
+    // not a generic chain failure.
+    let res: Result<(), crate::PaymentError> = reg
+        .execute_with_fallback("qris", Some("key-1"), |_proc| async {
+            Err(crate::PaymentError::Network("gateway down".into()))
+        })
+        .await;
+    assert!(matches!(res, Err(crate::PaymentError::Network(_))));
+}
+
+#[tokio::test]
+async fn breaker_is_shared_per_tenant_gateway_and_defaults_without_config() {
+    let reg = PaymentProcessorRegistry::new();
+    // No config: defaults apply, and the same (tenant, gateway) pair gets
+    // the SAME breaker handle back — two handles would mean two opinions
+    // about one gateway's health.
+    let a = reg
+        .get_or_create_breaker("tenant-a", "midtrans", None)
+        .await;
+    let b = reg
+        .get_or_create_breaker("tenant-a", "midtrans", None)
+        .await;
+    assert!(Arc::ptr_eq(&a, &b));
+    // A different tenant or gateway is a different breaker.
+    let c = reg
+        .get_or_create_breaker("tenant-b", "midtrans", None)
+        .await;
+    let d = reg.get_or_create_breaker("tenant-a", "stripe", None).await;
+    assert!(!Arc::ptr_eq(&a, &c));
+    assert!(!Arc::ptr_eq(&a, &d));
+}
