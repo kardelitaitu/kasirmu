@@ -222,7 +222,12 @@ jobs:
       # step's own env, which an `if:` cannot see, so the old
       # `if: env.ANDROID_KEYSTORE_BASE64 != ''` was always false and the
       # keystore was never decoded even when configured.
+      # Tag-only: workflow_dispatch is the unsigned compile check, and a
+      # dispatch from any branch must not produce a release-signed APK
+      # from unmerged code. The keystore secrets are only spent on a v*
+      # tag, matching the G7.2 gate above.
       - name: Decode keystore
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -236,7 +241,7 @@ jobs:
                 exit 1
                 ;;
             esac
-            echo "::warning::No ANDROID_KEYSTORE_BASE64 -- workflow_dispatch compile check only; the APK will be UNSIGNED and must not be distributed"
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 on a v* tag -- the G7.2 gate should have refused this tag; the APK will be UNSIGNED and must not be distributed"
             exit 0
           fi
           if [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then

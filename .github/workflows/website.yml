@@ -76,6 +76,11 @@ env:
 jobs:
   deploy:
     name: Deploy to Cloudflare Workers
+    # workflow_dispatch runs this file as it exists on the dispatched ref,
+    # so without this gate any branch could deploy unmerged code with the
+    # Cloudflare token. Push is already main-only; this pins dispatch to
+    # main too -- the same shape dev-ci.yml's Northflank job uses.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

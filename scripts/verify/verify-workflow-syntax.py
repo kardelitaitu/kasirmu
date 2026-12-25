@@ -74,7 +74,76 @@ def check(path: Path) -> str:
         return "parses, but declares no jobs: key"
     if not isinstance(doc.get("jobs"), dict) or not doc["jobs"]:
         return "parses, but jobs is empty or not a mapping"
+    problems = trigger_gate_problems(doc)
+    if problems:
+        return "; ".join(problems)
     return ""
+
+
+def _strings(obj):
+    """Every string scalar under obj, recursively (keys included)."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from _strings(k)
+            yield from _strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from _strings(v)
+
+
+def _secret_refs(obj) -> set:
+    """Non-public secret names referenced under obj.
+
+    PUBLIC_* values are baked into shipped bundles by design; they are not
+    credentials and gating them would only teach people to ignore this gate.
+    """
+    import re
+    names = set()
+    for text in _strings(obj):
+        names.update(re.findall(r"secrets\.([A-Za-z0-9_]+)", text))
+    return {n for n in names if not n.startswith("PUBLIC_")}
+
+
+def _ref_gated(cond) -> bool:
+    """True when an if: condition pins execution to main or a v* tag."""
+    return isinstance(cond, str) and (
+        "refs/heads/main" in cond or "refs/tags/v" in cond)
+
+
+def trigger_gate_problems(doc) -> list:
+    """Credentialed jobs must not be dispatchable from an arbitrary branch.
+
+    workflow_dispatch runs the workflow as it exists on the dispatched ref,
+    so a dispatchable job holding deploy/signing secrets lets any branch --
+    unmerged, unreviewed -- spend those credentials. That is the hole
+    dev-ci.yml's Northflank job already closes with a main-ref if:; this
+    rule makes the pattern mechanical for every live workflow. A job is
+    safe when the job itself is ref-gated, or when every secret-bearing
+    step is (the android compile-check shape: dispatch builds unsigned,
+    only a v* tag may touch the keystore).
+    """
+    # PyYAML (YAML 1.1) parses the bare key `on` as boolean True.
+    on = doc.get(True, doc.get("on")) if isinstance(doc, dict) else None
+    if not isinstance(on, dict) or "workflow_dispatch" not in on:
+        return []
+    problems = []
+    workflow_secrets = _secret_refs(doc.get("env") or {})
+    jobs = doc.get("jobs") or {}
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict) or _ref_gated(job.get("if")):
+            continue
+        exposed = set(workflow_secrets) | _secret_refs(job.get("env") or {})
+        for step in job.get("steps") or []:
+            if isinstance(step, dict) and not _ref_gated(step.get("if")):
+                exposed |= _secret_refs(step)
+        if exposed:
+            problems.append(
+                f"job {job_id!r} is workflow_dispatch-able from any branch "
+                f"but references secret(s) {', '.join(sorted(exposed))} "
+                "without a refs/heads/main or refs/tags/v gate")
+    return problems
 
 
 def self_test() -> int:
@@ -143,6 +212,29 @@ def self_test() -> int:
     finally:
         _live = _saved_live
 
+    # Trigger gates: a dispatchable job holding credentials must be pinned
+    # to main or a v* tag, at job level or on every secret-bearing step.
+    def _gate(text):
+        return trigger_gate_problems(yaml.safe_load(text))
+    _dispatch = "on:\n  workflow_dispatch:\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n"
+    _secret_step = ("    steps:\n      - run: echo ok\n"
+                    "        env:\n          TOKEN: ${{ secrets.DEPLOY_TOKEN }}\n")
+    if not _gate(_dispatch + _secret_step):
+        bad.append("dispatchable secret job without a ref gate must be flagged")
+    if _gate(_dispatch.replace("runs-on", "if: github.ref == 'refs/heads/main'\n    runs-on")
+             + _secret_step):
+        bad.append("a main-gated dispatchable secret job must pass")
+    if _gate(_dispatch + _secret_step.replace(
+            "- run:", "- if: startsWith(github.ref, 'refs/tags/v')\n        run:")):
+        bad.append("a tag-gated secret step must pass (compile-check shape)")
+    if _gate(_dispatch + "    steps:\n      - run: echo ok\n"):
+        bad.append("a dispatchable job with no secrets must pass")
+    if _gate("on:\n  push:\n    branches: [main]\njobs:\n  deploy:\n"
+             "    runs-on: ubuntu-latest\n" + _secret_step):
+        bad.append("a push-to-main-only secret job must pass")
+    if _gate(_dispatch + _secret_step.replace("DEPLOY_TOKEN", "PUBLIC_API_URL")):
+        bad.append("a PUBLIC_* secret is not a credential and must pass")
+
     # r170: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166/r169 pattern: capture stdout AND stderr, patch nothing global.
     import contextlib
@@ -185,7 +277,7 @@ def self_test() -> int:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
     print("SELF-TEST OK (%d cases, incl. 5 shell cases; no repo files touched)"
-          % (5 + 1 + 5))
+          % (5 + 1 + 5 + 6))
     return shell_ladder()
 
 
