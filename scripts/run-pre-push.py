@@ -246,6 +246,15 @@ ADVISORY_FMT_LABEL = "cargo fmt --all --check (workspace, advisory)"
 FMT_CHUNK_SIZE = 25
 
 
+def existing_rs_files(changed_rs, repo_root):
+    """Drop deleted .rs paths: the push diff names them, but rustfmt cannot
+    check a file that no longer exists (retiring dead modules failed the
+    pre-push rustfmt diff with "does not exist", 2026-12-25). Kept out of
+    plan_fmt_tasks so the planner stays pure for its fictional-path
+    self-test; the caller filters against the real tree."""
+    return [f for f in changed_rs if (Path(repo_root) / f).is_file()]
+
+
 def plan_fmt_tasks(changed_rs, rustfmt, cargo, repo_root, chunk=FMT_CHUNK_SIZE):
     """Decide the formatting checks for one push. Pure: no disk, no subprocess.
 
@@ -264,7 +273,6 @@ def plan_fmt_tasks(changed_rs, rustfmt, cargo, repo_root, chunk=FMT_CHUNK_SIZE):
                       (Windows caps a command line near 32k characters).
       * advisory_labels -- labels whose failure must be REPORTED, never counted.
     """
-    changed_rs = [f for f in changed_rs if (repo_root / f).is_file()]
     enforcing = []
     for start in range(0, len(changed_rs), chunk):
         batch = list(changed_rs[start:start + chunk])
@@ -403,6 +411,11 @@ def self_test():
     expect(ADVISORY_FMT_LABEL not in [t[1] for t in enforcing],
            "the advisory label is never an enforcing label")
 
+    print("  run-pre-push self-test / deleted .rs paths are dropped before planning")
+    expect(existing_rs_files(["scripts/run-pre-push.py", "crates/gone/src/dead.rs"], REPO_ROOT)
+           == ["scripts/run-pre-push.py"],
+           "a deleted file in the push diff never reaches rustfmt")
+
     print("  run-pre-push self-test / no .rs in the push means no diff-scoped verdict")
     enforcing, advisory = plan_fmt_tasks([], "rustfmt", "cargo", ".")
     expect(enforcing == [], "an empty file list creates no enforcing task (routing, not a skip)")
@@ -531,7 +544,7 @@ def main():
     # `*.rs` list (`--rust-files`), so this can only fail on drift the push
     # introduced. The workspace-wide check still runs and still prints, as an
     # ADVISORY -- see ADVISORY_FMT_LABEL for why failing on it was wrong.
-    changed_rs = read_rust_file_list(sys.argv)
+    changed_rs = existing_rs_files(read_rust_file_list(sys.argv), REPO_ROOT)
     rust_check = [
         ("Tier 1: Rust", "cargo check --workspace", [cargo, "check", "--workspace", "--message-format", "short"], REPO_ROOT),
     ]
