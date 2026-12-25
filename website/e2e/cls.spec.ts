@@ -23,6 +23,7 @@ const PAGES = [
   { name: 'pricing', path: '/en/pricing/', maxCls: 0.01 },
   { name: 'download', path: '/en/download/', maxCls: 0.01 },
   { name: 'signup', path: '/en/signup/', maxCls: 0.01 },
+  { name: 'login', path: '/en/login/', maxCls: 0.01 },
   { name: 'docs', path: '/en/docs/', maxCls: 0.01 },
   { name: 'guide', path: '/en/guides/offline-pos-app/', maxCls: 0.01 },
 ] as const;

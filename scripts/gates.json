@@ -178,7 +178,7 @@
           "website test"
         ]
       },
-      "_note": "Was website.yml#check. dev-ci.yml#website runs `cd website && npm test`; website.yml is .bak.",
+      "_note": "dev-ci.yml#website runs the website unit suite; website.yml (live deploy workflow) repeats check+build pre-deploy, and prebuild runs vitest, so a red suite blocks both PR merge and deploy.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "website"
@@ -215,7 +215,7 @@
         "workflow": "dev-ci.yml",
         "job": "website"
       },
-      "_note": "Added 2026-10-23. This row covers the SELF-TEST only, which is the half that was missing: CI runs `npm run check:links` = `node scripts/check-links.mjs` WITH NO FLAG, so the gate ran and its 19 liveness cases never did. The gate itself has no row here at all -- it is enforced by dev-ci.yml:240 and website.yml:147 and was never rostered, which is why nothing noticed that its proof was unrun. Found by widening verify-selftests-wired.py's CHECKER_DIRS to include website/scripts; that checker had reported 'every one is invoked' for three rounds while this file sat outside its scope."
+      "_note": "Added 2026-10-23. This row covers the SELF-TEST only, which is the half that was missing: CI runs `npm run check:links` = `node scripts/check-links.mjs` WITH NO FLAG, so the gate ran and its 19 liveness cases never did. The live gate itself is rostered as website-links-live (added 2026-12-25) and enforced in dev-ci.yml#website and website.yml post-build; before that row existed nothing noticed that its proof was unrun. Found by widening verify-selftests-wired.py's CHECKER_DIRS to include website/scripts; that checker had reported 'every one is invoked' for three rounds while this file sat outside its scope."
     },
     {
       "id": "website-links-live",
@@ -254,7 +254,7 @@
           "Website budget check (live, post-build)"
         ]
       },
-      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
+      "_note": "Added 2026-12-25 (website audit Batch 3). The live check:budgets leg runs post-build in dev-ci.yml#website and website.yml; website-budget-selftest covers only the self-test. Promoted advisory -> required 2026-12-25: every page sat within budget on a fresh build, so check-budgets now exits 1 on breach (and on missing dist/). Also grades initial transitive JS closure per key page (account/pricing/login/signup/docs/home/download ceilings, measured 2026-12-25 + ~2 KB) and fails if the account-deferred chunk is captured into any initial closure — the codeSplitting-group brittleness guard. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
       "id": "website-size-live",
@@ -280,7 +280,7 @@
           "Website coverage floors"
         ]
       },
-      "_note": "Added 2026-12-25 (gate ratchets). Floors in website/vitest.config.mjs sit ~2 points below the measured widened scope (lib + top-level components .tsx/.ts + account components); re-measured 2026-12-25 at lines 90.81 / statements 88.64 / functions 88.78 / branches 85.05, floors raised to 89/87/88/83. The dev-ci step re-runs the suite under coverage because prebuild has no coverage mode; deploy workflow deliberately does not repeat the ratchet. No check.sh runner: the step is the enforcement."
+      "_note": "Added 2026-12-25 (gate ratchets). Floors in website/vitest.config.mjs sit ~2 points below the measured widened scope (lib + top-level components .tsx/.ts + account components); floors 89/87/88/84 in website/vitest.config.mjs; measured 2026-12-25 (widened scope) lines 90.22 / statements 87.57 / functions 88.50 / branches 84.73 — headroom under 1.3pt, functions thinnest at 0.50pt. The dev-ci step re-runs the suite under coverage because prebuild has no coverage mode; deploy workflow deliberately does not repeat the ratchet. No check.sh runner: the step is the enforcement."
     },
     {
       "id": "website-admin-types",
@@ -306,7 +306,7 @@
           "Website E2E + accessibility smoke"
         ]
       },
-      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, search lazy-load, form flows (signup invalid-email hint, signed-out CTA login redirect preserving next/tier, contact validation, locale switcher), and an axe WCAG A/AA + best-practice scan gating zero violations at any impact on 7 routes (/, /en/pricing/, /en/download/, /id/panduan/, /en/docs/, a guide article, a docs article). Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in both jobs for the Mermaid render, so the gate adds no browser download. Enforced in dev-ci.yml#website and repeated in website.yml post-build, before deploy. Visual regression (e2e/visual.spec.ts, 12 darwin baselines: hero/pricing/download x light/dark x 390/1280) runs locally on macOS only and skips in CI until Linux baselines exist — cross-platform font rendering would force a diff ratio loose enough to pass real regressions; deliberate-update workflow in the spec header. No check.sh runner: it audits dist/, which is gitignored build output."
+      "_note": "Added 2026-12-25. Playwright suite in website/e2e against the built dist/ (astro preview): pricing region/bundle/unavailable funnel, header breakpoints, theme resolution, horizontal-overflow at 390/768, footer locale hrefs, search lazy-load, form flows (signup invalid-email hint, signed-out CTA login redirect preserving next/tier, contact validation, locale switcher), keyboard funnel (region listbox, Solutions menu, carousel), aria-labels, CLS pins (e2e/cls.spec.ts, 0.01 threshold, home/pricing/download/signup/login/docs/guide x light/dark x 390/1280), and an axe WCAG A/AA + best-practice scan gating zero violations at any impact on 7 routes (/, /en/pricing/, /en/download/, /id/panduan/, /en/docs/, a guide article, a docs article) plus pricing in the Indonesia region state and the signed-in account page (stubbed API). Formalises the ad-hoc measurement pass that caught the pricing 390px scroll and header 768px clipping. Chromium is already installed in both jobs for the Mermaid render, so the gate adds no browser download. Enforced in dev-ci.yml#website and repeated in website.yml post-build, before deploy. Visual regression (e2e/visual.spec.ts, 12 darwin baselines: hero/pricing/download x light/dark x 390/1280) runs locally on macOS only and skips in CI until Linux baselines exist — cross-platform font rendering would force a diff ratio loose enough to pass real regressions; deliberate-update workflow in the spec header. No check.sh runner: it audits dist/, which is gitignored build output."
     },
     {
       "id": "rust-clippy",

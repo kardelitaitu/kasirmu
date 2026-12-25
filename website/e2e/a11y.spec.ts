@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
 
 /**
  * Axe scan of the key surfaces: zero violations at ANY impact
@@ -27,7 +27,8 @@ interface BaselineEntry {
   why: string;
 }
 
-const BASELINE: Record<string, BaselineEntry[]> = {};
+const BASELINE: Record<string, BaselineEntry[]> = {
+};
 
 const ROUTES = [
   '/',
@@ -61,37 +62,107 @@ for (const route of ROUTES) {
       });
     }
 
-    const results = await new AxeBuilder({ page })
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'])
-      .analyze();
-
-    // Every impact gates: moderate/minor and best-practice findings
-    // were measured clean on all routes when this tightened, so a
-    // new one is a regression, not background noise.
-    const gating = results.violations;
-    const baselined = BASELINE[route] ?? [];
-    const isBaselined = (rule: string, target: string) =>
-      baselined.some((b) => b.rule === rule && target.includes(b.target));
-
-    // A baseline entry whose violation no longer occurs is stale:
-    // remove it so the node gates again.
-    for (const entry of baselined) {
-      const stillOccurs = gating.some(
-        (v) =>
-          v.id === entry.rule &&
-          v.nodes.some((n) => n.target.join(' ').includes(entry.target)),
-      );
-      expect(
-        stillOccurs,
-        `stale axe baseline ${entry.rule} @ ${entry.target} on ${route} (${entry.why}) — violation fixed, remove the entry`,
-      ).toBe(true);
-    }
-
-    const unbaselined = gating.flatMap((v) =>
-      v.nodes
-        .filter((n) => !isBaselined(v.id, n.target.join(' ')))
-        .map((n) => `${v.id} (${v.impact}): ${v.help} — ${n.target.join(' ')}`),
-    );
-    expect(unbaselined).toEqual([]);
+    await expectNoAxeViolations(page, route);
   });
 }
+
+async function expectNoAxeViolations(page: Page, key: string): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice'])
+    .analyze();
+
+  // Every impact gates: moderate/minor and best-practice findings
+  // were measured clean on all routes when this tightened, so a
+  // new one is a regression, not background noise.
+  const gating = results.violations;
+  const baselined = BASELINE[key] ?? [];
+  const isBaselined = (rule: string, target: string) =>
+    baselined.some((b) => b.rule === rule && target.includes(b.target));
+
+  // A baseline entry whose violation no longer occurs is stale:
+  // remove it so the node gates again.
+  for (const entry of baselined) {
+    const stillOccurs = gating.some(
+      (v) =>
+        v.id === entry.rule &&
+        v.nodes.some((n) => n.target.join(' ').includes(entry.target)),
+    );
+    expect(
+      stillOccurs,
+      `stale axe baseline ${entry.rule} @ ${entry.target} on ${key} (${entry.why}) — violation fixed, remove the entry`,
+    ).toBe(true);
+  }
+
+  const unbaselined = gating.flatMap((v) =>
+    v.nodes
+      .filter((n) => !isBaselined(v.id, n.target.join(' ')))
+      .map((n) => `${v.id} (${v.impact}): ${v.help} — ${n.target.join(' ')}`),
+  );
+  expect(unbaselined).toEqual([]);
+}
+
+// The 2026-12-25 audit found the pricing CTA's accessible name did not
+// contain its visible text in the Indonesia region state (WCAG 2.5.3,
+// axe label-content-name-mismatch) — a state the route scan above
+// never reaches, since it grades the default region only.
+test('axe: /en/pricing/ in Indonesia region has no violations at any impact', async ({ page }) => {
+  await page.goto('/en/pricing/');
+  await page.waitForLoadState('load');
+  await expect(page.locator('#plus button[aria-pressed]')).toBeVisible();
+  await page.getByRole('button', { name: 'Indonesia', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Sign in to subscribe/ }).first()).toBeVisible();
+  await expectNoAxeViolations(page, '/en/pricing/ (id region)');
+});
+
+// Signed-in account renders sections (devices badge, subscription)
+// the signed-out route never shows; stub the Worker runtime-config
+// and the licence API in their real shapes, as form-flow.spec.ts does.
+test('axe: /en/account/ signed in has no violations at any impact', async ({ page }) => {
+  await page.addInitScript(() => {
+    sessionStorage.setItem('oz_session', 'e2e-stub-token');
+    sessionStorage.setItem('oz_email', 'owner@example.com');
+  });
+  await page.route('**/__oz/runtime-config.js', (route) =>
+    route.fulfill({
+      contentType: 'text/javascript',
+      body:
+        "window.__OZ_CONFIG__ = { licenseApiUrl: 'https://api.example.invalid', " +
+        "contactEndpoint: '/api/contact' };" +
+        "window.dispatchEvent(new Event('oz:runtime-config'));",
+    }),
+  );
+  const json = (body: unknown) => ({
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  });
+  await page.route('**/api/v1/web/me', (route) =>
+    route.fulfill(json({
+      tenant: { email: 'owner@example.com', emailVerified: true, status: 'active' },
+      license: { key: 'OZ-E2E-STUB', tierKey: 'pro', status: 'activated', expiresAt: '2027-01-01T00:00:00Z' },
+      subscription: { tierKey: 'pro', status: 'active', expiresAt: '2027-01-01T00:00:00Z' },
+    })),
+  );
+  await page.route('**/api/v1/web/devices', (route) =>
+    route.fulfill(json({
+      devices: [
+        { id: 'd1', machine_id: 'POS-ONE', created: '2026-12-01T00:00:00Z', revoked_at: null, status: 'active' },
+      ],
+    })),
+  );
+  await page.route('**/api/v1/web/identities', (route) =>
+    route.fulfill(json({ identities: [] })),
+  );
+  await page.goto('/en/account/');
+  await expect(page.getByText('owner@example.com').first()).toBeVisible();
+  // Deferred sections load behind an IntersectionObserver gate:
+  // scroll through so every section is in the DOM before scanning.
+  await page.evaluate(async () => {
+    for (let y = 0; y <= document.body.scrollHeight; y += 600) {
+      window.scrollTo(0, y);
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    window.scrollTo(0, 0);
+  });
+  await expect(page.getByText('POS-ONE')).toBeVisible();
+  await expectNoAxeViolations(page, '/en/account/ (signed in)');
+});

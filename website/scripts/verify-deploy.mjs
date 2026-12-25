@@ -16,7 +16,9 @@
  * answer at all. Any extra origins on the command line are checked too, which is
  * how a route can be tested before it is added to the config. A 200 HTML answer
  * must also carry the security headers public/_headers declares for /* —
- * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy —
+ * Content-Security-Policy, X-Content-Type-Options: nosniff, Referrer-Policy,
+ * plus the CSP report-only trial pair (Content-Security-Policy-Report-Only +
+ * Reporting-Endpoints) so a stripped/renamed trial header is noticed —
  * because the 2026-12-25 audit found those lines at path-level indentation in
  * _headers with no gate able to tell whether the live response carried them
  * (it did; this assertion is what keeps that true observably). Cache-Control
@@ -182,6 +184,12 @@ export function headerProblems(status, headers) {
   }
   if (!String(headers['referrer-policy'] ?? '').trim()) {
     problems.push('referrer-policy missing');
+  }
+  if (!String(headers['content-security-policy-report-only'] ?? '').trim()) {
+    problems.push('content-security-policy-report-only missing');
+  }
+  if (!String(headers['reporting-endpoints'] ?? '').trim()) {
+    problems.push('reporting-endpoints missing');
   }
   return problems;
 }
@@ -784,10 +792,32 @@ const CASES = [
             'content-security-policy': "default-src 'self'",
             'x-content-type-options': 'nosniff',
             'referrer-policy': 'strict-origin-when-cross-origin',
+            'content-security-policy-report-only': "default-src 'self'; report-to csp-endpoint",
+            'reporting-endpoints': 'csp-endpoint="https://kasir.mu/__oz/csp-report"',
           },
         }),
       });
       assert(r.exit === 0, `exit ${r.exit}, stderr: ${r.stderr}`);
+    },
+  },
+  {
+    name: 'WIRING: a 200 HTML answer missing the CSP report-only trial headers fails and names them',
+    run: async () => {
+      const r = await runMain({
+        toml: tomlWith('routes = ["a.example/*"]'),
+        fetchStatus: async () => ({
+          status: 200,
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "default-src 'self'",
+            'x-content-type-options': 'nosniff',
+            'referrer-policy': 'strict-origin-when-cross-origin',
+          },
+        }),
+      });
+      assert(r.exit === 1, `exit ${r.exit} for HTML without report-only headers`);
+      assert(/content-security-policy-report-only/.test(r.stderr), r.stderr);
+      assert(/reporting-endpoints/.test(r.stderr), r.stderr);
     },
   },
   {

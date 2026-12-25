@@ -228,6 +228,15 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     );
   }
 
+  // WCAG 2.5.3 (label in name): the accessible name must contain the
+  // visible text, which changes with session/loading state — deriving
+  // both from one value keeps voice control able to target the button
+  // by what it says in every state.
+  const visibleLabel = loading
+    ? t(labels, 'login.loading')
+    : signedIn
+      ? tier.cta
+      : t(labels, 'checkout.signInToSubscribe');
   return (
     <div
       className="space-y-2"
@@ -237,7 +246,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
     >
       <button
         type="button"
-        aria-label={`${tier.cta} — ${tier.name}`}
+        aria-label={`${visibleLabel} — ${tier.name}`}
         onClick={() => void handleClick()}
         disabled={loading}
         aria-busy={loading}
@@ -247,7 +256,7 @@ export default function CheckoutButton({ tier, locale, labels, variant = 'primar
             : 'flex h-11 w-full items-center justify-center rounded-md border border-ink/15 px-4 text-center text-sm font-semibold text-ink whitespace-nowrap transition hover:border-ink/30 disabled:opacity-60'
         }
       >
-        {loading ? t(labels, 'login.loading') : signedIn ? tier.cta : t(labels, 'checkout.signInToSubscribe')}
+        {visibleLabel}
       </button>
       {error && (
         <p className="text-xs text-link" role="alert">

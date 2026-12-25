@@ -44,6 +44,7 @@ const CLOSURE_BUDGETS = [
   { label: 'signup closure gzip', pattern: /^(id|en)\/signup\/index\.html$/, max: 89_000 },
   { label: 'docs closure gzip', pattern: /^(id|en)\/docs\/index\.html$/, max: 13_000 },
   { label: 'homepage closure gzip', pattern: /^(id|en)\/index\.html$/, max: 12_000 },
+  { label: 'download closure gzip', pattern: /^(id|en)\/download\/index\.html$/, max: 12_000 },
 ];
 // The deferred account chunk must never be in ANY page's initial closure.
 const DEFERRED_CHUNK = /^_astro\/account-deferred\.[\w-]+\.js$/;

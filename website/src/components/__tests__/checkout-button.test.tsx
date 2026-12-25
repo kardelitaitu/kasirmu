@@ -329,6 +329,24 @@ describe('CheckoutButton — funnel leftovers', () => {
     }
   });
 
+  it('accessible name contains the visible CTA text in every state (WCAG 2.5.3)', async () => {
+    // Audit 2026-12-25: signed-out visible text was "Sign in to
+    // subscribe" while aria-label said "Subscribe — Plus", so voice
+    // control could not target the button by its visible name.
+    paddleMock.hasSession.mockResolvedValue(false);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(<CheckoutButton tier={sampleTier} locale="en" labels={labelMap('en', CHECKOUT_LABELS)} contactHref="mailto:support@kasir.mu" />);
+    });
+    const button = container.querySelector('button');
+    expect(button?.textContent).toContain('Sign in to subscribe');
+    expect(button?.getAttribute('aria-label')).toContain('Sign in to subscribe');
+    await act(async () => { root.unmount(); });
+    container.remove();
+  });
+
   it('loading keeps localized label and aria-busy', async () => {
     paddleMock.hasSession.mockImplementation(() => new Promise<boolean>(() => {}));
     const container = document.createElement('div');
