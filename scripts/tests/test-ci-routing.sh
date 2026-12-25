@@ -19,7 +19,7 @@
 set -uo pipefail
 
 WF=".github/workflows/dev-ci.yml"
-KEYS="rust ui i18n website docs release go"
+KEYS="rust ui i18n website docs release go ops"
 
 [ -f "$WF" ] || { echo "FATAL: $WF not found (run from repo root)"; exit 1; }
 
@@ -129,7 +129,7 @@ check "prototype html"      "rust=false ui=false i18n=false website=true docs=fa
 # (2026-09-24) a license-server-only PR would have run no Go check whatsoever.
 check "license-server go"   "rust=false ui=false i18n=false website=false docs=false release=false go=true" "apps/license-server/main.go"
 check "license-server mod"  "rust=false ui=false i18n=false website=false docs=false release=false go=true" "apps/license-server/go.sum"
-check "i18n script"         "rust=false ui=false i18n=true website=false docs=false release=false" "scripts/verify/verify-bundle-parity.py"
+check "i18n script"         "rust=false ui=false i18n=true website=false docs=true release=false" "scripts/verify/verify-bundle-parity.py"
 # Docs must route to the drift checker: a docs-only PR is precisely the change
 # that can make CI docs lie, and before this output existed it ran nothing.
 check "docs only"           "rust=false ui=false i18n=false website=false docs=true release=false" "docs/operations/ci-pipeline.md"
@@ -147,23 +147,29 @@ check "drift checker"       "rust=false ui=false i18n=false website=false docs=t
 check "gate matrix gen"     "rust=false ui=false i18n=false website=false docs=true release=false" "scripts/dev/generate-ci-gate-matrix.py"
 # Release toolchain. Each of these can break a shipped auto-update while every
 # other CI job stays green, which is the whole reason this bucket exists.
-check "updater compat"      "rust=false ui=false i18n=false website=false docs=false release=true" "scripts/checks/check-updater-compat.mjs"
-check "release version gate" "rust=false ui=false i18n=false website=false docs=false release=true" "scripts/checks/check-release-version.mjs"
-check "manifest generator"  "rust=false ui=false i18n=false website=false docs=false release=true" "scripts/release/generate-latest-json.mjs"
+check "updater compat"      "rust=false ui=false i18n=false website=false docs=true release=true" "scripts/checks/check-updater-compat.mjs"
+check "release version gate" "rust=false ui=false i18n=false website=false docs=true release=true" "scripts/checks/check-release-version.mjs"
+check "manifest generator"  "rust=false ui=false i18n=false website=false docs=true release=true" "scripts/release/generate-latest-json.mjs"
 # The tauri.conf.json pubkey: rotate or typo it and every client rejects the
 # signature. It also matches the `rust` rule via apps/desktop-tauri/, so both
 # must be true -- a single-bucket assertion here would be wrong.
 check "tauri updater pubkey" "rust=true ui=false i18n=false website=false docs=false release=true" "apps/desktop-tauri/tauri.conf.json"
 check "release workflow"    "rust=false ui=false i18n=false website=false docs=true release=true"  ".github/workflows/release.yml"
 # The workflow gating everything must never be able to route itself away.
-check "this workflow"       "rust=true ui=true i18n=true website=true docs=true release=true go=true"     ".github/workflows/dev-ci.yml"
+check "this workflow"       "rust=true ui=true i18n=true website=true docs=true release=true go=true ops=true"     ".github/workflows/dev-ci.yml"
 check "mixed rust+website"  "rust=true ui=false i18n=false website=true docs=false release=false go=false"  "$(printf 'crates/kasirmu-api/src/lib.rs\nwebsite/src/site.css')"
+check "ops compose"         "rust=false ui=false i18n=false website=false docs=false release=false go=false ops=true" "ops/docker/docker-compose.yml"
+check "ops installer"       "rust=false ui=false i18n=false website=false docs=false release=false go=false ops=true" "ops/install/install.sh"
+check "unified shell"       "rust=false ui=false i18n=false website=false docs=false release=false go=false ops=true" "apps/unified/healthcheck.sh"
+check "assets manifest"     "rust=false ui=false i18n=false website=false docs=false release=false go=false ops=true" "assets/tier-badges/manifest.json"
+check "githooks"            "rust=false ui=false i18n=false website=false docs=true release=false go=false ops=false" ".githooks/pre-commit"
+check "scripts general"     "rust=false ui=false i18n=false website=false docs=true release=false go=false ops=false" "scripts/dev/coverage.sh"
 check "unrelated file"      "rust=false ui=false i18n=false website=false docs=false release=false go=false" "README.md"
 # Non-PR events must always run the full matrix. `go` is asserted here rather
 # than left to default, because `go-gate` is path-gated AND sits in
 # northflank-deploy's `needs`: if `all()` stopped setting `go`, every deploy
 # that does not touch Go would be skipped silently rather than failing loudly.
-check "dispatch event"      "rust=true ui=true i18n=true website=true docs=true release=true go=true"     "README.md" "workflow_dispatch"
+check "dispatch event"      "rust=true ui=true i18n=true website=true docs=true release=true go=true ops=true"     "README.md" "workflow_dispatch"
 
 # ── The size the router used to be blind to ─────────────────────────
 # Every case above is 1-2 paths, and that is precisely why this defect survived

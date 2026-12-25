@@ -86,6 +86,7 @@ jobs:
       docs: ${{ steps.route.outputs.docs }}
       release: ${{ steps.route.outputs.release }}
       go: ${{ steps.route.outputs.go }}
+      ops: ${{ steps.route.outputs.ops }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +106,7 @@ jobs:
           # as does a change to this workflow itself -- a filter bug must never
           # be able to hide the jobs it is supposed to gate.
           all() {
-            for k in rust ui i18n website docs release go; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
+            for k in rust ui i18n website docs release go ops; do echo "$k=true" >> "$GITHUB_OUTPUT"; done
             echo "  -> $1: running the full matrix"
             exit 0
           }
@@ -196,7 +197,7 @@ jobs:
           # the CI documentation lie, and before this output existed it ran
           # nothing at all.
           grep -qE \
-            '^docs/|^\.github/workflows/|^scripts/(gates\.json|check\.sh)$|^scripts/verify/verify-ci-docs-drift\.py$|^scripts/checks/check-ui\.mjs$|^scripts/dev/generate-ci-gate-matrix\.py$' \
+            '^docs/|^\.github/workflows/|^\.githooks/|^scripts/' \
             "$files_file" \
             && echo "docs=true" >> "$GITHUB_OUTPUT" || echo "docs=false" >> "$GITHUB_OUTPUT"
 
@@ -215,9 +216,17 @@ jobs:
             "$files_file" \
             && echo "release=true" >> "$GITHUB_OUTPUT" || echo "release=false" >> "$GITHUB_OUTPUT"
 
+          # Ops/packaging: compose stacks, Dockerfiles, installers, the
+          # unified app shell and branding assets matched NO bucket before
+          # 2026-12-25 and were backstopped only by static-gates, which
+          # never parses a compose file -- an ops/docker change could break
+          # every self-hosted install with CI green.
+          grep -qE '^ops/|^apps/unified/|^assets/' "$files_file" \
+            && echo "ops=true"  >> "$GITHUB_OUTPUT" || echo "ops=false" >> "$GITHUB_OUTPUT"
+
       - name: Decisions
         run: |
-          echo "rust=${{ steps.route.outputs.rust }} ui=${{ steps.route.outputs.ui }} i18n=${{ steps.route.outputs.i18n }} website=${{ steps.route.outputs.website }} docs=${{ steps.route.outputs.docs }} release=${{ steps.route.outputs.release }} go=${{ steps.route.outputs.go }}"
+          echo "rust=${{ steps.route.outputs.rust }} ui=${{ steps.route.outputs.ui }} i18n=${{ steps.route.outputs.i18n }} website=${{ steps.route.outputs.website }} docs=${{ steps.route.outputs.docs }} release=${{ steps.route.outputs.release }} go=${{ steps.route.outputs.go }} ops=${{ steps.route.outputs.ops }}"
 
   # ── 1. Website: check + test + build ─────────────────────────────────
   website:
@@ -2543,6 +2552,49 @@ jobs:
         run: node scripts/checks/check-updater-compat.mjs
 
   # ── 9. Deploy: Northflank (push to main/release or manual dispatch) ──
+  # ── Ops Validate: compose + installer shell ──────────────────────────
+  # Added 2026-12-25 (CI gap 6): ops/, apps/unified/ and assets/ routed
+  # nowhere. This job parses every compose stack the way an operator
+  # merges it (base alone; prod/pg/override as overlays on base; e2e and
+  # dev-pg standalone) with dummy required secrets, syntax-checks the
+  # installer/unified shell, and JSON-parses the tier-badge manifest.
+  # It does NOT build images: Dockerfile changes are validated by the
+  # compose parse plus the release/deploy builds that consume them.
+  ops-validate:
+    name: Ops Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.ops == 'true'
+    env:
+      OZ_ADMIN_KEY: dummy-ci-value
+      OZ_API_SECRET: dummy-ci-value
+      OZ_LICENSE_PRIVATE_KEY: dummy-ci-value
+      PG_PASSWORD: dummy-ci-value
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate compose stacks
+        run: |
+          set -euo pipefail
+          base=ops/docker/docker-compose.yml
+          docker compose -f "$base" config -q
+          docker compose -f ops/docker/docker-compose.e2e.yml config -q
+          docker compose -f ops/docker/docker-compose.dev-pg.yml config -q
+          for overlay in prod pg override; do
+            docker compose -f "$base" -f "ops/docker/docker-compose.$overlay.yml" config -q
+          done
+          echo "compose stacks parse"
+      - name: Syntax-check installer and unified shell
+        run: |
+          set -euo pipefail
+          for f in ops/install/install.sh ops/install/uninstall.sh \
+                   apps/unified/healthcheck.sh apps/unified/docker-entrypoint.sh \
+                   apps/unified/test-healthcheck.sh; do
+            bash -n "$f" && echo "ok $f"
+          done
+      - name: Validate asset manifests
+        run: python3 -m json.tool assets/tier-badges/manifest.json > /dev/null && echo "manifest json ok"
+
   northflank-deploy:
     name: Deploy Backend (Northflank)
     runs-on: ubuntu-latest
