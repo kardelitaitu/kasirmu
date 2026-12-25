@@ -6990,3 +6990,89 @@ fn product_delete_recreate_delete_second_delete_is_suppressed_hazard() {
         "HAZARD: recreated product stays sellable; no tombstone/version distinguishes it"
     );
 }
+
+/// Legacy envelope atomicity: the deprecated dispatcher committed each
+/// stock.adjusted delta in its OWN transaction, so an envelope whose
+/// second delta refuses left the first delta landed — and because
+/// adjust_stock is not idempotent, the retry after the refusal
+/// re-applied the first delta a second time. One envelope is one item:
+/// it lands whole or not at all, exactly as the atomic arm does.
+#[test]
+fn legacy_stock_adjusted_envelope_rolls_back_when_a_later_delta_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let base = inventory_qty(&store, "COFFEE");
+    let movements_before: i64 = store
+        .conn()
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |row| row.get(0))
+        .unwrap();
+
+    // First delta is valid, second names a product that has not landed:
+    // the envelope refuses (deferred) as a whole.
+    let merged = serde_json::json!({
+        "local": {"sku": "COFFEE", "delta": 10},
+        "remote": {"sku": "NOPE", "delta": 5},
+        "merge_type": "crdt_delta"
+    })
+    .to_string();
+    let remote = OfflineQueueItem::new("stock.adjusted", &merged);
+
+    assert!(
+        queue.apply_remote(&store, &remote).is_err(),
+        "an envelope with a refusing delta must refuse"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        base,
+        "the valid first delta must roll back with the envelope, not commit alone"
+    );
+    let movements_after: i64 = store
+        .conn()
+        .query_row("SELECT COUNT(*) FROM stock_movements", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        movements_after, movements_before,
+        "no ledger row from a refused envelope may survive"
+    );
+}
+
+/// Same atomicity for the legacy stock.movement envelope: rows inserted
+/// by earlier deltas must not survive a later delta's refusal, or the
+/// ledger carries half an item the queue believes never landed.
+#[test]
+fn legacy_stock_movement_envelope_rolls_back_when_a_later_delta_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let merged = serde_json::json!({
+        "local": {
+            "id": "sm-atomic-1", "item_id": "prod-coffee", "delta": 10,
+            "reason": "merge-a", "source_terminal_id": null,
+            "source_user_id": null, "store_id": "store-b",
+            "created_at": "2026-01-15T00:00:00Z"
+        },
+        "remote": {
+            "id": "", "item_id": "prod-bagel", "delta": -2,
+            "reason": "merge-b", "source_terminal_id": null,
+            "source_user_id": null, "store_id": "store-c",
+            "created_at": "2026-01-15T00:00:01Z"
+        },
+        "merge_type": "crdt_delta"
+    })
+    .to_string();
+    let remote = OfflineQueueItem::new("stock.movement", &merged);
+
+    assert!(
+        queue.apply_remote(&store, &remote).is_err(),
+        "an envelope with an empty-identity delta must refuse"
+    );
+    let movements = store.list_stock_movements("prod-coffee", 10, 0).unwrap();
+    assert!(
+        !movements.iter().any(|m| m.id == "sm-atomic-1"),
+        "the valid first movement must roll back with the envelope"
+    );
+}

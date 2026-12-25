@@ -957,23 +957,22 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let apply_one = |value: Value| -> Result<(), CoreError> {
+                // One envelope is one item: every delta lands in a single
+                // transaction, as in the atomic arm. Committing each delta
+                // alone left the valid prefix landed when a later delta
+                // refused, and the retry re-applied that prefix —
+                // adjust_stock is not idempotent, so the prefix
+                // double-counted (measured 2026-12-25).
+                let tx = store.conn().unchecked_transaction()?;
+                for delta in envelope_deltas(&payload)? {
                     let sub: StockAdjustmentPayload =
-                        serde_json::from_value(value).map_err(|e| CoreError::Validation {
+                        serde_json::from_value(delta).map_err(|e| CoreError::Validation {
                             field: "payload",
                             message: format!("invalid pull payload: {e}"),
                         })?;
-                    // Same dispatch as the atomic arm: both pull paths must
-                    // land a delta identically, located or not. Each delta
-                    // commits in its own rusqlite transaction.
-                    let tx = store.conn().unchecked_transaction()?;
                     apply_stock_adjustment_delta_in_tx(&tx, &sub)?;
-                    tx.commit()?;
-                    Ok(())
-                };
-                for delta in envelope_deltas(&payload)? {
-                    apply_one(delta)?;
                 }
+                tx.commit()?;
                 Ok(())
             }
             // A product deleted on another terminal — delete locally (absent is
@@ -1099,33 +1098,36 @@ impl SyncQueue {
                         field: "payload",
                         message: format!("invalid pull payload: {e}"),
                     })?;
-                let apply_one =
-                    |value: &Value| -> Result<(), CoreError> {
-                        let m: StockMovementPayload = serde_json::from_value(value.clone())
-                            .map_err(|e| CoreError::Validation {
-                                field: "payload",
-                                message: format!("invalid pull payload: {e}"),
-                            })?;
-                        refuse_empty_stock_movement_identity(&m)?;
-                        refuse_unparseable_created_at(&m.created_at)?;
-                        if stock_movement_already_applied(store.conn(), &m)? {
-                            return Ok(());
-                        }
-                        refuse_stock_movement_delta_overflow(store.conn(), &m)?;
-                        store.insert_stock_movement(
-                            &m.id,
-                            &m.item_id,
-                            m.delta,
-                            m.reason.as_deref(),
-                            m.source_terminal_id.as_deref(),
-                            m.source_user_id.as_deref(),
-                            &m.store_id,
-                            &m.created_at,
-                        )
-                    };
+                // Single transaction for the whole envelope, as in the
+                // atomic arm: earlier rows must not survive a later
+                // delta's refusal, or the ledger carries half an item
+                // the queue believes never landed.
+                let tx = store.conn().unchecked_transaction()?;
                 for delta in envelope_deltas(&payload)? {
-                    apply_one(&delta)?;
+                    let m: StockMovementPayload =
+                        serde_json::from_value(delta).map_err(|e| CoreError::Validation {
+                            field: "payload",
+                            message: format!("invalid pull payload: {e}"),
+                        })?;
+                    refuse_empty_stock_movement_identity(&m)?;
+                    refuse_unparseable_created_at(&m.created_at)?;
+                    if stock_movement_already_applied(&tx, &m)? {
+                        continue;
+                    }
+                    refuse_stock_movement_delta_overflow(&tx, &m)?;
+                    Store::new(&tx).insert_stock_movement_in_tx(
+                        &tx,
+                        &m.id,
+                        &m.item_id,
+                        m.delta,
+                        m.reason.as_deref(),
+                        m.source_terminal_id.as_deref(),
+                        m.source_user_id.as_deref(),
+                        &m.store_id,
+                        &m.created_at,
+                    )?;
                 }
+                tx.commit()?;
                 Ok(())
             }
             // SYNC-10 parity: the legacy (non-atomic) dispatcher applies
