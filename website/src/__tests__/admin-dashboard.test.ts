@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import utils from '../../public/admin/admin-utils.js';
 
 /**
  * Tests for the static admin dashboard scripts (public/admin/admin-utils.js
@@ -209,5 +210,25 @@ describe('admin.js — svgDonut', () => {
     const d = svgDonut('t', [{ tier: '<script>', count: 1 }], 'tier', 'count');
     expect(d.legend).not.toContain('<script>');
     expect(d.legend).toContain('&lt;script&gt;');
+  });
+});
+
+describe('admin-utils serverLogout (revoke before cookie clear)', () => {
+  const sess = (token: unknown) => new Response(JSON.stringify({ token }), { status: 200 });
+  it('posts Bearer token from /__oz/session to licence logout', async () => {
+    const calls: any[] = [];
+    const f = vi.fn(async (url: string, opts: any = {}) => { calls.push([url, opts]);
+      return url === '/__oz/session' ? sess('tok-1') : new Response('{}', { status: 200 }); });
+    await expect((utils as any).serverLogout(f, 'https://license.test')).resolves.toBe(true);
+    expect(calls[1][0]).toBe('https://license.test/api/v1/web/logout');
+    expect(calls[1][1]).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer tok-1' } });
+  });
+  it('failure surfaces false; no token is already clear', async () => {
+    const bad = vi.fn(async (url: string) => url === '/__oz/session' ? sess('tok-1') : new Response('{}', { status: 502 }));
+    await expect((utils as any).serverLogout(bad, 'https://license.test')).resolves.toBe(false);
+    await expect((utils as any).serverLogout(vi.fn(async () => { throw new Error('down'); }), 'https://license.test')).resolves.toBe(false);
+    const none = vi.fn(async () => sess(null));
+    await expect((utils as any).serverLogout(none, 'https://license.test')).resolves.toBe(true);
+    expect(none).toHaveBeenCalledTimes(1);
   });
 });

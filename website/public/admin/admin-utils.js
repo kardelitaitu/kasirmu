@@ -1103,28 +1103,32 @@
     var o = opts || {}; var sig = timeoutSignal(timeoutMs, 15000); if (sig) o.signal = sig;
     return (fetchImpl || fetch)(url, o);
   }
+  // Revoke the server session before the cookie is cleared: clearing the
+  // cookie alone left the token live server-side. No token = nothing to
+  // revoke (true); any failure = false so the caller can surface + retry
+  // instead of silently stranding a live session.
+  /** @param {typeof fetch|undefined} fetchImpl @param {string} api @returns {Promise<boolean>} */
+  async function serverLogout(fetchImpl, api) {
+    try {
+      var sess = await fetchWithTimeout(/** @type {any} */ (fetchImpl), '/__oz/session', undefined, 3e3);
+      var token = (await readJsonBody(sess)).token;
+      if (!token) return true;
+      var res = await fetchWithTimeout(/** @type {any} */ (fetchImpl), api + '/api/v1/web/logout',
+        { method: 'POST', headers: { Authorization: 'Bearer ' + token } }, 3e3);
+      return !!res.ok;
+    } catch { return false; }
+  }
 
-  // mountModal wires the shared modal mechanics: backdrop + dialog box,
-  // backdrop-click close, ESC close, and a returned close() for buttons.
-  // Extracted from the duplicated blocks in admin.js showTenantDetail /
-  // upgradePrompt so the listener lifecycle is unit-testable.
-  // B11 fix: the original only detached the keydown handler on the ESC
-  // path — closing via the button or backdrop left it attached, so every
-  // such open leaked one listener that kept reacting to later ESCs
-  // (clearing whatever modal was open then, and double-firing). One
-  // idempotent close() now serves all three paths and always detaches.
+  // mountModal: backdrop + dialog, backdrop/ESC close, returned close().
+  // B11: one idempotent close() always detaches (button/backdrop closes
+  // used to leak the keydown listener).
   /** @param {HTMLElement} modalRoot @param {HTMLElement} box @returns {function(): void} */
   function mountModal(modalRoot, box) {
     var m = el('div', 'modal-back');
     m.appendChild(box);
     var open = true;
-    // B27: focus management. The dialog was announced (role=dialog,
-    // aria-modal=true set by callers) but focus stayed on the trigger
-    // behind the backdrop — keyboard and screen-reader users tabbed
-    // through hidden content while the modal was open, and closing left
-    // focus wherever it happened to be. Move focus into the dialog on
-    // open (first focusable child, else the box via tabindex=-1) and
-    // restore it to the opener on close.
+    // B27: move focus into the dialog on open, restore to opener on
+    // close (focus used to stay behind the backdrop).
     var prevFocus = document.activeElement;
     if (!box.hasAttribute('tabindex')) box.setAttribute('tabindex', '-1');
     function close() {
@@ -1174,11 +1178,8 @@
     return close;
   }
 
-  // flashMessage appends a transient toast to container and removes it
-  // after ttlMs (default 3000). B34 (WCAG 4.1.3): the inline flash() in
-  // admin.js appended a bare div — screen readers never announced it, so
-  // "Renewed ✓" / "Revoke failed" happened invisibly to AT users.
-  // role=alert on the appended node makes assistive tech announce it.
+  // flashMessage: transient toast, removed after ttlMs. B34 (WCAG 4.1.3):
+  // role=alert so screen readers announce it (bare divs were silent).
   /** @param {HTMLElement} container @param {string} msg @param {number} [ttlMs] @returns {HTMLDivElement} */
   function flashMessage(container, msg, ttlMs) {
     var f = el('div', 'flash', msg);
@@ -1188,13 +1189,9 @@
     return f;
   }
 
-  // startCountdown drives a plain text node with a per-second countdown
-  // (the OTP resend cooldown). B18: the original kept its timer in a
-  // login.js module global and setAuthMode hid the element without
-  // touching the timer — a live cooldown ran invisibly after a tab
-  // switch and the user walked into a 429. The handle now lives on the
-  // node (same pattern as startLockoutCountdown), so visibility can
-  // follow countdownActive(node).
+  // startCountdown: per-second countdown on a text node (OTP cooldown).
+  // B18: timer handle lives on the node, not a module global, so tab
+  // switches cannot leave it running invisibly into a 429.
   /**
    * @param {(HTMLElement & {_ozCdTimer?: any})|null} node
    * @param {number} seconds
@@ -1726,6 +1723,7 @@
     'auth.signInAgainBefore': 'Your session is not authorized for the admin panel. If you are the admin, please ',
     'auth.signInAgainLink': 'sign in again',
     'auth.signInAgainAfter': '.',
+    'auth.logoutFailed': 'Log out failed — your session is still active. Please try again.',
   };
 
   /** @param {string} key @returns {string} */
@@ -1775,6 +1773,7 @@
     mountModal: mountModal,
     flashMessage: flashMessage,
     fetchWithTimeout: fetchWithTimeout,
+    serverLogout: serverLogout,
     readJsonBody: readJsonBody,
     retryAfterSeconds: retryAfterSeconds,
     exchangeUrlFrom: exchangeUrlFrom,

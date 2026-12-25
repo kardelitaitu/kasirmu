@@ -82,6 +82,8 @@ var mountModal;
 var flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout;
+/** @type {(fetchImpl: typeof fetch | undefined, api: string) => Promise<boolean>} */
+var serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
 var setNavActive;
 /** @type {(status: number) => boolean} */
@@ -90,10 +92,13 @@ var isAuthDenied;
 var authDeniedError;
 
     const API = ((/** @type {any} */ (window)).__OZ_CONFIG__ && (/** @type {any} */ (window)).__OZ_CONFIG__.licenseApiUrl) || 'https://license.kasir.mu';
-    // POST-only logout (CSRF); follow 302.
+    // Revoke server-side first, then POST cookie logout (CSRF); follow
+    // 302. Failure surfaces and stays put so the admin can retry — the
+    // old path cleared only the cookie and stranded a live token.
     async function postLogout() {
+      if (!(await serverLogout(undefined, API))) { flash(t('auth.logoutFailed')); return; }
       try { window.location.href = (await fetchWithTimeout(undefined, '/__oz/logout', { method: 'POST' }, 1e3)).url || '/'; }
-      catch { window.location.href = '/'; }
+      catch { flash(t('auth.logoutFailed')); }
     }
     let currentTab = 'dashboard';
     // Health-tab auto-refresh handles; cleared on tab switch.
@@ -103,9 +108,7 @@ var authDeniedError;
     let fxRate = 16000;
     let fxUpdatedAt = '';
     let fxLive = false;
-    // fetchFxRate (with its B10 timeout) comes from admin-utils.js; the
-    // old local copy awaited an un-timed fetch and could hang the whole
-    // dashboard render. State is applied at the call site below.
+    // fetchFxRate (B10 timeout) is admin-utils'; state applied at call site.
 
     // ── Helpers ──────────────────────────────────────────────────────
     // el, escapeHtml, fmtIdr, fmtUsd, statusPill, svgChart, svgDonut are
@@ -114,21 +117,15 @@ var authDeniedError;
 
     /** @param {string} path @param {string} [body] @param {string} [method] @returns {Promise<any>} */
     async function api(path, body, method) {
-      // B12 fix: both fetches go through admin-utils.fetchWithTimeout —
-      // the old un-timed awaits left the whole render pending forever on
-      // a hung connection (skeleton, no retry UI, no console error).
-      // Phase 4: third arg sets PATCH/DELETE explicitly; the historic
-      // contract (body ⇒ POST, no body ⇒ GET) is unchanged for the
-      // existing call sites.
+      // B12: both fetches timed (un-timed awaits hung the render).
+      // Third arg sets PATCH/DELETE; body ⇒ POST, no body ⇒ GET.
       const sess = await fetchWithTimeout(undefined, '/__oz/session');
       const token = (await sess.json()).token;
       const opts = /** @type {RequestInit} */ ({ headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } });
       if (body) { opts.method = method || 'POST'; opts.body = body; }
       const res = await fetchWithTimeout(undefined, API + path, opts);
       if (isAuthDenied(res.status)) {
-        // P3: build the card via DOM API (el() uses textContent), NOT
-        // innerHTML — the sign-in-again message is text-only i18n now, and
-        // a future translator cannot accidentally inject markup.
+        // P3: DOM API (textContent), never innerHTML for i18n text.
         const card = el('div', 'card');
         card.style.cssText = 'text-align:center;padding:2rem';
         const h2 = el('h2', null, t('auth.accessDenied'));
