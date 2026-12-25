@@ -4131,12 +4131,12 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1971,
+   "lines": 1994,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
     "GET /health (public, no auth)",
-    "GET /metrics (Prometheus text)",
+    "GET /metrics (Prometheus text, admin-key gated)",
     "apps/unified/healthcheck.sh (container healthcheck)",
     "2. Metrics Reference",
     "3. Incident Response",
@@ -4198,7 +4198,7 @@
     "11.9 Aftermath",
     "12.1 Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep key licence license limiter line lisensi local matches means measured mobile must name names needs none note nothing open origin outlet paddle page password path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false form full function gate github grep holds host increase init itself job json kasirmu keep licence license limiter line lisensi local longer matches means measured mobile must name names needs none note nothing open origin outlet paddle page password path pembayaran permission platform probe production push rather read reason records recovery registered release reports restart role scripts section server session set settings shell sinkronisasi smtp split sql src stale state status stays still store table tauri tests three toko total trigger true unset until v0 v1 v2 value verified verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -19434,7 +19434,7 @@
    "path": "docs/security/data-residency-and-retention.md",
    "class": "claims",
    "title": "Data Residency & Retention Policy — kasir.mu",
-   "lines": 221,
+   "lines": 226,
    "headings": [
     "Data Residency & Retention Policy — kasir.mu",
     "1. Where data lives (deployment topology)",
@@ -19444,7 +19444,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "any api apps audit backup both cadangan cashier client cloud core crates days delete desktop device enforced exists kasirmu key langganan licence license lisensi local memos opname path pengguna pos purge rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete desktop device exists kasirmu key langganan licence license lisensi local memos metrics operator opname path pengguna pos purge rows runbook server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {

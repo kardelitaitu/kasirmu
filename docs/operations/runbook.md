@@ -47,7 +47,30 @@ because the *local variable* that feeds it is called `db_kind` (`:693`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
-### `GET /metrics` (Prometheus text)
+### `GET /metrics` (Prometheus text, admin-key gated)
+
+Since the M4 hardening (`eabf2e6e3`) an open scrape is no longer possible: the
+request must send the server's admin key as `X-Admin-Key`, and an unauthenticated
+request gets `401` with an empty body — missing and wrong credentials are
+deliberately indistinguishable. With no admin key configured the endpoint fails
+closed; the `OZ_ALLOW_OPEN_MINT` dev waiver does **not** publish it. The metrics
+are host-wide and carry no tenant label.
+
+The credential belongs in the **external Prometheus scrape configuration**, not
+in this repository: `apps/unified/Caddyfile`'s `handle /metrics` only
+reverse-proxies to `localhost:3099` and adds no auth of its own. Whatever
+scrapes the deployment must attach the header there:
+
+```yaml
+# Prometheus 3.x — the scrape config is not tracked in this repo.
+scrape_configs:
+  - job_name: kasirmu-cloud
+    metrics_path: /metrics
+    static_configs: [{ targets: ["https://<deployment-host>"] }]
+    http_headers:
+      X-Admin-Key:
+        values: ["<OZ_ADMIN_KEY>"]
+```
 
 All counters below are rendered here. `GET /api/sync/status` (JWT-authed) is
 the per-tenant view: health, version, the tenant's pending queue depth, and
