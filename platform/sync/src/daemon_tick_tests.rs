@@ -523,6 +523,7 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
     assert_eq!(s.last_pushed, 1);
     assert_eq!(s.last_pulled, 1);
     assert_eq!(s.pending_count, 0);
+    assert_eq!(s.idle_reason, None, "a drained clean cycle is not idle");
     assert!(s.last_error.is_none(), "clean cycle: {:?}", s.last_error);
     drop(s);
     let conn = db.lock().await;
@@ -541,6 +542,158 @@ async fn http_harness_tick_pushes_then_pulls_and_advances_anchor() {
         )
         .unwrap();
     assert_eq!(local_status, "synced");
+}
+
+/// Idle state, HTTP lane: sync DISABLED (with a server URL still
+/// configured, so the disable is the only gate) must attempt no
+/// transport, leave the pending item pending and the anchor
+/// untouched, and say WHY it idled — a status indistinguishable from
+/// a drained clean cycle would tell the operator the backlog synced.
+#[tokio::test]
+async fn http_harness_disabled_sync_idles_without_touching_transport() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, false).unwrap();
+    Settings::set_sync_server_url(&conn, "http://scripted.invalid").unwrap();
+    Store::new(&conn)
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    enqueue_local(&db, "local-idle-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "disabled: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "disabled: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "disabled: no snapshot attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason,
+        Some(SyncIdleReason::SyncDisabled),
+        "the idle reason is explicit, distinct from drained and from error"
+    );
+    assert!(
+        s.last_error.is_none(),
+        "disabled is not an error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the backlog is still there, not drained"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "an idle tick must not move the durable anchor"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-idle-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        local_status, "pending",
+        "nothing is marked synced or failed"
+    );
+}
+
+/// Misconfigured state, HTTP lane: sync ENABLED but no server URL
+/// (absent, then explicitly empty) is not an idle cycle and not a
+/// drained one — the operator asked for sync and it cannot run, so
+/// the tick reports an error naming the missing setting, exactly as
+/// the PG lane refuses a clean idle cycle for a missing target.
+/// No transport is attempted either way.
+#[tokio::test]
+async fn http_harness_enabled_without_server_url_reports_missing_setting() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let conn = seeded_store();
+    Settings::set_sync_enabled(&conn, true).unwrap();
+    Store::new(&conn)
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    enqueue_local(&db, "local-nourl-1");
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = harness_status().await;
+
+    // Absent URL, then explicitly empty URL: the same refusal.
+    for url in [None, Some("")] {
+        if let Some(url) = url {
+            let conn = db.lock().await;
+            Settings::set_sync_server_url(&conn, url).unwrap();
+        }
+        run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-unconfigured is not idle");
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("sync_server_url")),
+            "the error names the missing setting: {:?}",
+            s.last_error
+        );
+        assert_eq!(s.last_pushed, 0);
+        assert_eq!(s.last_pulled, 0);
+        assert_eq!(
+            s.pending_count, 1,
+            "the backlog is still there, not drained"
+        );
+    }
+
+    assert!(script.pushed_ids().is_empty(), "no URL: no push attempted");
+    assert!(script.pull_calls().is_empty(), "no URL: no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no URL: no snapshot attempted");
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a refused tick must not move the durable anchor"
+    );
+    let local_status: String = conn
+        .query_row(
+            "SELECT status FROM offline_queue WHERE id = 'local-nourl-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        local_status, "pending",
+        "nothing is marked synced or failed"
+    );
 }
 
 #[tokio::test]

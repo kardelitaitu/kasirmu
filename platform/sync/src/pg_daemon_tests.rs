@@ -1529,6 +1529,7 @@ fn pg_daemon_status_default_values() {
     assert!(!status.running);
     assert!(status.last_sync_at.is_none());
     assert!(status.last_error.is_none());
+    assert_eq!(status.idle_reason, None);
     assert_eq!(status.last_pushed, 0);
     assert_eq!(status.last_pulled, 0);
     assert_eq!(status.pending_count, 0);
@@ -1541,6 +1542,7 @@ fn pg_daemon_status_clone() {
         running: true,
         last_sync_at: Some("2026-07-22T00:00:00Z".into()),
         last_error: Some("test error".into()),
+        idle_reason: Some(SyncIdleReason::PgSyncDisabled),
         last_pushed: 5,
         last_pulled: 3,
         pending_count: 10,
@@ -1551,6 +1553,7 @@ fn pg_daemon_status_clone() {
     assert_eq!(cloned.running, status.running);
     assert_eq!(cloned.last_sync_at, status.last_sync_at);
     assert_eq!(cloned.last_error, status.last_error);
+    assert_eq!(cloned.idle_reason, status.idle_reason);
     assert_eq!(cloned.last_pushed, status.last_pushed);
     assert_eq!(cloned.last_pulled, status.last_pulled);
     assert_eq!(cloned.pending_count, status.pending_count);
@@ -2156,6 +2159,10 @@ async fn harness_tick_pushes_then_pulls_two_pages_and_advances_anchor() {
     assert_eq!(status.last_pulled, 2);
     assert_eq!(status.pending_count, 0);
     assert_eq!(status.dead_letter_count, 0);
+    assert_eq!(
+        status.idle_reason, None,
+        "a drained clean cycle is not idle"
+    );
     assert!(
         status.last_error.is_none(),
         "a clean harness tick reports no error, got {:?}",
@@ -2184,6 +2191,175 @@ async fn seed_harness_db(db: &DbConnection, anchor: Option<&str>) {
     })
     .await
     .unwrap();
+}
+
+/// Idle state, PG lane: PG sync DISABLED (with a complete target
+/// still configured, so the disable is the only gate) must attempt
+/// no transport — including through the harness override, which is
+/// gated on a built config exactly as the HTTP lane gates it — leave
+/// the pending item pending and the anchor untouched, and say WHY
+/// it idled instead of reading as a drained clean cycle.
+#[tokio::test]
+async fn harness_pg_disabled_sync_idles_without_touching_transport() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_enabled(&conn, false).unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "disabled: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "disabled: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "disabled: no snapshot attempted"
+    );
+    let s = status.read().await;
+    assert_eq!(
+        s.idle_reason,
+        Some(SyncIdleReason::PgSyncDisabled),
+        "the idle reason is explicit, distinct from drained and from error"
+    );
+    assert!(
+        s.last_error.is_none(),
+        "disabled is not an error: {:?}",
+        s.last_error
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(
+        s.pending_count, 1,
+        "the backlog is still there, not drained"
+    );
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "an idle tick must not move the durable anchor"
+    );
+    assert_eq!(
+        status_of(&conn, &local_id),
+        "pending",
+        "nothing is marked synced or failed"
+    );
+}
+
+/// Misconfigured state, PG lane: PG sync ENABLED with an incomplete
+/// target reports an error naming the missing fields (never a clean
+/// idle cycle, never the idle reason) and attempts no transport —
+/// including through the harness override. First every field
+/// missing, then only the user, so the naming is pinned per-field.
+#[tokio::test]
+async fn harness_pg_enabled_with_missing_settings_reports_them() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    let local_id = {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "").unwrap();
+        Settings::set_pg_sync_user(&conn, "").unwrap();
+        enqueue_item(&conn, "settings.update", "{}")
+    };
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None, "enabled-but-incomplete is not idle");
+        let err = s.last_error.as_deref().unwrap_or_default();
+        for field in ["pg_sync.host", "pg_sync.dbname", "pg_sync.user"] {
+            assert!(err.contains(field), "the error names {field}: {err:?}");
+        }
+        assert_eq!(s.last_pushed, 0);
+        assert_eq!(s.last_pulled, 0);
+        assert_eq!(
+            s.pending_count, 1,
+            "the backlog is still there, not drained"
+        );
+    }
+
+    // Host and dbname restored: only the user is named now.
+    {
+        let conn = db.lock().await;
+        Settings::set_pg_sync_host(&conn, "127.0.0.1").unwrap();
+        Settings::set_pg_sync_dbname(&conn, "ozsync").unwrap();
+    }
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+    {
+        let s = status.read().await;
+        assert_eq!(s.idle_reason, None);
+        let err = s.last_error.as_deref().unwrap_or_default();
+        assert!(
+            err.contains("pg_sync.user"),
+            "only the user is missing: {err:?}"
+        );
+        assert!(
+            !err.contains("pg_sync.host"),
+            "a configured field is not named missing: {err:?}"
+        );
+        assert_eq!(s.pending_count, 1);
+    }
+
+    assert!(
+        script.pushed_ids().is_empty(),
+        "incomplete target: no push attempted"
+    );
+    assert!(
+        script.pull_calls().is_empty(),
+        "incomplete target: no pull attempted"
+    );
+    assert_eq!(
+        script.snapshot_calls(),
+        0,
+        "incomplete target: no snapshot attempted"
+    );
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a refused tick must not move the durable anchor"
+    );
+    assert_eq!(
+        status_of(&conn, &local_id),
+        "pending",
+        "nothing is marked synced or failed"
+    );
 }
 
 /// Anchor expiry through the harness: the pull answers AnchorExpired, the

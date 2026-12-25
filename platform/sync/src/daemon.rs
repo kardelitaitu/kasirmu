@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rand::Rng;
+use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock, watch};
 
 use kasirmu_core::db::Store;
@@ -216,6 +217,26 @@ impl<T: HasRunningFlag + Send + Sync + 'static> Drop for RunningFlagGuard<T> {
 /// empty queue. Matches `SyncStore::PENDING_COUNT_UNKNOWN` and
 /// `HealthResponse::sync_queue_depth` on the cloud server.
 pub const PENDING_COUNT_UNKNOWN: i64 = -1;
+
+/// Why a daemon tick deliberately attempted no transport at all.
+///
+/// The third state beside a clean drained cycle (`last_error: None`,
+/// `idle_reason: None`) and a failed/misconfigured cycle
+/// (`last_error: Some(..)`, `idle_reason: None`): sync being switched
+/// OFF is an operator choice, not a success and not a failure, and a
+/// status that cannot say so reads exactly like a drained queue.
+/// Enabled-but-incomplete configuration is deliberately NOT an idle
+/// reason on either daemon — the operator asked for sync and it
+/// cannot run, which is an error naming the missing setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncIdleReason {
+    /// HTTP sync is disabled (`sync_enabled` is not set).
+    SyncDisabled,
+    /// PostgreSQL sync is disabled (`pg_sync.enabled` is not set).
+    PgSyncDisabled,
+}
+
 /// Snapshot of the daemon's current state, observable via [`SyncDaemon::status`].
 #[derive(Debug, Clone, Default)]
 pub struct DaemonStatus {
@@ -229,6 +250,10 @@ pub struct DaemonStatus {
     pub last_pulled: usize,
     /// Error message from the last cycle, if any.
     pub last_error: Option<String>,
+    /// Why the last cycle attempted no transport, when it idled by
+    /// configuration rather than draining or failing. `None` on a
+    /// cycle that ran (clean or failed); see [`SyncIdleReason`].
+    pub idle_reason: Option<SyncIdleReason>,
     /// Number of consecutive failed sync cycles (drives backoff).
     pub consecutive_failures: u32,
     /// Backoff delay applied before the current cycle, if any.
@@ -293,17 +318,20 @@ pub struct SyncDaemon {
 /// `pub(super)` in the private `daemon_tick` module, so an intra-doc link cannot
 /// resolve it and the deny-warnings doc build fails.)
 ///
-/// Returns `Ok((config, pending))` where `config` is `None` if sync is not
-/// configured or disabled, and `Err(msg)` when the offline queue could not be
-/// read at all. The queue read is NOT collapsed into an empty vector: an empty
+/// Returns `Ok((config, pending, idle_reason))`. Exactly one of the
+/// three tick states is described: `config` is `Some` and the tick
+/// runs; or sync is DISABLED, `config` is `None` and `idle_reason`
+/// says so; or `Err(msg)` — the queue could not be read, a setting
+/// could not be read, or sync is enabled with no `sync_server_url`.
+/// The queue read is NOT collapsed into an empty vector: an empty
 /// push list is indistinguishable from a healthy idle terminal, so a failed
 /// read reported as `[]` would tell the operator the backlog drained when it
 /// was in fact unreadable. The error propagates to the daemon's `read_error`,
 /// which surfaces on `last_error` rather than looking like a clean cycle.
-///
-/// (`SyncConfig::from_settings` still treats an unreadable setting as
-/// "unconfigured": sync not being configured is a legitimate steady state, and
-/// the config read is not a data path the way the queue is.)
+/// Enabled-but-unconfigured gets the same refusal the PG lane makes
+/// for an incomplete target: the operator asked for sync, so a clean
+/// idle-looking cycle would hide a backlog that can never drain.
+/// Only the deliberate OFF state idles, and it names itself.
 /// Maximum items pushed in a single daemon cycle to prevent OOM/timeouts on low-RAM devices (Section 18 Sync Policy).
 pub const DEFAULT_MAX_OUTBOX_BATCH_ITEMS: usize = 100;
 
@@ -313,17 +341,45 @@ pub(crate) fn read_config_and_pending(
     (
         Option<SyncConfig>,
         Vec<kasirmu_core::offline::OfflineQueueItem>,
+        Option<SyncIdleReason>,
     ),
     String,
 > {
     let store = Store::new(conn);
-    let config = SyncConfig::from_settings(&store).ok().flatten();
+    // Classify BEFORE collapsing to `Option<SyncConfig>`:
+    // `from_settings` answers `None` for disabled, for enabled with
+    // no URL, and (via `.ok()`) for an unreadable setting alike, and
+    // those three must not share one clean-looking status.
+    let enabled =
+        Settings::is_sync_enabled(conn).map_err(|e| format!("could not read sync_enabled: {e}"))?;
+    let (config, idle_reason) = if !enabled {
+        (None, Some(SyncIdleReason::SyncDisabled))
+    } else {
+        let server_url = Settings::get_sync_server_url(conn)
+            .map_err(|e| format!("could not read sync_server_url: {e}"))?;
+        if server_url.as_deref().is_none_or(str::is_empty) {
+            return Err(
+                "sync is enabled but sync_server_url is not configured; refusing to report a clean idle cycle"
+                    .into(),
+            );
+        }
+        // Enabled with a URL: a `None` or `Err` here is a config read
+        // failure (e.g. the stored API key does not decrypt), which
+        // is an error state, never an idle one.
+        let config = SyncConfig::from_settings(&store)
+            .map_err(|e| format!("could not read sync configuration: {e}"))?
+            .ok_or_else(|| {
+                "sync is enabled but its configuration could not be read; refusing to report a clean idle cycle"
+                    .to_string()
+            })?;
+        (Some(config), None)
+    };
     let pending = store
         .list_pending_offline_for_push_bounded(DEFAULT_MAX_OUTBOX_BATCH_ITEMS)
         .map_err(|e| {
             format!("could not read the offline queue; refusing to report an empty push list: {e}")
         })?;
-    Ok((config, pending))
+    Ok((config, pending, idle_reason))
 }
 
 /// ADR sync-auth-hardening P1: request a fresh token and persist it as the
@@ -585,6 +641,7 @@ impl SyncDaemon {
             let mut s = daemon_status.write().await;
             s.running = true;
             s.last_error = None;
+            s.idle_reason = None;
         }
 
         let worker = tokio::spawn(async move {

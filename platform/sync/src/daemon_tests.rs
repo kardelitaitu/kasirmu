@@ -632,7 +632,7 @@ async fn daemon_surfaces_plan_required_without_retry_or_quarantine() {
     }
 
     // The item stays pending — no quarantine, no mark_all_failed.
-    let (_, pending) = tokio::task::spawn_blocking({
+    let (_, pending, _) = tokio::task::spawn_blocking({
         let db = db.clone();
         move || {
             let conn = db.blocking_lock();
@@ -697,7 +697,7 @@ fn read_config_and_pending_orders_critical_before_an_earlier_low_item() {
         .enqueue_offline_priority("catalog", r#"{}"#, SyncPriority::Normal)
         .unwrap();
 
-    let (_config, pending) = read_config_and_pending(&conn).unwrap();
+    let (_config, pending, _idle) = read_config_and_pending(&conn).unwrap();
 
     let order: Vec<&str> = pending.iter().map(|i| i.action.as_str()).collect();
     assert_eq!(
@@ -788,11 +788,14 @@ fn read_config_and_pending_returns_pending_count() {
     let store = Store::new(&conn);
     store.enqueue_offline("test", r#"{}"#).unwrap();
 
-    let (config, pending) = read_config_and_pending(&conn).unwrap();
+    let (config, pending, idle_reason) = read_config_and_pending(&conn).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].action, "test");
-    // Config is None because sync is not enabled in fresh DB.
+    // Config is None because sync is not enabled in fresh DB, and
+    // the read phase names that idle state instead of collapsing it
+    // into a clean-looking empty cycle.
     assert!(config.is_none());
+    assert_eq!(idle_reason, Some(SyncIdleReason::SyncDisabled));
 }
 
 #[test]
@@ -814,7 +817,7 @@ fn read_config_and_pending_bounds_batch_size_to_max_outbox_items() {
             .unwrap();
     }
 
-    let (_config, pending) = read_config_and_pending(&conn).unwrap();
+    let (_config, pending, _idle) = read_config_and_pending(&conn).unwrap();
 
     assert_eq!(
         pending.len(),

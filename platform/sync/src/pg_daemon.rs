@@ -23,7 +23,7 @@ use kasirmu_core::events::SettingsUpdated;
 use kasirmu_core::offline::OfflineQueueItem;
 use kasirmu_core::settings::Settings;
 
-use crate::daemon::{HasRunningFlag, RunningFlagGuard, SettingsChangedSink};
+use crate::daemon::{HasRunningFlag, RunningFlagGuard, SettingsChangedSink, SyncIdleReason};
 use crate::pg_transport::PgTransport;
 use crate::queue::SyncQueue;
 use crate::{SyncError, SyncResult, import_snapshot};
@@ -67,6 +67,10 @@ pub struct PgDaemonStatus {
     pub last_pulled: usize,
     /// Error message from the last cycle, if any.
     pub last_error: Option<String>,
+    /// Why the last cycle attempted no transport, when it idled by
+    /// configuration rather than draining or failing. `None` on a
+    /// cycle that ran (clean or failed); see [`SyncIdleReason`].
+    pub idle_reason: Option<SyncIdleReason>,
     /// Number of items currently pending in the offline queue, or
     /// [`PENDING_COUNT_UNKNOWN`] when the count could not be read.
     ///
@@ -198,6 +202,7 @@ impl PgSyncDaemon {
             let mut s = daemon_status.write().await;
             s.running = true;
             s.last_error = None;
+            s.idle_reason = None;
         }
 
         let worker = tokio::spawn(async move {
@@ -266,7 +271,7 @@ impl PgSyncDaemon {
     ) {
         // Phase 1: Read PG settings + pending items from local DB (blocking)
         let db_clone = db.clone();
-        let (pg_config, pending, pull_since, pull_cursor, read_error) =
+        let (pg_config, pending, pull_since, pull_cursor, idle_reason, read_error) =
             match tokio::task::spawn_blocking(move || {
                 let conn = db_clone.blocking_lock();
                 let store = Store::new(&conn);
@@ -428,22 +433,32 @@ impl PgSyncDaemon {
                     None
                 };
 
-                Ok::<_, String>((pg_config, pending, pull_since, pull_cursor))
+                // Disabled is the one deliberate idle state; enabled
+                // with an incomplete target already returned `Err`
+                // above, so it can never reach here as an idle cycle.
+                let idle_reason = if enabled {
+                    None
+                } else {
+                    Some(SyncIdleReason::PgSyncDisabled)
+                };
+                Ok::<_, String>((pg_config, pending, pull_since, pull_cursor, idle_reason))
             })
             .await
             {
-                Ok(Ok((cfg, pending, since, cursor))) => (cfg, pending, since, cursor, None),
+                Ok(Ok((cfg, pending, since, cursor, idle))) => {
+                    (cfg, pending, since, cursor, idle, None)
+                }
                 // The queue read failed inside the blocking closure. Report it as
                 // the cycle's read error so `last_error` shows a failed read rather
                 // than a clean, idle-looking tick.
                 Ok(Err(msg)) => {
                     tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, Some(msg))
+                    (None, Vec::new(), None, None, None, Some(msg))
                 }
                 Err(join_err) => {
                     let msg = format!("pg sync config read panicked: {join_err}");
                     tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, Some(msg))
+                    (None, Vec::new(), None, None, None, Some(msg))
                 }
             };
 
@@ -491,7 +506,16 @@ impl PgSyncDaemon {
             }
         };
 
-        let transport: Option<&PgTransport> = transport_override.or(pg_transport.as_ref());
+        // The override is gated on a built config, mirroring the HTTP
+        // lane: disabled or enabled-but-incomplete means NO transport
+        // is attempted, harness included — an override that ran
+        // anyway would push/pull in exactly the states whose contract
+        // is "attempt nothing", and the pin for that could not exist.
+        let transport: Option<&PgTransport> = if pg_config.is_some() {
+            transport_override.or(pg_transport.as_ref())
+        } else {
+            None
+        };
 
         if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
@@ -877,6 +901,13 @@ impl PgSyncDaemon {
         s.last_pulled = pulled;
         // If the read phase panicked, surface that error in the status.
         s.last_error = sync_error.clone().or_else(|| read_error.clone());
+        // Idle and error are mutually exclusive states: a cycle that
+        // failed (or was refused) never also claims it idled by choice.
+        s.idle_reason = if s.last_error.is_some() {
+            None
+        } else {
+            idle_reason
+        };
 
         if sync_error.is_some() {
             tracing::error!(error = ?sync_error, "pg sync cycle failed");

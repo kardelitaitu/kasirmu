@@ -249,15 +249,15 @@ async fn push_retry_after_auth_refresh(
             Some("push rejected (401) and token refresh failed".into()),
         );
     }
-    let (retry_cfg, _) = {
+    let (retry_cfg, _, _) = {
         let db_clone = db.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db_clone.blocking_lock();
             read_config_and_pending(&conn)
         })
         .await
-        .unwrap_or(Ok((None, Vec::new())))
-        .unwrap_or((None, Vec::new()))
+        .unwrap_or(Ok((None, Vec::new(), None)))
+        .unwrap_or((None, Vec::new(), None))
     };
     let Some(retry_cfg) = retry_cfg else {
         return (
@@ -451,24 +451,24 @@ pub(super) async fn run_tick_with_transport_override(
 ) {
     // Phase 1: Read config + pending items from DB (blocking)
     let db_clone = db.clone();
-    let (config, pending, read_error) = match tokio::task::spawn_blocking(move || {
+    let (config, pending, idle_reason, read_error) = match tokio::task::spawn_blocking(move || {
         let conn = db_clone.blocking_lock();
         read_config_and_pending(&conn)
     })
     .await
     {
-        Ok(Ok((cfg, pending))) => (cfg, pending, None),
+        Ok(Ok((cfg, pending, idle))) => (cfg, pending, idle, None),
         // The queue read failed inside the blocking closure. This is NOT an
         // empty queue: report the read as the cycle's error so the operator
         // sees a failed read instead of a clean, idle-looking tick.
         Ok(Err(msg)) => {
             tracing::error!(error = %msg, "sync daemon read phase failed");
-            (None, Vec::new(), Some(msg))
+            (None, Vec::new(), None, Some(msg))
         }
         Err(join_err) => {
             let msg = format!("sync config read panicked: {join_err}");
             tracing::error!(error = %msg, "sync daemon read phase failed");
-            (None, Vec::new(), Some(msg))
+            (None, Vec::new(), None, Some(msg))
         }
     };
 
@@ -729,7 +729,16 @@ pub(super) async fn run_tick_with_transport_override(
     // and eventually stop data replication over an unrelated service.
     run_license_ride_along(db).await;
 
-    update_daemon_status(db, daemon_status, pushed, pulled, &sync_error, &read_error).await;
+    update_daemon_status(
+        db,
+        daemon_status,
+        pushed,
+        pulled,
+        &sync_error,
+        &read_error,
+        idle_reason,
+    )
+    .await;
 }
 
 /// The licence ride-along tick: ask the licence server for this tenant's
@@ -1184,6 +1193,7 @@ async fn update_daemon_status(
     pulled: usize,
     sync_error: &Option<String>,
     read_error: &Option<String>,
+    idle_reason: Option<SyncIdleReason>,
 ) {
     // Get pending count. A read that fails reports PENDING_COUNT_UNKNOWN
     // rather than 0: `sync_status` feeds the operator's "is my backlog
@@ -1223,6 +1233,13 @@ async fn update_daemon_status(
     s.last_pulled = pulled;
     // If the read phase panicked, surface that error in the status.
     s.last_error = sync_error.clone().or_else(|| read_error.clone());
+    // Idle and error are mutually exclusive states: a cycle that
+    // failed (or was refused) never also claims it idled by choice.
+    s.idle_reason = if s.last_error.is_some() {
+        None
+    } else {
+        idle_reason
+    };
 
     if let Some(err) = sync_error {
         tracing::error!(error = ?err, "sync cycle failed");
