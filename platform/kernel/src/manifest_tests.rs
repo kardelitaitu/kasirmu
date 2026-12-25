@@ -408,3 +408,40 @@ fn clone_equality() {
     assert_eq!(manifest.permissions, cloned.permissions);
     assert_eq!(manifest.database_namespace, cloned.database_namespace);
 }
+
+fn manifest_with_capabilities(capabilities: Vec<String>) -> ModuleManifest {
+    ModuleManifest {
+        id: "test".into(),
+        name: "Test".into(),
+        version: "1.0.0".into(),
+        description: String::new(),
+        author: String::new(),
+        dependencies: vec![],
+        permissions: vec![],
+        capabilities,
+        database_namespace: String::new(),
+    }
+}
+
+/// A duplicated capability is a manifest authoring error, refused at
+/// validation rather than silently deduplicated into a grant set the
+/// author did not write.
+#[test]
+fn validate_refuses_a_duplicate_capability() {
+    let manifest = manifest_with_capabilities(vec!["read:sales".into(), "read:sales".into()]);
+    let err = manifest
+        .validate()
+        .expect_err("a duplicate capability must refuse");
+    assert!(matches!(err, KernelError::ManifestParseError { .. }));
+}
+
+/// A capability with no `namespace:action` shape is refused at
+/// validation, so a malformed grant cannot reach the registry.
+#[test]
+fn validate_refuses_a_malformed_capability() {
+    let manifest = manifest_with_capabilities(vec!["readsales".into()]);
+    let err = manifest
+        .validate()
+        .expect_err("a capability without a colon must refuse");
+    assert!(matches!(err, KernelError::ManifestParseError { .. }));
+}
