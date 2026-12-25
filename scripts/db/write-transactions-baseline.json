@@ -471,17 +471,17 @@
       "note": "caller-held, measured 2026-12-23: all 3 production call site(s) of update_user_in_tx either open the transaction before the call or hold it as a parameter - apps/mobile-tauri/src/commands/staff.rs:429 (own-tx), crates/kasirmu-bridge/src/staff.rs:834 (own-tx), crates/kasirmu-core/src/db/staff.rs:777 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, w"
     },
-    "crates/kasirmu-core/src/db/customers.rs:234:.execute": {
+    "crates/kasirmu-core/src/db/customers.rs:235:.execute": {
       "fn": "fn create_customer",
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO customers (id, name, email, phone, notes, currency, created_at, updated_at) VALUES"
     },
-    "crates/kasirmu-core/src/db/customers.rs:293:.execute": {
+    "crates/kasirmu-core/src/db/customers.rs:294:.execute": {
       "fn": "fn update_customer",
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE customers SET name = ?1, email = ?2, phone = ?3, notes = ?4, updated_at = ?5 WHERE id = ?6"
     },
-    "crates/kasirmu-core/src/db/customers.rs:428:.execute": {
+    "crates/kasirmu-core/src/db/customers.rs:429:.execute": {
       "fn": "fn delete_customer",
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM customers WHERE id = ?1"
