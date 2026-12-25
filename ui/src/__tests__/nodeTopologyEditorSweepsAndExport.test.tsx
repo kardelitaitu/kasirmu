@@ -928,7 +928,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -964,7 +967,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm from the workspace's stock-out row...
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -992,7 +998,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -1014,7 +1023,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
 
     // Arm a connection from the workspace's stock-out row.
     fireEvent.click(portRowOf(nodeAt(1), 'right', 0));
@@ -1031,7 +1043,10 @@ describe('NodeTopologyEditor Component', () => {
       wires: [],
     } as never);
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(3));
+    // Seed also renders 3 nodes, so node count cannot prove the
+    // async load landed; its empty wire set can. Arming before the
+    // load resolves lets the load cancel the in-flight connection.
+    await waitFor(() => { expect(getNodeCount()).toBe(3); expect(getWireCount()).toBe(0); });
     mockCanvasSize(1200, 800);
 
     // Arm a connection from the workspace's stock-out row.
