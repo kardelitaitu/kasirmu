@@ -407,10 +407,22 @@ impl PgSyncDaemon {
                     // to the local queue's tenant and then to `"default"`. On a
                     // shared multi-tenant remote that is a cross-tenant read, which
                     // is exactly what the scoping passed to the transport prevents.
+                    // Trimmed, not just non-empty (HTTP-lane parity): a
+                    // whitespace-only licence tenant would scope the
+                    // transport and the pull guard to a blank tenant, so
+                    // real rows mismatch into quarantine while the anchor
+                    // advances. It falls through like the empty value; a
+                    // padded value means the tenant it names.
                     let tenant_id: String = Settings::get(&conn, "license.tenant_id")
                         .map_err(|e| format!("could not read license.tenant_id: {e}"))?
+                        .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
-                        .or_else(|| pending.first().map(|i| i.tenant_id.clone()))
+                        .or_else(|| {
+                            pending
+                                .first()
+                                .map(|i| i.tenant_id.trim().to_owned())
+                                .filter(|s| !s.is_empty())
+                        })
                         .unwrap_or_else(|| "default".into());
                     // C3 S5: this install's own identity, read here in the
                     // existing blocking config phase (alongside the tenant

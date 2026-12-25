@@ -1274,6 +1274,10 @@ async fn update_daemon_status(
 /// A read failure yields the next link rather than a refusal: the server already scopes
 /// the pull, so this guard is defence in depth and must not stop a valid page.
 fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
+    // Trimmed, not just non-empty: a whitespace-only value is the empty
+    // value one spelling over, and as an expected tenant it would
+    // mismatch (and quarantine) every pulled row while the anchor
+    // advanced past them. A padded value means the tenant it names.
     let licensed = store
         .conn()
         .query_row(
@@ -1282,12 +1286,14 @@ fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
             |row| row.get::<_, String>(0),
         )
         .ok()
+        .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty());
     licensed.or_else(|| {
         store
             .list_pending_offline()
             .ok()
             .and_then(|items| items.into_iter().next().map(|i| i.tenant_id))
+            .map(|t| t.trim().to_owned())
             .filter(|t| !t.is_empty())
     })
 }

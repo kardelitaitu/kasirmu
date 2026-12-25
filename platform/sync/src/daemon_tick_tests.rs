@@ -2285,3 +2285,59 @@ async fn licence_ride_along_decrypts_stored_key_before_presenting() {
         "the decrypted key is presented, never the stored ciphertext"
     );
 }
+
+/// A whitespace-only licence tenant is no tenant (the empty-value
+/// rule, one spelling over): it used to become the expected pull
+/// tenant verbatim, so every pulled row "mismatched" and was
+/// quarantined while the anchor advanced past it. The chain must
+/// fall through to the queued work's tenant, a whitespace queued
+/// tenant is likewise no signal, and a padded licence tenant means
+/// the tenant it names.
+#[test]
+fn expected_tenant_whitespace_is_no_tenant() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    conn.execute(
+        "INSERT INTO offline_queue (id, action, payload, status, tenant_id, created_at)
+         VALUES ('q1', 'test', '{}', 'pending', 'tenant-pending', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('license.tenant_id', '   ')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-pending"),
+        "a whitespace licence tenant falls through to the queue"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = ' tenant-licensed ' WHERE key = 'license.tenant_id'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store).as_deref(),
+        Some("tenant-licensed"),
+        "a padded licence tenant means the tenant it names"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = '  ' WHERE key = 'license.tenant_id'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE offline_queue SET tenant_id = ' \t ' WHERE id = 'q1'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        expected_tenant_for_pull(&store),
+        None,
+        "no usable signal anywhere is None, never a blank tenant"
+    );
+}

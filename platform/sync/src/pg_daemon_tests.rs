@@ -3280,3 +3280,45 @@ async fn harness_pg_whitespace_target_fields_report_as_missing() {
     let conn = db.lock().await;
     assert_eq!(status_of(&conn, &local_id), "synced");
 }
+
+/// PG lane of the whitespace-tenant rule: a whitespace-only
+/// `license.tenant_id` used to scope the pull (and the transport)
+/// to `"   "`, so the page's real rows tenant-mismatched into
+/// quarantine while the anchor advanced past them. It must fall
+/// through to the queued work's tenant, exactly as an empty value
+/// already did.
+#[tokio::test]
+async fn harness_pg_whitespace_licence_tenant_falls_through_to_queue() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        Settings::set(&conn, "license.tenant_id", "   ").unwrap();
+        Store::new(&conn)
+            .enqueue_offline_with_tenant("settings.update", "{}", "tenant-a")
+            .unwrap();
+    }
+    let mut stock_item = remote_stock_adjustment("pg-ws-tenant-1", 10, "2026-01-02T00:00:00.000Z");
+    stock_item.tenant_id = "tenant-a".into();
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![stock_item],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert_eq!(script.pushed_ids().len(), 1);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn).get_stock("prod-coffee").unwrap(),
+        60,
+        "the tenant-a row applies; it is not quarantined against a blank tenant"
+    );
+    let s = status.read().await;
+    assert!(s.last_error.is_none(), "clean tick: {:?}", s.last_error);
+}
