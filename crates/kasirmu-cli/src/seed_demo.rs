@@ -236,7 +236,21 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     let db_dir = store_db_directory(db_path);
     seed_store_databases(&db_dir, args, db_path)?;
 
-    eprintln!("Done.");
+    let slices: Vec<&str> = [
+        (args.retail, "retail"),
+        (args.restaurant, "restaurant"),
+        (args.all, "all"),
+    ]
+    .into_iter()
+    .filter_map(|(selected, name)| selected.then_some(name))
+    .collect();
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "slices": slices,
+        "days": args.days,
+    }))? {
+        eprintln!("Done.");
+    }
     Ok(())
 }
 

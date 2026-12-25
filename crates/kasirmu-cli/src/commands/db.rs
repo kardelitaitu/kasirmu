@@ -461,6 +461,11 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
 
     tx.commit().context("committing init-db transaction")?;
 
-    eprintln!("database initialised successfully");
+    if !crate::output::mutation(serde_json::json!({
+        "ok": true,
+        "preset": args.preset,
+    }))? {
+        eprintln!("database initialised successfully");
+    }
     Ok(())
 }

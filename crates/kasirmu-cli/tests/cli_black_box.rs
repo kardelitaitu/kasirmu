@@ -1274,6 +1274,25 @@ fn sale_list_reports_truncation_at_the_maximum_page() {
     );
 }
 
+/// `init-db` and `seed-demo` are mutations, so JSON mode must still leave a
+/// document on stdout instead of the empty stream they used to produce.
+#[test]
+fn maintenance_mutations_report_json() {
+    let store = Store::new();
+    let init = store.run(&["init-db", "--format", "json"]);
+    assert_eq!(code(&init), 0, "stderr: {}", stderr(&init));
+    let doc: serde_json::Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["preset"], "simple-retail");
+
+    let seed = store.run(&["seed-demo", "--retail", "--days", "1", "--format", "json"]);
+    assert_eq!(code(&seed), 0, "stderr: {}", stderr(&seed));
+    let doc: serde_json::Value = serde_json::from_slice(&seed.stdout).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["slices"], serde_json::json!(["retail"]));
+    assert_eq!(doc["days"], 1);
+}
+
 #[test]
 fn every_list_family_pages() {
     let store = Store::new();

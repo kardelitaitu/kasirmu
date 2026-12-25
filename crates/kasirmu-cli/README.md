@@ -48,7 +48,8 @@ are one document on stderr, for example
 and stdout stays empty. A clap usage error (unknown flag or subcommand, missing argument)
 also renders as one document with `"kind":"usage"` and `"code":2` when JSON was requested;
 in text mode clap's own message is printed unchanged. `--quiet` suppresses progress on
-stderr only.
+stderr only. `rekey` is the one exception: its report and confirmation stay prose under
+`--format json` because the OS-keychain flow has no stable machine shape from the CLI yet.
 
 Read lanes with JSON today: `product`, `category`, `customer`, `user`, `sale`,
 `inventory get`, `stock-variance`, `report margin`, `credential-deltas`, package
