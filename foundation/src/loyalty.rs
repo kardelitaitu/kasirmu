@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 /// A loyalty tier defining the earning rate and multiplier for a group of customers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyTier {
     /// Unique identifier for the tier.
     pub id: String,
@@ -33,7 +33,7 @@ pub struct LoyaltyTier {
 }
 
 /// A customer's loyalty account — points balance and current tier.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyAccount {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -52,7 +52,7 @@ pub struct LoyaltyAccount {
 }
 
 /// A single points transaction — earn, redeem, adjust, or expire.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyTransaction {
     /// Internal row id (UUID v4).
     pub id: String,
@@ -71,7 +71,7 @@ pub struct LoyaltyTransaction {
 }
 
 /// Account with tier info and recent transactions (returned by API).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct LoyaltyAccountWithDetails {
     /// The underlying loyalty account.
     pub account: LoyaltyAccount,

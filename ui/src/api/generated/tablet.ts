@@ -3,6 +3,7 @@
    tauri-specta emits its event-helper boilerplate with `any`; the file is generated, never edited. */
 // Specta: currency + categories + audit + customers + products + analytics + inventory + reports +
 // edc + qris + local-payment + settings + pos
+// edc + qris + local-payment + settings + receivables + shifts + legal-entities + loyalty
 // (plan-specta-ipc-pilot) +
 // KDS events. Calls route through loggedInvoke (ERR-06 + timeout), never raw invoke.
 
@@ -741,6 +742,62 @@ export const commands = {
 	 *  the original receipt instead of ringing up a second sale.
 	 */
 	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }),
+	/**  List receivables. Requires `receivables:view`. */
+	listReceivablesScoped: (status: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }),
+	/**  List receivables for a single customer. Requires `receivables:view`. */
+	listCustomerReceivablesScoped: (customerId: string, status: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_customer_receivables_scoped", { customerId, status, sessionToken }),
+	/**  Fetch one receivable by ID. Requires `receivables:view`. */
+	getReceivableScoped: (receivableId: string, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize | null>("get_receivable_scoped", { receivableId, sessionToken }),
+	/**  Get a customer's total outstanding debt summary. Requires `receivables:view`. */
+	getCustomerReceivablesSummaryScoped: (customerId: string, sessionToken: string) => __TAURI_INVOKE<CustomerReceivablesSummaryDto_Serialize>("get_customer_receivables_summary_scoped", { customerId, sessionToken }),
+	/**  Raise a receivable (extend credit to a customer). Requires `receivables:create`. */
+	createReceivableScoped: (args: CreateReceivableArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("create_receivable_scoped", { args, sessionToken }),
+	/**  Record a payment collected toward a receivable. Requires `receivables:collect`. */
+	recordReceivablePaymentScoped: (args: RecordReceivablePaymentArgs_Deserialize, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("record_receivable_payment_scoped", { args, sessionToken }),
+	/**  Forgive an uncollectible customer debt. Requires `receivables:writeoff`. */
+	writeOffReceivableScoped: (receivableId: string, sessionToken: string) => __TAURI_INVOKE<ReceivableDto_Serialize>("write_off_receivable_scoped", { receivableId, sessionToken }),
+	/**  Generate the accounts receivable aging report. Requires `receivables:view`. */
+	getArAgingReportScoped: (asOfDate: string | null, sessionToken: string) => __TAURI_INVOKE<ReceivableAgingReport_Serialize>("get_ar_aging_report_scoped", { asOfDate, sessionToken }),
+	/**  Open a shift in the store resolved from a session token. ADR #7. */
+	openShiftScoped: (sessionToken: string, args: OpenShiftScopedArgs_Deserialize) => __TAURI_INVOKE<ShiftDto_Serialize>("open_shift_scoped", { sessionToken, args }),
+	/**  Close a shift in the store resolved from a session token. ADR #7. */
+	closeShiftScoped: (sessionToken: string, args: CloseShiftScopedArgs_Deserialize) => __TAURI_INVOKE<ShiftDto_Serialize>("close_shift_scoped", { sessionToken, args }),
+	/**  Get the active shift for the session user from the store-scoped DB. ADR #7. */
+	getActiveShiftScoped: (sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_active_shift_scoped", { sessionToken }),
+	/**  List shifts for the store resolved from a session token. ADR #7. */
+	listShiftsScoped: (sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize[]>("list_shifts_scoped", { sessionToken }),
+	/**  Scoped variant of `get_shift` (ADR #7). */
+	getShiftScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<ShiftDto_Serialize | null>("get_shift_scoped", { id, sessionToken }),
+	/**  Scoped variant of `create_cash_payout` (ADR #7). */
+	createCashPayoutScoped: (args: CreateCashPayoutArgs, sessionToken: string) => __TAURI_INVOKE<CashPayoutDto>("create_cash_payout_scoped", { args, sessionToken }),
+	/**  Scoped variant of `get_shift_report` (ADR #7). */
+	getShiftReportScoped: (shiftId: string, sessionToken: string) => __TAURI_INVOKE<ShiftReportDto_Serialize>("get_shift_report_scoped", { shiftId, sessionToken }),
+	/**  The drawer expectation a close will store, without closing the shift (ADR #7). */
+	getShiftExpectedCashScoped: (sessionToken: string, args: GetShiftExpectedCashArgs) => __TAURI_INVOKE<ShiftExpectedCashDto>("get_shift_expected_cash_scoped", { sessionToken, args }),
+	/**  List Legal Entities for the authenticated Organization/Tenant. */
+	listLegalEntitiesScoped: (sessionToken: string) => __TAURI_INVOKE<LegalEntityDto[]>("list_legal_entities_scoped", { sessionToken }),
+	/**  Get one Legal Entity for the authenticated Organization/Tenant. */
+	getLegalEntityScoped: (id: string, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto | null>("get_legal_entity_scoped", { id, sessionToken }),
+	/**  Create a Legal Entity for the authenticated Organization/Tenant. */
+	createLegalEntityScoped: (args: CreateLegalEntityArgs, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto>("create_legal_entity_scoped", { args, sessionToken }),
+	/**  Update a Legal Entity for the authenticated Organization/Tenant. */
+	updateLegalEntityScoped: (args: UpdateLegalEntityArgs, sessionToken: string) => __TAURI_INVOKE<LegalEntityDto>("update_legal_entity_scoped", { args, sessionToken }),
+	/**  Retrieves a loyalty account from the store resolved by the active session. */
+	getLoyaltyAccountScoped: (sessionToken: string, customerId: string) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize | null>("get_loyalty_account_scoped", { sessionToken, customerId }),
+	/**  Lists loyalty accounts from the store resolved by the active session. */
+	listLoyaltyAccountsScoped: (sessionToken: string) => __TAURI_INVOKE<LoyaltyAccountWithDetails_Serialize[]>("list_loyalty_accounts_scoped", { sessionToken }),
+	/**  Awards loyalty points in the store resolved by the active session. */
+	earnLoyaltyPointsScoped: (sessionToken: string, customerId: string, saleId: string, totalMinor: number) => __TAURI_INVOKE<LoyaltyTransaction_Serialize>("earn_loyalty_points_scoped", { sessionToken, customerId, saleId, totalMinor }),
+	/**  Redeems loyalty points in the store resolved by the active session. */
+	redeemLoyaltyPointsScoped: (sessionToken: string, customerId: string, points: number, saleId: string) => __TAURI_INVOKE<RedeemResult_Serialize>("redeem_loyalty_points_scoped", { sessionToken, customerId, points, saleId }),
+	/**  Lists loyalty tiers from the store resolved by the active session. */
+	listLoyaltyTiersScoped: (sessionToken: string) => __TAURI_INVOKE<LoyaltyTier[]>("list_loyalty_tiers_scoped", { sessionToken }),
+	/**  Updates a loyalty tier in the store resolved by the active session. */
+	updateLoyaltyTierScoped: (sessionToken: string, tier: LoyaltyTier) => __TAURI_INVOKE<LoyaltyTier>("update_loyalty_tier_scoped", { sessionToken, tier }),
+	/**  Converts loyalty points into minor currency units in the active store. */
+	getPointsValueScoped: (sessionToken: string, points: number) => __TAURI_INVOKE<number>("get_points_value_scoped", { sessionToken, points }),
+	/**  Retrieves or creates a loyalty account in the active store. */
+	getOrCreateLoyaltyAccountScoped: (sessionToken: string, customerId: string) => __TAURI_INVOKE<LoyaltyAccount_Serialize>("get_or_create_loyalty_account_scoped", { sessionToken, customerId }),
 };
 
 /** Events */
@@ -1183,6 +1240,20 @@ export type CartTaxResult = {
 	hasExclusive: boolean,
 };
 
+/**  Cashpayoutdto. */
+export type CashPayoutDto = {
+	/**  Unique identifier. */
+	id: string,
+	/**  ID of the associated shift. */
+	shiftId: string,
+	/**  Amount Minor. */
+	amountMinor: number,
+	/**  Reason. */
+	reason: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+};
+
 /**  Category sales breakdown. */
 export type CategoryBreakdownRow = CategoryBreakdownRow_Serialize | CategoryBreakdownRow_Deserialize;
 
@@ -1386,6 +1457,29 @@ export type CategoryTrendPoint_Serialize = {
 	searches: number,
 	/**  Edit events in the period. */
 	edits: number,
+};
+
+/**  Args for `close_shift_scoped` — without `user_id`. */
+export type CloseShiftScopedArgs = CloseShiftScopedArgs_Serialize | CloseShiftScopedArgs_Deserialize;
+
+/**  Args for `close_shift_scoped` — without `user_id`. */
+export type CloseShiftScopedArgs_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Closing Balance Minor. */
+	closingBalanceMinor: number,
+	/**  Notes. */
+	notes?: string | null,
+};
+
+/**  Args for `close_shift_scoped` — without `user_id`. */
+export type CloseShiftScopedArgs_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  Closing Balance Minor. */
+	closingBalanceMinor: number,
+	/**  Notes. */
+	notes: string | null,
 };
 
 /**  Completesaleresult. */
@@ -1781,6 +1875,16 @@ export type CoreErrorKind =
 /**  Operation rate-limited by an in-memory sliding window. */
 "rateLimited";
 
+/**  Arguments for creating a cash payout. */
+export type CreateCashPayoutArgs = {
+	/**  ID of the associated shift. */
+	shiftId: string,
+	/**  Amount Minor. */
+	amountMinor: number,
+	/**  Reason. */
+	reason: string,
+};
+
 /**  Createcategoryargs. */
 export type CreateCategoryArgs = {
 	/**  Unique category id (e.g. "cat-drinks", "cat-bakery"). */
@@ -1894,6 +1998,22 @@ export type CreateExchangeRateArgs_Serialize = {
 	source: string | null,
 	/**  Effective Date. */
 	effective_date: string | null,
+};
+
+/**  Arguments for creating an Organization/Tenant Legal Entity. */
+export type CreateLegalEntityArgs = {
+	/**  Stable entity identifier. */
+	id: string,
+	/**  Operator-facing name. */
+	name: string,
+	/**  Registered legal name. */
+	legalName: string,
+	/**  Company or government registration number. */
+	registrationNumber: string,
+	/**  Tax registration identifier. */
+	taxId: string,
+	/**  Lifecycle status, usually `active`. */
+	status: string,
 };
 
 /**  Result of creating a product. */
@@ -2020,6 +2140,45 @@ export type CreateProductScopedArgs_Serialize = {
 	isActive: boolean,
 	/**  Default supplier FK (local-only). */
 	defaultSupplierId: string | null,
+};
+
+/**  Arguments for creating a receivable. */
+export type CreateReceivableArgs = CreateReceivableArgs_Serialize | CreateReceivableArgs_Deserialize;
+
+/**  Arguments for creating a receivable. */
+export type CreateReceivableArgs_Deserialize = {
+	/**  Customer who owes the debt (must exist). */
+	customerId: string,
+	/**  Optional originating POS sale. */
+	saleId?: string | null,
+	/**  Origin label; defaults to "pos" when blank/omitted. */
+	source?: string | null,
+	/**  Receipt / invoice reference. */
+	reference?: string | null,
+	/**  Debt amount (minor units + currency). */
+	amount: MoneyDto_Deserialize,
+	/**  ISO `YYYY-MM-DD` due date. */
+	dueDate?: string | null,
+	/**  Free-text note. */
+	note?: string | null,
+};
+
+/**  Arguments for creating a receivable. */
+export type CreateReceivableArgs_Serialize = {
+	/**  Customer who owes the debt (must exist). */
+	customerId: string,
+	/**  Optional originating POS sale. */
+	saleId: string | null,
+	/**  Origin label; defaults to "pos" when blank/omitted. */
+	source: string | null,
+	/**  Receipt / invoice reference. */
+	reference: string | null,
+	/**  Debt amount (minor units + currency). */
+	amount: MoneyDto_Serialize,
+	/**  ISO `YYYY-MM-DD` due date. */
+	dueDate: string | null,
+	/**  Free-text note. */
+	note: string | null,
 };
 
 /**
@@ -2223,6 +2382,57 @@ export type CustomReportResponse = {
 	truncated: boolean,
 };
 
+/**  A per-customer AR aging summary row. */
+export type CustomerAgingRow = CustomerAgingRow_Serialize | CustomerAgingRow_Deserialize;
+
+/**  A per-customer AR aging summary row. */
+export type CustomerAgingRow_Deserialize = {
+	/**  Unique customer identifier. */
+	customerId: string,
+	/**  Customer display name. */
+	customerName: string,
+	/**  Optional customer contact phone number. */
+	customerPhone?: string | null,
+	/**  ISO-4217 code the row's amounts are denominated in. */
+	currency: string,
+	/**  0 - 30 days outstanding in minor units. */
+	currentMinor: number,
+	/**  31 - 60 days outstanding in minor units. */
+	days3160Minor: number,
+	/**  61 - 90 days outstanding in minor units. */
+	days6190Minor: number,
+	/**  More than 90 days outstanding in minor units. */
+	daysOver90Minor: number,
+	/**  Total balance outstanding for this customer in minor units. */
+	totalMinor: number,
+	/**  Count of open/partial receivables for this customer. */
+	openCount: number,
+};
+
+/**  A per-customer AR aging summary row. */
+export type CustomerAgingRow_Serialize = {
+	/**  Unique customer identifier. */
+	customerId: string,
+	/**  Customer display name. */
+	customerName: string,
+	/**  Optional customer contact phone number. */
+	customerPhone: string | null,
+	/**  ISO-4217 code the row's amounts are denominated in. */
+	currency: string,
+	/**  0 - 30 days outstanding in minor units. */
+	currentMinor: number,
+	/**  31 - 60 days outstanding in minor units. */
+	days3160Minor: number,
+	/**  61 - 90 days outstanding in minor units. */
+	days6190Minor: number,
+	/**  More than 90 days outstanding in minor units. */
+	daysOver90Minor: number,
+	/**  Total balance outstanding for this customer in minor units. */
+	totalMinor: number,
+	/**  Count of open/partial receivables for this customer. */
+	openCount: number,
+};
+
 /**  Customer as seen by the front-end. */
 export type CustomerDto = CustomerDto_Serialize | CustomerDto_Deserialize;
 
@@ -2310,6 +2520,33 @@ export type CustomerLoyaltySummaryDto_Serialize = {
 	lifetime_points: number,
 	/**  Current tier name (None when unassigned). */
 	tier_name: string | null,
+};
+
+/**  Summary of a customer's total kasbon / receivable balance. */
+export type CustomerReceivablesSummaryDto = CustomerReceivablesSummaryDto_Serialize | CustomerReceivablesSummaryDto_Deserialize;
+
+/**  Summary of a customer's total kasbon / receivable balance. */
+export type CustomerReceivablesSummaryDto_Deserialize = {
+	/**  Customer id. */
+	customerId: string,
+	/**  Total outstanding debt in minor units. */
+	outstandingTotal: MoneyDto_Deserialize,
+	/**  Number of open/partial receivables. */
+	openCount: number,
+	/**  Whether any receivable is past its due date. */
+	hasOverdue: boolean,
+};
+
+/**  Summary of a customer's total kasbon / receivable balance. */
+export type CustomerReceivablesSummaryDto_Serialize = {
+	/**  Customer id. */
+	customerId: string,
+	/**  Total outstanding debt in minor units. */
+	outstandingTotal: MoneyDto_Serialize,
+	/**  Number of open/partial receivables. */
+	openCount: number,
+	/**  Whether any receivable is past its due date. */
+	hasOverdue: boolean,
 };
 
 /**  Summary of a single sale for the history view. */
@@ -2725,6 +2962,12 @@ export type GatewayStatusEntry = {
 	 *  changing the wire shape).
 	 */
 	online: boolean,
+};
+
+/**  Args for `get_shift_expected_cash_scoped`. */
+export type GetShiftExpectedCashArgs = {
+	/**  Shift id. */
+	id: string,
 };
 
 /**
@@ -3392,6 +3635,28 @@ export type KdsOrdersChanged = null;
  */
 export type KdsOrdersChangedEvent = KdsOrdersChanged;
 
+/**  JSON representation of a Legal Entity returned to the front-end. */
+export type LegalEntityDto = {
+	/**  Stable entity identifier. */
+	id: string,
+	/**  Organization/Tenant owner. */
+	tenantId: string,
+	/**  Operator-facing name. */
+	name: string,
+	/**  Registered legal name. */
+	legalName: string,
+	/**  Company or government registration number. */
+	registrationNumber: string,
+	/**  Tax registration identifier. */
+	taxId: string,
+	/**  Lifecycle status. */
+	status: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
 /**  Arguments for the store-scoped audit log query. */
 export type ListAuditLogScopedArgs = ListAuditLogScopedArgs_Serialize | ListAuditLogScopedArgs_Deserialize;
 
@@ -3571,6 +3836,140 @@ export type LowStockAlert = {
 	cost_minor: number,
 };
 
+/**  A customer's loyalty account — points balance and current tier. */
+export type LoyaltyAccount = LoyaltyAccount_Serialize | LoyaltyAccount_Deserialize;
+
+/**  Account with tier info and recent transactions (returned by API). */
+export type LoyaltyAccountWithDetails = LoyaltyAccountWithDetails_Serialize | LoyaltyAccountWithDetails_Deserialize;
+
+/**  Account with tier info and recent transactions (returned by API). */
+export type LoyaltyAccountWithDetails_Deserialize = {
+	/**  The underlying loyalty account. */
+	account: LoyaltyAccount_Deserialize,
+	/**  Current tier details (if any tier is assigned). */
+	tier?: LoyaltyTier | null,
+	/**  Most recent 5–20 transactions. */
+	recent_transactions: LoyaltyTransaction_Deserialize[],
+	/**  The next tier above the current one (if any). */
+	next_tier?: LoyaltyTier | null,
+	/**  Points required to reach the next tier. */
+	points_to_next_tier: number,
+};
+
+/**  Account with tier info and recent transactions (returned by API). */
+export type LoyaltyAccountWithDetails_Serialize = {
+	/**  The underlying loyalty account. */
+	account: LoyaltyAccount_Serialize,
+	/**  Current tier details (if any tier is assigned). */
+	tier: LoyaltyTier | null,
+	/**  Most recent 5–20 transactions. */
+	recent_transactions: LoyaltyTransaction_Serialize[],
+	/**  The next tier above the current one (if any). */
+	next_tier: LoyaltyTier | null,
+	/**  Points required to reach the next tier. */
+	points_to_next_tier: number,
+};
+
+/**  A customer's loyalty account — points balance and current tier. */
+export type LoyaltyAccount_Deserialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `customers.id`. */
+	customer_id: string,
+	/**  Current redeemable points balance. */
+	points: number,
+	/**  Total points earned over the lifetime of the account. */
+	lifetime_points: number,
+	/**  FK to `loyalty_tiers.id` (current tier). */
+	tier_id?: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A customer's loyalty account — points balance and current tier. */
+export type LoyaltyAccount_Serialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `customers.id`. */
+	customer_id: string,
+	/**  Current redeemable points balance. */
+	points: number,
+	/**  Total points earned over the lifetime of the account. */
+	lifetime_points: number,
+	/**  FK to `loyalty_tiers.id` (current tier). */
+	tier_id: string | null,
+	/**  ISO-8601 last-update timestamp. */
+	updated_at: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A loyalty tier defining the earning rate and multiplier for a group of customers. */
+export type LoyaltyTier = {
+	/**  Unique identifier for the tier. */
+	id: string,
+	/**  Display name (e.g. "Bronze", "Silver"). */
+	name: string,
+	/**  Minimum lifetime points required to reach this tier. */
+	min_points: number,
+	/**  Base points earned per minor unit of spend. */
+	points_per_unit: number,
+	/**
+	 *  Multiplier applied on top of base earnings, in fixed-point
+	 *  millionths (LOYALTY-01): 1.4× is `1_400_000`, never an f64. The
+	 *  old float column corrupted intent at write time and mis-rounded
+	 *  every exact .5 boundary in the points formula.
+	 */
+	earn_multiplier_millionths: number,
+	/**  Hex colour for UI badge. */
+	colour: string,
+	/**  Display ordering (lower = higher priority). */
+	sort_order: number,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A single points transaction — earn, redeem, adjust, or expire. */
+export type LoyaltyTransaction = LoyaltyTransaction_Serialize | LoyaltyTransaction_Deserialize;
+
+/**  A single points transaction — earn, redeem, adjust, or expire. */
+export type LoyaltyTransaction_Deserialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `loyalty_accounts.id`. */
+	account_id: string,
+	/**  FK to `sales.id`, when tied to a sale. */
+	sale_id?: string | null,
+	/**  Points delta (positive for earn, negative for redeem). */
+	points: number,
+	/**  Transaction type: "earn", "redeem", "adjust", "expire". */
+	txn_type: string,
+	/**  Human-readable description of the transaction. */
+	description: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
+/**  A single points transaction — earn, redeem, adjust, or expire. */
+export type LoyaltyTransaction_Serialize = {
+	/**  Internal row id (UUID v4). */
+	id: string,
+	/**  FK to `loyalty_accounts.id`. */
+	account_id: string,
+	/**  FK to `sales.id`, when tied to a sale. */
+	sale_id: string | null,
+	/**  Points delta (positive for earn, negative for redeem). */
+	points: number,
+	/**  Transaction type: "earn", "redeem", "adjust", "expire". */
+	txn_type: string,
+	/**  Human-readable description of the transaction. */
+	description: string,
+	/**  ISO-8601 creation timestamp. */
+	created_at: string,
+};
+
 /**  Arguments for marking the audit log reviewed (AUD-04). */
 export type MarkAuditReviewedArgs = {
 	/**  High-water mark: newest `audit_log.created_at` the reviewer has seen. */
@@ -3734,6 +4133,25 @@ export type MonthlyRevenueRow = {
 	refund_minor: number,
 	/**  Net revenue in minor units: gross revenue − refunds (REP-04). */
 	net_revenue_minor: number,
+};
+
+/**  Args for `open_shift_scoped` — without `user_id`. */
+export type OpenShiftScopedArgs = OpenShiftScopedArgs_Serialize | OpenShiftScopedArgs_Deserialize;
+
+/**  Args for `open_shift_scoped` — without `user_id`. */
+export type OpenShiftScopedArgs_Deserialize = {
+	/**  ID of the associated terminal. */
+	terminalId?: string | null,
+	/**  Opening Balance Minor. */
+	openingBalanceMinor: number,
+};
+
+/**  Args for `open_shift_scoped` — without `user_id`. */
+export type OpenShiftScopedArgs_Serialize = {
+	/**  ID of the associated terminal. */
+	terminalId: string | null,
+	/**  Opening Balance Minor. */
+	openingBalanceMinor: number,
 };
 
 /**  Args for `override_line_price_scoped` — without `user_id`. */
@@ -4344,6 +4762,136 @@ export type ReceiptSettingsDto_Serialize = {
 	taxRoundingMode: string | null,
 };
 
+/**  An aging bucket breakdown for accounts receivable. */
+export type ReceivableAgingBucket = {
+	/**
+	 *  ISO-4217 code this bucket's amounts are denominated in. One bucket per
+	 *  currency: summing a USD balance into an IDR one reported a total that is
+	 *  true in neither (AR-AGING-MIXED-CURRENCY-01).
+	 */
+	currency: string,
+	/**  0 - 30 days outstanding. */
+	currentMinor: number,
+	/**  31 - 60 days outstanding. */
+	days3160Minor: number,
+	/**  61 - 90 days outstanding. */
+	days6190Minor: number,
+	/**  More than 90 days outstanding. */
+	daysOver90Minor: number,
+	/**  Total outstanding debt across all buckets. */
+	totalOutstandingMinor: number,
+};
+
+/**  Complete AR Aging report response. */
+export type ReceivableAgingReport = ReceivableAgingReport_Serialize | ReceivableAgingReport_Deserialize;
+
+/**  Complete AR Aging report response. */
+export type ReceivableAgingReport_Deserialize = {
+	/**  Effective cut-off date (`YYYY-MM-DD`). */
+	asOfDate: string,
+	/**
+	 *  Aggregate aging totals, one bucket per currency. There is no single
+	 *  report-level currency any more: a tenant can hold receivables in more
+	 *  than one code, and a single total would have to add them.
+	 */
+	summary: ReceivableAgingBucket[],
+	/**  Per-customer breakdown rows. */
+	customers: CustomerAgingRow_Deserialize[],
+};
+
+/**  Complete AR Aging report response. */
+export type ReceivableAgingReport_Serialize = {
+	/**  Effective cut-off date (`YYYY-MM-DD`). */
+	asOfDate: string,
+	/**
+	 *  Aggregate aging totals, one bucket per currency. There is no single
+	 *  report-level currency any more: a tenant can hold receivables in more
+	 *  than one code, and a single total would have to add them.
+	 */
+	summary: ReceivableAgingBucket[],
+	/**  Per-customer breakdown rows. */
+	customers: CustomerAgingRow_Serialize[],
+};
+
+/**  JSON representation of a receivable returned to the front-end. */
+export type ReceivableDto = ReceivableDto_Serialize | ReceivableDto_Deserialize;
+
+/**  JSON representation of a receivable returned to the front-end. */
+export type ReceivableDto_Deserialize = {
+	/**  Stable receivable identifier. */
+	id: string,
+	/**  Owning tenant. */
+	tenantId: string,
+	/**  Customer who owes the debt. */
+	customerId: string,
+	/**  Optional originating POS sale. */
+	saleId?: string | null,
+	/**  Free-text origin ("pos", "manual", …). */
+	source: string,
+	/**  Invoice / receipt reference. */
+	reference: string,
+	/**  Original debt amount. */
+	amount: MoneyDto_Deserialize,
+	/**  Cumulative paid amount. */
+	paid: MoneyDto_Deserialize,
+	/**  Remaining balance (amount − paid). */
+	balance: MoneyDto_Deserialize,
+	/**  ISO `YYYY-MM-DD` due date, if any. */
+	dueDate?: string | null,
+	/**  Lifecycle status (`open`/`partial`/`paid`/`written_off`). */
+	status: string,
+	/**  Whether the receivable is past due and still owed. */
+	isOverdue: boolean,
+	/**  Free-text note. */
+	note: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+	/**  ISO-8601 settlement instant, if fully paid. */
+	settledAt?: string | null,
+	/**  ISO-8601 write-off instant, if forgiven. */
+	writtenOffAt?: string | null,
+};
+
+/**  JSON representation of a receivable returned to the front-end. */
+export type ReceivableDto_Serialize = {
+	/**  Stable receivable identifier. */
+	id: string,
+	/**  Owning tenant. */
+	tenantId: string,
+	/**  Customer who owes the debt. */
+	customerId: string,
+	/**  Optional originating POS sale. */
+	saleId: string | null,
+	/**  Free-text origin ("pos", "manual", …). */
+	source: string,
+	/**  Invoice / receipt reference. */
+	reference: string,
+	/**  Original debt amount. */
+	amount: MoneyDto_Serialize,
+	/**  Cumulative paid amount. */
+	paid: MoneyDto_Serialize,
+	/**  Remaining balance (amount − paid). */
+	balance: MoneyDto_Serialize,
+	/**  ISO `YYYY-MM-DD` due date, if any. */
+	dueDate: string | null,
+	/**  Lifecycle status (`open`/`partial`/`paid`/`written_off`). */
+	status: string,
+	/**  Whether the receivable is past due and still owed. */
+	isOverdue: boolean,
+	/**  Free-text note. */
+	note: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+	/**  ISO-8601 settlement instant, if fully paid. */
+	settledAt: string | null,
+	/**  ISO-8601 write-off instant, if forgiven. */
+	writtenOffAt: string | null,
+};
+
 /**  Input for defining an ingredient row when setting a recipe. */
 export type RecipeIngredientInputDto = {
 	/**  ID of the ingredient product. */
@@ -4372,6 +4920,52 @@ export type RecipeItemDto = {
 	unit: string,
 	/**  Unit cost of the ingredient in minor units. */
 	costMinor: number,
+};
+
+/**  Arguments for recording a payment against a receivable. */
+export type RecordReceivablePaymentArgs = RecordReceivablePaymentArgs_Serialize | RecordReceivablePaymentArgs_Deserialize;
+
+/**  Arguments for recording a payment against a receivable. */
+export type RecordReceivablePaymentArgs_Deserialize = {
+	/**  The receivable being settled. */
+	receivableId: string,
+	/**  Payment amount (minor units + currency; must match the receivable). */
+	amount: MoneyDto_Deserialize,
+	/**  Tender actually used ("cash", "bank_transfer", "qris", …). */
+	method: string,
+	/**  Free-text note. */
+	note?: string | null,
+};
+
+/**  Arguments for recording a payment against a receivable. */
+export type RecordReceivablePaymentArgs_Serialize = {
+	/**  The receivable being settled. */
+	receivableId: string,
+	/**  Payment amount (minor units + currency; must match the receivable). */
+	amount: MoneyDto_Serialize,
+	/**  Tender actually used ("cash", "bank_transfer", "qris", …). */
+	method: string,
+	/**  Free-text note. */
+	note: string | null,
+};
+
+/**  The result of a successful loyalty points redemption. */
+export type RedeemResult = RedeemResult_Serialize | RedeemResult_Deserialize;
+
+/**  The result of a successful loyalty points redemption. */
+export type RedeemResult_Deserialize = {
+	/**  The ledger transaction recording the points deduction. */
+	transaction: LoyaltyTransaction_Deserialize,
+	/**  The calculated discount amount in minor currency units. */
+	discount_minor: number,
+};
+
+/**  The result of a successful loyalty points redemption. */
+export type RedeemResult_Serialize = {
+	/**  The ledger transaction recording the points deduction. */
+	transaction: LoyaltyTransaction_Serialize,
+	/**  The calculated discount amount in minor currency units. */
+	discount_minor: number,
 };
 
 /**
@@ -4591,6 +5185,189 @@ export type SetRecipeScopedArgs = {
 	parentProductId: string,
 	/**  List of recipe ingredients to set (or empty to clear recipe). */
 	ingredients: RecipeIngredientInputDto[],
+};
+
+/**  Shiftdto. */
+export type ShiftDto = ShiftDto_Serialize | ShiftDto_Deserialize;
+
+/**  Shiftdto. */
+export type ShiftDto_Deserialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  ID of the associated user. */
+	userId: string,
+	/**  ID of the associated terminal. */
+	terminalId?: string | null,
+	/**  Opened At. */
+	openedAt: string,
+	/**  Closed At. */
+	closedAt?: string | null,
+	/**  Opening Balance Minor. */
+	openingBalanceMinor: number,
+	/**  Closing Balance Minor. */
+	closingBalanceMinor?: number | null,
+	/**  Expected Cash Minor. */
+	expectedCashMinor?: number | null,
+	/**  Cash Difference Minor. */
+	cashDifferenceMinor?: number | null,
+	/**  Total Sales Minor. */
+	totalSalesMinor: number,
+	/**  Total Cash Minor. */
+	totalCashMinor: number,
+	/**  Total Card Minor. */
+	totalCardMinor: number,
+	/**  Total Other Minor. */
+	totalOtherMinor: number,
+	/**  Total Voids Minor. */
+	totalVoidsMinor: number,
+	/**  Total Refunds Minor. */
+	totalRefundsMinor: number,
+	/**  Total Payouts Minor. */
+	totalPayoutsMinor: number,
+	/**  Notes. */
+	notes: string,
+	/**  Current status. */
+	status: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
+/**  Shiftdto. */
+export type ShiftDto_Serialize = {
+	/**  Unique identifier. */
+	id: string,
+	/**  ID of the associated user. */
+	userId: string,
+	/**  ID of the associated terminal. */
+	terminalId: string | null,
+	/**  Opened At. */
+	openedAt: string,
+	/**  Closed At. */
+	closedAt: string | null,
+	/**  Opening Balance Minor. */
+	openingBalanceMinor: number,
+	/**  Closing Balance Minor. */
+	closingBalanceMinor: number | null,
+	/**  Expected Cash Minor. */
+	expectedCashMinor: number | null,
+	/**  Cash Difference Minor. */
+	cashDifferenceMinor: number | null,
+	/**  Total Sales Minor. */
+	totalSalesMinor: number,
+	/**  Total Cash Minor. */
+	totalCashMinor: number,
+	/**  Total Card Minor. */
+	totalCardMinor: number,
+	/**  Total Other Minor. */
+	totalOtherMinor: number,
+	/**  Total Voids Minor. */
+	totalVoidsMinor: number,
+	/**  Total Refunds Minor. */
+	totalRefundsMinor: number,
+	/**  Total Payouts Minor. */
+	totalPayoutsMinor: number,
+	/**  Notes. */
+	notes: string,
+	/**  Current status. */
+	status: string,
+	/**  ISO-8601 creation timestamp. */
+	createdAt: string,
+	/**  ISO-8601 last-update timestamp. */
+	updatedAt: string,
+};
+
+/**
+ *  The five terms a close uses for `expected_cash_minor`, and the total they
+ *  produce — the same code path the close itself runs
+ *  (`Store::expected_cash_for_shift`), so a screen shows the figure that is about
+ *  to be recorded rather than re-deriving it from a subset of the terms.
+ */
+export type ShiftExpectedCashDto = {
+	/**  The float the shift opened with. */
+	openingBalanceMinor: number,
+	/**  Cash tenders rung up during the shift window. */
+	totalCashMinor: number,
+	/**  Cash collected against customer receivables (kasbon / piutang). */
+	receivableCashMinor: number,
+	/**  Refunds of cash sales processed by this cashier. */
+	cashRefundsMinor: number,
+	/**  Cash payouts (safe drops) recorded against this shift. */
+	totalPayoutsMinor: number,
+	/**  opening + cash + receivable cash − cash refunds − payouts. */
+	expectedCashMinor: number,
+};
+
+/**  Shiftpaymentbreakdowndto. */
+export type ShiftPaymentBreakdownDto = {
+	/**  Method. */
+	method: string,
+	/**  Count. */
+	count: number,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+};
+
+/**  Shift report DTO for the front-end. */
+export type ShiftReportDto = ShiftReportDto_Serialize | ShiftReportDto_Deserialize;
+
+/**  Shift report DTO for the front-end. */
+export type ShiftReportDto_Deserialize = {
+	/**  Shift. */
+	shift: ShiftDto_Deserialize,
+	/**  Payment Breakdown. */
+	paymentBreakdown: ShiftPaymentBreakdownDto[],
+	/**  Hourly Breakdown. */
+	hourlyBreakdown: ShiftSalesByHourDto[],
+	/**  Cash Payouts. */
+	cashPayouts: CashPayoutDto[],
+	/**  Sale Count. */
+	saleCount: number,
+	/**  Void Count. */
+	voidCount: number,
+	/**  Refund Count. */
+	refundCount: number,
+	/**  Cost of goods sold in minor units (core-computed; was dropped here). */
+	cogsMinor: number,
+	/**  Gross profit in minor units: completed-sale revenue minus COGS. */
+	grossProfitMinor: number,
+	/**  Gross margin as a percentage of revenue; 0.0 when revenue is 0. */
+	grossMarginPercent: number | null,
+};
+
+/**  Shift report DTO for the front-end. */
+export type ShiftReportDto_Serialize = {
+	/**  Shift. */
+	shift: ShiftDto_Serialize,
+	/**  Payment Breakdown. */
+	paymentBreakdown: ShiftPaymentBreakdownDto[],
+	/**  Hourly Breakdown. */
+	hourlyBreakdown: ShiftSalesByHourDto[],
+	/**  Cash Payouts. */
+	cashPayouts: CashPayoutDto[],
+	/**  Sale Count. */
+	saleCount: number,
+	/**  Void Count. */
+	voidCount: number,
+	/**  Refund Count. */
+	refundCount: number,
+	/**  Cost of goods sold in minor units (core-computed; was dropped here). */
+	cogsMinor: number,
+	/**  Gross profit in minor units: completed-sale revenue minus COGS. */
+	grossProfitMinor: number,
+	/**  Gross margin as a percentage of revenue; 0.0 when revenue is 0. */
+	grossMarginPercent: number | null,
+};
+
+/**  Shiftsalesbyhourdto. */
+export type ShiftSalesByHourDto = {
+	/**  Hour. */
+	hour: number,
+	/**  Total amount in minor currency units. */
+	totalMinor: number,
+	/**  Sale Count. */
+	saleCount: number,
 };
 
 /**  Arguments for [`simulate_qris_notification_scoped`]. */
@@ -5014,6 +5791,22 @@ export type UpdateEdcTerminalArgs_Serialize = {
 	model: string | null,
 	/**  Whether active. */
 	isActive: boolean,
+};
+
+/**  Arguments for updating an Organization/Tenant Legal Entity. */
+export type UpdateLegalEntityArgs = {
+	/**  Stable entity identifier. */
+	id: string,
+	/**  Operator-facing name. */
+	name: string,
+	/**  Registered legal name. */
+	legalName: string,
+	/**  Company or government registration number. */
+	registrationNumber: string,
+	/**  Tax registration identifier. */
+	taxId: string,
+	/**  Lifecycle status. */
+	status: string,
 };
 
 /**  Result of updating a product. */

@@ -1,54 +1,40 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same four legal-entity commands with identical signatures).
+// Generated calls route through loggedInvoke. Do not hand-mirror these
+// DTOs here. `status` generates as `string` — the old hand union was
+// narrower than the wire contract.
+
+import { commands } from './generated/tablet';
+import type {
+  CreateLegalEntityArgs as GeneratedCreateLegalEntityArgs,
+  LegalEntityDto,
+  UpdateLegalEntityArgs as GeneratedUpdateLegalEntityArgs,
+} from './generated/tablet';
 
 /** Organization/Tenant legal business identity. */
-export interface LegalEntity {
-  id: string;
-  tenantId: string;
-  name: string;
-  legalName: string;
-  registrationNumber: string;
-  taxId: string;
-  status: 'active' | 'inactive';
-  createdAt: string;
-  updatedAt: string;
-}
-
+export type LegalEntity = LegalEntityDto;
 /** Arguments for creating a Legal Entity. */
-export interface CreateLegalEntityArgs {
-  id: string;
-  name: string;
-  legalName: string;
-  registrationNumber: string;
-  taxId: string;
-  status: 'active' | 'inactive';
-}
-
+export type CreateLegalEntityArgs = GeneratedCreateLegalEntityArgs;
 /** Arguments for updating a Legal Entity. */
-export interface UpdateLegalEntityArgs extends Omit<CreateLegalEntityArgs, 'id'> {
-  id: string;
-}
+export type UpdateLegalEntityArgs = GeneratedUpdateLegalEntityArgs;
 
 /** List Legal Entities for the authenticated Organization/Tenant. */
 export const listLegalEntitiesScoped = (sessionToken: string): Promise<LegalEntity[]> =>
-  loggedInvoke<LegalEntity[]>('list_legal_entities_scoped', { sessionToken });
+  commands.listLegalEntitiesScoped(sessionToken);
 
 /** Get one Legal Entity for the authenticated Organization/Tenant. */
-export const getLegalEntityScoped = (
-  sessionToken: string,
-  id: string,
-): Promise<LegalEntity | null> =>
-  loggedInvoke<LegalEntity | null>('get_legal_entity_scoped', { sessionToken, id });
+export const getLegalEntityScoped = (sessionToken: string, id: string): Promise<LegalEntity | null> =>
+  commands.getLegalEntityScoped(id, sessionToken);
 
 /** Create a Legal Entity for the authenticated Organization/Tenant. */
 export const createLegalEntityScoped = (
   sessionToken: string,
   args: CreateLegalEntityArgs,
-): Promise<LegalEntity> =>
-  loggedInvoke<LegalEntity>('create_legal_entity_scoped', { sessionToken, args });
+): Promise<LegalEntity> => commands.createLegalEntityScoped(args, sessionToken);
 
 /** Update a Legal Entity for the authenticated Organization/Tenant. */
 export const updateLegalEntityScoped = (
   sessionToken: string,
   args: UpdateLegalEntityArgs,
-): Promise<LegalEntity> =>
-  loggedInvoke<LegalEntity>('update_legal_entity_scoped', { sessionToken, args });
+): Promise<LegalEntity> => commands.updateLegalEntityScoped(args, sessionToken);

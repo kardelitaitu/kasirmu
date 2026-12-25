@@ -418,4 +418,9 @@ async fn cash_payout_refuses_nonpositive_and_unknown_shift_then_lands_in_report(
         .await
         .unwrap();
     assert_eq!(report.cash_payouts.len(), 1);
+    // COGS/margin are core-computed and must reach the wire DTO
+    // (the bridge used to drop them; no sales here, so all zero).
+    assert_eq!(report.cogs_minor, 0);
+    assert_eq!(report.gross_profit_minor, 0);
+    assert_eq!(report.gross_margin_percent, 0.0);
 }

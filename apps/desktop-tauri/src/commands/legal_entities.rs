@@ -16,6 +16,7 @@ pub use kasirmu_bridge::legal_entities::{
 
 /// List Legal Entities for the authenticated Organization/Tenant.
 #[tauri::command]
+#[specta::specta]
 pub async fn list_legal_entities_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -28,6 +29,7 @@ pub async fn list_legal_entities_scoped(
 
 /// Get one Legal Entity for the authenticated Organization/Tenant.
 #[tauri::command]
+#[specta::specta]
 pub async fn get_legal_entity_scoped(
     id: String,
     session_token: String,
@@ -41,6 +43,7 @@ pub async fn get_legal_entity_scoped(
 
 /// Create a Legal Entity for the authenticated Organization/Tenant.
 #[tauri::command]
+#[specta::specta]
 pub async fn create_legal_entity_scoped(
     args: CreateLegalEntityArgs,
     session_token: String,
@@ -54,6 +57,7 @@ pub async fn create_legal_entity_scoped(
 
 /// Update a Legal Entity for the authenticated Organization/Tenant.
 #[tauri::command]
+#[specta::specta]
 pub async fn update_legal_entity_scoped(
     args: UpdateLegalEntityArgs,
     session_token: String,

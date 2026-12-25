@@ -1,62 +1,41 @@
-import { loggedInvoke } from '@/utils/logged-invoke';
+// Specta (2026-12-26): DTO types and command functions are generated
+// from Rust (ui/src/api/generated/tablet.ts — both shells register the
+// same eight receivables commands with identical signatures). Generated
+// calls route through loggedInvoke. Do not hand-mirror these DTOs here.
+// Response DTOs re-export the generated `_Serialize` shape; argument
+// types the `_Deserialize` shape. `Receivable.status` generates as
+// `string` — the old hand union was narrower than the wire contract.
 
-export interface MoneyDto {
-  minor_units: number;
-  currency: string;
-}
+import { commands } from './generated/tablet';
+import type {
+  CreateReceivableArgs_Deserialize,
+  CustomerAgingRow,
+  CustomerReceivablesSummaryDto_Serialize,
+  MoneyDto_Serialize,
+  ReceivableAgingBucket,
+  ReceivableAgingReport_Serialize,
+  ReceivableDto_Serialize,
+  RecordReceivablePaymentArgs_Deserialize,
+} from './generated/tablet';
 
-export type ReceivableStatus = 'open' | 'partial' | 'paid' | 'written_off';
-
-export interface Receivable {
-  id: string;
-  tenantId: string;
-  customerId: string;
-  saleId?: string | null;
-  source: string;
-  reference: string;
-  amount: MoneyDto;
-  paid: MoneyDto;
-  balance: MoneyDto;
-  dueDate?: string | null;
-  status: ReceivableStatus;
-  isOverdue: boolean;
-  note: string;
-  createdAt: string;
-  updatedAt: string;
-  settledAt?: string | null;
-  writtenOffAt?: string | null;
-}
-
-export interface CustomerReceivablesSummary {
-  customerId: string;
-  outstandingTotal: MoneyDto;
-  openCount: number;
-  hasOverdue: boolean;
-}
-
-export interface CreateReceivableArgs {
-  customerId: string;
-  saleId?: string | null;
-  source?: string;
-  reference?: string;
-  amount: MoneyDto;
-  dueDate?: string | null;
-  note?: string;
-}
-
-export interface RecordReceivablePaymentArgs {
-  receivableId: string;
-  amount: MoneyDto;
-  method: string;
-  note?: string;
-}
+/** Flat money amount on the wire (snake_case `minor_units`). */
+export type MoneyDto = MoneyDto_Serialize;
+/** A receivable (customer debt / kasbon) record. */
+export type Receivable = ReceivableDto_Serialize;
+/** A customer's outstanding kasbon summary. */
+export type CustomerReceivablesSummary = CustomerReceivablesSummaryDto_Serialize;
+/** Arguments for creating a receivable. */
+export type CreateReceivableArgs = CreateReceivableArgs_Deserialize;
+/** Arguments for recording a receivable payment. */
+export type RecordReceivablePaymentArgs = RecordReceivablePaymentArgs_Deserialize;
+/** One currency's AR aging totals. */
+export type { ReceivableAgingBucket, CustomerAgingRow };
+/** AR aging report: one summary bucket per currency, never summed across. */
+export type ReceivableAgingReport = ReceivableAgingReport_Serialize;
 
 /** List receivables for the tenant. */
-export const listReceivablesScoped = (
-  sessionToken: string,
-  status?: string,
-): Promise<Receivable[]> =>
-  loggedInvoke<Receivable[]>('list_receivables_scoped', { sessionToken, status });
+export const listReceivablesScoped = (sessionToken: string, status?: string): Promise<Receivable[]> =>
+  commands.listReceivablesScoped(status ?? null, sessionToken);
 
 /** List receivables for a specific customer. */
 export const listCustomerReceivablesScoped = (
@@ -64,85 +43,42 @@ export const listCustomerReceivablesScoped = (
   customerId: string,
   status?: string,
 ): Promise<Receivable[]> =>
-  loggedInvoke<Receivable[]>('list_customer_receivables_scoped', {
-    sessionToken,
-    customerId,
-    status,
-  });
+  commands.listCustomerReceivablesScoped(customerId, status ?? null, sessionToken);
 
 /** Fetch one receivable by ID. */
 export const getReceivableScoped = (
   sessionToken: string,
   receivableId: string,
-): Promise<Receivable | null> =>
-  loggedInvoke<Receivable | null>('get_receivable_scoped', { sessionToken, receivableId });
+): Promise<Receivable | null> => commands.getReceivableScoped(receivableId, sessionToken);
 
 /** Get customer's outstanding kasbon summary. */
 export const getCustomerReceivablesSummaryScoped = (
   sessionToken: string,
   customerId: string,
 ): Promise<CustomerReceivablesSummary> =>
-  loggedInvoke<CustomerReceivablesSummary>('get_customer_receivables_summary_scoped', {
-    sessionToken,
-    customerId,
-  });
+  commands.getCustomerReceivablesSummaryScoped(customerId, sessionToken);
 
 /** Create a receivable (extend debt / credit). */
 export const createReceivableScoped = (
   sessionToken: string,
   args: CreateReceivableArgs,
-): Promise<Receivable> =>
-  loggedInvoke<Receivable>('create_receivable_scoped', { sessionToken, args });
+): Promise<Receivable> => commands.createReceivableScoped(args, sessionToken);
 
 /** Record repayment against a receivable. */
 export const recordReceivablePaymentScoped = (
   sessionToken: string,
   args: RecordReceivablePaymentArgs,
-): Promise<Receivable> =>
-  loggedInvoke<Receivable>('record_receivable_payment_scoped', { sessionToken, args });
+): Promise<Receivable> => commands.recordReceivablePaymentScoped(args, sessionToken);
 
 /** Write off an uncollectible receivable. */
 export const writeOffReceivableScoped = (
   sessionToken: string,
   receivableId: string,
-): Promise<Receivable> =>
-  loggedInvoke<Receivable>('write_off_receivable_scoped', { sessionToken, receivableId });
-
-export interface ReceivableAgingBucket {
-  /** ISO-4217 code these amounts are denominated in — one bucket per currency. */
-  currency: string;
-  currentMinor: number;
-  days3160Minor: number;
-  days6190Minor: number;
-  daysOver90Minor: number;
-  totalOutstandingMinor: number;
-}
-
-export interface CustomerAgingRow {
-  customerId: string;
-  customerName: string;
-  customerPhone?: string | null;
-  /** ISO-4217 code this row's amounts are denominated in. */
-  currency: string;
-  currentMinor: number;
-  days3160Minor: number;
-  days6190Minor: number;
-  daysOver90Minor: number;
-  totalMinor: number;
-  openCount: number;
-}
-
-export interface ReceivableAgingReport {
-  asOfDate: string;
-  /** One bucket per currency. There is no report-level currency: a tenant can
-   * hold receivables in several, and a single total would have to add them. */
-  summary: ReceivableAgingBucket[];
-  customers: CustomerAgingRow[];
-}
+): Promise<Receivable> => commands.writeOffReceivableScoped(receivableId, sessionToken);
 
 /** Get Accounts Receivable Aging Report. */
 export const getArAgingReportScoped = (
   sessionToken: string,
   asOfDate?: string,
 ): Promise<ReceivableAgingReport> =>
-  loggedInvoke<ReceivableAgingReport>('get_ar_aging_report_scoped', { sessionToken, asOfDate });
+  commands.getArAgingReportScoped(asOfDate ?? null, sessionToken);

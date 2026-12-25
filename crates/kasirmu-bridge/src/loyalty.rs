@@ -27,7 +27,7 @@ use crate::ctx::{BridgeCtx, map_gate_error};
 use crate::error::BridgeError;
 
 /// The result of a successful loyalty points redemption.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 pub struct RedeemResult {
     /// The ledger transaction recording the points deduction.
     pub transaction: LoyaltyTransaction,

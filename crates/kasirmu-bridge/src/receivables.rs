@@ -24,7 +24,7 @@ const DEFAULT_TENANT_ID: &str = "default";
 pub use crate::money::MoneyDto;
 
 /// JSON representation of a receivable returned to the front-end.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceivableDto {
     /// Stable receivable identifier.
@@ -96,7 +96,7 @@ impl ReceivableDto {
 }
 
 /// Arguments for creating a receivable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateReceivableArgs {
     /// Customer who owes the debt (must exist).
@@ -121,7 +121,7 @@ pub struct CreateReceivableArgs {
 }
 
 /// Arguments for recording a payment against a receivable.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecordReceivablePaymentArgs {
     /// The receivable being settled.
@@ -136,7 +136,7 @@ pub struct RecordReceivablePaymentArgs {
 }
 
 /// Summary of a customer's total kasbon / receivable balance.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerReceivablesSummaryDto {
     /// Customer id.
