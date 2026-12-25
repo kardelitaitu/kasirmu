@@ -2,7 +2,7 @@
 
 # ADR #56: First-Run Provisioning
 
-**Status: Partially implemented** (2026-09-21; status re-audited 2026-09-22). **Updated
+**Status:** Partially implemented (2026-09-21; status re-audited 2026-09-22). **Updated
 2026-09-21: §2.1, §2.2, §2.5, §2.6, and §5 Q2 are now IMPLEMENTED**, and §2.3's critical path is replaced — the
 `local` tier provisions a working terminal end to end.
 

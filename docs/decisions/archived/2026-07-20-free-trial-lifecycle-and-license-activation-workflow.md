@@ -2,7 +2,7 @@
 
 # ADR #23: Free Trial Lifecycle & License Activation Workflow
 
-- **Status**: Approved — ⚠️ **RE-SCOPED by `subscription-tiers.md` §4 (FINAL, approved 2026-08-17)**
+**Status:** Re-scoped (originally approved 2026-07-20) — ⚠️ **superseded by `subscription-tiers.md` §4 (FINAL, approved 2026-08-17)**
 - **Date**: 2026-07-20
 - **Author**: Technical Architecture & Security Team
 - **Related Documents**:

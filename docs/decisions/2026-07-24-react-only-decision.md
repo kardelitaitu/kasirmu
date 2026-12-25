@@ -2,6 +2,8 @@
 
 # ADR #43 – React‑only UI decision
 
+**Status:** Accepted (2026-07-24)
+
 **Date:** 2026‑07‑24
 
 ## Context

@@ -599,7 +599,7 @@
    "path": "docs/decisions/2026-07-24-react-only-decision.md",
    "class": "claims",
    "title": "ADR #43 – React‑only UI decision",
-   "lines": 26,
+   "lines": 28,
    "headings": [
     "ADR #43 – React‑only UI decision",
     "Context",

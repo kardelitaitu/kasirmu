@@ -2,7 +2,7 @@
 
 # ADR #53: The UI Vocabulary Boundary
 
-**Status:** Proposed 2026-09-15. Nothing here is implemented; the measurements are.
+**Status:** Adopted (2026-09-15) — Option A ships as the `ui-framework-vocabulary` rule in `scripts/verify/verify-architecture-boundaries.py`; the option-A premise was corrected the same evening, see Correction.
 **Date:** 2026-09-15
 **Recorded against:** branch `0.0.39` @ tip after `93c1738fd`
 **Tags:** architecture, renderer, slint, tauri, gates, kasirmu-bridge

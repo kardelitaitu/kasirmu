@@ -2,7 +2,7 @@
 
 # ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State
 
-**Status: Partially implemented** (2026-09-21; status re-audited 2026-09-22). **Updated
+**Status:** Partially implemented (2026-09-21; status re-audited 2026-09-22). **Updated
 2026-09-21: §2.1 (`Revoked`), §2.4a.2 (the device verdict), §2.5 (the session lock), §4a Q-A's
 export twin command, §2.3's poll gate (§4a Q-B option B) and §4a Q1 option B (the ride-along) are
 all IMPLEMENTED.**
