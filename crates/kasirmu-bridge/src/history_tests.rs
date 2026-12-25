@@ -655,3 +655,198 @@ fn sale_detail_serializes_statutory_number() {
     let json = serde_json::to_value(&detail).unwrap();
     assert_eq!(json["statutoryNumber"], "INV-2026-0001");
 }
+
+// ── Slice 9: scoped doors (refusal + reads) ───────────────────────
+
+fn slice9_seed_sales(bridge: &TestBridge) {
+    let conn = bridge.db_manager().open_store("store-pin").unwrap();
+    let db = conn.lock().unwrap();
+    for (id, total, status) in [
+        ("sale-9a", 5_000_i64, "completed"),
+        ("sale-9b", 2_000, "completed"),
+        ("sale-9p", 7_000, "pending"),
+    ] {
+        db.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at, updated_at) \
+             VALUES (?1, ?2, 'USD', 1, ?3, 'cash', strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            rusqlite::params![id, total, status],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn slice9_history_scoped_reads_and_exports() {
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let export = bridge.token_granting(permissions::REPORTS_EXPORT).await;
+    let ctx = bridge.ctx();
+
+    let listed = list_sales_scoped(&ctx, &view).await.unwrap();
+    assert_eq!(
+        listed.sales.len(),
+        3,
+        "list carries pending too; EOD is completed-only"
+    );
+    assert!(listed.sales.iter().any(|s| s.id == "sale-9a"));
+    let bounded = list_sales_scoped_bounded(&ctx, &view, Some(1), Some(0))
+        .await
+        .unwrap();
+    assert_eq!(bounded.sales.len(), 1, "limit pushed down");
+    let beyond = list_sales_scoped_bounded(&ctx, &view, Some(10), Some(99))
+        .await
+        .unwrap();
+    assert!(
+        beyond.sales.is_empty(),
+        "offset past end is empty, not error"
+    );
+
+    let detail = get_sale_scoped(&ctx, &view, "sale-9a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.total.minor_units, 5_000);
+    assert!(
+        get_sale_scoped(&ctx, &view, "ghost")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(get_sale_scoped(&ctx, &view, "").await.unwrap().is_none());
+
+    assert!(
+        !export_daily_summary_scoped(&ctx, &export)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !export_sales_by_hour_scoped(&ctx, &export)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let eod = export_eod_report_scoped(&ctx, &export).await.unwrap();
+    assert_eq!(eod.total_sales, 2);
+    assert_eq!(eod.total_revenue, 7_000);
+}
+
+#[tokio::test]
+async fn slice9_history_refusals() {
+    let bridge = TestBridge::new();
+    slice9_seed_sales(&bridge);
+    let view = bridge.token_granting(permissions::SALES_VIEW).await;
+    let process = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let ctx = bridge.ctx();
+
+    // Wrong-permission tokens refuse every door they do not hold.
+    assert!(matches!(
+        export_daily_summary_scoped(&ctx, &view).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        export_eod_report_scoped(&ctx, &view).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sales_scoped(&ctx, &process).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_sale_scoped(&ctx, &process, "sale-9a").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        stamp_faktur_pajak_scoped(
+            &ctx,
+            &view,
+            StampFakturPajakArgs {
+                sale_id: "sale-9a".into(),
+                nsfp: "2600000000123".into(),
+                kode_transaksi: None,
+            },
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Invalid session refuses all doors.
+    assert!(matches!(
+        list_sales_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_sale_scoped(&ctx, "bogus", "x").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        export_sales_by_hour_scoped(&ctx, "bogus").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        create_faktur_pengganti_scoped(&ctx, "bogus", "x").await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Faktur refusals: ghost sale, malformed NSFP, pengganti before stamp.
+    assert!(
+        stamp_faktur_pajak_scoped(
+            &ctx,
+            &process,
+            StampFakturPajakArgs {
+                sale_id: "ghost".into(),
+                nsfp: "2600000000123".into(),
+                kode_transaksi: None
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        stamp_faktur_pajak_scoped(
+            &ctx,
+            &process,
+            StampFakturPajakArgs {
+                sale_id: "sale-9a".into(),
+                nsfp: "123".into(),
+                kode_transaksi: None
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        create_faktur_pengganti_scoped(&ctx, &process, "sale-9b")
+            .await
+            .is_err()
+    );
+    assert!(
+        create_faktur_pengganti_scoped(&ctx, &process, "ghost")
+            .await
+            .is_err()
+    );
+
+    // Happy path: stamp then pengganti, detail carries the faktur.
+    let stamped = stamp_faktur_pajak_scoped(
+        &ctx,
+        &process,
+        StampFakturPajakArgs {
+            sale_id: "sale-9a".into(),
+            nsfp: "2600000000123".into(),
+            kode_transaksi: Some("01".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stamped.nsfp, "2600000000123");
+    let detail = get_sale_scoped(&ctx, &view, "sale-9a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(detail.faktur_pajak.is_some());
+    let pengganti = create_faktur_pengganti_scoped(&ctx, &process, "sale-9a")
+        .await
+        .unwrap();
+    assert_eq!(pengganti.nsfp, "2600000000123");
+}
