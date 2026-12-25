@@ -111,7 +111,7 @@
     "modules-currency": 94.3,
     "kasirmu-notification": 48.9,
     "kasirmu-plugin": 60.4,
-    "kasirmu-bridge": 58.1
+    "kasirmu-bridge": 63.5
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -123,6 +123,17 @@
     "repeatability": "Twice identical exactly: same covered/total, same 91 files, per-file line summaries identical. Per-file denominators sanity-checked against file sizes; no phantom.",
     "floor": "58.1 = measured 60.18 minus 2, rounded down. Platform/API target stays 85; the floor is the ratchet, not the target.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run that now includes bridge. Feature unification in the workspace run can move denominators (bridge and, in principle, other crates); the 2-point margin is the method-delta buffer, and the first CI run after this change is the confirmation. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_measured_bridge_slice6_2026_12_25": {
+    "date": "2026-12-25",
+    "method": "Canonical protocol per _measurement_protocol: full cargo llvm-cov clean first (stale-object phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json, dev profile, macOS, sequential quiet window; second run after clean --profraw-only. Suite green both runs (1767 passed, 1 ignored).",
+    "head": "fb1acaf5b (both runs; bridge tree identical, unrelated dirty files in other lanes untouched)",
+    "covered_total": "14901/22721",
+    "line_pct": 65.58,
+    "regions_pct": 60.91,
+    "repeatability": "Twice identical exactly: same covered/total, same 91 files, per-file line summaries identical. Per-file denominators sanity-checked against file sizes; no phantom.",
+    "floor": "58.1 -> 63.5 = measured 65.58 minus 2, rounded down. Rise since the 60.18 baseline is slices 4-6 refusal/DTO-validation coverage (covered lines 13664 -> 14901). Platform/API target stays 85; the floor is the ratchet, not the target.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run that includes bridge. Feature unification in the workspace run can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",
