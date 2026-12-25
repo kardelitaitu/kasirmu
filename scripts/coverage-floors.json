@@ -61,7 +61,6 @@
   "_not_floored": {
     "kasirmu-security": "Critical target 90, NO floor: unmeasurable 2026-12-25 -- 2 macOS keychain tests fail over SSH (user interaction not allowed), llvm-cov aborts, no JSON. Floor it from the first green workspace/CI measurement, not by guessing.",
     "kasirmu-api": "Platform/API target 85, NO floor: unmeasurable 2026-12-25 -- 3 Postgres tests failed (resource unreachable + schema error) against uncommitted changes. CI has the PG service; floor from a workspace run.",
-    "kasirmu-lua": "Platform/API target 85, NO floor yet: canonical ranking 2026-12-25 read 416/497 = 83.70% with phantom sanity clean; floor decision now possible at measured-minus-2 from a repeatability-confirmed run.",
     "kasirmu-export": "Modules/support target 80, NO floor yet: new crate 2026-12-25 (policy-E extraction from kasirmu-core); its tests moved with the code, but no canonical-protocol measurement exists. Floor it measured-minus-2 from the first green per-crate/workspace llvm-cov run, not by guessing.",
     "others": "Remaining Platform/API and Modules/support crates were measured per-crate 2026-12-25 (16/33 at or above target) but are not floored in this change: Critical first, then extend tier by tier from workspace measurements so each floor's method matches the CI grader."
   },
@@ -103,15 +102,16 @@
     "kasirmu-core": 81.0,
     "modules-inventory": 76.0,
     "platform-sync": 56.6,
-    "kasirmu-payment": 57.9,
-    "qris-core": 68.3,
+    "kasirmu-payment": 92.6,
+    "qris-core": 91.0,
     "kasirmu-crypto": 91.7,
     "modules-sales": 89.7,
     "modules-tax": 91.5,
     "modules-currency": 94.3,
     "kasirmu-notification": 48.9,
     "kasirmu-plugin": 60.4,
-    "kasirmu-bridge": 63.5
+    "kasirmu-bridge": 63.5,
+    "kasirmu-lua": 91.1
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",
@@ -134,6 +134,18 @@
     "repeatability": "Twice identical exactly: same covered/total, same 91 files, per-file line summaries identical. Per-file denominators sanity-checked against file sizes; no phantom.",
     "floor": "58.1 -> 63.5 = measured 65.58 minus 2, rounded down. Rise since the 60.18 baseline is slices 4-6 refusal/DTO-validation coverage (covered lines 13664 -> 14901). Platform/API target stays 85; the floor is the ratchet, not the target.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run that includes bridge. Feature unification in the workspace run can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
+  },
+  "_ratchet_2026_12_26": {
+    "date": "2026-12-26",
+    "decision": "Recorded act per _moving_a_floor: raise kasirmu-payment and qris-core floors and floor kasirmu-lua for the first time, each at measured minus 2, rounded down. Targets unchanged (Critical 90 for payment/qris-core, Platform/API 85 for kasirmu-lua); all three measurements now sit above target, so the floors freeze that level.",
+    "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator (full cargo llvm-cov clean stale-object guard, per-file denominators sanity-checked), per-crate --all-features dev profile, sequential, twice identical denominators in both runs.",
+    "measured": {
+      "kasirmu-lua": { "line_pct": 93.10, "floor": "none -> 91.1 (new floor, Platform/API target 85)" },
+      "qris-core": { "line_pct": 93.08, "floor": "68.3 -> 91.0" },
+      "kasirmu-payment": { "line_pct": 94.63, "floor": "57.9 -> 92.6" }
+    },
+    "repeatability": "Twice identical, phantom-clean, for all three crates.",
+    "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
   "_measured_ui": {
     "date": "2026-10-28",

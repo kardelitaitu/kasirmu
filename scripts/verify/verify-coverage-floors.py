@@ -101,6 +101,9 @@ CRATE_PREFIXES = {
     # scripts/coverage-floors.json); excluded from the workspace command
     # since 2026-09-27 until its suite was green and measured twice.
     "kasirmu-bridge": "crates/kasirmu-bridge/",
+    # Lua floor added 2026-12-26 (see _ratchet_2026_12_26 in
+    # scripts/coverage-floors.json); previously unfloored.
+    "kasirmu-lua": "crates/kasirmu-lua/",
 }
 
 
