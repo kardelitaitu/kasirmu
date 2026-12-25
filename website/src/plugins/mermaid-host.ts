@@ -39,20 +39,26 @@ export function playwrightResolves(cwd: string = ROOT): boolean {
 /**
  * Is Playwright's Chromium on this machine?
  *
- * `playwright install --dry-run chromium` exits 0 only when the build matching
- * the installed Playwright is present — the same thing the renderer's launch
- * fails on. Any error answers "no", which is the direction that keeps a build
- * alive.
+ * Asked of Playwright itself rather than guessed: `chromium.executablePath()` is
+ * the exact binary `launch()` opens, and `existsSync` on it is a yes/no without
+ * starting a browser. (`playwright install --dry-run` is useless here — it exits
+ * 0 whether or not the browser is installed, which is how the first version of
+ * this file reported a browser on the Cloudflare builder and changed nothing.)
  *
- * @param cwd Directory to run the probe from.
+ * Any error answers "no", the direction that keeps a build alive.
+ *
+ * @param cwd Directory whose node_modules holds Playwright.
  */
 export function chromiumIsInstalled(cwd: string = ROOT): boolean {
   try {
-    execFileSync('npx', ['playwright', 'install', '--dry-run', 'chromium'], {
-      cwd,
-      stdio: 'ignore',
-      timeout: 20_000,
-    });
+    execFileSync(
+      process.execPath,
+      [
+        '-e',
+        "const {chromium}=require('playwright');const fs=require('fs');process.exit(fs.existsSync(chromium.executablePath())?0:1)",
+      ],
+      { cwd, stdio: 'ignore', timeout: 30_000 },
+    );
     return true;
   } catch {
     return false;
